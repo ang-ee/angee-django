@@ -20,6 +20,7 @@ from rebac import (
     ObjectRef,
     RelationshipTuple,
     SubjectRef,
+    WildcardSubject,
     app_settings,
     check_new,
     current_evaluator,
@@ -182,7 +183,7 @@ def _user_holders(resource: ObjectRef, action: str) -> frozenset[str] | None:
         action=action,
         subject_type=user_subject_type(),
     ):
-        if subject.subject_id == "*":
+        if isinstance(subject, WildcardSubject) or subject.subject_id == "*":
             return None
         holders.add(subject.subject_id)
     return frozenset(holders)

@@ -12,7 +12,7 @@ import strawberry
 import strawberry_django
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from django.db.models import Case, CharField, F, Prefetch, Value, When
+from django.db.models import Case, CharField, F, Prefetch, QuerySet, Value, When
 from graphql import GraphQLObjectType, get_named_type
 from rebac import system_context
 from rebac.resources import model_resource_type
@@ -416,7 +416,7 @@ class RetrievalResultType:
         """
 
         raw = info._raw_info
-        selected = Page.objects.filter(pk__in=[hit.page.pk for hit in result.hits])
+        selected: QuerySet[PageModel] = Page.objects.filter(pk__in=[hit.page.pk for hit in result.hits])
         for field_name in ("hits", "page"):
             parent = get_named_type(raw.return_type)
             assert isinstance(parent, GraphQLObjectType)

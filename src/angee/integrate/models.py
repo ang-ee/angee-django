@@ -3274,7 +3274,7 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
     _capabilities = ReaderBatch("prepare_capabilities")
     _capability_answers = ReaderMemo("_integration_capabilities")
 
-    def capability_models(self) -> tuple[type[Integration], ...]:
+    def capability_models(self) -> tuple[type[Self], ...]:
         """Candidate types in the same precedence used by detail and page reads."""
 
         declared = self.declared_concrete_model()
@@ -6845,12 +6845,17 @@ class RecordLink(
         associations. The statement writer always calls this on a freshly loaded receipt.
         """
 
-        targets = set(
-            type(self)._base_manager.filter(parent=self, target_content_type__isnull=False)
-            .exclude(target_object_id=None)
+        children = (
+            type(self)
+            ._base_manager.filter(
+                parent=self,
+                target_content_type__isnull=False,
+                target_object_id__isnull=False,
+            )
             .values_list("target_content_type_id", "target_object_id")
         )
-        if self.target_content_type_id is not None:
+        targets = cast(set[tuple[int, str]], set(children))
+        if self.target_content_type_id is not None and self.target_object_id is not None:
             targets.add((self.target_content_type_id, self.target_object_id))
         return targets
 

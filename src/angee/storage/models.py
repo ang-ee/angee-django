@@ -60,6 +60,7 @@ from rebac import (
     ActorLike,
     NoActorResolvedError,
     PermissionDenied,
+    RebacMixin,
     current_actor,
     generic_target,
     system_context,
@@ -261,7 +262,12 @@ class DriveManager[DriveT: Drive](_DriveManagerBase[DriveT]):
         )
 
     def create_on_default_backend(
-        self, *, slug: str, name: str, owns_items: bool = False, visibility: str | None = None,
+        self,
+        *,
+        slug: str,
+        name: str,
+        owns_items: bool = False,
+        visibility: Drive.DriveVisibility | None = None,
     ) -> DriveT:
         """Create an ownerless drive with its own key namespace.
 
@@ -774,14 +780,14 @@ class FileQuerySet[FileT: File](
 ):
     """REBAC-scoped reads for file rows; ``trashed()`` backs the Trash smart folder."""
 
-    def for_record(self, record: models.Model) -> Self:
+    def for_record(self, record: AngeeModel) -> Self:
         """Readable live occurrences whose canonical parent is this record."""
 
         if model_resource_type(generic_target(record).content_type.model_class()) not in self.model.parent_types():
             return self.none()
         return self.for_parent(record).untrashed()
 
-    def with_same_content(self, files: models.QuerySet[Any]) -> Self:
+    def with_same_content(self, files: FileQuerySet) -> Self:
         """Select occurrences of the verified content carried by readable files.
 
         Blob hashes identify the bytes across drives; filenames and occurrence
@@ -884,7 +890,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         drive_slug: str = "",
         folder_id: str = "",
         content_hash: str = "",
-        record: models.Model | None = None,
+        record: AngeeModel | None = None,
         owner_id: Any = None,
         ownerless: bool = False,
     ) -> FileT:
@@ -918,12 +924,17 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         # The checked factory owns both writes; attribution keeps the real actor.
         with transaction.atomic():
             if target is not None:
+                parent_model = target.content_type.model_class()
+                if parent_model is None:
+                    raise exceptions.UploadRecordDenied()
                 try:
-                    record_parent = row_lock_queryset(target.content_type.model_class()).get(pk=target.object_id)
+                    record_parent = row_lock_queryset(parent_model).get(pk=target.object_id)
                 except ObjectDoesNotExist as error:
                     raise exceptions.UploadRecordDenied() from error
                 actor, elevated = self.effective_actor(strict=True)
-                if not elevated and not record_parent.with_actor(actor).has_access("write"):
+                if not elevated and (
+                    not isinstance(record_parent, RebacMixin) or not record_parent.with_actor(actor).has_access("write")
+                ):
                     raise exceptions.UploadRecordDenied()
             parent = target or generic_target(folder if folder is not None else drive)
             if digest:
@@ -983,7 +994,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         drive_id: str = "",
         drive_slug: str = "",
         folder_id: str = "",
-        record: models.Model | None = None,
+        record: AngeeModel | None = None,
     ) -> tuple[FileT, bool]:
         """Ingest bytes already in hand into a drive and return ``(file, created)``, as ``get_or_create`` does.
 
@@ -1050,7 +1061,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         drive_id: str = "",
         drive_slug: str = "",
         folder_id: str = "",
-        record: models.Model | None = None,
+        record: AngeeModel | None = None,
     ) -> tuple[FileT, bool]:
         """Ingest a pre-hashed stream without materializing it in memory; return ``(file, created)``.
 
@@ -1212,6 +1223,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
 
             old_blob_id = row.blob_id
             if old_blob_id is not None and row.content_hash == digest and row.storage_path != path:
+                assert row.blob is not None
                 row.blob.relocate_external(path)
             content_changed = row.content_hash != digest
             if content_changed:
@@ -1510,9 +1522,15 @@ class File(
     parent = GenericForeignKey("parent_content_type", "parent_object_id")
     """Canonical folder, drive, record or message parent; changed only by an authorized move."""
 
-    blob = models.ForeignKey(
-        "storage.Blob", null=True, blank=True, default=None, db_default=None,
-        on_delete=models.PROTECT, related_name="files", editable=False,
+    blob: models.ForeignKey[Blob | None] = models.ForeignKey(
+        "storage.Blob",
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        on_delete=models.PROTECT,
+        related_name="files",
+        editable=False,
     )
 
     sqid_prefix = "fil_"
@@ -1636,10 +1654,10 @@ class File(
         if not self.has_place_parent() and self.owner_id is not None:
             raise ValidationError({"owner": "Record files must be ownerless."})
         if self.upload_state == UploadState.READY:
-            if self.blob_id is None:
-                raise ValidationError({"blob": "Verified files require their shared byte object."})
             with system_context(reason="storage.file.verify_blob"):
                 blob = self.blob
+            if blob is None:
+                raise ValidationError({"blob": "Verified files require their shared byte object."})
             if (blob.drive_id, blob.content_hash, blob.size_bytes, blob.storage_path) != (
                 self.drive_id, self.content_hash, self.size_bytes, self.storage_path,
             ):
@@ -1659,7 +1677,7 @@ class File(
             raise ValidationError({"blob": "The verified size disagrees with the shared byte object."})
         self.storage_path = self.blob.storage_path
 
-    def occurrence(self, parent: models.Model) -> Self:
+    def occurrence(self, parent: AngeeModel) -> Self:
         """Copy readable bytes to a writable parent without extending this row's audience."""
 
         self.validate_target(parent)
@@ -1714,7 +1732,7 @@ class File(
                     row.restore()
         return row.with_actor(actor) if actor is not None and not elevated else row
 
-    def move(self, folder: models.Model | None) -> Self:
+    def move(self, folder: Folder | None) -> Self:
         """Move a place occurrence after authorizing disclosure at both ends."""
 
         actor, elevated = self.effective_actor()

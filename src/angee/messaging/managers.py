@@ -152,6 +152,8 @@ from angee.provenance.evidence import EvidenceReference
 from angee.storage.uploads import attachment_extension, fallback_attachment_name, truncate_filename
 
 if TYPE_CHECKING:
+    from typing import Protocol
+
     from django.db.backends.base.base import BaseDatabaseWrapper
     from django.db.models.sql.compiler import SQLCompiler, _AsSqlType
     from django_stubs_ext import WithAnnotations
@@ -171,6 +173,7 @@ if TYPE_CHECKING:
         Reaction,
         Thread,
         ThreadAttachment,
+        ThreadBindingMixin,
         ThreadFollower,
         ThreadNotification,
     )
@@ -854,56 +857,95 @@ def _channel_cascade_children(channel: Any) -> tuple[tuple[Any, models.Q], ...]:
     )
 
 
-class ThreadBindingWrites(models.QuerySet):
+if TYPE_CHECKING:
+
+    class _BindingModel[T: models.Model](Protocol):
+        def binding_threads(self, rows: Iterable[T], *, using: str) -> Sequence[Thread]: ...
+
+
+class ThreadBindingWrites[RowT: Thread | ThreadBindingMixin](models.QuerySet[RowT]):
     """Lock all thread targets in deterministic order before validating a batch."""
 
     def bulk_create(
-        self, objs: Iterable[Any], batch_size: int | None = None, ignore_conflicts: bool = False,
-        update_conflicts: bool = False, update_fields: Collection[str] | None = None,
-        unique_fields: Collection[str] | None = None,
-    ) -> list[Any]:
+        self,
+        objs: Iterable[RowT],
+        batch_size: int | None = None,
+        ignore_conflicts: bool = False,
+        update_conflicts: bool = False,
+        update_fields: Iterable[str] | None = None,
+        unique_fields: Iterable[str] | None = None,
+    ) -> list[RowT]:
         rows = list(objs)
-        if update_conflicts:
-            # Let WP2 refuse the unchecked update before resolving its proposed targets.
+        # Let persistence refuse an unchecked update before resolving its proposed targets.
+        model = cast("_BindingModel[RowT]", self.model)
+        with (
+            nullcontext()
+            if update_conflicts
+            else lock_binding_targets(model.binding_threads(rows, using=self.db), using=self.db)
+        ):
             return super().bulk_create(
-                rows, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields,
-            )
-        with lock_binding_targets(self.model.binding_threads(rows, using=self.db), using=self.db):
-            return super().bulk_create(
-                rows, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields,
+                rows,
+                batch_size,
+                ignore_conflicts,
+                update_conflicts,
+                tuple(update_fields) if update_fields is not None else None,
+                tuple(unique_fields) if unique_fields is not None else None,
             )
 
 
-class ThreadBindingQuerySet(ThreadBindingWrites, AngeeQuerySet):
+class ThreadBindingQuerySet[T: Thread | ThreadBindingMixin](ThreadBindingWrites[T], AngeeQuerySet[T]):
     """Actor-scoped family writes."""
 
 
-class ThreadBindingUnscopedQuerySet(ThreadBindingWrites, AngeeUnscopedQuerySet):
+class ThreadBindingUnscopedQuerySet[T: Thread | ThreadBindingMixin](ThreadBindingWrites[T], AngeeUnscopedQuerySet[T]):
     """Native relation writes retain the same thread locks."""
 
 
-class ThreadBindingHistoryQuerySet(ThreadBindingWrites, AngeeHistoryQuerySet):
+class ThreadBindingHistoryQuerySet[T: Thread | ThreadBindingMixin](ThreadBindingWrites[T], AngeeHistoryQuerySet[T]):
     """Captured family writes."""
 
 
-class ThreadBindingHistoryUnscopedQuerySet(ThreadBindingWrites, AngeeHistoryUnscopedQuerySet):
+class ThreadBindingHistoryUnscopedQuerySet[T: Thread | ThreadBindingMixin](
+    ThreadBindingWrites[T],
+    AngeeHistoryUnscopedQuerySet[T],
+):
     """Captured native relation writes."""
 
 
-ThreadBindingManager = AngeeManager.from_queryset(ThreadBindingQuerySet)
-ThreadBindingUnscopedManager = AngeeUnscopedManager.from_queryset(ThreadBindingUnscopedQuerySet)
+_ThreadBindingManagerBase = AngeeManager.from_queryset(ThreadBindingQuerySet)
+_ThreadBindingUnscopedManagerBase = AngeeUnscopedManager.from_queryset(ThreadBindingUnscopedQuerySet)
+
+
+class ThreadBindingManager[T: ThreadBindingMixin](_ThreadBindingManagerBase[T]):
+    """Default scoped manager for rows that bind to threads."""
+
+
+class ThreadBindingUnscopedManager[T: ThreadBindingMixin](_ThreadBindingUnscopedManagerBase[T]):
+    """Default relation manager for rows that bind to threads."""
+
+
 ThreadBindingHistoryManager = AngeeHistoryManager.from_queryset(ThreadBindingHistoryQuerySet)
 ThreadBindingHistoryUnscopedManager = AngeeUnscopedManager.from_queryset(ThreadBindingHistoryUnscopedQuerySet)
 
 
-class ThreadUnscopedQuerySet(MergeableQuerySet, ThreadBindingHistoryUnscopedQuerySet):
+class ThreadUnscopedQuerySet[T: Thread](MergeableQuerySet[T], ThreadBindingHistoryUnscopedQuerySet[T]):
     """Retained threads also lock thread-valued parents before batch inserts."""
 
 
-ThreadUnscopedManager = AngeeUnscopedManager.from_queryset(ThreadUnscopedQuerySet)
+_ThreadUnscopedManagerBase = AngeeUnscopedManager.from_queryset(ThreadUnscopedQuerySet)
 
 
-class _MessageGraphDeletes(models.QuerySet):
+class ThreadUnscopedManager[T: Thread](_ThreadUnscopedManagerBase[T]):
+    """Unfiltered thread bindings shared by all thread extensions."""
+
+
+if TYPE_CHECKING:
+    from rebac.managers import RebacQuerySet as _GraphQuerySet
+else:
+    _GraphQuerySet = models.QuerySet
+
+
+class _MessageGraphDeletes[T: AngeeModel](_GraphQuerySet[T]):
     """Keep actor bulk deletes on Message and Thread's authorized teardown paths."""
 
     def delete(self) -> tuple[int, dict[str, int]]:
@@ -931,7 +973,10 @@ class _MessageGraphDeletes(models.QuerySet):
 
 
 class ThreadQuerySet[ThreadT: Thread](
-    _MessageGraphDeletes, ThreadBindingWrites, MergeableQuerySet[ThreadT], OwnerQuerySet[ThreadT],
+    _MessageGraphDeletes[ThreadT],
+    ThreadBindingWrites[ThreadT],
+    MergeableQuerySet[ThreadT],
+    OwnerQuerySet[ThreadT],
     AngeeHistoryQuerySet[ThreadT],
 ):
     """Chainable read scopes for message threads."""
@@ -1106,7 +1151,7 @@ class ThreadManager[ThreadT: Thread](_ThreadManagerBase[ThreadT]):
 
         if role != "chatter":
             edge = apps.get_model("messaging", "ThreadAttachment").objects.readable_for_record(record, role=role)
-            return edge.thread if edge is not None else None
+            return cast(ThreadT, edge.thread) if edge is not None else None
         actor = current_actor()
         if (thread := _READABLE_THREADS.get(record, role, actor)) is not None:
             return thread
@@ -1628,7 +1673,8 @@ class ThreadAttachmentManager[ThreadAttachmentT: ThreadAttachment](ThreadBinding
 
 
 class ThreadFollowerQuerySet[ThreadFollowerT: ThreadFollower](
-    ThreadBindingWrites, AngeeHistoryQuerySet[ThreadFollowerT],
+    ThreadBindingWrites[ThreadFollowerT],
+    AngeeHistoryQuerySet[ThreadFollowerT],
 ):
     """Chainable read scopes for record chatter followers."""
 
@@ -1817,7 +1863,9 @@ class ThreadFollowerManager[ThreadFollowerT: ThreadFollower](_ThreadFollowerMana
                 continue
             subject = to_subject_ref(accounts[follower_party_id])
             readable = (
-                model._default_manager.including_trashed().with_actor(subject)
+                cast(AngeeManager, model._default_manager)
+                .including_trashed()
+                .with_actor(subject)
                 .with_action(model.thread_read_access)
                 .filter(pk__in=record_ids)
                 .scoped()
@@ -2172,7 +2220,8 @@ class MessagePointers(InstancePrefetch):
 
 
 class ThreadNotificationQuerySet[ThreadNotificationT: ThreadNotification](
-    ThreadBindingWrites, AngeeQuerySet[ThreadNotificationT],
+    ThreadBindingWrites[ThreadNotificationT],
+    AngeeQuerySet[ThreadNotificationT],
 ):
     """Chainable read scopes for per-recipient delivery rows."""
 
@@ -2253,7 +2302,7 @@ class ThreadNotificationManager[ThreadNotificationT: ThreadNotification](
             ):
                 message._inbox_record = attachment.record_ref
                 message._inbox_record_label = attachment.label
-            elif message.thread_id is not None:
+            elif message.thread is not None:
                 thread = message.thread.canonical()
                 if thread.kind == thread.Kind.CHATTER and (thread.parent_content_type_id, thread.parent_object_id) == (
                     message.parent_content_type_id, message.parent_object_id,
@@ -2268,7 +2317,8 @@ class ThreadNotificationManager[ThreadNotificationT: ThreadNotification](
             .filter(pk__in={message.sender_id for message in pointers.values()})
         }
         for message in pointers.values():
-            message._meta.get_field("sender").set_cached_value(message, senders.get(message.sender_id))
+            sender = senders.get(message.sender_id) if message.sender_id is not None else None
+            message._meta.get_field("sender").set_cached_value(message, sender)
         return pointers
 
     @transaction.atomic
@@ -2608,7 +2658,7 @@ class ReactionManager[ReactionT: Reaction](ThreadBindingHistoryManager[ReactionT
         return len(rows)
 
 
-class MessageUnscopedQuerySet(ThreadBindingWrites, MergeableUnscopedQuerySet):
+class MessageUnscopedQuerySet[T: Message](ThreadBindingWrites[T], MergeableUnscopedQuerySet[T]):
     """Message native writes retain merge identity and thread binding locks."""
 
 
@@ -2616,7 +2666,10 @@ MessageUnscopedManager = AngeeUnscopedManager.from_queryset(MessageUnscopedQuery
 
 
 class MessageQuerySet[MessageT: Message](
-    _MessageGraphDeletes, ThreadBindingWrites, MergeableQuerySet[MessageT], TrashQuerySet[MessageT],
+    _MessageGraphDeletes[MessageT],
+    ThreadBindingWrites[MessageT],
+    MergeableQuerySet[MessageT],
+    TrashQuerySet[MessageT],
     AngeeQuerySet[MessageT],
 ):
     """Chainable read scopes for chatter/ingest messages."""
@@ -4962,7 +5015,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         """
 
         parts = apps.get_model("messaging", "Part")._base_manager.filter(message_id=message.pk)
-        uses = parts.exclude(file_id=None).order_by().values_list("file_id", flat=True)
+        uses = parts.filter(file_id__isnull=False).order_by().values_list("file_id", flat=True)
         source_files = frozenset(uses)
         locked_files = source_files
         if source_files:
@@ -5027,9 +5080,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             target = (
                 next(row for row in locked if row.pk == thread.pk).access_parent()
                 if thread
-                else generic_target(
-                    message.channel,
-                )
+                else message.unthreaded_parent()
             )
             with system_context(reason="messaging.message.correct_source_thread"):
                 parent_changed = (message.parent_content_type_id, message.parent_object_id) != (
@@ -5039,10 +5090,14 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 message.parent_content_type, message.parent_object_id = target.content_type, target.object_id
                 parts = apps.get_model("messaging", "Part")._base_manager.filter(message=message)
                 byte_parts = (
-                    list(parts.exclude(file_id=None).select_related("file").order_by("file_id", "pk"))
-                    if parent_changed else []
+                    list(parts.filter(file_id__isnull=False).select_related("file").order_by("file_id", "pk"))
+                    if parent_changed
+                    else []
                 )
-                with lock_binding_targets([message.parent], using=message._state.db) as parents:
+                target_parent = message.parent
+                if target_parent is None:
+                    raise ValidationError({"parent": "The parent must exist."})
+                with lock_binding_targets([target_parent], using=message._state.db) as parents:
                     parent = parents[0]
                     if byte_parts:
                         files = apps.get_model("storage", "File").objects.including_trashed()
@@ -5056,10 +5111,11 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                     message.save(update_fields=("thread", "parent_content_type", "parent_object_id", "updated_at"))
                     if byte_parts:
                         for part in byte_parts:
+                            assert part.file is not None  # byte_parts only includes file-backed rows.
                             part.file = part.file.occurrence(parent)
                             part.parent_content_type, part.parent_object_id = target.content_type, target.object_id
                             part.save(update_fields=("file", "parent_content_type", "parent_object_id", "updated_at"))
-                        parts = parts.filter(file_id=None)
+                        parts = parts.filter(file_id__isnull=True)
                     parts.order_by("pk").update(**target.lookups(parts.model, "parent"))
                 for name, relation in (("Reaction", "message"), ("Recipient", "message"),
                                        ("MessageEdge", "src")):
@@ -5421,7 +5477,10 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             prior_hashes = self._content_fragment_hashes(part_model, message)
             if defaults["thread_id"] != message.thread_id:
                 if message.thread_id is not None:
-                    message.thread.require_access("share")
+                    source_thread = message.thread
+                    if source_thread is None:
+                        raise PermissionDenied("Moving a message requires access to its source thread.")
+                    source_thread.require_access("share")
                 else:
                     channel.require_access("write")
                 if thread is not None:
@@ -5845,9 +5904,10 @@ class _PartContentWrites[RowT: Part](models.QuerySet[RowT]):
         batch_size: int | None = None,
         ignore_conflicts: bool = False,
         update_conflicts: bool = False,
-        update_fields: Collection[str] | None = None,
-        unique_fields: Collection[str] | None = None,
+        update_fields: Iterable[str] | None = None,
+        unique_fields: Iterable[str] | None = None,
     ) -> list[RowT]:
+        update_fields = tuple(update_fields) if update_fields is not None else None
         if update_conflicts and not PART_CONTENT_FIELDS.isdisjoint(update_fields or ()):
             raise ValidationError("Replace message parts through their owning message.")
         parts = list(objs)
@@ -5859,18 +5919,27 @@ class _PartContentWrites[RowT: Part](models.QuerySet[RowT]):
                 parent_part_ids=(part.parent_part_id for part in parts),
             )
             return super().bulk_create(
-                parts, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields,
+                parts,
+                batch_size,
+                ignore_conflicts,
+                update_conflicts,
+                update_fields,
+                tuple(unique_fields) if unique_fields is not None else None,
             )
 
 
-class PartUnscopedQuerySet[PartT: Part](_PartContentWrites[PartT], ThreadBindingWrites, AngeeUnscopedQuerySet[PartT]):
+class PartUnscopedQuerySet[PartT: Part](
+    _PartContentWrites[PartT],
+    ThreadBindingWrites[PartT],
+    AngeeUnscopedQuerySet[PartT],
+):
     """Django's unscoped Part collection uses the same mutation owner."""
 
 
 PartUnscopedManager = AngeeUnscopedManager.from_queryset(PartUnscopedQuerySet)
 
 
-class PartQuerySet[PartT: Part](_PartContentWrites[PartT], ThreadBindingWrites, AngeeQuerySet[PartT]):
+class PartQuerySet[PartT: Part](_PartContentWrites[PartT], ThreadBindingWrites[PartT], AngeeQuerySet[PartT]):
     """Chainable read scopes for message body parts."""
 
     def fragment_use_counts(self, fragment_ids: Collection[Any]) -> dict[Any, tuple[int, int]]:

@@ -1693,6 +1693,8 @@ class TaskWork(StagedModelMixin[Stage], StateTransitionsMixin, Composable, exten
                 update_fields=("stage", "dropped_reason", "updated_at"), admitted_stage=duplicate_stage,
             )
 
+    _work_queue_key: str | None
+
     @property
     def work_key(self) -> str | None:
         """Return the queue-keyed task number (for example ``ENG-42``)."""
