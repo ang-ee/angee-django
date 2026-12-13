@@ -102,6 +102,8 @@ class LiveSession:
         self.own_id = str(self.bridge.subscription_state.get(self.live_impl.state_identity_key) or "")
         self.created_store = False
         self.landed = 0
+        # Messages a permanent failure skipped (``LiveChannelSession``), reported beside ``items``.
+        self.skipped = 0
         self.store_released = False
         self.duplicate_error: Exception | None = None
         self._account_locks = ExitStack()
@@ -467,6 +469,8 @@ class LiveSession:
                 details["pairing"].setdefault(key, value)
         if self.landed:
             details["items"] = self.landed
+        if self.skipped:
+            details["skipped"] = self.skipped
         self.bridge.report_progress(stage, details=details)
 
     def _mark_paired(self, external_id: str) -> bool:
