@@ -44,6 +44,7 @@ from angee.base.querysets import AngeeQuerySet, by_key, query_batch_size, row_lo
 from angee.base.refs import RecordRef, generic_pointer_model, record_view_refs
 from angee.base.serialization import canonical_json_sha256
 from angee.base.signals import changes_muted, mute_changes, send_bulk_update
+from angee.base.transactions import LOCK_NOT_AVAILABLE, sqlstate
 from angee.base.validators import validate_value
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
@@ -75,7 +76,7 @@ from angee.workflows.states import (
     WaitingKind,
 )
 from angee.workflows.steps import StepMode, Superseded
-from angee.workflows.transactions import database_timeout, isolate_failure, sqlstate
+from angee.workflows.transactions import database_timeout, isolate_failure
 from angee.workflows.triggers import DelegationTarget, TriggerSource
 
 if TYPE_CHECKING:
@@ -1114,7 +1115,7 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
             with self.lock_owned_runs(run.pk, timeout=timeout) as runs:
                 return self._cancel_locked(runs, actor=actor or runs[0].run_as)
         except OperationalError as error:
-            if sqlstate(error) == "55P03":
+            if sqlstate(error) == LOCK_NOT_AVAILABLE:
                 raise ValidationError("The run is still running; retry cancellation.") from error
             raise
 
@@ -1495,7 +1496,7 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
                     dispatched_at=self._new_ready_stamp(), dispatches=0,
                 )
         except OperationalError as error:
-            if sqlstate(error) != "55P03":
+            if sqlstate(error) != LOCK_NOT_AVAILABLE:
                 raise
 
     def claim(self, step_run: Any, *, limits: ExecutionLimits | None = None) -> Any:

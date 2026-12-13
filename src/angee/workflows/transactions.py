@@ -1,4 +1,4 @@
-"""Transaction-local limits, savepoint isolation and retryable SQLSTATEs for workflow execution."""
+"""Transaction-local limits, savepoint isolation and failure messages for workflow execution."""
 
 from __future__ import annotations
 
@@ -9,27 +9,19 @@ from datetime import timedelta
 
 from django.db import connection, transaction
 
+from angee.base.transactions import LOCK_CONFLICT_SQLSTATES, QUERY_CANCELED
 from angee.workflows.steps import Superseded
 
 logger = logging.getLogger(__name__)
 RETRYABLE_REASONS = {
-    "57014": "The database took too long to answer.",
-    "40P01": "Records this step needs were in use.",
-    "55P03": "Records this step needs were in use.",
+    QUERY_CANCELED: "The database took too long to answer.",
+    **dict.fromkeys(LOCK_CONFLICT_SQLSTATES, "Records this step needs were in use."),
 }
 """What a reader is told of a canceled statement, a deadlock and an unavailable lock.
 
 The driver's own text names statements and settings; it stays on the attempt,
 for whoever operates the run.
 """
-RETRYABLE_SQLSTATES = frozenset(RETRYABLE_REASONS)
-"""A canceled statement, a deadlock or an unavailable lock: the transaction may succeed when retried."""
-
-
-def sqlstate(error: Exception) -> str | None:
-    """Read the native database driver's SQLSTATE at one boundary."""
-    # psycopg database errors carry SQLSTATE; other Django DB causes need not.
-    return getattr(error.__cause__, "sqlstate", None)
 
 
 @contextmanager

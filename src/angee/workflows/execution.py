@@ -21,19 +21,14 @@ from rebac.actors import is_sudo
 from angee.base.exceptions import exception_text
 from angee.base.permissions import ensure_evaluator_scope
 from angee.base.signals import publish_change
+from angee.base.transactions import RETRYABLE_SQLSTATES, sqlstate
 from angee.provenance.context import changeset
 from angee.provenance.evidence import EvidenceReference, ReferenceAdmissionDenied, readable_records
 from angee.workflows.context import StepContext
 from angee.workflows.scheduling import ExecutionLimits, get_scheduler
 from angee.workflows.states import RecordOperation, StepRunStatus
 from angee.workflows.steps import AttemptRecord, Fail, Retryable, StepMode, Superseded
-from angee.workflows.transactions import (
-    RETRYABLE_REASONS,
-    RETRYABLE_SQLSTATES,
-    database_timeout,
-    isolate_failure,
-    sqlstate,
-)
+from angee.workflows.transactions import RETRYABLE_REASONS, database_timeout, isolate_failure
 
 logger = logging.getLogger(__name__)
 TICK_CANDIDATE_LIMIT = 1000
