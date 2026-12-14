@@ -6,8 +6,12 @@ src/angee/workflows/tests/test_workflows_definition.py
 src/angee/workflows/tests/test_workflows_concurrency.py
 src/angee/workflows/tests/test_workflows_execution_boundary.py
 src/angee/workflows_agents/tests/test_workflow_agent_steps.py::test_busy_conversation_cleanup_retries_the_whole_cancellation
+src/angee/workflows_agents/tests/test_workflow_agent_steps.py::test_creator_delete_waits_for_governed_claim
+src/angee/workflows_agents/tests/test_workflow_agent_steps.py::test_deadline_settlement_waits_for_settle_turn_before_removing_watch
 src/angee/workflows_agents/tests/test_workflow_agent_steps.py::test_running_cleanup_under_contention_stops_turns_once
 src/angee/workflows_agents/tests/test_turn_stopping_upgrade.py
+src/angee/workflows_agents/tests/test_turn_admission_upgrade.py
+src/angee/workflows_agents/tests/test_turn_admission.py
 src/angee/workflows_celery/tests/test_workflows_celery_concurrency.py
 src/angee/workflows_celery/tests/test_workflows_celery_delivery.py
 tests/test_grant_reconcile.py
@@ -26,6 +30,7 @@ src/angee/workflows/tests/test_workflows_graphql.py
 src/angee/workflows/tests/test_workflows_fix_round.py
 src/angee/workflows/tests/test_workflows_run_graph.py
 src/angee/workflows/tests/test_workflows_cancel.py
+src/angee/workflows/tests/test_run_generation.py
 src/angee/workflows/tests/test_workflows_cancel_concurrency.py
 src/angee/workflows/tests/test_workflows_review.py
 src/angee/workflows/tests/test_workflows_review_concurrency.py
@@ -95,6 +100,7 @@ src/angee/agents/tests/test_agent_sessions_concurrency.py
 src/angee/agents/tests/test_agent_tools.py
 src/angee/agents/tests/test_turn_fence.py
 src/angee/agents/tests/test_turn_stopping.py
+src/angee/agents/tests/test_turn_admission.py
 src/angee/integrate/tests/test_integrate_discovery_concurrency.py
 src/angee/integrate/tests/test_integrate_jwt_bearer.py::test_concurrent_mints_serialize_across_processes_on_postgresql
 src/angee/integrate/tests/test_integrate_oauth_accounts.py::test_concurrent_attaches_bind_one_account_on_postgresql

@@ -14,7 +14,6 @@ from rebac import actor_context, system_context
 
 from angee.agents import models, protocol, sessions, tasks
 from angee.agents.models import JournalBatch, JournalResult, SessionStatus, SettleResult, TurnStatus
-from angee.agents.runners import TurnOutcome
 from angee.agents.testing import drivers
 from angee.agents.testing.drivers import runner as runner  # noqa: F401 - shared provider fixture
 from angee.base import transactions
@@ -22,6 +21,7 @@ from angee.base.exceptions import TransitionNotAllowed
 from angee.base.testing.queries import statement_startswith
 from angee.graphql import publishing
 from angee.jobs.enqueue import celery_app
+from angee.jobs.timeouts import task_claim_lease
 
 AgentSession = apps.get_model("agents", "AgentSession")
 AgentTurn = apps.get_model("agents", "AgentTurn")
@@ -50,19 +50,25 @@ def test_turn_graph_has_stopping_and_no_running_cancel(session):
     assert models.CLAIMED_TURN_STATUSES == (TurnStatus.RUNNING, TurnStatus.STOPPING)
 
 
-@pytest.mark.parametrize("operation", ["claim", "stop", "expire"])
+@pytest.mark.parametrize("operation", ["claim", "governed", "revoked", "deadline", "stop", "expire"])
 def test_turn_transition_writes_its_companion_fields_once(session, operation):
     """A second version of the turn forces PostgreSQL to recheck the creator FK at commit."""
-    turn = session.post("Retain attribution until the creator is deleted")
-    if operation != "claim":
+    admission = None
+    if operation in ("governed", "revoked", "deadline"):
+        deadline = timezone.now() + timedelta(minutes=-1 if operation == "deadline" else 1)
+        admission = models.AdmissionBinding(session.agent, 0, deadline)
+    turn = session.post("Retain attribution until the creator is deleted", admission=admission)
+    if operation in ("stop", "expire"):
         drivers.claim(session)
     if operation == "expire":
         drivers.expire(turn)
 
     claimed = None
-    with CaptureQueriesContext(connection) as queries:
-        if operation == "claim":
+    with drivers.governor(operation != "revoked"), CaptureQueriesContext(connection) as queries:
+        if operation in ("claim", "governed"):
             claimed = drivers.claim(session)
+        elif operation in ("revoked", "deadline"):
+            assert session.claim_turn() is None
         elif operation == "stop":
             session.cancel_turn(turn)
         else:
@@ -80,6 +86,11 @@ def test_turn_transition_writes_its_companion_fields_once(session, operation):
     if claimed is not None:
         assert claimed.turn.started_at == turn.started_at
         assert claimed.turn.deadline_at == turn.deadline_at
+        assert turn.deadline_at - turn.started_at == task_claim_lease()
+        assert turn.admission_deadline is None or turn.started_at < turn.admission_deadline
+    elif operation in ("revoked", "deadline"):
+        assert (turn.status, turn.admission_refusal, turn.attempt) == (TurnStatus.CANCELED, operation, 0)
+        assert turn.started_at is turn.deadline_at is turn.claim_token is None
     assert turn.created_by_id == session.user_id
 
 
@@ -412,30 +423,6 @@ def test_head_gets_one_initial_reservation(session, capture_tasks):
     assert list(session.turns.filter(dispatched_at=None)) == [second, third]
 
 
-def test_workflow_turn_sends_expire_and_repair_skips_them(session, capture_tasks):
-    deadline = timezone.now() + timedelta(minutes=1)
-    first = session.post("Governed", dispatch_expires=deadline)
-    next_turn = session.post("Also governed", dispatch_expires=deadline)
-    assert _deliveries(capture_tasks) == [first.pk]
-    drivers.age_dispatch(first)
-    assert drivers.sweep()["sent"] == 0
-    session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed"))
-    assert _deliveries(capture_tasks) == [first.pk, next_turn.pk]
-    assert all(options["expires"] == deadline for _, options in capture_tasks)
-
-
-def test_redeliver_turn_sends_the_head_with_its_new_window(session, capture_tasks):
-    old = timezone.now()
-    new = old + timedelta(minutes=1)
-    first, second = (session.post(text, dispatch_expires=old) for text in ("A", "B"))
-    capture_tasks.clear()
-    assert not session.redeliver_turn(second.pk, until=new)
-    assert session.redeliver_turn(first.pk, until=new)
-    session.cancel_turn(first)
-    assert _deliveries(capture_tasks) == [first.pk, second.pk]
-    assert all(options["expires"] == new for _, options in capture_tasks)
-
-
 def test_delayed_copy_cannot_claim_a_later_head(session, capture_tasks):
     first = session.post("Canceled")
     next_turn = session.post("Current")
@@ -459,9 +446,9 @@ def test_legacy_session_only_message_claims_the_head(session, runner):
     assert runner.prompts == ["Legacy"]
 
 
-@pytest.mark.parametrize("blocker", ["active", "parked", "closed", "governed"])
-def test_repair_skips_active_parked_closed_and_governed_sessions(session, blocker, capture_tasks):
-    turn = session.post("Head", dispatch_expires=timezone.now() if blocker == "governed" else None)
+@pytest.mark.parametrize("blocker", ["active", "parked", "closed"])
+def test_repair_skips_active_parked_and_closed_sessions(session, blocker, capture_tasks):
+    turn = session.post("Head")
     if blocker in ("active", "parked"):
         drivers.claim(session)
         if blocker == "parked":

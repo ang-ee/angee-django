@@ -258,6 +258,25 @@ Consumers can observe admission and status changes through
 [`run_state_changed`](signals.py). It wakes consumers after commit with the run ID
 and transition facts. Use current queries to decide readiness. Terminal cleanup
 remains in the writer's transaction through `run_stopping`.
+
+`WorkflowRun.generation` starts at zero. The first transition from open to
+terminal increments it in the terminal update, before cleanup. Retry keeps
+that generation. `WorkflowRun.objects.admits(run_id, generation, lock=...)`
+checks that the run still exists at that generation. A claim holds the
+no-key update lock until commit. A read without a lock sees committed state.
+All existing Workflows hosts require [G1](../agents/README.md#prepare-project-history).
+
+The outermost `lock_run` sends [`run_lock_scope`](signals.py) once with its
+`ExitStack`. Enter a context there to collect resource ids across nested locks,
+trees and settlement. Release them in one order before commit, skipping work
+on failure. Cancellation and step settlement defer watch removal until
+after resource release so a concurrent writer can still latch the watch.
+A step waiting on records again at scope exit keeps its watches, including
+after a savepoint rollback. Always acquire run locks before agent sessions
+and turns. Never acquire another run lock after either, or open a second
+outermost scope after release in the same transaction.
+
+
 `WorkflowRunQuerySet.with_ancestors()` and `with_descendants()` follow both owned
 and continuation relationships. An admission that must freeze contributing work locks the run forest with
 `lock_run_tree` as named system work, then locks its subject and rereads root membership and inputs.

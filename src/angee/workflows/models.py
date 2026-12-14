@@ -520,6 +520,8 @@ class WorkflowRun(ReferenceSource, RecordRefMixin, AngeeDataModel, concrete=True
     origin = StateField(choices_enum=RunOrigin, editable=False)
     finished_at = models.DateTimeField(null=True, blank=True)
     stopped_at = models.DateTimeField(null=True, blank=True, editable=False)
+    generation = models.PositiveIntegerField(default=0, db_default=0, editable=False)
+    """Terminal transitions made by this run. Reopening preserves the generation and revokes no further work."""
     prune_after = models.DateTimeField(null=True, blank=True, editable=False)
     prune_reason = DiagnosticTextField(max_length=255, blank=True, default="", editable=False)
 
@@ -735,13 +737,18 @@ class WorkflowRun(ReferenceSource, RecordRefMixin, AngeeDataModel, concrete=True
         terminal write's transaction. Unawaited owned children are canceled after it commits.
         """
         previous_status = self.status
+        ending = status in RunStatus.terminal_values() and not self.is_terminal
         runs = type(self).objects
         runs.filter(pk=self.pk).update(
-            status=status, outcome=outcome, output=strip_null_bytes(output),
+            status=status,
+            outcome=outcome,
+            output=strip_null_bytes(output),
             error=error,
-            finished_at=Now() if status in RunStatus.terminal_values() else None, updated_at=Now(),
+            finished_at=Now() if status in RunStatus.terminal_values() else None,
+            updated_at=Now(),
+            **({"generation": models.F("generation") + 1} if ending else {}),
         )
-        if status in RunStatus.terminal_values() and not self.is_terminal:
+        if ending:
             # A busy resource must stay owned by an open run until cleanup can retry.
             try:
                 with transaction.atomic():
@@ -872,7 +879,7 @@ class WorkflowRun(ReferenceSource, RecordRefMixin, AngeeDataModel, concrete=True
         transitioning = not self.is_terminal
         if transitioning:
             self._write_state(status=str(RunStatus.CANCELED), outcome=CANCELED_OUTCOME, output={}, actor=actor)
-        # Cleanup locks sessions and turns before cancel_open deletes their watches.
+        # Canceled steps retain their watches through the run scope’s resource release.
         changed = self.step_runs.cancel_open()
         if not transitioning and (changed or stopped):
             self._publish_update()

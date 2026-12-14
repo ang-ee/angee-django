@@ -16,6 +16,8 @@ from angee.agents.context import record_view_context
 from angee.agents.models import (
     ACTIVE_TURN_STATUSES,
     TURN_STOP_GRACE,
+    AdmissionBinding,
+    AdmissionRefusal,
     InferenceModelUnavailable,
     InferenceOutputError,
     SessionStatus,
@@ -29,13 +31,20 @@ from angee.workflows.formatting import render_format_text
 from angee.workflows.schemas import NamedInputsConfig, ObjectSchema, TemplateText, embed_schema
 from angee.workflows.steps import Done, Fail, RetryPolicy, Settlement, Step, StepMode
 from angee.workflows.triggers import DelegationTarget
+from angee.workflows_agents.apps import release_turns
 
 logger = logging.getLogger(__name__)
 
 QUEUEING_ALLOWANCE = timedelta(minutes=2)
-MAX_PENDING_REDISPATCHES = 2
 STOP_OBSERVATION_MARGIN = timedelta(seconds=30)
 TURN_CANCELED_MESSAGE = "The agent turn was canceled."
+TURN_NOT_STARTED_MESSAGE = "The agent turn did not start before its deadline, so it was canceled."
+CANCEL_REPORTS = {
+    AdmissionRefusal.DEADLINE: TURN_NOT_STARTED_MESSAGE,
+    AdmissionRefusal.REVOKED: "The workflow run ended before the agent turn started, so it was canceled.",
+    AdmissionRefusal.UNVERIFIED: "The agent turn was queued before an upgrade and could not be verified, "
+    "so it was canceled. Retry to send it again.",
+}
 AGENT_CALL_CLAIM = timedelta(minutes=10)
 """The longest claim an agent call takes: a local model may first have to load, or finish the requests before it."""
 """Time an agent call leaves of its claim, so a late answer can still renew the claim and settle.
@@ -195,12 +204,12 @@ class ConversationOutput(ConversationIdentity):
 
 
 class ConversationState(ConversationIdentity):
-    """Persist deadline and delivery recovery independently of observation wakes."""
+    """Persist the admission deadline and observation state."""
 
     deadline: datetime
     running_since: datetime | None = None
     stopping_since: datetime | None = None
-    redispatches: int = 0
+    redispatches: SkipJsonSchema[int] = Field(default=0, exclude=True)  # Read legacy checkpoints only.
     retry: int = 0
 
 
@@ -224,18 +233,15 @@ def subject_context(subject: Any) -> dict[str, str]:
 class _CancelTurnAndFail(Fail):
     """Cancel at settlement after the failed DATABASE body has rolled back."""
 
-    session: Any = None
     turn: Any = None
-    actor: Any = None
 
     def transition(self, rows: Any, step_run: Any, attempt: Any) -> int:
-        with actor_context(self.actor):
-            self.session.cancel_turn(self.turn, actor=self.actor)
+        release_turns(stop=[self.turn.pk])
         return super().transition(rows, step_run, attempt)
 
 
 class StartConversation(AgentStep[ConversationInput, ConversationOutput, StartConversationConfig]):
-    """Post atomically, then observe status or recover bounded task-delivery loss."""
+    """Post with an admission binding, then observe status."""
 
     key = "start_conversation"
     icon = "comments"
@@ -295,7 +301,11 @@ class StartConversation(AgentStep[ConversationInput, ConversationOutput, StartCo
             # A retried ungrounded answer re-asks with its reason, also on a continued session.
             asked = f"{prompt}\n\n{ungrounded}" if ungrounded else prompt
             turn = session.post(
-                asked, context=context, actor=ctx.actor, dispatch_expires=deadline, output_schema=ctx.config.output,
+                asked,
+                context=context,
+                actor=ctx.actor,
+                output_schema=ctx.config.output,
+                admission=AdmissionBinding(ctx.run, ctx.run.generation, deadline),
             )
             ctx.record(turn, "Agent turn", operation="created")
             retained = ConversationState(
@@ -323,9 +333,10 @@ class StartConversation(AgentStep[ConversationInput, ConversationOutput, StartCo
             return ctx.done(ConversationOutput(
                 session=retained.session, turn=retained.turn, text=turn.text,
             ), outcome=outcome)
-        if turn.status in (TurnStatus.FAILED, TurnStatus.CANCELED):
-            message = TURN_FAILURE_MESSAGE if turn.status == TurnStatus.FAILED else TURN_CANCELED_MESSAGE
-            return ctx.fail(message)
+        if turn.status == TurnStatus.FAILED:
+            return ctx.fail(TURN_FAILURE_MESSAGE)
+        if turn.status == TurnStatus.CANCELED:
+            return ctx.fail(CANCEL_REPORTS.get(turn.admission_refusal, TURN_CANCELED_MESSAGE))
         if turn.status == TurnStatus.STOPPING:
             if retained.stopping_since is None:
                 retained.stopping_since = ctx.now
@@ -338,20 +349,15 @@ class StartConversation(AgentStep[ConversationInput, ConversationOutput, StartCo
             retained.running_since = ctx.now
             retained.deadline = ctx.now + ctx.config.timeout
         if ctx.now >= retained.deadline:
-            if turn.status == TurnStatus.PENDING and retained.redispatches < MAX_PENDING_REDISPATCHES:
-                retained.redispatches += 1
-                retained.deadline = ctx.now + ctx.config.timeout
-                session.redeliver_turn(turn.pk, until=retained.deadline)
-            else:
-                return _CancelTurnAndFail(
-                    error=(
-                        "The agent turn did not start before its deadline, so it was canceled."
-                        if turn.status == TurnStatus.PENDING
-                        else "The agent turn exceeded its deadline, so it was asked to stop. "
-                        "It may already have made changes; check them before retrying."
-                    ),
-                    session=session, turn=turn, actor=ctx.actor,
-                )
+            return _CancelTurnAndFail(
+                error=(
+                    TURN_NOT_STARTED_MESSAGE
+                    if turn.status == TurnStatus.PENDING
+                    else "The agent turn exceeded its deadline, so it was asked to stop. "
+                    "It may already have made changes; check them before retrying."
+                ),
+                turn=turn,
+            )
         ctx.watch(turn)
         return ctx.wait(until=retained.deadline, state=retained.model_dump(mode="json"))
 

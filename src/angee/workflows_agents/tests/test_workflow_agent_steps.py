@@ -1,31 +1,40 @@
 """Conversation labels, turn outcomes and transactional cleanup."""
 
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta
+from threading import Event
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 from django.apps import apps
+from django.contrib.auth import get_user_model
 from django.db import OperationalError, connection, transaction
 from django.utils import timezone
 from psycopg.errors import LockNotAvailable
-from rebac import to_subject_ref
+from rebac import actor_context, system_context, to_subject_ref
 
-from angee.agents.models import AgentSessionQuerySet
+from angee.agents.models import AdmissionBinding, AgentSessionManager, SettleResult
 from angee.agents.runners import TurnOutcome
 from angee.agents.testing import drivers
+from angee.base import transactions
 from angee.base.testing.locks import submit, wait_for_lock
+from angee.iam.testing import create_user
 from angee.jobs.enqueue import celery_app
+from angee.jobs.testing import capture_task_sends
 from angee.workflows.managers import CancellationBusy
 from angee.workflows.runner import runner
 from angee.workflows.testing.drivers import load_workflow, run_until
-from angee.workflows_agents.steps import MAX_PENDING_REDISPATCHES
+from angee.workflows.testing.steps import Echo, document
+from angee.workflows_agents import apps as bridge
 from angee.workflows_agents.tests.test_agent_call import make_agent
 
 AgentSession = apps.get_model("agents", "AgentSession")
 AgentTurn = apps.get_model("agents", "AgentTurn")
 StepRun = apps.get_model("workflows", "StepRun")
+StepWatch = apps.get_model("workflows", "StepWatch")
 WorkflowRun = apps.get_model("workflows", "WorkflowRun")
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -103,6 +112,47 @@ def start_conversation(actor: Any, *, continued: bool = False) -> tuple[Any, Any
     return run_until(run), AgentSession.system_queryset().get(turns__isnull=False)
 
 
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="requires row locks")
+@pytest.mark.parametrize("expired", [False, True], ids=["admitted", "deadline"])
+def test_creator_delete_waits_for_governed_claim(execution: Any, register_step: Any, expired: bool) -> None:
+    """A workflow claim can commit either outcome while deletion holds the creator row."""
+    actor, _ = execution
+    register_step(Echo)
+    run = WorkflowRun.objects.start(load_workflow(document("entry"), actor=actor), actor=actor)
+    # WorkflowRun protects run_as. Bind a different creator's turn to this real run.
+    creator = create_user("governed-turn-creator")
+    agent = make_agent(creator)
+    deadline = timezone.now() + timedelta(minutes=-1 if expired else 1)
+    with actor_context(creator), capture_task_sends():
+        session = AgentSession.objects.start(agent, user=creator, context={})
+        turn = session.post("Governed", admission=AdmissionBinding(run, run.generation, deadline))
+    assert session.user_id == session.created_by_id == turn.created_by_id == creator.pk
+
+    def delete_creator() -> None:
+        with actor_context(actor):
+            get_user_model().objects.get(pk=creator.pk).delete()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with WorkflowRun.objects.lock_run(run.pk):
+            session.lock_subject()
+            future, pid = submit(pool, delete_creator)
+            wait_for_lock(pid, future)
+            claim = session.claim_turn(expected_turn_id=turn.pk)
+        future.result(timeout=10)
+
+    assert not get_user_model().system_queryset().filter(pk=creator.pk).exists()
+    session.refresh_from_db()
+    turn.refresh_from_db()
+    assert session.user_id is session.created_by_id is turn.created_by_id is None
+    assert turn.bound and turn.admission_object_id == run.pk
+    if expired:
+        assert claim is None and (turn.status, turn.admission_refusal, turn.attempt) == ("canceled", "deadline", 0)
+    else:
+        assert claim is not None and claim.owns(turn)
+        assert turn.status == session.status == "running" and turn.admission_refusal == ""
+        assert turn.started_at < turn.admission_deadline and turn.deadline_at > turn.started_at
+
+
 @pytest.mark.parametrize("held", ["session", "turn"])
 def test_busy_conversation_cleanup_retries_the_whole_cancellation(
     execution: Any,
@@ -130,15 +180,12 @@ def test_busy_conversation_cleanup_retries_the_whole_cancellation(
             raise OperationalError from LockNotAvailable()
 
         with monkeypatch.context() as patch, pytest.raises(CancellationBusy):
-            if held == "session":
-                patch.setattr(AgentSessionQuerySet, "close_as_system", busy)
-            else:
-                patch.setattr(AgentSession, "stop_turns", busy)
+            patch.setattr(AgentSessionManager, "release", busy)
             cancel()
     run.refresh_from_db()
     session.refresh_from_db()
     turn.refresh_from_db()
-    assert run.status == original and run.finished_at is None
+    assert run.status == original and run.finished_at is None and run.generation == 0
     assert session.status != "closed" and turn.status == "pending"
     cancel()
     run.refresh_from_db()
@@ -187,6 +234,65 @@ def _wake(run: Any, *, overdue: bool = False, **state: Any) -> Any:
     run_until(run)
     step.refresh_from_db()
     return step
+
+
+def ready_at_deadline(actor: Any) -> tuple[Any, Any, Any, Any]:
+    """Observe RUNNING, then ready the step with its turn watch still present."""
+    run, session = start_conversation(actor)
+    claim = drivers.claim(session)
+    step = _wake(run)
+    assert step.state["running_since"]
+    # A normal StepRun.wake consumes the watch before settlement can exercise its cleanup.
+    with WorkflowRun.objects.lock_run(run.pk) as locked, system_context(reason="workflows.tick"):
+        state = {**step.state, "deadline": step.state["running_since"]}
+        assert locked.step_runs.filter(pk=step.pk).to_ready(state=state) == 1
+        runner.advance(locked)
+    return run, session, claim, step
+
+
+@contextmanager
+def release_ordering_wait() -> Iterator[None]:
+    """Give the winning transaction time to commit in tests that require both releases to succeed."""
+    wait = timedelta(seconds=5)
+    with patch.object(transactions, "RECOVERY_LOCK_TIMEOUT", wait), patch.object(bridge, "RECOVERY_LOCK_TIMEOUT", wait):
+        yield
+
+
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="requires row locks")
+def test_deadline_settlement_waits_for_settle_turn_before_removing_watch(execution: Any) -> None:
+    actor, _ = execution
+    run, session, claim, step = ready_at_deadline(actor)
+    watch = StepWatch.system_queryset().get(step_run=step, object_id=claim.turn_id)
+    assert not watch.pending
+    settled, release = Event(), Event()
+
+    def expire() -> None:
+        # Pause after the failed body gave up its locks, before the outer scope releases the session.
+        with WorkflowRun.objects.lock_run(run.pk):
+            assert runner.execute(step.pk)
+            settled.set()
+            assert release.wait(10)
+
+    with release_ordering_wait(), ThreadPoolExecutor(max_workers=1) as pool:
+        future, pid = submit(pool, expire)
+        try:
+            assert settled.wait(10)
+            with transaction.atomic():
+                session.lock_subject()
+                release.set()
+                wait_for_lock(pid, future)
+                answer = TurnOutcome(kind="completed", text="{}", output={"markdown": "Done"})
+                assert session.settle_turn(claim, answer) == SettleResult.SETTLED
+                watch.refresh_from_db()
+                assert watch.pending
+        finally:
+            release.set()
+        future.result(timeout=10)
+    for row in (run, step, session, claim.turn):
+        row.refresh_from_db()
+    assert (run.status, step.status, session.status, claim.turn.status) == ("failed", "failed", "closed", "completed")
+    assert "exceeded its deadline" in step.failure_reason
+    assert not StepWatch.system_queryset().filter(step_run=step).exists()
 
 
 def test_start_conversation_waits_for_stop_acknowledgement(execution: Any) -> None:
@@ -239,22 +345,6 @@ def test_retry_while_stopping_queues_a_new_turn(execution: Any) -> None:
         assert publish.call_args.kwargs["kwargs"]["turn_id"] == head.pk
 
 
-def test_pending_redispatch_uses_redeliver_turn(execution: Any) -> None:
-    actor, _ = execution
-    run, session = start_conversation(actor)
-    head = AgentTurn.system_queryset().get(session=session)
-    with patch.object(celery_app, "send_task") as publish:
-        for count in range(1, MAX_PENDING_REDISPATCHES + 1):
-            step = _wake(run, overdue=True)
-            head.refresh_from_db()
-            assert publish.call_count == count == step.state["redispatches"]
-            assert publish.call_args.kwargs["kwargs"] == {"session_id": session.pk, "turn_id": head.pk}
-            deadline = datetime.fromisoformat(step.state["deadline"])
-            assert publish.call_args.kwargs["expires"] == head.dispatch_expires == deadline
-        assert _wake(run, overdue=True).status == "failed"
-        assert publish.call_count == MAX_PENDING_REDISPATCHES
-
-
 @pytest.mark.skipif(connection.vendor != "postgresql", reason="requires row locks")
 def test_running_cleanup_under_contention_stops_turns_once(execution: Any) -> None:
     actor, _ = execution
@@ -268,7 +358,7 @@ def test_running_cleanup_under_contention_stops_turns_once(execution: Any) -> No
             future.result(timeout=2)
     turn.refresh_from_db()
     assert turn.status == "running"
-    with patch.object(AgentSession, "stop_turns", autospec=True, side_effect=AgentSession.stop_turns) as stop:
+    with patch.object(AgentSessionManager, "release", autospec=True, side_effect=AgentSessionManager.release) as stop:
         runner.cancel(run.pk, actor=to_subject_ref(actor))
     stop.assert_called_once()
     turn.refresh_from_db()

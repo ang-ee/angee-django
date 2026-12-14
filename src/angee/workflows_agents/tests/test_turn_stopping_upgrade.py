@@ -1,4 +1,4 @@
-"""Rehearse the project-owned 4a to 4b migration chain on populated tables."""
+"""Rehearse the project-owned 4a to 4c migration chain on populated tables."""
 
 from datetime import datetime
 from pathlib import Path
@@ -8,20 +8,23 @@ import pytest
 from django.apps import apps
 from django.db import connection, models, transaction
 from django.db.migrations.autodetector import MigrationAutodetector
-from django.db.migrations.executor import MigrationExecutor
+from django.db.migrations.recorder import MigrationRecorder
 from django.db.migrations.state import ProjectState
 from django.utils import timezone
 
 from angee.agents.compose_migrations.agents import (
+    turn_admission_delivery_window,
+    turn_admission_fields,
     turn_stopping_constraints,
     turn_stopping_fields,
     turn_stopping_interrupted,
 )
 from angee.agents.protocol import TURN_INTERRUPTED_MESSAGE
 from angee.agents.testing import drivers
-from angee.base.testing.migrations import INITIAL, project_history
+from angee.base.testing.migrations import INITIAL, ProjectHistory, project_history
 from angee.jobs.enqueue import celery_app
-from angee.workflows_agents.compose_migrations.workflows import turn_stopping_watches
+from angee.workflows.compose_migrations.workflows import run_generation
+from angee.workflows_agents.compose_migrations.workflows import turn_admission_disposition, turn_stopping_watches
 from angee.workflows_agents.tests.test_workflow_agent_steps import start_conversation
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -31,12 +34,28 @@ StepRun = apps.get_model("workflows", "StepRun")
 StepWatch = apps.get_model("workflows", "StepWatch")
 M1, M2, M3, W1 = "0002_fields", "0003_interrupted", "0004_constraints", "0002_watches"
 UNIQUE = "uniq_agents_turn_active_session"
+A1, G1, W2, A2 = "0005_admission", "0003_generation", "0004_disposition", "0006_window"
 
 
-def _old_state() -> ProjectState:
+def _pre_admission() -> ProjectState:
     state = ProjectState.from_apps(apps)
+    del state.models["workflows", "workflowrun"].fields["generation"]
     turn = state.models["agents", "agentturn"]
-    for column in ("started_at", "deadline_at", "dispatched_at", "dispatch_expires"):
+    for column in (
+        "admission_content_type",
+        "admission_object_id",
+        "admission_generation",
+        "admission_deadline",
+        "admission_refusal",
+    ):
+        del turn.fields[column]
+    return state
+
+
+def _state_4a() -> ProjectState:
+    state = _pre_admission()
+    turn = state.models["agents", "agentturn"]
+    for column in ("started_at", "deadline_at", "dispatched_at"):
         del turn.fields[column]
     status = turn.fields["status"].clone()
     status.choices = [(value, label) for value, label in status.choices if value != "stopping"]
@@ -55,12 +74,97 @@ def _old_state() -> ProjectState:
     return state
 
 
+def _state_4b() -> ProjectState:
+    state = _pre_admission()
+    state.models["agents", "agentturn"].fields["dispatch_expires"] = models.DateTimeField(
+        null=True,
+        blank=True,
+        editable=False,
+    )
+    return state
+
+
+def _restore_schema(*, direct: bool, bridge: bool = True) -> ProjectState:
+    """Strip 4c from a populated test host, and strip 4b as well for a direct upgrade."""
+
+    old = _state_4b()
+    turn = old.apps.get_model("agents", "AgentTurn")
+    with connection.schema_editor() as editor:
+        editor.add_field(turn, turn._meta.get_field("dispatch_expires"))
+        turn_admission_fields.Migration(A1, "agents").unapply(old, editor)
+        if bridge:
+            run_generation.Migration(G1, "workflows").unapply(old, editor)
+        if direct:
+            old = _state_4a()
+            fields = turn_stopping_fields.Migration(M1, "agents")
+            turn_stopping_constraints.Migration(M3, "agents").unapply(fields.mutate_state(old), editor)
+            fields.unapply(old, editor)
+    return old
+
+
+def _install(history: ProjectHistory, *, bridge: bool, direct: bool, disposition: bool = True) -> None:
+
+    state = _state_4a()
+    if not bridge:
+        # An empty history keeps Django from injecting the test host's relation-free real models.
+        state.models = {key: model for key, model in state.models.items() if key[0] != "workflows"}
+    history.start(state, "agents", "iam", "contenttypes", "integrate", "integrate_vcs", "workflows")
+    history.copy("agents", turn_stopping_fields, M1, {"0000_agents_turn_fence_leaf": INITIAL})
+    history.copy("agents", turn_stopping_interrupted, M2, {"0000_turn_stopping_fields": M1})
+    history.copy("agents", turn_stopping_constraints, M3, {"0000_turn_stopping_interrupted": M2})
+    history.copy(
+        "agents",
+        turn_admission_fields,
+        A1,
+        {
+            "0000_turn_stopping_constraints": M3,
+            "0002_remove_content_type_name": INITIAL,
+        },
+    )
+    if bridge:
+        history.copy(
+            "workflows",
+            turn_stopping_watches,
+            W1,
+            {
+                "0000_workflows_leaf": INITIAL,
+                "0000_turn_stopping_constraints": M3,
+            },
+        )
+        history.copy("workflows", run_generation, G1, {"0000_workflows_leaf": W1})
+        if disposition:
+            history.copy(
+                "workflows",
+                turn_admission_disposition,
+                W2,
+                {
+                    "0000_turn_admission_fields": A1,
+                    "0000_run_generation": G1,
+                    "0000_turn_stopping_fields": M1,
+                },
+            )
+    history.copy(
+        "agents",
+        turn_admission_delivery_window,
+        A2,
+        {
+            "0000_turn_admission_fields": A1,
+            "0000_turn_admission_disposition": W2 if bridge and disposition else "",
+        },
+    )
+    if not direct:
+        recorder = MigrationRecorder(connection)
+        for name in (M1, M2, M3):
+            recorder.record_applied("agents", name)
+        if bridge:
+            recorder.record_applied("workflows", W1)
+
+
 def test_turn_stopping_templates_match_model_state():
-    source = _old_state()
+    source = _state_4a()
     for module in (turn_stopping_fields, turn_stopping_interrupted, turn_stopping_constraints):
         source = module.Migration("test", "agents").mutate_state(source)
-    changes = MigrationAutodetector(source, ProjectState.from_apps(apps))._detect_changes()
-    assert not changes.get("agents")
+    assert not MigrationAutodetector(source, _state_4b())._detect_changes().get("agents")
 
 
 @pytest.mark.parametrize("bridge", [False, True], ids=["agents_only", "bridge"])
@@ -76,12 +180,7 @@ def test_turn_stopping_upgrade(tmp_path: Path, execution, bridge):
         parked_session = AgentSession.objects.start(first.agent, user=actor, actor=actor, context={})
         parked = parked_session.post("Parked", actor=actor)
         drivers.make_parked(parked)
-    source = _old_state()
-    fields = turn_stopping_fields.Migration(M1, "agents")
-    constraints = turn_stopping_constraints.Migration(M3, "agents")
-    with connection.schema_editor() as editor:
-        constraints.unapply(fields.mutate_state(source), editor)
-        fields.unapply(source, editor)
+    source = _restore_schema(direct=True, bridge=bridge)
     turns = source.apps.get_model("agents", "AgentTurn")._base_manager
     turns.filter(pk=interrupted.pk).update(attempt=0, claim_token=None)
     watches = source.apps.get_model("workflows", "StepWatch")._base_manager
@@ -95,53 +194,39 @@ def test_turn_stopping_upgrade(tmp_path: Path, execution, bridge):
     record.save(force_insert=True)
     before = timezone.now()
     with project_history(tmp_path) as history:
-        history.start(source, "agents", "iam", "contenttypes", "integrate", "integrate_vcs", "workflows")
-        history.copy("agents", turn_stopping_fields, M1, {"0000_agents_turn_fence_leaf": INITIAL})
-        history.copy("agents", turn_stopping_interrupted, M2, {"0000_turn_stopping_fields": M1})
-        history.copy("agents", turn_stopping_constraints, M3, {"0000_turn_stopping_interrupted": M2})
-        chain = [("agents", name) for name in (M1, M2, M3)]
-        if bridge:
-            history.copy(
-                "workflows",
-                turn_stopping_watches,
-                W1,
-                {"0000_workflows_leaf": INITIAL, "0000_turn_stopping_constraints": M3},
-            )
-            chain.append(("workflows", W1))
-        plan = MigrationExecutor(connection).migration_plan([chain[-1]])
-        assert [(migration.app_label, migration.name) for migration, _ in plan] == chain
-        history.migrate(*chain[-1])
-        assert all(history.applied(*target) for target in chain)
+        _install(history, bridge=bridge, direct=True)
+        history.migrate(*(("workflows", W1) if bridge else ("agents", M3)))
+        current = _state_4b().apps
+        turns = current.get_model("agents", "AgentTurn")._base_manager
+        expected = datetime.fromisoformat(step.state["deadline"]) if bridge else None
+        assert turns.get(pk=ordinary.pk).dispatch_expires is None
+        assert turns.get(pk=governed[0].pk).dispatch_expires == expected
+        stamp = turns.get(pk=interrupted.pk).updated_at
+        with connection.schema_editor() as editor:
+            turn_stopping_interrupted.classify_interrupted_turns(current, editor)
+            if bridge:
+                record.pk = None
+                record.object_id = governed[1].pk
+                record.save(force_insert=True)
+                current.get_model("workflows", "StepRun")._base_manager.filter(pk=step.pk).update(state={})
+                turn_stopping_watches.latch_and_govern(current, editor)
+                assert before <= turns.get(pk=governed[1].pk).dispatch_expires <= timezone.now()
+                turn_stopping_watches.latch_and_govern(current, editor)
+        assert turns.get(pk=governed[0].pk).dispatch_expires == expected
+        history.migrate("agents", A2)
     interrupted.refresh_from_db()
     first.refresh_from_db()
     parked.refresh_from_db()
     ordinary.refresh_from_db()
     watch.refresh_from_db()
+    assert interrupted.updated_at == stamp
     assert (interrupted.status, interrupted.error, first.status) == ("failed", TURN_INTERRUPTED_MESSAGE, "error")
     assert parked.status == "awaiting_approval"
-    assert ordinary.status == "pending" and ordinary.dispatch_expires is None
+    assert ordinary.status == ("canceled" if bridge else "pending")
     assert watch.pending is bridge
-    governed[0].refresh_from_db()
-    expected = datetime.fromisoformat(step.state["deadline"]) if bridge else None
-    assert governed[0].dispatch_expires == expected
     with connection.cursor() as cursor:
         installed = connection.introspection.get_constraints(cursor, AgentTurn._meta.db_table)
     assert {UNIQUE, "agents_turn_claim_columns", "agents_turn_claimed", "agents_turn_pending"} <= installed.keys()
-    current = ProjectState.from_apps(apps).apps
-    with connection.schema_editor() as editor:
-        turn_stopping_interrupted.classify_interrupted_turns(current, editor)
-        if bridge:
-            record.pk = None
-            record.object_id = governed[1].pk
-            record.save(force_insert=True)
-            current.get_model("workflows", "StepRun")._base_manager.filter(pk=step.pk).update(state={})
-            turn_stopping_watches.latch_and_govern(current, editor)
-            governed[1].refresh_from_db()
-            assert before <= governed[1].dispatch_expires <= timezone.now()
-            turn_stopping_watches.latch_and_govern(current, editor)
-    governed[0].refresh_from_db()
-    assert governed[0].dispatch_expires == expected
-    assert AgentTurn.system_queryset().get(pk=interrupted.pk).updated_at == interrupted.updated_at
 
 
 def _verify():
@@ -166,7 +251,7 @@ def _verify():
 def test_verify_sql_passes_on_the_migrated_schema():
     checks = _verify()
     assert len(checks) == 10 and all(ok for ok, _ in checks.values()), checks
-    assert checks["watches"] == checks["governed_legacy"] == (True, "0")
+    assert checks["watches"] == checks["unbound_workflow_turns"] == (True, "0")
 
 
 @pytest.mark.skipif(connection.vendor != "postgresql", reason="requires PostgreSQL catalogs")

@@ -50,24 +50,39 @@ an idle queue. The workflow watches changes to turn status and keeps the
 session and turn ids in its checkpoint. Transcript updates do not wake the
 step. The watch adds no admission trigger source.
 
-The queue deadline defaults to the worker time budget plus two minutes.
-Every delivery carries the stored `dispatch_expires`, including a first
-send after a predecessor settles. The ordinary repair sweep skips these
-turns. The step calls `redeliver_turn` at most twice with a new window,
-then cancels a still-pending turn and fails. First observation of running
-or legacy awaiting approval starts a separate execution budget. Overrunning
-that budget requests Stop and fails the step. Check for effects before retrying.
+A post binds its turn to the run's current generation and a single admission
+deadline, normally the worker time budget plus two minutes. Repair resends
+lost deliveries without renewing the window. The [claim](../agents/README.md#turn-admission)
+checks the run and deadline before starting. A pending turn at the step
+deadline is canceled and the step fails. First observation of running or
+legacy awaiting approval starts a separate execution budget. Overrunning
+that budget requests Stop and fails the step. Check effects before retrying.
+
+The persisted refusal determines what the step reports, regardless of wake
+time. A late start reports that the turn did not start before its deadline.
+A revoked start reports that the run ended. Unverified work reports the
+upgrade and asks the operator to retry. A user Stop always reports cancellation.
+Reopening the run never renews earlier turns. Operator Retry of a failed
+conversation posts a fresh turn under the new generation.
 
 On observing `STOPPING`, the step records `stopping_since` once and watches
 for cancellation through the 60-second grace plus 30 seconds. It leaves the
 original deadline alone and starts no execution budget. Cancellation or the
 end of that observation period fails the wait. Operator Retry posts a new
 turn behind any stopping predecessor on an open session, or starts a new
-conversation after closure. Run cleanup closes owned sessions and requests
-Stop once per continued session for just the run's open turns.
+conversation after closure.
 
-Existing hosts must include [W1 in the coordinated upgrade](../agents/README.md#prepare-project-history).
-It latches settled watches and preserves legacy workflow delivery bounds.
+Settlement stops and run cleanup share one [run-lock scope](../workflows/signals.py).
+Before commit the bridge checks the recorded terminal generations, skips
+rolled-back endings and releases the whole tree once. It closes owned
+sessions and stops only the run's turns on continued sessions. A busy lock
+rolls back the transaction. If cleanup fails, the generation still protects
+pending turns, including after deletion of the run or its step records.
+
+Existing bridge hosts must install [W2 before A2](../agents/README.md#prepare-project-history).
+W2 binds only provably uninterrupted pending work. It quarantines other
+unverified turns and latches their watches. Direct upgrades from 4a also
+need W1 to restore the original delivery markers and latch settled watches.
 
 The run actor needs `comment` on the agent. Its owner or manager grants the
 `commenter` relation to a named user, including a workflow's service user.
@@ -90,13 +105,9 @@ For comment responding, the workflow's service user holds channel `comment`
 while the agent holds read access and read tools. The `workflows_posts` step
 owns scheduling the completed answer.
 
-Sessions retain replay history for explicit continuation. When a run finishes,
-whatever its outcome, it closes all sessions it created and cancels their open
-turns. Deferred cancellation, including subject deletion, waits until its task
-owns the run locks before cleanup. Explicitly continued sessions stay open;
-cleanup cancels only open turns that this run created on them. Cleanup receivers
-are idempotent, and each receiver's failure is logged and isolated in a savepoint
-so the terminal write and other receivers can finish.
+Sessions retain replay history for explicit continuation. Deferred
+cancellation, including subject deletion, waits until its task owns the
+run locks before cleanup.
 
 Native flow and recovery cases are in `tests/native_workflows_posts.py`, collected
 through the `posts` profile of `tests/test_composed_workflows.py` on SQLite and PostgreSQL.
