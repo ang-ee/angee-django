@@ -8,6 +8,7 @@ import pytest
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, InterfaceError, OperationalError, connection, transaction
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rebac import actor_context, system_context
 
@@ -18,6 +19,7 @@ from angee.agents.testing import drivers
 from angee.agents.testing.drivers import runner as runner  # noqa: F401 - shared provider fixture
 from angee.base import transactions
 from angee.base.exceptions import TransitionNotAllowed
+from angee.base.testing.queries import statement_startswith
 from angee.graphql import publishing
 from angee.jobs.enqueue import celery_app
 
@@ -46,6 +48,39 @@ def test_turn_graph_has_stopping_and_no_running_cancel(session):
     with system_context(reason="fixtures.load"), pytest.raises(TransitionNotAllowed):
         turn.mark_canceled()
     assert models.CLAIMED_TURN_STATUSES == (TurnStatus.RUNNING, TurnStatus.STOPPING)
+
+
+@pytest.mark.parametrize("operation", ["claim", "stop", "expire"])
+def test_turn_transition_writes_its_companion_fields_once(session, operation):
+    """A second version of the turn forces PostgreSQL to recheck the creator FK at commit."""
+    turn = session.post("Retain attribution until the creator is deleted")
+    if operation != "claim":
+        drivers.claim(session)
+    if operation == "expire":
+        drivers.expire(turn)
+
+    claimed = None
+    with CaptureQueriesContext(connection) as queries:
+        if operation == "claim":
+            claimed = drivers.claim(session)
+        elif operation == "stop":
+            session.cancel_turn(turn)
+        else:
+            assert drivers.sweep()["expired"] == 1
+
+    # SQLite also reserves its writer with a no-op primary key update.
+    writes = sum(
+        1
+        for query in queries
+        if statement_startswith(query["sql"], f'UPDATE "{AgentTurn._meta.db_table}" ')
+        and not (connection.vendor == "sqlite" and 'SET "id" =' in query["sql"])
+    )
+    assert writes == 1
+    turn.refresh_from_db()
+    if claimed is not None:
+        assert claimed.turn.started_at == turn.started_at
+        assert claimed.turn.deadline_at == turn.deadline_at
+    assert turn.created_by_id == session.user_id
 
 
 @pytest.mark.parametrize("status", ["running", "stopping"])

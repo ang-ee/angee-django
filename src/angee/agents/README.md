@@ -106,6 +106,12 @@ checkpoint or a worker limit. A tool may already have made changes. Expiry
 and upgrade can leave open calls without a result. Check their effects before
 retrying. Wait for active turns to end before deleting a turn, session or agent.
 
+Deleting the creator clears their attribution and keeps the session and its
+turns. If a claim holds the session lock, deletion waits for it to commit.
+[Turn transitions](models.py) save the lease, Stop deadline or expiry
+diagnostic with the new state. This keeps PostgreSQL from rechecking an
+unchanged creator reference while deletion holds the user row.
+
 ### Delivery and control
 
 Every public queue operation reserves at most the final pending head under

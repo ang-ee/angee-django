@@ -148,6 +148,50 @@ def test_creator_delete_waits_for_claim_and_preserves_the_running_turn(session: 
         assert running.created_by_id is None
 
 
+@pytest.mark.parametrize(
+    ("operation", "expected"),
+    [("claim", TurnStatus.RUNNING), ("stop", TurnStatus.STOPPING), ("expire", TurnStatus.FAILED)],
+)
+def test_owner_delete_waits_for_turn_transition(session, operation, expected):
+    """The owner is also the creator, so deletion gates both agent and session."""
+    agent = session.agent
+    owner_id = agent.owner_id
+    admin = create_platform_admin("delete-agent-owner")
+    turn = session.post("Retain the owner's turn")
+    assert owner_id == session.user_id == turn.created_by_id
+    if operation != "claim":
+        drivers.claim(session)
+    if operation == "expire":
+        drivers.expire(turn)
+
+    def delete_owner():
+        with actor_context(admin):
+            get_user_model().objects.get(pk=owner_id).delete()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            session.lock_subject()
+            future, pid = submit(pool, delete_owner)
+            wait_for_lock(pid, future)
+            if operation == "claim":
+                assert drivers.claim(session).turn_id == turn.pk
+            elif operation == "stop":
+                session.cancel_turn(turn)
+            else:
+                assert drivers.sweep()["expired"] == 1
+        future.result(timeout=10)
+
+    assert not get_user_model().system_queryset().filter(pk=owner_id).exists()
+    retained = Agent.system_queryset().get(pk=agent.pk)
+    assert retained.owner_id is None and retained.user_id == agent.user_id
+    with actor_context(retained.principal_subject()):
+        conversation = AgentSession.objects.get(pk=session.pk)
+        saved = conversation.turns.get(pk=turn.pk)
+        assert conversation.user_id is conversation.created_by_id is conversation.updated_by_id is None
+        assert saved.created_by_id is saved.updated_by_id is None
+        assert saved.status == expected
+
+
 @pytest.mark.parametrize("winner", ["start", "deprovision"])
 def test_start_races_with_in_process_deprovision(session: AgentSession, winner: str) -> None:
     user = session.user
@@ -315,7 +359,7 @@ def test_stop_racing_settlement(session, capture_tasks, winner):
     assert [options["kwargs"]["turn_id"] for _, options in capture_tasks] == [pending.pk]
 
 
-@pytest.mark.parametrize("path", ["instance", "queryset", "system", "cascade", "confirmed"])
+@pytest.mark.parametrize("path", ["instance", "queryset", "system", "cascade", "agent", "confirmed"])
 def test_delete_locks_session_before_turn(session, path):
     turn = session.post("Do not erase")
     actor = session.user
@@ -325,6 +369,8 @@ def test_delete_locks_session_before_turn(session, path):
             targets = AgentTurn.objects.with_actor(actor).with_action("delete").filter(pk=turn.pk)
             if path == "cascade":
                 return AgentSession.objects.with_actor(actor).with_action("delete").get(pk=session.pk).delete()
+            if path == "agent":
+                return Agent.objects.with_actor(actor).with_action("delete").get(pk=session.agent_id).delete()
             if path == "queryset":
                 return targets.delete()
             if path == "system":
@@ -345,6 +391,38 @@ def test_delete_locks_session_before_turn(session, path):
         with pytest.raises(ValidationError) as refusal:
             future.result(timeout=10)
         assert models.ACTIVE_TURN_DELETE_MESSAGE in refusal.value.messages
+
+
+@pytest.mark.parametrize("operation", ["stop", "expire"])
+def test_session_delete_rechecks_work_after_waiting(session, operation):
+    turn = session.post("Recheck the slot after waiting")
+    drivers.claim(session)
+    if operation == "expire":
+        drivers.expire(turn)
+
+    def delete_session():
+        AgentSession.objects.with_action("delete").get(pk=session.pk).delete()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            session.lock_subject()
+            future, pid = submit(pool, delete_session)
+            wait_for_lock(pid, future)
+            AgentTurn._base_manager.select_for_update(nowait=True).get(pk=turn.pk)
+            if operation == "stop":
+                session.cancel_turn(turn)
+            else:
+                assert drivers.sweep()["expired"] == 1
+        if operation == "stop":
+            with pytest.raises(ValidationError) as refusal:
+                future.result(timeout=10)
+            assert models.ACTIVE_TURN_DELETE_MESSAGE in refusal.value.messages
+            turn.refresh_from_db()
+            assert turn.status == TurnStatus.STOPPING
+        else:
+            future.result(timeout=10)
+            assert not AgentSession.system_queryset().filter(pk=session.pk).exists()
+            assert not AgentTurn.system_queryset().filter(pk=turn.pk).exists()
 
 
 @pytest.mark.parametrize("held", ["session", "turn"])

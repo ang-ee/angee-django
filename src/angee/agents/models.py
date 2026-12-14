@@ -3518,7 +3518,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
             if current.status == TurnStatus.PENDING:
                 current.mark_canceled()
             elif current.status == TurnStatus.RUNNING:
-                current.request_stop()
+                current.mark_stopping()
             elif current.status == TurnStatus.AWAITING_APPROVAL:
                 self._finish_turn(current, TurnStatus.CANCELED, project=not closing)
 
@@ -3573,10 +3573,6 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
                 self.refresh_from_db()
                 return None
 
-            type(turn)._base_manager.filter(pk=turn.pk, status=TurnStatus.PENDING).owner_update(
-                started_at=Now(),
-                deadline_at=Now() + task_claim_lease(),
-            )
             token = uuid4()
             turn.mark_running(token=token)
             locked.mark_running()
@@ -3694,7 +3690,10 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         if usage or result != TurnStatus.CANCELED:
             current.usage = usage
             fields.append("usage")
-        if fields:
+        if result == TurnStatus.FAILED and updates is None and not usage:
+            # Expiry has no runner payload to isolate from the status notification.
+            current.transition_fields = set(fields)
+        elif fields:
             current.save(update_fields=[*fields, "updated_at"])
         {
             TurnStatus.COMPLETED: current.mark_completed,
@@ -3996,13 +3995,6 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
     def dispatch_due_q() -> models.Q:
         """Match a missing or overdue head reservation, both at selection and at repair."""
         return models.Q(dispatched_at__isnull=True) | models.Q(dispatched_at__lte=Now() - TURN_DISPATCH_AGE)
-
-    def request_stop(self) -> None:
-        """Shorten a locked claim to the grace without extending its existing deadline."""
-        type(self)._base_manager.filter(pk=self.pk, status=TurnStatus.RUNNING).owner_update(
-            deadline_at=Least(models.F("deadline_at"), Now() + TURN_STOP_GRACE),
-        )
-        self.mark_stopping()
 
     def validate_persistence(
         self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
@@ -4326,12 +4318,18 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         on_success=save_state,
     )
     def mark_running(self, *, token: UUID) -> None:
-        """Claim this pending turn as a new attempt with its own token."""
+        """Claim this pending turn and stamp its lease in the same update.
+
+        A second update would make PostgreSQL recheck the unchanged creator
+        FK at commit while creator deletion can be waiting for this session.
+        """
 
         self.attempt += 1
         self.claim_token = token
+        self.started_at = Now()
+        self.deadline_at = Now() + task_claim_lease()
         self.error = ""
-        self.transition_fields = {"error", "attempt", "claim_token"}
+        self.transition_fields = {"error", "attempt", "claim_token", "started_at", "deadline_at"}
 
     @transition(status, source=TurnStatus.RUNNING, target=TurnStatus.COMPLETED, on_success=save_state)
     def mark_completed(self) -> None:
@@ -4341,14 +4339,14 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
 
     @transition(status, source=TurnStatus.RUNNING, target=TurnStatus.FAILED, on_success=save_state)
     def mark_failed(self) -> None:
-        """Publish failure separately from the diagnostic and journal."""
-
-        self.transition_fields = {"updated_at"}
+        """Publish failure with any companion fields prepared by the session."""
 
     @transition(status, source=TurnStatus.RUNNING, target=TurnStatus.STOPPING, on_success=save_state)
     def mark_stopping(self) -> None:
-        """Publish Stop after request_stop has shortened the deadline."""
-        self.transition_fields = {"updated_at"}
+        """Stop this claim without extending its existing deadline."""
+
+        self.deadline_at = Least(models.F("deadline_at"), Now() + TURN_STOP_GRACE)
+        self.transition_fields = {"deadline_at"}
 
     @transition(
         status,

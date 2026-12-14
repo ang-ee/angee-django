@@ -10,6 +10,10 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Fixed a PostgreSQL deadlock when deleting a session creator.** A concurrent
+  claim, Stop or expiry can finish before deletion clears the creator's
+  attribution. The session and turns are retained. This fix needs no additional
+  migration or stack re-render beyond the Stop upgrade below.
 - **Agent turns can retry saving a result without rerunning the agent.**
   Each claim binds progress and settlement to one attempt and service user.
   Retried writes preserve each update and count usage once. Deeply nested
