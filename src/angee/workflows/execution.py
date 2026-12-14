@@ -22,6 +22,7 @@ from rebac.actors import is_sudo
 from angee.base.exceptions import exception_text
 from angee.base.permissions import ensure_evaluator_scope
 from angee.base.signals import publish_change
+from angee.base.transactions import RETRYABLE_SQLSTATES, sqlstate
 from angee.provenance.context import changeset
 from angee.provenance.evidence import EvidenceReference, ReferenceAdmissionDenied, readable_records
 from angee.workflows.context import StepContext
@@ -31,12 +32,10 @@ from angee.workflows.steps import AttemptInterrupted, AttemptRecord, Fail, Retry
 from angee.workflows.transactions import (
     RECOVERY_LOCK_TIMEOUT,
     RETRYABLE_REASONS,
-    RETRYABLE_SQLSTATES,
     database_timeout,
     isolate_failure,
     recovery_deadline,
     recovery_expired,
-    sqlstate,
 )
 
 logger = logging.getLogger(__name__)
@@ -90,8 +89,7 @@ class WorkflowExecutor:
             raise
         except Exception as failure:
             if isinstance(failure, OperationalError) and (
-                sqlstate(failure) in RETRYABLE_SQLSTATES
-                or step_run is not None and step_run.step.mode == StepMode.IO
+                sqlstate(failure) in RETRYABLE_SQLSTATES or step_run is not None and step_run.step.mode == StepMode.IO
             ):
                 raise
             logger.exception("Workflow run %s failed during advancement.", run.pk)
@@ -112,9 +110,15 @@ class WorkflowExecutor:
 
     def _execute(self, step_run_id: int, limits: ExecutionLimits) -> bool | None:
         """Claim once; return None when the run is held by another transaction."""
-        run_id = self.step_model.system_queryset().filter(
-            pk=step_run_id, status=StepRunStatus.READY,
-        ).values_list("run_id", flat=True).first()
+        run_id = (
+            self.step_model.system_queryset()
+            .filter(
+                pk=step_run_id,
+                status=StepRunStatus.READY,
+            )
+            .values_list("run_id", flat=True)
+            .first()
+        )
         if run_id is None:
             return False
         try:
@@ -168,7 +172,10 @@ class WorkflowExecutor:
                     if ctx is not None:
                         settlement = replace(settlement, notes=tuple(ctx.pending_notes))
                     self.advance(
-                        run, step_run, settlement, records=ctx.pending_records if ctx is not None else None,
+                        run,
+                        step_run,
+                        settlement,
+                        records=ctx.pending_records if ctx is not None else None,
                         limits=limits,
                     )
             if settlement is None:
@@ -199,7 +206,8 @@ class WorkflowExecutor:
         return AttemptRecord.failure(
             retry_reason or database_reason or exception_text(failure),
             diagnostic_error=exception_text(failure, diagnostic=True),
-            timed_out=database_reason is None and isinstance(failure, limits.timeout_errors), retry_reason=retry_reason,
+            timed_out=database_reason is None and isinstance(failure, limits.timeout_errors),
+            retry_reason=retry_reason,
             retryable=database_reason is not None or isinstance(failure, Retryable),
             stacktrace=traceback.format_exc(),
         )
@@ -213,15 +221,21 @@ class WorkflowExecutor:
         database = ctx.step.mode == StepMode.DATABASE
         try:
             with (
-                database_timeout(ctx.step.timeout) if database else nullcontext()
-            ), (
-                database_timeout(ctx.step.lock_timeout, setting="lock_timeout")
-                if database and ctx.step.lock_timeout is not None else nullcontext()
-            ), (
-                transaction.atomic() if database else nullcontext()
-            ), actor_context(ctx.actor), ensure_evaluator_scope(), changeset(
-                fresh=True, activity="run", origin=ctx.run,
-            ) as failed:
+                database_timeout(ctx.step.timeout) if database else nullcontext(),
+                (
+                    database_timeout(ctx.step.lock_timeout, setting="lock_timeout")
+                    if database and ctx.step.lock_timeout is not None
+                    else nullcontext()
+                ),
+                transaction.atomic() if database else nullcontext(),
+                actor_context(ctx.actor),
+                ensure_evaluator_scope(),
+                changeset(
+                    fresh=True,
+                    activity="run",
+                    origin=ctx.run,
+                ) as failed,
+            ):
                 if is_sudo():
                     raise RuntimeError("The step body must run under its actor, outside system_context.")
                 if (policy := ctx.run.reference_policy) is not None and policy.applies_to(ctx.actor):
@@ -248,8 +262,11 @@ class WorkflowExecutor:
             try:
                 with self._fenced(ctx, first_probe=first) as current:
                     self.advance(
-                        current.run, current, replace(settlement, notes=tuple(ctx.pending_notes)),
-                        records=ctx.pending_records, limits=limits,
+                        current.run,
+                        current,
+                        replace(settlement, notes=tuple(ctx.pending_notes)),
+                        records=ctx.pending_records,
+                        limits=limits,
                     )
                     return True
             except Superseded:
@@ -362,8 +379,12 @@ class WorkflowExecutor:
             raise ValidationError("Unknown step record operation.")
         with self._fenced(ctx) as current:
             return current.records.model(
-                run=current.run, step_run=current, content_type=target.content_type,
-                object_id=target.object_id, label=label, operation=operation,
+                run=current.run,
+                step_run=current,
+                content_type=target.content_type,
+                object_id=target.object_id,
+                label=label,
+                operation=operation,
             )
 
     def tick(self) -> dict[str, int]:

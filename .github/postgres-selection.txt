@@ -8,6 +8,7 @@ src/angee/workflows/tests/test_workflows_execution_boundary.py
 src/angee/workflows_agents/tests/test_workflow_agent_steps.py::test_busy_conversation_cleanup_retries_the_whole_cancellation
 src/angee/workflows_celery/tests/test_workflows_celery_concurrency.py
 src/angee/workflows_celery/tests/test_workflows_celery_delivery.py
+tests/test_grant_reconcile.py
 tests/test_impl_concurrency.py
 src/angee/integrate/tests/test_integrate_graphql.py::test_authorize_update_called_alone_takes_no_row_lock_and_writes_nothing
 src/angee/workflows/tests/test_workflows_runtime.py

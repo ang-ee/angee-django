@@ -2338,16 +2338,21 @@ with no lock owner.
 
 ### Direct record access
 
-All admitted tuple grants and revocations go through
-[`write_grants`](../../src/angee/base/grants.py), with a named origin. Callers keep
+All admitted tuple grants and revocations go through the
+[grant writer](../../src/angee/base/grants.py), with a named origin. Callers keep
 their owning permission checks and native exact/filter deletion semantics. The
 writer composes REBAC's validation, audit and consistency APIs; IAM's transactional
 receiver enforces member-only roles through the composed user hook. Record-share
 signals retain the model's lock and subject admission and carry the same origin.
 
-Temporary business shares pass a lifecycle `mark` through that same writer.
+Use `write_grants` for explicit changes. It writes and audits every addition.
+Use `reconcile_grants` to ensure standing shares or, in system context, to
+replace one lifecycle mark's desired set. Serialize callers for the same mark
+and keep the operation safe to replay. Each stage takes effect immediately.
+Only marked stages retain that mark when the operation returns.
+
 [`GrantOrigin`](../../src/angee/base/models/grants.py) attaches the mark to the
-native relationship row; it grants no authority itself. Admitted terminal
+native relationship row. It grants no authority itself. Admitted terminal
 cleanup uses `release_grants`, retaining standing shares and other live origins.
 Native revocation cascades the metadata, so later re-grants are independent.
 

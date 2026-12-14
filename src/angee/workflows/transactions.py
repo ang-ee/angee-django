@@ -1,4 +1,4 @@
-"""Transaction-local limits, savepoint isolation and retryable SQLSTATEs for workflow execution."""
+"""Transaction-local limits, savepoint isolation and failure messages for workflow execution."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from typing import TypeGuard
 
 from django.db import OperationalError, connection, transaction
 
+from angee.base.transactions import LOCK_CONFLICT_SQLSTATES, LOCK_NOT_AVAILABLE, QUERY_CANCELED, sqlstate
 from angee.workflows.steps import Superseded
 
 logger = logging.getLogger(__name__)
@@ -19,31 +20,21 @@ RECOVERY_LOCK_TIMEOUT = timedelta(milliseconds=250)
 """Maximum wait per lock in recovery and deferred cancellation."""
 recovery_deadline: ContextVar[float | None] = ContextVar("workflows_recovery_deadline", default=None)
 """Monotonic deadline shared by one tick's phases and their candidate loops."""
-LOCK_NOT_AVAILABLE = "55P03"
 RETRYABLE_REASONS = {
-    "57014": "The database took too long to answer.",
-    "40P01": "Records this step needs were in use.",
-    LOCK_NOT_AVAILABLE: "Records this step needs were in use.",
+    QUERY_CANCELED: "The database took too long to answer.",
+    **dict.fromkeys(LOCK_CONFLICT_SQLSTATES, "Records this step needs were in use."),
 }
 """What a reader is told of a canceled statement, a deadlock and an unavailable lock.
 
 The driver's own text names statements and settings; it stays on the attempt,
 for whoever operates the run.
 """
-RETRYABLE_SQLSTATES = frozenset(RETRYABLE_REASONS)
-"""A canceled statement, a deadlock or an unavailable lock: the transaction may succeed when retried."""
 
 
 def recovery_expired() -> bool:
     """Leave unstarted work for a later tick. Direct calls have no recovery deadline."""
     deadline = recovery_deadline.get()
     return deadline is not None and time.monotonic() >= deadline
-
-
-def sqlstate(error: Exception) -> str | None:
-    """Read the native database driver's SQLSTATE at one boundary."""
-    # psycopg database errors carry SQLSTATE; other Django DB causes need not.
-    return getattr(error.__cause__, "sqlstate", None)
 
 
 def is_lock_timeout(error: object) -> TypeGuard[OperationalError]:
