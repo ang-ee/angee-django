@@ -1,7 +1,7 @@
 """Execute each claim once and retry only the persistence of its result.
 
 The models own claim, append and settlement. A crashed or hard-limited worker
-leaves its turn running until the user stops it; no delivery reclaims that turn.
+leaves its turn for expiry on control. No delivery reclaims that turn.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ import asyncio
 import logging
 import threading
 import time
+from collections.abc import Mapping
 from datetime import timedelta
 from time import monotonic
 from typing import Any, Literal
@@ -29,7 +30,7 @@ from angee.agents.models import (
     _log_settle,
     journal_logger,
 )
-from angee.agents.protocol import TURN_PROGRESS_UNSAVED_MESSAGE, TURN_RUNTIME_FAILURE_MESSAGE
+from angee.agents.protocol import TURN_INTERRUPTED_MESSAGE, TURN_PROGRESS_UNSAVED_MESSAGE, TURN_RUNTIME_FAILURE_MESSAGE
 from angee.agents.runners import TurnOutcome
 from angee.base.serialization import canonical_json, storable_json
 from angee.base.transactions import database_timeout
@@ -83,12 +84,24 @@ class TurnExecution:
     def __init__(self, claim: TurnClaim) -> None:
         self.claim = claim
         self._lock = threading.Lock()
+        self._usage: dict[str, int] = {}
         self._pending: list[str] = []
         self._stored = claim.journal_start
         self._flushing = False
         self._closed = False
         self._stopped: TurnStopped | None = None
         self._last_flush = monotonic()
+
+    def record_usage(self, usage: Mapping[str, int]) -> None:
+        """Keep the latest confirmed counters even if the runtime is interrupted on exit."""
+        with self._lock:
+            self._usage = dict(usage)
+
+    @property
+    def usage(self) -> dict[str, int]:
+        """Take a snapshot independent of the provider and the settling thread."""
+        with self._lock:
+            return self._usage.copy()
 
     def __call__(self, update: dict[str, Any]) -> None:
         try:
@@ -152,7 +165,7 @@ class TurnExecution:
             return JournalBatch(self._stored, tuple(self._pending)) if self._pending else None
 
 
-def run_next_turn(session_id: int) -> None:
+def run_next_turn(session_id: int, turn_id: int | None = None) -> None:
     """Claim and execute one turn outside a transaction under its execution actor."""
 
     if connection.in_atomic_block:
@@ -163,7 +176,7 @@ def run_next_turn(session_id: int) -> None:
         session = session_model.objects.filter(pk=session_id).first()
         if session is None:
             return
-        claim = session.claim_turn()
+        claim = session.claim_turn(expected_turn_id=turn_id)
         if claim is None:
             return
 
@@ -191,7 +204,7 @@ def run_next_turn(session_id: int) -> None:
         outcome = TurnOutcome(kind="failed", error="The agent turn exceeded its time limit.")
     except asyncio.CancelledError:
         logger.warning("Agent turn %s was interrupted.", claim.turn_id)
-        outcome = TurnOutcome(kind="failed", error="The agent turn was interrupted.")
+        outcome = TurnOutcome(kind="failed", error=TURN_INTERRUPTED_MESSAGE)
     except Exception as error:  # noqa: BLE001 - runtime failures settle this turn without retry.
         if not approval_bound:
             logger.exception("Agent turn %s failed.", claim.turn_id)
@@ -216,6 +229,7 @@ def run_next_turn(session_id: int) -> None:
         outcome=outcome,
         stopped=stopped,
         journal=journal,
+        usage=outcome.usage if outcome is not None and outcome.usage else execution.usage,
         until=deadline + TASK_SETTLEMENT_RESERVE_SECONDS,
     )
 
@@ -227,6 +241,7 @@ def _settle_once(
     outcome: TurnOutcome | None,
     stopped: TurnStopped | None,
     journal: JournalBatch | None,
+    usage: Mapping[str, int],
     remaining: float,
 ) -> SettleResult:
     """Return after one settlement transaction and its commit callbacks."""
@@ -237,7 +252,7 @@ def _settle_once(
             database_timeout(timedelta(seconds=min(remaining, 2.0)), setting="lock_timeout"),
             transaction.atomic(),
         ):
-            return session.settle_turn(claim, outcome, stopped=stopped, journal=journal)
+            return session.settle_turn(claim, outcome, stopped=stopped, journal=journal, usage=usage)
 
 
 def _settle(
@@ -247,6 +262,7 @@ def _settle(
     outcome: TurnOutcome | None,
     stopped: TurnStopped | None,
     journal: JournalBatch | None,
+    usage: Mapping[str, int],
     until: float,
 ) -> None:
     """Retry persistence within the reserve. After a payload rollback, release the slot without content."""
@@ -257,7 +273,7 @@ def _settle(
         remaining = max(until - monotonic(), SETTLE_FIRST_PROBE_SECONDS)
         try:
             result = _settle_once(
-                session, claim, outcome=outcome, stopped=stopped, journal=journal, remaining=remaining
+                session, claim, outcome=outcome, stopped=stopped, journal=journal, usage=usage, remaining=remaining
             )
             if result is SettleResult.REFUSED:
                 _log_settle(claim, result, content=False)
@@ -269,16 +285,12 @@ def _settle(
                 "Agent turn %s attempt %s: settlement content is not storable.", claim.turn_id, claim.attempt
             )
             content = False
-            usage = outcome.usage if outcome and isinstance(outcome.usage, dict) else {}
-            outcome = TurnOutcome(
-                kind="failed",
-                error=TURN_PROGRESS_UNSAVED_MESSAGE,
-                usage={
-                    key: value
-                    for key, value in usage.items()
-                    if isinstance(key, str) and type(value) is int and storable_json(key) == key
-                },
-            )
+            usage = {
+                key: value
+                for key, value in usage.items()
+                if isinstance(key, str) and type(value) is int and storable_json(key) == key
+            }
+            outcome = TurnOutcome(kind="failed", error=TURN_PROGRESS_UNSAVED_MESSAGE)
             journal = None
             stopped = None
         except OperationalError, InterfaceError:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from time import monotonic
 from typing import Any, TypedDict, cast
@@ -37,7 +37,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models import Model, ModelRequestContext
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.settings import ModelSettings
-from pydantic_ai.usage import UsageLimits
+from pydantic_ai.usage import RunUsage, UsageLimits
 from rebac import system_context
 
 from angee.agents.backends import InferenceBackend
@@ -179,6 +179,13 @@ class PydanticAISessionRunner(SessionRunner):
                 "deferred_tool_results": deferred,
                 "usage_limits": limits,
             }
+            usage: dict[str, int] = {}
+
+            def record_usage(confirmed: RunUsage) -> None:
+                nonlocal usage
+                usage = normalize_inference_usage(confirmed)
+                emit.record_usage(usage)
+
             try:
                 if buffered_updates is None:
                     result: AgentRunResult[SessionOutput] | None = None
@@ -186,11 +193,12 @@ class PydanticAISessionRunner(SessionRunner):
                         async for event in events:
                             if isinstance(event, AgentRunResultEvent):
                                 result = event.result
+                                record_usage(result.usage)
                                 continue
                             for update in updates_for_event(event):
                                 await sync_to_async(updates, thread_sensitive=True)(update)
                 else:
-                    result = await _run_buffered(agent, prompt, buffered_updates, options)
+                    result = await _run_buffered(agent, prompt, buffered_updates, options, record_usage)
             except _RestrictedRequestTooLarge as error:
                 return await _failed_outcome(updates, str(error))
             except UsageLimitExceeded:
@@ -205,7 +213,6 @@ class PydanticAISessionRunner(SessionRunner):
             if result is None:
                 raise RuntimeError("Pydantic AI completed without a result.")
 
-            usage = normalize_inference_usage(result.usage)
             output = result.output
             pending = isinstance(output, DeferredToolRequests)
             messages = _without_binary_content(result.all_messages())
@@ -316,12 +323,16 @@ async def _run_buffered(
     prompt: str | list[str] | None,
     updates: BufferedToolUpdates,
     options: _RunOptions,
+    record_usage: Callable[[RunUsage], None],
 ) -> AgentRunResult[SessionOutput] | None:
     """Drive native inference and publish function tool progress as it occurs."""
 
     async with agent.iter(prompt, **options) as run:
         async for node in run:
-            if Agent.is_call_tools_node(node):
+            if Agent.is_end_node(node):
+                assert run.result is not None
+                record_usage(run.result.usage)
+            elif Agent.is_call_tools_node(node):
                 async with node.stream(run.ctx) as events:
                     async for event in events:
                         await updates.publish(event)

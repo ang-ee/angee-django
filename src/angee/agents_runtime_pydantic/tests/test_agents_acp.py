@@ -34,6 +34,7 @@ from rebac import (
     write_relationships,
 )
 
+from angee.agents import acp_server
 from angee.agents.acp_server import SessionAgent
 from angee.agents.consumers import WebsocketTransport
 from angee.agents.context import render_view_context
@@ -380,6 +381,14 @@ def test_failed_turn_and_failure_replay_keep_error_out_of_history(
     asyncio.run(scenario())
 
 
+async def _wait_stopping(session: Any) -> None:
+    async with asyncio.timeout(5):
+        while not await database_sync_to_async(
+            lambda: AgentTurn.system_queryset().filter(session=session, status=TurnStatus.STOPPING).exists()
+        )():
+            await asyncio.sleep(0.02)
+
+
 async def _wait_turn(session: Any, *, count: int = 1) -> None:
     async def inserted() -> None:
         while await database_sync_to_async(lambda: session.turns.with_actor(session.actor()).count())() != count:
@@ -389,7 +398,7 @@ async def _wait_turn(session: Any, *, count: int = 1) -> None:
 
 
 @pytest.mark.parametrize("version", [1, 2])
-def test_resume_pending_turn_then_follow_its_start_and_cancel(chat: Any, version: int) -> None:
+def test_stop_keeps_the_bracket_running_until_acknowledged(chat: Any, version: int) -> None:
     agent, owner, application, _ = chat
     cookie = _cookie(owner)
 
@@ -409,11 +418,15 @@ def test_resume_pending_turn_then_follow_its_start_and_cancel(chat: Any, version
         )
         if version == 2:
             assert second.updates[-1] == {"sessionUpdate": "state_update", "state": "running"}
-        await database_sync_to_async(session.claim_turn)()
+        claim = await database_sync_to_async(drivers.claim)(session)
         if version == 2:
             await first.state("running")
             await second.state("running")
         await second.cancel(session_id)
+        await _wait_stopping(session)
+        assert not any(u.get("stopReason") for u in first.updates)
+        assert request_id not in first.responses
+        await database_sync_to_async(session.settle_turn)(claim)
         if version == 2:
             await first.state("idle", "cancelled")
             await second.state("idle", "cancelled")
@@ -486,20 +499,11 @@ def test_disconnect_resume_running_turn_and_other_tab_cancel(
                 )
             if cancel:
                 await third.cancel(session_id)
-                if version == 2:
-                    await third.state("idle", "cancelled")
-                    await second.state("idle", "cancelled")
-                else:
-
-                    async def canceled() -> None:
-                        while True:
-                            turn = await database_sync_to_async(lambda: session.turns.first())()
-                            if turn.status == TurnStatus.CANCELED:
-                                return
-                            await asyncio.sleep(0.02)
-
-                    await asyncio.wait_for(canceled(), timeout=5)
+                await _wait_stopping(session)
             release.set()
+            if cancel and version == 2:
+                await third.state("idle", "cancelled")
+                await second.state("idle", "cancelled")
             await worker
             if version == 2 and not cancel:
                 await second.state("idle", "end_turn")
@@ -800,6 +804,10 @@ def test_cancel_close_and_live_updates_reach_every_attached_connection(chat: Any
             u for u in second.updates if u["sessionUpdate"] == "agent_message_chunk"
         ]
         await second.cancel(session_id)
+        await _wait_stopping(session)
+        assert not any(u.get("stopReason") for u in first.updates)
+        assert request_id not in first.responses
+        await database_sync_to_async(session.settle_turn)(claim)
         if version == 1:
             assert (await first.response(request_id))["result"] == {"stopReason": "cancelled"}
         else:
@@ -2238,3 +2246,96 @@ def test_a_record_nested_past_the_document_bound_is_skipped_as_invalid_json(capl
     assert transport.messages.get_nowait() == json.loads(record(MAX_JSON_DOCUMENT_DEPTH))
     assert transport.messages.empty()
     assert caplog.text.count("Invalid JSON on an ACP WebSocket.") == 1
+
+
+@pytest.mark.parametrize("version", [1, 2], ids=["v1", "v2"])
+@pytest.mark.parametrize("path", ["timer", "reload", "delete", "reload_deleted", "projection"])
+def test_pending_reconciliation(chat: Any, version: int, path: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missed terminal event or a deleted row must leave an attached, usable session."""
+    agent, owner, application, _ = chat
+    cookie = _cookie(owner)
+    if path in ("timer", "projection"):
+        monkeypatch.setattr(acp_server, "ACP_PENDING_RECONCILE_SECONDS", 0.1)
+    if path != "delete":
+        disconnect_publishers(AgentTurn)
+
+    async def scenario() -> None:
+        peer = Peer(application, agent, cookie, version)
+        await peer.connect()
+        try:
+            sid = await peer.new()
+            request = await peer.prompt(sid, "Missed")
+            session = await _row(sid, owner)
+            await _wait_turn(session)
+            if version == 2:
+                await peer.response(request)
+                await peer.state("running")
+            turn = await database_sync_to_async(lambda: session.turns.with_actor(owner).get())()
+            deleted = path in ("delete", "reload_deleted", "projection")
+
+            def remove() -> None:
+                with system_context(reason="fixtures.load"):
+                    AgentTurn.system_queryset().filter(pk=turn.pk).delete()
+
+            if path == "projection":
+                original = AgentTurn.acp_projection
+
+                def project(current: Any, *args: Any, **kwargs: Any) -> Any:
+                    remove()
+                    return original(current, *args, **kwargs)
+
+                monkeypatch.setattr(AgentTurn, "acp_projection", project)
+            elif deleted:
+                await database_sync_to_async(remove)()
+            else:
+                await database_sync_to_async(session.cancel_turn)(turn, actor=owner)
+            if path.startswith("reload"):
+                await peer.resume(sid, replay=False)
+            if version == 1:
+                reply = await peer.response(request)
+                if deleted:
+                    assert reply["error"]["code"] == -32002
+                else:
+                    assert reply["result"] == {"stopReason": "cancelled"}
+            else:
+                idle = await peer.state("idle")
+                assert idle.get("stopReason") == (None if deleted else "cancelled")
+            assert not any("revoked" in str(note) for note in peer.notifications)
+            await peer.resume(sid, replay=False)
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("deleted_on_resume", [False, True], ids=["settled", "deleted_on_resume"])
+def test_lost_terminal_event_is_reconciled_before_the_next_bracket(chat: Any, deleted_on_resume: bool) -> None:
+    agent, owner, application, _ = chat
+    cookie = _cookie(owner)
+    disconnect_publishers(AgentTurn)
+
+    async def scenario() -> None:
+        peer = Peer(application, agent, cookie, 2)
+        await peer.connect()
+        try:
+            sid = await peer.new()
+            await peer.response(await peer.prompt(sid, "First"))
+            await peer.state("running")
+            session = await _row(sid, owner)
+            turn = await database_sync_to_async(lambda: session.turns.with_actor(owner).get())()
+            if deleted_on_resume:
+                await database_sync_to_async(session.post)("Second", actor=owner)
+                await database_sync_to_async(turn.delete)()
+                await peer.resume(sid, replay=False)
+            else:
+                await database_sync_to_async(session.cancel_turn)(turn, actor=owner)
+                await peer.response(await peer.prompt(sid, "Second"))
+            while sum(u.get("state") == "running" for u in peer.updates) < 2:
+                await peer.receive()
+            assert [u["state"] for u in peer.updates if "state" in u] == ["running", "idle", "running"]
+            idle = await peer.state("idle")
+            assert idle.get("stopReason") == (None if deleted_on_resume else "cancelled")
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())

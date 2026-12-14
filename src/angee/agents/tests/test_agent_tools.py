@@ -15,6 +15,7 @@ from angee.agents.models import AGENT_RESULT_REFERENCE_LIMIT, AGENT_RESULT_TEXT_
 from angee.agents.protocol import PUBLIC_SOURCES_META
 from angee.agents.runners import TurnOutcome
 from angee.agents.tasks import run_session
+from angee.agents.testing import drivers
 from angee.agents.testing.drivers import FakeRunner, tool_call_updates, update_chunk
 from angee.agents.testing.drivers import runner as runner  # noqa: F401 - shared provider fixture
 from angee.iam.testing import create_user
@@ -97,7 +98,7 @@ def test_specialist_listing_is_paged_and_call_scoped(tools: dict[str, Tool]) -> 
 
 
 @pytest.mark.django_db(transaction=True)
-def test_exact_retry_recovers_a_committed_turn_after_failed_broker_delivery(
+def test_exact_retry_leaves_failed_delivery_to_repair(
     tools: dict[str, Tool], runner: FakeRunner, capture_tasks: list[Any],
 ) -> None:
     owner = create_user("specialist-broker-owner")
@@ -107,8 +108,7 @@ def test_exact_retry_recovers_a_committed_turn_after_failed_broker_delivery(
     arguments = {"agent_id": str(target.sqid), "text": "Committed prompt", "idempotency_key": "retry-message"}
 
     with capture_task_sends(error=RuntimeError("Broker unavailable")) as failed:
-        with pytest.raises(RuntimeError, match="Broker unavailable"):
-            call(tools, caller, "message_agent", **arguments)
+        original = payload(call(tools, caller, "message_agent", **arguments))
     with actor_context(caller):
         session = AgentSession.objects.get(agent_id=target.pk)
         pending = session.turns.get()
@@ -117,9 +117,12 @@ def test_exact_retry_recovers_a_committed_turn_after_failed_broker_delivery(
     receipt = payload(call(tools, caller, "message_agent", **arguments))
     assert receipt == {"session_id": str(session.sqid), "turn_id": str(pending.sqid), "status": "pending"}
     assert payload(call(tools, caller, "message_agent", **arguments)) == receipt
+    assert original == receipt and capture_tasks == []
+    drivers.age_dispatch(pending)
+    assert drivers.sweep()["sent"] == 1
     assert [(name, options["kwargs"]) for name, options in [*failed, *capture_tasks]] == [
-        ("agents.run_session", {"session_id": session.pk}),
-    ] * 3
+        ("agents.run_session", {"session_id": session.pk, "turn_id": pending.pk}),
+    ] * 2
     for _name, options in capture_tasks:
         run_session.run(**options["kwargs"])
     assert runner.prompts == ["Committed prompt"]
@@ -128,7 +131,7 @@ def test_exact_retry_recovers_a_committed_turn_after_failed_broker_delivery(
         assert session.turns.count() == 1
     completed = payload(call(tools, caller, "message_agent", **arguments))
     assert completed == {**receipt, "status": "completed"}
-    assert len(capture_tasks) == 2
+    assert len(capture_tasks) == 1
 
 
 @pytest.mark.django_db(transaction=True)

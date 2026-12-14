@@ -13,12 +13,17 @@ call's ``status`` is ACP's ``completed`` only when the tool succeeded,
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
-SessionUpdateSink = Callable[[dict[str, Any]], None]
-"""Sink for one ACP ``session/update`` payload."""
+
+class SessionUpdateSink(Protocol):
+    """Receive progress and confirmed usage before the runner awaits cleanup."""
+
+    def __call__(self, update: dict[str, Any]) -> None: ...
+
+    def record_usage(self, usage: Mapping[str, int]) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)

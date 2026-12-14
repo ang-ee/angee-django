@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import threading
 from collections.abc import Mapping
@@ -27,13 +28,15 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import models, transaction
 from django.utils.module_loading import import_string
 
+from angee.base.deadlines import EffectDeadline, effect_deadline
 from angee.base.lineage import concrete_lineage, nearest_lineage_model
 from angee.base.signals import ModelChange, change_observed, connect_observers, disconnect_observers
-from angee.graphql.constants import CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS
+from angee.graphql.constants import BOUNDED_BROADCAST_SECONDS, CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS
 from angee.graphql.events import ChangePayload, ReadableFields
 from angee.graphql.mixins import ChangeBroadcastMixin
 from angee.graphql.sdl import PUBLISHERS_ARTIFACT
 
+logger = logging.getLogger(__name__)
 _publisher_fields: dict[type[models.Model], ReadableFields] = {}
 """Declared feeds and the fields their partial-update payloads may carry."""
 
@@ -227,17 +230,29 @@ def _on_change_observed(sender: type[models.Model], *, payload: ModelChange, **k
 def _queue_transport(model: type[models.Model], payload: ChangePayload) -> None:
     if payload.broadcasts:
         message = payload.as_message()
+        deadline = effect_deadline.get()
 
         def broadcast() -> None:
-            _broadcast(model, message)
+            if deadline is None:
+                _broadcast(model, message)
+            else:
+                _broadcast(model, message, deadline=deadline)
 
         transaction.on_commit(broadcast, robust=True)
 
 
-def _broadcast(model: type[models.Model], payload: dict[str, Any]) -> None:
+def _broadcast(
+    model: type[models.Model],
+    payload: dict[str, Any],
+    *,
+    deadline: EffectDeadline | None = None,
+) -> None:
     """Send ``payload`` to the model's channel-layer change group."""
 
-    broadcast_group(change_group(model), payload)
+    if deadline is None:
+        broadcast_group(change_group(model), payload)
+    else:
+        broadcast_group(change_group(model), payload, deadline=deadline)
 
 
 def _in_process(layer: Any) -> bool:
@@ -246,7 +261,7 @@ def _in_process(layer: Any) -> bool:
     return issubclass(layer if isinstance(layer, type) else type(layer), InMemoryChannelLayer)
 
 
-def broadcast_group(group: str, payload: dict[str, Any]) -> None:
+def broadcast_group(group: str, payload: dict[str, Any], *, deadline: EffectDeadline | None = None) -> None:
     """Send one change notification through the shared channel-layer transport.
 
     A shared layer is sent on this process's transport loop (:class:`_TransportLoop`),
@@ -257,6 +272,12 @@ def broadcast_group(group: str, payload: dict[str, Any]) -> None:
     ``sync_to_async`` thread.
     """
 
+    timeout = CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS
+    if deadline is not None:
+        left = deadline.remaining("broadcast")
+        if left is None:
+            return
+        timeout = min(timeout, BOUNDED_BROADCAST_SECONDS, left)
     layer = change_channel_layer()
     if layer is None:
         return
@@ -266,7 +287,10 @@ def broadcast_group(group: str, payload: dict[str, Any]) -> None:
         return
     sent = asyncio.run_coroutine_threadsafe(layer.group_send(group, message), _transport.get())
     try:
-        sent.result(timeout=CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS)
+        sent.result(timeout=timeout)
     except TimeoutError:
         sent.cancel()
-        raise
+        if deadline is None:
+            raise
+        deadline.failed.add("broadcast")
+        logger.warning("Channel-layer broadcast timed out, skipping further broadcasts in this phase.")

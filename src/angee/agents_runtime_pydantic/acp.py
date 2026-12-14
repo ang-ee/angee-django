@@ -132,7 +132,7 @@ def _model_retry_message(error: BaseException) -> str | None:
 class BufferedToolUpdates(AbstractCapability[None]):
     """Project actual function attempts and the native results they receive."""
 
-    def __init__(self, emit: SessionUpdateSink, deferred: DeferredToolResults | None) -> None:
+    def __init__(self, emit: TrackedToolUpdates, deferred: DeferredToolResults | None) -> None:
         self._emit = sync_to_async(emit, thread_sensitive=True)
         self._supplied = set(deferred.to_tool_call_results()) if deferred is not None else set()
         self._skipped: set[str] = set()

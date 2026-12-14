@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
+from time import monotonic
 from types import ModuleType, SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import patch
@@ -468,7 +469,7 @@ class CommentReplyTests(TransactionTestCase):
         session.refresh_from_db()
         turn.refresh_from_db()
         other.refresh_from_db()
-        self.assertEqual((session.status, turn.status, other.status), ("idle", "canceled", "pending"))
+        self.assertEqual((session.status, turn.status, other.status), ("running", "stopping", "pending"))
 
     def test_turn_author_reads_context_while_invited_reader_cannot_verify_it(self):
         run, session = self.waiting_run()
@@ -769,6 +770,51 @@ class CommentReplyTests(TransactionTestCase):
         self.assertEqual(self.step(run).attempt, before + 1)
         self.assertEqual(self.step(run).attempt, 3)
 
+    def test_stalled_producer_does_not_hold_the_expiry_phase(self):
+        run, watched = self.waiting_run()
+        sessions = [watched] + [
+            AgentSession.objects.start(self.agent, user=self.admin, context={}, actor=self.admin) for _ in range(4)
+        ]
+        expired, heads = [], []
+        for session in sessions:
+            if session != watched:
+                session.post("Lost", actor=self.admin)
+            expired.append(drivers.dead_worker(session))
+            heads.append(session.post("Next", actor=self.admin))
+        self.assertEqual(runner.wake_records(), 1)
+        run_until(run)
+        for turn in expired:
+            drivers.expire(turn)
+        with drivers.stalled_producer(3) as publish:
+            start = monotonic()
+            counts = drivers.sweep()
+            self.assertLess(monotonic() - start, 7.5)
+        self.assertEqual(counts, {"expired": len(expired), "sent": 1})
+        self.assertEqual(publish.call_count, 2)  # One attempt in each independent phase.
+        for call in publish.call_args_list:
+            self.assertIs(call.kwargs["retry"], False)
+        self.assertTrue(StepWatch.system_queryset().filter(step_run=self.step(run), pending=True).exists())
+        for turn in expired:
+            turn.refresh_from_db()
+            self.assertEqual(turn.status, "failed")
+        for head in heads:
+            head.refresh_from_db()
+        self.assertEqual([head for head in heads if head.dispatched_at], heads[:2])
+        self.tasks.reset_mock()
+        self.assertEqual(drivers.sweep()["sent"], len(heads) - 2)
+        for head in heads[:2]:
+            drivers.age_dispatch(head)
+        self.assertEqual(drivers.sweep()["sent"], 2)
+        self.assertCountEqual(
+            [
+                call.kwargs["kwargs"]["turn_id"]
+                for call in self.tasks.call_args_list
+                if call.args[0] == "agents.run_session"
+            ],
+            [head.pk for head in heads],
+        )
+        self.assertEqual(runner.wake_records(), 1)
+
     def test_deadline_redispatches_pending_turn_boundedly_then_cancels(self):
         run, session = self.waiting_run()
         self.tasks.reset_mock()
@@ -778,7 +824,9 @@ class CommentReplyTests(TransactionTestCase):
             self.assertEqual(AgentTurn.system_queryset().get(session=session).status, "pending")
         self.expire(run)
         self.assertEqual(run.status, "failed")
-        self.assertIn("deadline", self.step(run).failure_reason)
+        self.assertEqual(
+            self.step(run).failure_reason, "The agent turn did not start before its deadline, so it was canceled."
+        )
         self.assertEqual(AgentTurn.system_queryset().get(session=session).status, "canceled")
         self.assertEqual(
             sum(call.args[0] == "agents.run_session" for call in self.tasks.call_args_list), MAX_PENDING_REDISPATCHES
@@ -791,7 +839,12 @@ class CommentReplyTests(TransactionTestCase):
         run_until(run)
         self.expire(run)
         self.assertEqual(run.status, "failed")
-        self.assertEqual(AgentTurn.system_queryset().get(session=session).status, "canceled")
+        self.assertEqual(AgentTurn.system_queryset().get(session=session).status, "stopping")
+        self.assertEqual(
+            self.step(run).failure_reason,
+            "The agent turn exceeded its deadline, so it was asked to stop. "
+            "It may already have made changes; check them before retrying.",
+        )
 
     def test_claim_after_queue_backlog_starts_a_fresh_execution_deadline(self):
         run, session = self.waiting_run()
@@ -835,6 +888,8 @@ class CommentReplyTests(TransactionTestCase):
         first = [call for call in self.tasks.call_args_list if call.args[0] == "agents.run_session"][-1]
         first_expiry = datetime.fromisoformat(self.step(run).state["deadline"])
         self.assertEqual(first.kwargs["expires"], first_expiry)
+        expected = {"session_id": session.pk, "turn_id": AgentTurn.system_queryset().get(session=session).pk}
+        self.assertEqual(first.kwargs["kwargs"], expected)
         original = StartConversation.run
         now = first_expiry + timedelta(seconds=1)
 
@@ -852,6 +907,7 @@ class CommentReplyTests(TransactionTestCase):
                 runner.execute(self.step(run).pk)
             deliveries = [call for call in self.tasks.call_args_list if call.args[0] == "agents.run_session"]
             self.assertEqual(len(deliveries), 1)
+            self.assertEqual(deliveries[0].kwargs["kwargs"], expected)
             expiry = deliveries[0].kwargs["expires"]
             self.assertLessEqual(first_expiry, now)
             self.assertGreater(expiry, now)

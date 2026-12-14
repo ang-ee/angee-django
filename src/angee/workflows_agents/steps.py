@@ -15,6 +15,7 @@ from angee.agents.backends import InferenceBackend, InferenceDiagnostic
 from angee.agents.context import record_view_context
 from angee.agents.models import (
     ACTIVE_TURN_STATUSES,
+    TURN_STOP_GRACE,
     InferenceModelUnavailable,
     InferenceOutputError,
     SessionStatus,
@@ -33,6 +34,8 @@ logger = logging.getLogger(__name__)
 
 QUEUEING_ALLOWANCE = timedelta(minutes=2)
 MAX_PENDING_REDISPATCHES = 2
+STOP_OBSERVATION_MARGIN = timedelta(seconds=30)
+TURN_CANCELED_MESSAGE = "The agent turn was canceled."
 AGENT_CALL_CLAIM = timedelta(minutes=10)
 """The longest claim an agent call takes: a local model may first have to load, or finish the requests before it."""
 """Time an agent call leaves of its claim, so a late answer can still renew the claim and settle.
@@ -196,6 +199,7 @@ class ConversationState(ConversationIdentity):
 
     deadline: datetime
     running_since: datetime | None = None
+    stopping_since: datetime | None = None
     redispatches: int = 0
     retry: int = 0
 
@@ -271,7 +275,7 @@ class StartConversation(AgentStep[ConversationInput, ConversationOutput, StartCo
             if turn.status == TurnStatus.COMPLETED and turn.text.strip():
                 ungrounded = ctx.config.grounding.unmet(turn.tool_progress(actor=ctx.actor))
             retry = ctx.step_run.retries > retained.retry and (
-                turn.status in (TurnStatus.FAILED, TurnStatus.CANCELED) or ungrounded is not None
+                turn.status in (TurnStatus.FAILED, TurnStatus.CANCELED, TurnStatus.STOPPING) or ungrounded is not None
             )
         else:
             retry = False
@@ -320,19 +324,32 @@ class StartConversation(AgentStep[ConversationInput, ConversationOutput, StartCo
                 session=retained.session, turn=retained.turn, text=turn.text,
             ), outcome=outcome)
         if turn.status in (TurnStatus.FAILED, TurnStatus.CANCELED):
-            message = TURN_FAILURE_MESSAGE if turn.status == TurnStatus.FAILED else "The agent turn was canceled."
+            message = TURN_FAILURE_MESSAGE if turn.status == TurnStatus.FAILED else TURN_CANCELED_MESSAGE
             return ctx.fail(message)
-        if turn.status in ACTIVE_TURN_STATUSES and retained.running_since is None:
+        if turn.status == TurnStatus.STOPPING:
+            if retained.stopping_since is None:
+                retained.stopping_since = ctx.now
+            until = retained.stopping_since + TURN_STOP_GRACE + STOP_OBSERVATION_MARGIN
+            if ctx.now >= until:
+                return ctx.fail(TURN_CANCELED_MESSAGE)
+            ctx.watch(turn)
+            return ctx.wait(until=until, state=retained.model_dump(mode="json"))
+        if turn.status in (TurnStatus.RUNNING, TurnStatus.AWAITING_APPROVAL) and retained.running_since is None:
             retained.running_since = ctx.now
             retained.deadline = ctx.now + ctx.config.timeout
         if ctx.now >= retained.deadline:
             if turn.status == TurnStatus.PENDING and retained.redispatches < MAX_PENDING_REDISPATCHES:
                 retained.redispatches += 1
                 retained.deadline = ctx.now + ctx.config.timeout
-                session.enqueue_execution(expires=retained.deadline, robust=True)
+                session.redeliver_turn(turn.pk, until=retained.deadline)
             else:
                 return _CancelTurnAndFail(
-                    error="The agent turn exceeded its deadline; it was stopped. Retry to start another turn.",
+                    error=(
+                        "The agent turn did not start before its deadline, so it was canceled."
+                        if turn.status == TurnStatus.PENDING
+                        else "The agent turn exceeded its deadline, so it was asked to stop. "
+                        "It may already have made changes; check them before retrying."
+                    ),
                     session=session, turn=turn, actor=ctx.actor,
                 )
         ctx.watch(turn)

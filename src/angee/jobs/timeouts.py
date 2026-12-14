@@ -4,6 +4,8 @@ from datetime import timedelta
 
 from django.conf import settings
 
+from angee.base.transactions import RECOVERY_LOCK_TIMEOUT as RECOVERY_LOCK_TIMEOUT
+
 TASK_SETTLEMENT_RESERVE_SECONDS = 30
 """Time reserved for persisting results before either worker limit expires."""
 

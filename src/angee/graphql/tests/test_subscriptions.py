@@ -9,6 +9,7 @@ import multiprocessing
 import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
+from time import monotonic
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -22,6 +23,7 @@ from channels_redis.core import RedisChannelLayer
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser, Group
 from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.db import transaction
 from django.db.models.signals import post_save
 from django.test import override_settings
 from rebac import (
@@ -41,6 +43,7 @@ from rebac.roles import revoke as revoke_role
 from strawberry_django.utils.requests import get_request
 from tests.scopedemo.models import FactoryDoc, Scope, ScopedDoc
 
+from angee.base.deadlines import bounded_effects
 from angee.base.serialization import MAX_JSON_DOCUMENT_DEPTH
 from angee.base.signals import publish_change
 from angee.graphql import access, publishing, subscriptions
@@ -798,3 +801,32 @@ def test_ws_queries_refresh_identity_eligibility_and_timeline_admission() -> Non
         )
     ]
     assert current_actor() is None
+
+
+def test_broadcast_deadline_limits_only_opted_in_effects(monkeypatch):
+    layer = StalledLayer()
+    monkeypatch.setattr(publishing, "change_channel_layer", lambda: layer)
+    assert publishing.CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS == 15
+    with bounded_effects(monotonic() + 0.1) as deadline:
+        publishing.broadcast_group("bounded", {}, deadline=deadline)
+        assert layer.cancelled.wait(2)
+        assert deadline.failed == {"broadcast"}
+        layer.cancelled.clear()
+        publishing.broadcast_group("skipped", {}, deadline=deadline)
+        assert not layer.cancelled.is_set()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_change_broadcast_keeps_its_registration_deadline_through_commit(monkeypatch):
+    layer = PoolCountingLayer()
+    monkeypatch.setattr(publishing, "change_channel_layer", lambda: layer)
+    publishing.connect_publishers(Group)
+    try:
+        with transaction.atomic():
+            with bounded_effects(monotonic() - 1) as deadline:
+                publish_change(Group(id=1, name="skipped"), action="create", update_fields=None)
+            publish_change(Group(id=2, name="ordinary"), action="create", update_fields=None)
+            assert layer.sent == deadline.skipped == 0
+        assert layer.sent == deadline.skipped == 1
+    finally:
+        publishing.disconnect_publishers(Group)

@@ -17,6 +17,9 @@ are the only group users today.
 CHANGE_GROUP_RENEW_SECONDS = 300
 """How often a live subscriber renews its change-group lease (well inside expiry)."""
 
+BOUNDED_BROADCAST_SECONDS = 1.0
+"""Longest wait for a shared-layer send during bounded recovery."""
+
 CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS = 15.0
 """Redis socket read timeout for the channel layer's connections.
 

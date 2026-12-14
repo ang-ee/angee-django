@@ -11,6 +11,7 @@ from rebac import system_context
 
 from angee.base import transactions
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
+from angee.workflows import transactions as workflow_transactions
 from angee.workflows.execution import executor
 from angee.workflows.scheduling import ExecutionLimits
 from angee.workflows.states import RunStatus, StepRunStatus, WaitingKind
@@ -20,7 +21,6 @@ from angee.workflows.testing.review import answer, questions, start_review
 from angee.workflows.testing.review import review as review
 from angee.workflows.testing.scheduling import FakeScheduler
 from angee.workflows.testing.steps import Echo, document
-from angee.workflows.transactions import database_timeout
 
 Decision = apps.get_model("decisions", "Decision")
 StepAttempt = apps.get_model("workflows", "StepAttempt")
@@ -30,8 +30,13 @@ WorkflowRun = apps.get_model("workflows", "WorkflowRun")
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("workflow_step_classes")]
 
 
-def test_workflows_reexport_the_base_database_timeout():
-    assert database_timeout is transactions.database_timeout
+def test_workflows_reexport_the_base_transaction_helpers():
+    assert workflow_transactions.database_timeout is transactions.database_timeout
+    assert workflow_transactions.atomic_with_lock_timeout is transactions.atomic_with_lock_timeout
+    assert workflow_transactions.is_lock_timeout is transactions.is_lock_timeout
+    assert workflow_transactions.sqlstate is transactions.sqlstate
+    assert workflow_transactions.LOCK_NOT_AVAILABLE is transactions.LOCK_NOT_AVAILABLE
+    assert workflow_transactions.RECOVERY_LOCK_TIMEOUT is transactions.RECOVERY_LOCK_TIMEOUT
 
 
 def test_fake_delivery_executes_with_the_invocations_budget(execution, register_step, monkeypatch):
