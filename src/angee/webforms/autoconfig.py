@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from typing import TypedDict
+from collections.abc import Mapping
+from typing import Any, TypedDict
 
+from angee.jobs.autoconfig import control_queue
 from angee.webforms.constants import PURGE_RESPONSES_TASK, REDELIVER_RESPONSES_TASK
 
 _Settings = TypedDict(
     "_Settings",
     {
-        "CELERY_BEAT_SCHEDULE:append": dict[str, dict[str, object]],
         "ANGEE_WEBFORM_TARGET_CLASSES": dict[str, str],
         "ANGEE_WEBFORM_MAX_BODY_BYTES": int,
         "ANGEE_WEBFORM_RATE_LIMIT_BURST": int,
@@ -20,10 +21,6 @@ _Settings = TypedDict(
 )
 
 SETTINGS: _Settings = {
-    "CELERY_BEAT_SCHEDULE:append": {
-        PURGE_RESPONSES_TASK: {"task": PURGE_RESPONSES_TASK, "schedule": 86_400.0},
-        REDELIVER_RESPONSES_TASK: {"task": REDELIVER_RESPONSES_TASK, "schedule": 300.0},
-    },
     # What a kept response becomes. ``store`` keeps it as the record (a survey);
     # an addon that owns a record adds its own with a yamlconf dotted key, e.g.
     # ``"ANGEE_WEBFORM_TARGET_CLASSES.<key>"`` from its autoconfig.
@@ -40,3 +37,17 @@ SETTINGS: _Settings = {
     "ANGEE_WEBFORM_HONEYPOT_FIELD": "_website",
     "ANGEE_WEBFORM_TOKEN_HOOK": "",
 }
+
+
+def settings(namespace: Mapping[str, Any]) -> dict[str, Any]:
+    """Only redelivery recovers lost submissions. Retention stays on the general worker."""
+    return {
+        "CELERY_BEAT_SCHEDULE:append": {
+            PURGE_RESPONSES_TASK: {"task": PURGE_RESPONSES_TASK, "schedule": 86_400.0},
+            REDELIVER_RESPONSES_TASK: {
+                "task": REDELIVER_RESPONSES_TASK,
+                "schedule": 300.0,
+                "options": {"queue": control_queue(namespace)},
+            },
+        },
+    }

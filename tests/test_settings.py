@@ -363,6 +363,34 @@ def test_jobs_use_celery_broker_url_from_environment(
     assert settings["CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP"] is True
 
 
+@pytest.mark.parametrize("control", ["", "recovery"])
+@pytest.mark.parametrize("workflow", ["", "steps"])
+def test_control_queue_routes_only_periodic_recovery(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    control: str,
+    workflow: str,
+) -> None:
+    """Exercise the stack environment through the real composition callbacks."""
+    for key, value in (("ANGEE_CONTROL_QUEUE", control), ("ANGEE_WORKFLOW_QUEUE", workflow)):
+        if value:
+            monkeypatch.setenv(key, value)
+        else:
+            monkeypatch.delenv(key, raising=False)
+    settings: dict[str, Any] = {
+        "INSTALLED_APPS": ("angee.workflows_celery", "angee.messaging", "angee.webforms", "angee.workflows_checklists"),
+    }
+    _configure(settings, tmp_path)
+    schedule = settings["CELERY_BEAT_SCHEDULE"]
+    assert settings["ANGEE_CONTROL_QUEUE"] == control
+    tick = schedule["workflows.tick"]["options"]
+    assert tick.get("queue") == (control or workflow or None)
+    assert tick["expires"] == 45
+    for name in ("messaging.release_held_messages", "webforms.redeliver_responses", "workflows_checklists.sweep_all"):
+        assert schedule[name].get("options", {}).get("queue") == (control or None)
+    for name in ("webforms.purge_expired_responses", "integrate.sync_due_bridges", "integrate.ensure_bridge_sessions"):
+        assert not schedule[name].get("options", {}).get("queue")
+
 
 def _addon_test_config(name: str) -> AppConfig:
     """Return an ``AppConfig`` for a temp addon package.

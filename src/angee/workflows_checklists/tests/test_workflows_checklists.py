@@ -47,7 +47,6 @@ from angee.workflows.steps import Retryable, RetryPolicy
 from angee.workflows.testing.drivers import decide, run_until
 from angee.workflows.timeline import TimelineSelection
 from angee.workflows_celery.testing import deliver_decision_wakes
-from angee.workflows_checklists import autoconfig
 from angee.workflows_checklists import refresh as refresh_module
 from angee.workflows_checklists import steps as checklist_steps
 from angee.workflows_checklists.refresh import ChecklistRunBusy, records_to_refresh, sweep_records
@@ -1304,7 +1303,9 @@ def test_a_sweep_out_of_time_asks_for_another(world: Any) -> None:
     assert len(_sweeps_asked(world)) == 2 and _sweep_due()
 
 
-def test_the_scheduled_sweep_asks_for_every_subject_model_whether_or_not_one_was_asked_for(world: Any) -> None:
+def test_the_scheduled_sweep_asks_for_every_subject_model_whether_or_not_one_was_asked_for(
+    world: Any, settings
+) -> None:
     survey = world.survey()
     for _ in range(2):
         with world.committing(execute=True):
@@ -1314,10 +1315,10 @@ def test_the_scheduled_sweep_asks_for_every_subject_model_whether_or_not_one_was
     assert [(envelope["kwargs"]["model_label"], envelope["expires"]) for envelope in _sweeps_asked(world)] == [
         *((label, None) for label in subjects), *((label, SWEEP_ALL_SECONDS) for label in subjects),
     ]
-    assert autoconfig.SETTINGS["CELERY_BEAT_SCHEDULE:append"] == {
-        SWEEP_ALL_TASK: {
-            "task": SWEEP_ALL_TASK, "schedule": float(SWEEP_ALL_SECONDS), "options": {"expires": SWEEP_ALL_SECONDS},
-        },
+    assert settings.CELERY_BEAT_SCHEDULE[SWEEP_ALL_TASK] == {
+        "task": SWEEP_ALL_TASK,
+        "schedule": float(SWEEP_ALL_SECONDS),
+        "options": {"expires": SWEEP_ALL_SECONDS, "queue": None},
     }
     _ask_for_sweep(world)
     assert len(_sweeps_asked(world)) == 2 * len(subjects)

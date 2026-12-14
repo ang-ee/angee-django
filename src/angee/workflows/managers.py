@@ -75,7 +75,14 @@ from angee.workflows.states import (
     WaitingKind,
 )
 from angee.workflows.steps import StepMode, Superseded
-from angee.workflows.transactions import database_timeout, isolate_failure, sqlstate
+from angee.workflows.transactions import (
+    RECOVERY_LOCK_TIMEOUT,
+    atomic_with_lock_timeout,
+    database_timeout,
+    is_lock_timeout,
+    isolate_failure,
+    recovery_expired,
+)
 from angee.workflows.triggers import DelegationTarget, TriggerSource
 
 if TYPE_CHECKING:
@@ -111,6 +118,10 @@ class PublishResult:
 
     version: Any
     dependents: tuple[str, ...]
+
+
+class CancellationBusy(ValidationError):
+    """The run tree is still in use. Deferred cancellation can retry with the same actor."""
 
 
 @dataclass(frozen=True)
@@ -1076,9 +1087,11 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                 return
             awaited = parent.step_runs.exclude(awaited_run_id=None).values("awaited_run_id")
             abandoned = self.filter(parent_step__run=parent, relation=RunRelation.OWNED).exclude(pk__in=awaited)
-            for child_id in abandoned.order_by("pk").values_list("pk", flat=True):
-                with self.lock_owned_runs(child_id) as children:
-                    self._cancel_locked(children, actor=parent.run_as)
+            for child in abandoned.order_by("pk").only("pk"):
+                try:
+                    self._cancel_tree(child.pk, actor=parent.run_as, timeout=RECOVERY_LOCK_TIMEOUT)
+                except CancellationBusy:
+                    child.cancel_on_commit(None)
 
     def _cancel_locked(self, runs: list[Any], *, actor: Any) -> Cancellation:
         """Cancel open rows in an already-held tree without rewriting terminal facts."""
@@ -1096,12 +1109,19 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
         if not self.model.system_queryset().filter(pk=run.pk).exists():
             return Cancellation(False, 0)
         actor = run.require_access("cancel", actor)
+        return self._cancel_tree(run.pk, actor=actor, timeout=timeout)
+
+    def _cancel_tree(self, run_id: int, *, actor: Any, timeout: timedelta | None) -> Cancellation:
+        """Keep the lock budget through descendant, decision, subject and receiver cleanup."""
         try:
-            with self.lock_owned_runs(run.pk, timeout=timeout) as runs:
-                return self._cancel_locked(runs, actor=actor or runs[0].run_as)
+            with atomic_with_lock_timeout(timeout), self.lock_owned_runs(run_id) as runs:
+                if runs and actor is None:
+                    actor = runs[0].run_as
+                return self._cancel_locked(runs, actor=actor)
         except OperationalError as error:
-            if sqlstate(error) == "55P03":
-                raise ValidationError("The run is still running; retry cancellation.") from error
+            if is_lock_timeout(error):
+                logger.info("Workflow cancellation for run %s deferred because a lock was busy.", run_id)
+                raise CancellationBusy("The run is still running. Retry cancellation.") from error
             raise
 
     def reprocess(
@@ -1218,8 +1238,10 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
             candidates = list(self.retention_candidates().order_by("finished_at", "pk")
                               .values_list("pk", flat=True)[:PRUNE_BATCH_LIMIT])
             for run_id in candidates:
+                if recovery_expired():
+                    break
                 with (
-                    isolate_failure(f"prune candidate {run_id}"),
+                    isolate_failure(f"prune candidate {run_id}", lock_timeout=RECOVERY_LOCK_TIMEOUT),
                     self.lock_owned_runs(run_id, skip_locked=True) as runs,
                 ):
                     if not runs or not self.retention_candidates().filter(pk=run_id).exists():
@@ -1435,14 +1457,15 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         """Select step rows whose runs still accept execution work."""
         return self.exclude(run__status__in=RunStatus.terminal_values())
 
-    def ready_for_delivery(self) -> Any:
-        """Select ready rows whose runs can still accept a claim."""
-        return self.in_active_runs().filter(status=StepRunStatus.READY)
+    def ready_for_delivery(self, *, age: timedelta | None = None) -> Any:
+        """Select claimable READY rows, optionally restricted to overdue deliveries."""
+        rows = self.in_active_runs().filter(status=StepRunStatus.READY)
+        return rows if age is None else rows.filter(dispatched_at__lte=Now() - age)
 
     def overdue_deliveries(self, age: timedelta, *, limit: int) -> tuple[tuple[int, str], ...]:
         """Lock eligible runs before the oldest-first candidate limit is applied."""
         locked = (
-            self.ready_for_delivery().filter(dispatched_at__lte=Now() - age)
+            self.ready_for_delivery(age=age)
             .select_related("run").only("pk", "run_id", "run__status")._with_delivery_stamp()
             .order_by("dispatched_at", "pk").lock_if_supported(of=("run",), no_key=True, skip_locked=True)
         )
@@ -1450,12 +1473,11 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
 
     def reserve_delivery(self, step_run_id: int, stamp: str, *, age: timedelta | None = None) -> bool:
         """Reserve an initial send once, or advance an overdue stamp with its run locked."""
-        rows = self.ready_for_delivery()._with_delivery_stamp().filter(pk=step_run_id, _delivery_stamp=stamp)
+        rows = self.ready_for_delivery(age=age)._with_delivery_stamp().filter(pk=step_run_id, _delivery_stamp=stamp)
         values: dict[str, Any] = {"dispatches": F("dispatches") + 1}
         if age is None:
             rows = rows.filter(dispatches=0)
         else:
-            rows = rows.filter(dispatched_at__lte=Now() - age)
             values["dispatched_at"] = Now()
         locked = rows.lock_if_supported(of=("self",), no_key=True, skip_locked=True)
         with system_context(reason="workflows.delivery.reserve"):
@@ -1471,17 +1493,14 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
     def return_delivery(self, step_run_id: int, *, wait: timedelta) -> None:
         """Mark a used-up copy under a bounded step lock so it can be sent again."""
         try:
-            with (
-                system_context(reason="workflows.delivery.return_delivery"),
-                transaction.atomic(), database_timeout(wait, setting="lock_timeout"), transaction.atomic(),
-            ):
+            with system_context(reason="workflows.delivery.return_delivery"), atomic_with_lock_timeout(wait):
                 self.sudo(reason="workflows.delivery.return_delivery").filter(
                     pk=step_run_id, status=StepRunStatus.READY,
                 ).update(
                     dispatched_at=self._new_ready_stamp(), dispatches=0,
                 )
         except OperationalError as error:
-            if sqlstate(error) != "55P03":
+            if not is_lock_timeout(error):
                 raise
 
     def claim(self, step_run: Any, *, limits: ExecutionLimits | None = None) -> Any:

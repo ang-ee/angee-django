@@ -8,6 +8,7 @@ from typing import Any
 
 from django.apps import apps
 
+from angee.integrate.mixins import SyncStateMixin
 from angee.integrate.states import SyncFailure
 
 
@@ -25,7 +26,7 @@ def applied_history() -> Any:
 def failure_state(failure: SyncFailure, **values: Any) -> SyncFailure:
     """Reload retained evidence, optionally seeding a test's scheduling facts."""
 
-    owner = failure.link or failure.stream
+    owner: SyncStateMixin = failure.link or failure.stream
     owner.refresh_from_db()
     if values:
         if failure.slot is None:

@@ -11,6 +11,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.core.mail.handler import DEFAULT_MAILER_ALIAS, DEFAULT_MAILER_BACKEND
 from django.utils.log import DEFAULT_LOGGING
 
+from angee.jobs.autoconfig import control_queue
 from angee.messaging.constants import (
     RELEASE_MESSAGES_TASK,
     SYSTEM_CHANNEL_BACKEND,
@@ -36,7 +37,6 @@ def _error_mail_logging() -> dict[str, Any]:
 _Settings = TypedDict(
     "_Settings",
     {
-        "CELERY_BEAT_SCHEDULE:append": dict[str, dict[str, object]],
         "ANGEE_PARTIES_SHARED_SENDER_PROVIDERS:append": list[str],
         "ANGEE_PARTIES_SIGNING_PROVIDERS:append": list[str],
         "ANGEE_TIMELINE_KINDS:append": list[str],
@@ -51,9 +51,6 @@ _Settings = TypedDict(
 )
 
 SETTINGS: _Settings = {
-    "CELERY_BEAT_SCHEDULE:append": {
-        RELEASE_MESSAGES_TASK: {"task": RELEASE_MESSAGES_TASK, "schedule": 60.0},
-    },
     "ANGEE_PARTIES_SHARED_SENDER_PROVIDERS:append": ["angee.messaging.evidence.shared_senders"],
     "ANGEE_PARTIES_SIGNING_PROVIDERS:append": ["angee.messaging.evidence.signings"],
     "ANGEE_TIMELINE_KINDS:append": ["angee.messaging.timeline.timeline_kinds"],
@@ -125,7 +122,15 @@ def settings(namespace: Mapping[str, Any]) -> dict[str, Any]:
         raise ImproperlyConfigured(_OWN_DEFAULT.format(backend=backend, remedy=_REMOVE if transport else _RENAME))
     if transport is not None and transport.get("BACKEND", DEFAULT_MAILER_BACKEND) == SYSTEM_MAILER_BACKEND:
         raise ImproperlyConfigured(_LOOP)
-    contributed: dict[str, Any] = {}
+    contributed: dict[str, Any] = {
+        "CELERY_BEAT_SCHEDULE:append": {
+            RELEASE_MESSAGES_TASK: {
+                "task": RELEASE_MESSAGES_TASK,
+                "schedule": 60.0,
+                "options": {"queue": control_queue(namespace)},
+            },
+        },
+    }
     if default is None:
         contributed[f"MAILERS.{DEFAULT_MAILER_ALIAS}"] = {"BACKEND": SYSTEM_MAILER_BACKEND}
     if "LOGGING" not in namespace:

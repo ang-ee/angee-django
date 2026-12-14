@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Self, cast
+from typing import Self
 
 from django.db import models
 
@@ -70,12 +70,7 @@ class SystemRecordQuerySet[RecordT: SystemRecord](AngeeQuerySet[RecordT]):
         return self.filter(count__gt=0)
 
 
-_SystemRecordManagerBase = AngeeManager.from_queryset(SystemRecordQuerySet)
-
-
-class SystemRecordManager[RecordT: SystemRecord](_SystemRecordManagerBase[RecordT]):
-    def get_queryset(self) -> SystemRecordQuerySet[RecordT]:
-        return cast(SystemRecordQuerySet[RecordT], super().get_queryset())
+SystemRecordManager = AngeeManager.from_queryset(SystemRecordQuerySet)
 
 
 class SystemRecord(PersistenceMixin):

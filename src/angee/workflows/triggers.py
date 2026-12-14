@@ -15,7 +15,7 @@ from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
 from django.core import checks
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, PermissionDenied, ValidationError
-from django.db import DatabaseError, transaction
+from django.db import transaction
 from django.db.models import F, Model, Q
 from django.db.models.functions import Now
 from django.db.models.signals import post_save
@@ -24,6 +24,7 @@ from django.utils.text import capfirst
 from rebac import (
     ObjectRef,
     RelationshipTuple,
+    WildcardSubject,
     actor_context,
     evaluator_scope,
     generic_target,
@@ -52,6 +53,7 @@ from angee.base.querysets import AngeeQuerySet, by_key, row_lock_paths
 from angee.base.signals import connect_for_models
 from angee.iam.identity import group_subject_type, user_display_label, user_label
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
+from angee.workflows.transactions import RECOVERY_LOCK_TIMEOUT, is_lock_timeout, isolate_failure, recovery_expired
 
 if TYPE_CHECKING:
     from angee.workflows.models import Trigger, TriggerEvent
@@ -59,8 +61,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 TRIGGER_DRAIN_LIMIT = 100
 """One drain examines at most 100 ledger candidates, each in its own transaction."""
-SCHEDULE_PAGE_LIMIT = 1000
-"""One pass records at most 1,000 occurrences of a schedule; a longer catch-up continues next tick."""
+SCHEDULE_BATCH_LIMIT = 10
+"""Maximum number of due schedules examined in one tick."""
+SCHEDULE_PAGE_LIMIT = 100
+"""Maximum occurrences per selected schedule. A longer catch-up continues on its next turn."""
 OCCURRENCE_PRUNE_LIMIT = 1000
 """One prune deletes at most 1,000 occurrence rows."""
 
@@ -595,7 +599,10 @@ class TriggerEventManager[T: TriggerEvent](_TriggerEventManagerBase[T]):
         Record events and pending occurrences stay; the schedule's window lives on the
         trigger, so pruning its newest row never reopens it.
         """
-        with system_context(reason="workflows.retention"):
+        with (
+            system_context(reason="workflows.retention"),
+            isolate_failure("occurrence pruning", lock_timeout=RECOVERY_LOCK_TIMEOUT),
+        ):
             stale = self.filter(
                 Q(skipped_at__isnull=False) | Q(evaluated_at__isnull=False),
                 occurs_at__lt=Now() - timedelta(days=settings.ANGEE_WORKFLOW_RETENTION_DAYS),
@@ -603,6 +610,7 @@ class TriggerEventManager[T: TriggerEvent](_TriggerEventManagerBase[T]):
             )
             ids = list(stale.order_by("pk").values_list("pk", flat=True)[:OCCURRENCE_PRUNE_LIMIT])
             return self.filter(pk__in=ids).delete()[0] if ids else 0
+        return 0
 
 
 class TriggerQuerySet[T: Trigger](AngeeQuerySet[T]):
@@ -713,7 +721,13 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
         resource = to_object_ref(trigger.workflow)
         readers: list[str] = []
         for subject_type, label in ((user_subject_type(), "User"), (group_subject_type(), "Group")):
-            refs = backend().lookup_subjects(resource=resource, action='read_runs', subject_type=subject_type)
+            refs = []
+            for subject in backend().lookup_subjects(resource=resource, action="read_runs", subject_type=subject_type):
+                if isinstance(subject, WildcardSubject):
+                    exclusions = f" except {len(subject.excluded)}" if subject.excluded else ""
+                    readers.append(f"All {label.lower()}s{exclusions}")
+                else:
+                    refs.append(subject)
             with system_context(reason="workflows.enable_preview readers"):
                 resolved = resolve_subjects(refs)
             readers.extend(f"{label}: {user_label(row) if subject_type == user_subject_type() else row}"
@@ -816,7 +830,7 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
             return Context().run(self.admit, event)
         events = apps.get_model("workflows", "TriggerEvent")
         admissions = events.objects.system_context(reason="workflows.admit")
-        with transaction.atomic():
+        with isolate_failure(f"trigger admission for event {event.pk}", lock_timeout=RECOVERY_LOCK_TIMEOUT):
             event = events.system_queryset().filter(pk=event.pk).select_related(
                 "record_content_type", "trigger",
             ).first()
@@ -845,9 +859,6 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
                 admissions.filter(pk=current.pk).update(
                     evaluated_at=F("changed_at"), rejection=reason,
                 )
-                return False
-            except Exception:
-                logger.exception("Workflow trigger configuration failed for event %s.", current.pk)
                 return False
             try:
                 principal = trigger.workflow.user
@@ -891,26 +902,18 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
                     evaluated_at=F("changed_at"), rejection=exception_text(error),
                 )
                 return False
-            except DatabaseError:
-                logger.exception("Workflow trigger admission will retry event %s.", current.pk)
-                return False
-            except Exception:
-                logger.exception("Workflow trigger admission failed for event %s.", current.pk)
-                return False
             admissions.filter(pk=current.pk).update(
                 evaluated_at=F("changed_at"), admitted_at=Now(), rejection="",
             )
             return True
+        return False
 
     def record_occurrences(self) -> int:
-        """Record the occurrences each enabled schedule's cursor has reached, in one elevated pass.
+        """Record one page per available schedule in a bounded batch.
 
-        Only schedules whose ``next_occurrence_at`` has passed are read, so idle
-        schedules cost nothing. Each due one is locked (``skip_locked``), records at
-        most :data:`SCHEDULE_PAGE_LIMIT` occurrences and moves its cursor in the same
-        transaction; one broken schedule cannot stop the others. The tick calls this
-        before :meth:`drain`, so a due occurrence is admitted in the same tick.
-        Return how many occurrences were recorded.
+        Prefer the least recently updated due rows. Even a failed capture takes
+        its turn without moving the occurrence cursor. Skip locked rows before
+        the limit and release each lock as soon as its page commits.
         """
         keys = [source.key for source in TriggerSource.registered() if source.scheduled]
         if not keys:
@@ -919,26 +922,46 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
         recorded = 0
         with system_context(reason="workflows.schedule"):
             rows = self.system_context(reason="workflows.schedule")
-            due = rows.filter(enabled=True, source__in=keys, next_occurrence_at__lte=now)
+            due = (
+                rows.filter(enabled=True, source__in=keys, next_occurrence_at__lte=now)
+                .order_by("updated_at", "next_occurrence_at", "pk")
+                .lock_if_supported(no_key=True, skip_locked=True)
+            )
             events = apps.get_model("workflows", "TriggerEvent").objects
-            for pk in list(due.order_by("next_occurrence_at", "pk").values_list("pk", flat=True)):
-                try:
-                    with transaction.atomic():
-                        trigger = due.filter(pk=pk).lock_if_supported(no_key=True, skip_locked=True).first()
-                        if trigger is None:
-                            continue
-                        occurrences = trigger.due_occurrences(now)
-                        following = trigger.next_occurrence(occurrences[-1] if occurrences else now)
-                        if occurrences:
-                            # A later occurrence already due supersedes this whole page.
-                            behind = following is not None and following <= now
-                            recorded += events.record_occurrences(
-                                trigger, occurrences,
-                                supersede_before=following if following is not None and behind else occurrences[-1],
-                            )
-                        rows.filter(pk=pk).update(next_occurrence_at=following)
-                except Exception:
-                    logger.exception("Workflow schedule capture failed for trigger %s.", pk)
+            attempted: list[int] = []
+            for _ in range(SCHEDULE_BATCH_LIMIT):
+                if recovery_expired():
+                    break
+                with isolate_failure("schedule capture", lock_timeout=RECOVERY_LOCK_TIMEOUT):
+                    trigger = due.exclude(pk__in=attempted).first()
+                    if trigger is None:
+                        break
+                    attempted.append(trigger.pk)
+                    current = rows.filter(pk=trigger.pk)
+                    try:
+                        with transaction.atomic():
+                            occurrences = trigger.due_occurrences(now)
+                            following = trigger.next_occurrence(occurrences[-1] if occurrences else now)
+                            count = 0
+                            if occurrences:
+                                # A later occurrence already due supersedes this whole page.
+                                count = events.record_occurrences(
+                                    trigger,
+                                    occurrences,
+                                    supersede_before=following if following and following <= now else occurrences[-1],
+                                )
+                            current.update(next_occurrence_at=following, updated_at=now)
+                        recorded += count
+                    except Exception as error:
+                        current.update(updated_at=now)
+                        if is_lock_timeout(error):
+                            logger.info("Workflow schedule %s skipped because a lock was busy.", trigger.pk)
+                        else:
+                            logger.exception("Workflow schedule capture failed for trigger %s.", trigger.pk)
+            if len(attempted) == SCHEDULE_BATCH_LIMIT:
+                logger.info(
+                    "Workflow schedule cap %s reached, %s due schedules left.", SCHEDULE_BATCH_LIMIT, due.count()
+                )
         return recorded
 
     def drain(self) -> int:
@@ -950,8 +973,7 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
         )
         admitted = 0
         for event in candidates:
-            try:
-                admitted += self.admit(event)
-            except Exception:
-                logger.exception("Workflow trigger admission failed for event %s.", event.pk)
+            if recovery_expired():
+                break
+            admitted += self.admit(event)
         return admitted

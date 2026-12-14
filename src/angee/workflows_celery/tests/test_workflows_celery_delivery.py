@@ -1,23 +1,31 @@
 """Celery routing, robust commit sends, reservation and timeout translation."""
 
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import pytest
-from celery.exceptions import SoftTimeLimitExceeded
+from celery.exceptions import Retry, SoftTimeLimitExceeded
 from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
-from django.db import transaction
+from django.db import OperationalError, connection, transaction
 from django.db.models.functions import Now
-from rebac import system_context
+from psycopg.errors import LockNotAvailable
+from rebac import system_context, to_subject_ref
 
+from angee.base.testing.locks import submit, wait_for_lock
 from angee.jobs.enqueue import celery_app
+from angee.jobs.scheduler import DatabaseScheduler
 from angee.jobs.testing import capture_task_sends
-from angee.workflows.managers import StepRunQuerySet, WorkflowRunManager
+from angee.workflows.managers import StepRunQuerySet, WorkflowRunManager, WorkflowRunQuerySet
 from angee.workflows.runner import runner
 from angee.workflows.states import RunStatus, StepRunStatus
 from angee.workflows.steps import StepMode, resolve_step
+from angee.workflows.testing.concurrency import in_connection
 from angee.workflows.testing.drivers import load_workflow, observe, run_until
 from angee.workflows.testing.steps import Echo, body_rows, document, start_map
+from angee.workflows_celery import autoconfig
+from angee.workflows_celery.constants import TICK_TASK
 from angee.workflows_celery.delivery import CeleryScheduler
 from angee.workflows_celery.tasks import execute
 
@@ -78,6 +86,220 @@ def test_soft_time_limit_records_timed_out_and_keeps_input(celery_execution, reg
     assert Workflow.system_queryset().get(pk=workflow.pk).name != "Rolled back"
 
 
+def test_workflow_tick_keeps_expiry_after_beat_reload(settings):
+    declaration = settings.CELERY_BEAT_SCHEDULE[TICK_TASK]
+    assert declaration["options"] == {"expires": 45}
+
+    entry = DatabaseScheduler.Entry.from_entry(TICK_TASK, app=celery_app, **declaration)
+    entry.model.refresh_from_db()
+    rebuilt = DatabaseScheduler.Entry(entry.model, app=celery_app)
+    assert rebuilt.options["expires"] == 45
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("control", ["", "recovery"])
+def test_beat_publishes_the_persisted_tick_to_the_selected_queue(capture_tasks, control):
+    namespace = {**autoconfig.SETTINGS, "ANGEE_WORKFLOW_QUEUE": "steps", "ANGEE_CONTROL_QUEUE": control}
+    entries = autoconfig.settings(namespace)["CELERY_BEAT_SCHEDULE:append"]
+    scheduler = DatabaseScheduler(app=celery_app, lazy=True)
+    scheduler.update_from_dict(entries)
+    scheduler.apply_async(scheduler.all_as_schedule()[TICK_TASK], advance=False)
+    [(name, options)] = capture_tasks
+    assert name == TICK_TASK
+    assert options["queue"] == (control or "steps")
+    assert options["expires"] == 45
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("workflow", ["", "steps"])
+@pytest.mark.parametrize("control", ["", "recovery"])
+def test_only_cancellation_uses_control_for_workflow_sends(celery_execution, settings, workflow, control):
+    actor, sent = celery_execution
+    settings.ANGEE_WORKFLOW_QUEUE = workflow
+    settings.ANGEE_CONTROL_QUEUE = control
+    run = WorkflowRun.objects.start(load_workflow(document("entry"), actor=actor), actor=actor)
+    run.cancel_on_commit(actor)
+    scheduler = CeleryScheduler()
+    scheduler.wake_run(run.pk)
+    scheduler.wake_decisions(1)
+    scheduler.wake_records(2, 3)
+    assert [(name, payload["queue"]) for name, payload in sent] == [
+        ("workflows.execute", workflow or None),
+        ("workflows.cancel", control or None),
+        ("workflows.wake_run", workflow or None),
+        ("workflows.wake_decisions", workflow or None),
+        ("workflows.wake_records", workflow or None),
+    ]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("system", [False, True])
+def test_busy_cancellation_retries_on_its_queue_with_the_original_actor(celery_execution, system, monkeypatch):
+    actor, sent = celery_execution
+    run = WorkflowRun.objects.start(load_workflow(document("entry"), actor=actor), actor=actor)
+    sent.clear()
+    payload = {"run_id": run.pk, "actor": None if system else str(to_subject_ref(actor))}
+    # Resolve on the captured app before crossing to a new thread with its own current app.
+    cancel = celery_app.tasks["workflows.cancel"]
+
+    def deliver():
+        cancel.push_request(
+            args=(),
+            kwargs=payload,
+            id="busy",
+            retries=4,
+            called_directly=False,
+            delivery_info={"exchange": "", "routing_key": "recovery"},
+        )
+        try:
+            with pytest.raises(Retry):
+                cancel.run(**payload)
+        finally:
+            cancel.pop_request()
+
+    if connection.vendor == "postgresql":
+        with ThreadPoolExecutor(max_workers=1) as pool, WorkflowRun.objects.lock_run(run.pk):
+            pool.submit(in_connection, deliver).result(timeout=2)
+    else:
+        # SQLite ignores SELECT FOR UPDATE. Inject the driver's lock failure at the same boundary.
+        def busy(*args, **kwargs):
+            raise OperationalError from LockNotAvailable()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(WorkflowRunQuerySet, "lock_owned_runs", busy)
+            deliver()
+
+    run.refresh_from_db()
+    assert run.status == RunStatus.RUNNING
+    [(name, retry)] = sent
+    assert name == "workflows.cancel" and retry["kwargs"] == payload and retry["queue"] == "recovery"
+    assert retry["retries"] == 5 and 0 < retry["countdown"] <= 15
+    cancel(**retry["kwargs"])
+    run.refresh_from_db()
+    assert run.status == RunStatus.CANCELED
+
+
+@pytest.mark.django_db(transaction=True)
+def test_tick_reaps_expired_claims_before_a_failing_redispatch(celery_execution, register_step, monkeypatch):
+    actor, _ = celery_execution
+
+    class Crash(BaseException):
+        pass
+
+    class CrashedIO(Echo):
+        mode = StepMode.IO
+
+        def run(self, ctx):
+            raise Crash
+
+    register_step(CrashedIO)
+    run = WorkflowRun.objects.start(load_workflow(document("entry"), actor=actor), actor=actor)
+    step = StepRun.system_queryset().get(run=run)
+    with pytest.raises(Crash):
+        runner.execute(step.pk)
+    with system_context(reason="fixtures.load"):
+        StepRun.objects.filter(pk=step.pk).update(deadline_at=Now() - timedelta(seconds=1))
+
+    def unavailable(self):
+        raise RuntimeError("Redispatch unavailable")
+
+    monkeypatch.setattr(CeleryScheduler, "redispatch", unavailable)
+    with pytest.raises(RuntimeError, match="Redispatch unavailable"):
+        runner.tick()
+    assert StepAttempt.system_queryset().get(step_run=step).result == "timed_out"
+
+
+def due_steps_and_overdue_delivery(actor):
+    workflow = load_workflow(document("entry", step="pause"), actor=actor)
+    rows = [StepRun.system_queryset().get(run=WorkflowRun.objects.start(workflow, actor=actor)) for _ in range(3)]
+    first, second, overdue = rows
+    assert runner.execute(first.pk)
+    assert runner.execute(second.pk)
+    with system_context(reason="fixtures.load"):
+        StepRun.objects.filter(pk=overdue.pk).update(dispatched_at=Now() - timedelta(minutes=2))
+    return first, second, overdue
+
+
+@pytest.mark.django_db(transaction=True)
+def test_tick_leaves_a_busy_step_pending_and_redispatches(celery_execution, monkeypatch, caplog):
+    actor, _ = celery_execution
+    busy, other, _ = due_steps_and_overdue_delivery(actor)
+    caplog.set_level("INFO", logger="angee.workflows")
+    if connection.vendor == "postgresql":
+        with ThreadPoolExecutor(max_workers=1) as pool, transaction.atomic():
+            busy.lock_subject()
+            future, pid = submit(pool, runner.tick)
+            wait_for_lock(pid, future)
+            result = future.result(timeout=2)
+    else:
+        wake = StepRunQuerySet.to_ready
+
+        def contention(rows, **kwargs):
+            if rows.filter(pk=busy.pk).exists():
+                raise OperationalError from LockNotAvailable()
+            return wake(rows, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(StepRunQuerySet, "to_ready", contention)
+            result = runner.tick()
+    assert result["woken"] == result["redispatched"] == 1
+    assert f"tick candidate {busy.pk} skipped" in caplog.text
+    assert StepRun.system_queryset().get(pk=busy.pk).status == StepRunStatus.WAITING
+    assert StepRun.system_queryset().get(pk=other.pk).status == StepRunStatus.READY
+    assert runner.tick()["woken"] == 1
+    assert StepRun.system_queryset().get(pk=busy.pk).status == StepRunStatus.READY
+
+
+@pytest.mark.django_db(transaction=True)
+def test_recovery_deadline_yields_to_redispatch_between_candidates(celery_execution, monkeypatch):
+    actor, sent = celery_execution
+    _, second, overdue = due_steps_and_overdue_delivery(actor)
+    sent.clear()
+    clock = time.monotonic()
+    wake = StepRunQuerySet.to_ready
+
+    def slow_wake(rows, **kwargs):
+        nonlocal clock
+        clock += 11
+        return wake(rows, **kwargs)
+
+    def late_phase(self):
+        pytest.fail("Recovery started another phase after its deadline.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(time, "monotonic", lambda: clock)
+        patch.setattr(StepRunQuerySet, "to_ready", slow_wake)
+        patch.setattr(WorkflowRunManager, "prune", late_phase)
+        result = runner.tick()
+    assert result["woken"] == result["redispatched"] == 1
+    assert result["pruned"] == 0
+    assert StepRun.system_queryset().get(pk=second.pk).status == StepRunStatus.WAITING
+    assert sent[-1][1]["kwargs"] == {"step_run_id": overdue.pk}
+    assert runner.tick()["woken"] == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_redispatch_limits_each_tick_and_advances_oldest_first(celery_execution, map_steps, settings, caplog):
+    actor, sent = celery_execution
+    settings.ANGEE_WORKFLOW_MAP_CONCURRENCY = 27
+    run, _ = start_map(actor, list(range(27)))
+    ids = list(body_rows(run).values_list("pk", flat=True))
+    with system_context(reason="fixtures.load"):
+        StepRun.objects.filter(pk__in=ids).update(dispatched_at=Now() - timedelta(minutes=2))
+        StepRun.objects.filter(pk=ids[-1]).update(dispatched_at=Now() - timedelta(minutes=3))
+    sent.clear()
+    caplog.set_level("INFO", logger="angee.workflows_celery")
+    assert runner.tick()["redispatched"] == 25
+    assert runner.tick()["redispatched"] == 2
+    assert runner.tick()["redispatched"] == 0
+    assert caplog.text.count("redispatch cap 25 reached") == 1
+    assert "2 overdue deliveries left" in caplog.text
+    assert [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"] == [
+        ids[-1],
+        *sorted(ids[:-1]),
+    ]
+
+
 @pytest.mark.django_db(transaction=True)
 def test_sustained_backlog_retains_the_oldest_delivery_without_an_attempt(celery_execution, settings):
     """Broker recovery remains bounded by age, and the oldest queued copy can still claim."""
@@ -91,7 +313,8 @@ def test_sustained_backlog_retains_the_oldest_delivery_without_an_attempt(celery
             },
             "results": [{"from": "recover"}],
         },
-        key="delivery_backlog", actor=actor,
+        key="delivery_backlog",
+        actor=actor,
     )
     run = WorkflowRun.objects.start(workflow, actor=actor)
     step_run = StepRun.system_queryset().get(run=run)
@@ -104,7 +327,10 @@ def test_sustained_backlog_retains_the_oldest_delivery_without_an_attempt(celery
         assert runner.redispatch() == 1
         retained = StepRun.system_queryset().get(pk=step_run.pk)
         assert (retained.status, retained.dispatches, retained.retries, retained.wait_reason) == (
-            StepRunStatus.READY, count, 0, "",
+            StepRunStatus.READY,
+            count,
+            0,
+            "",
         )
     retained_run = WorkflowRun.system_queryset().get(pk=run.pk)
     assert (retained_run.status, retained_run.outcome, retained_run.error) == (RunStatus.RUNNING, "", "")
@@ -119,7 +345,6 @@ def test_sustained_backlog_retains_the_oldest_delivery_without_an_attempt(celery
     assert StepAttempt.system_queryset().filter(step_run=step_run).count() == 1
     assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.SUCCEEDED
     assert next(payload for name, payload in sent if name == "workflows.wake_run")["queue"] == "workflows"
-    assert settings.CELERY_BEAT_SCHEDULE["workflows.tick"]["options"] == {"expires": 45}
 
     queued = WorkflowRun.objects.start(workflow, actor=actor)
     queued.cancel_on_commit(actor)
@@ -151,19 +376,20 @@ def test_ready_stamp_reserves_each_generation_once(celery_execution):
 
     assert reservations == [0]
     assert [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"] == [
-        step_run.pk, step_run.pk,
+        step_run.pk,
+        step_run.pk,
     ]
     assert StepRun.system_queryset().get(pk=step_run.pk).dispatches == 1
 
 
 @pytest.mark.django_db(transaction=True)
-def test_tick_commits_delivery_recovery_before_a_late_lifecycle_failure(celery_execution, monkeypatch):
+def test_tick_still_redispatches_after_a_late_lifecycle_failure(celery_execution, monkeypatch):
     """A failing prune does not prevent sending an older READY step."""
     actor, sent = celery_execution
     workflow = load_workflow(document("entry"), key="tick_lifecycle_failure", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     step_run = StepRun.system_queryset().get(run=run)
-    with system_context(reason='fixtures.load'):
+    with system_context(reason="fixtures.load"):
         StepRun.objects.filter(pk=step_run.pk).update(dispatched_at=Now() - timedelta(minutes=2))
     sent.clear()
 
@@ -207,11 +433,17 @@ def test_terminal_siblings_do_not_starve_later_tick_candidates(celery_execution)
 
     actor, sent = celery_execution
     siblings = [f"preserved_{index}" for index in range(101)]
-    workflow = load_workflow({"nodes": {
-        "entry": {"step": "echo", "next": {"done": ["failure", *siblings]}},
-        "failure": {"step": "reject"},
-        **{key: {"step": "echo"} for key in siblings},
-    }}, key="terminal_batch", actor=actor)
+    workflow = load_workflow(
+        {
+            "nodes": {
+                "entry": {"step": "echo", "next": {"done": ["failure", *siblings]}},
+                "failure": {"step": "reject"},
+                **{key: {"step": "echo"} for key in siblings},
+            }
+        },
+        key="terminal_batch",
+        actor=actor,
+    )
     failed = WorkflowRun.objects.start(workflow, actor=actor)
     assert runner.execute(StepRun.system_queryset().get(run=failed, node_key="entry").pk)
     assert runner.execute(StepRun.system_queryset().get(run=failed, node_key="failure").pk)
@@ -222,7 +454,7 @@ def test_terminal_siblings_do_not_starve_later_tick_candidates(celery_execution)
     live_workflow = load_workflow(document("entry"), key="live_after_terminal_batch", actor=actor)
     live = WorkflowRun.objects.start(live_workflow, actor=actor)
     live_step = StepRun.system_queryset().get(run=live)
-    with system_context(reason='fixtures.load'):
+    with system_context(reason="fixtures.load"):
         StepRun.objects.filter(status=StepRunStatus.READY).update(dispatched_at=Now() - timedelta(seconds=61))
     sent.clear()
 
@@ -276,8 +508,11 @@ def test_child_delivery_failures_cannot_suppress_parent_publication(child_graph,
     """Nested dispatch and terminal wake failures leave all committed changes observable."""
     _, _, admitted, build = child_graph
     parent, _ = build()
-    with observe(WorkflowRun) as published, capture_task_sends(
-        error=RuntimeError("Broker unavailable during child delivery."),
+    with (
+        observe(WorkflowRun) as published,
+        capture_task_sends(
+            error=RuntimeError("Broker unavailable during child delivery."),
+        ),
     ):
         run_until(parent)
         assert sum(payload.id == str(parent.sqid) for payload in published) == 2
@@ -300,7 +535,7 @@ def test_settling_one_map_item_never_resends_its_overdue_siblings(celery_executi
     first, *siblings = list(body_rows(run))
     assert len(siblings) == 23
     oldest = siblings[-1]
-    with system_context(reason='fixtures.load'):
+    with system_context(reason="fixtures.load"):
         StepRun.objects.filter(run=run, node_key="items.body").update(dispatched_at=Now() - timedelta(minutes=2))
         StepRun.objects.filter(pk=oldest.pk).update(dispatched_at=Now() - timedelta(minutes=3))
     sent.clear()
@@ -311,7 +546,9 @@ def test_settling_one_map_item_never_resends_its_overdue_siblings(celery_executi
 
     assert runner.redispatch() == len(siblings)
     assert [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"] == [
-        new.pk, oldest.pk, *(step.pk for step in siblings[:-1]),
+        new.pk,
+        oldest.pk,
+        *(step.pk for step in siblings[:-1]),
     ]
     assert runner.redispatch() == 0
     assert StepAttempt.system_queryset().filter(step_run__run=run).count() == 2
@@ -321,7 +558,11 @@ def test_settling_one_map_item_never_resends_its_overdue_siblings(celery_executi
 @pytest.mark.parametrize("soft, hard", [(840, 900), (120, 90)])
 @pytest.mark.parametrize("margin_ms", [1, 0, -1])
 def test_io_timeout_preserves_settlement_time_below_both_worker_limits(
-    register_step, settings, soft, hard, margin_ms,
+    register_step,
+    settings,
+    soft,
+    hard,
+    margin_ms,
 ):
     """Publication requires more than the settlement reserve below either worker limit."""
 

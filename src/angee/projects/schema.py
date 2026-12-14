@@ -21,6 +21,7 @@ from strawberry.scalars import JSON
 from strawberry.types import get_object_definition
 from strawberry_django.utils.gql_compat import get_field_arguments
 
+from angee.base.models.base import AngeeModel
 from angee.graphql import capabilities
 from angee.graphql.actions import ActionResult, action_guard, authorized_action_target, authorized_permission_target
 from angee.graphql.data.hasura import (
@@ -657,11 +658,15 @@ class ActivityLogInput:
     note: str
 
 
-def _record(model_label: str, record_id: strawberry.ID) -> Any:
+def _activity_record(model_label: str, record_id: strawberry.ID) -> AngeeModel | None:
+    model = cast(type[AngeeModel], Activity.declared_target_model(model_label))
+    return instance_for_id(model, str(record_id), queryset=model._default_manager.all())
+
+
+def _record(model_label: str, record_id: strawberry.ID) -> AngeeModel:
     """Resolve a declared record root under its native actor-scoped manager."""
 
-    model = Activity.declared_target_model(model_label)
-    record = instance_for_id(model, str(record_id), queryset=model._default_manager.all())
+    record = _activity_record(model_label, record_id)
     if record is None:
         raise ObjectDoesNotExist("Record not found.")
     return record
@@ -670,8 +675,7 @@ def _record(model_label: str, record_id: strawberry.ID) -> Any:
 def _record_activities(info: strawberry.Info, model_label: str, record_id: strawberry.ID, include_done: bool) -> Any:
     """Return the record's activities the actor reads, optimized for the selected activity fields."""
 
-    model = Activity.declared_target_model(model_label)
-    record = instance_for_id(model, str(record_id), queryset=model._default_manager.all())
+    record = _activity_record(model_label, record_id)
     if record is None:
         return []
     return list(optimize(Activity.objects.for_record(record, include_done=include_done), info))
@@ -692,7 +696,7 @@ class ActivityQuery:
 
     @strawberry.field
     def my_activities(self, info: strawberry.Info) -> list[ActivityNode]:
-        return list(optimize(Activity.objects.assigned_to(current_actor()), info))
+        return cast(list[ActivityNode], list(optimize(Activity.objects.assigned_to(current_actor()), info)))
 
 
 @strawberry.type

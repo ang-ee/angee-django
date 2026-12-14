@@ -13,10 +13,10 @@ pitfalls belong to the `integrate-bridges` skill.
   blocking join until SIGKILL; (3) that it still holds its advisory lock —
   Postgres advisory locks are connection-scoped, and a DB reconnect drops the
   lock under a live process, so the holder must exit for a clean reconciler
-  restart instead of racing a duplicate against shared state. The threads pool
-  enforces **no** time limits, so queue isolation is the protection and
-  `time_limit=None` on the task is only defense-in-depth
-  (`angee.integrate.session` + `angee.integrate.tasks` are the references).
+  restart instead of racing a duplicate against shared state. Celery fills
+  `None` task limits from configuration when binding the task. Keep live
+  sessions on their dedicated threads queues, where the pool does not enforce
+  those limits (`angee.integrate.impl.LiveBridgeImpl.start_live`).
 - **Celery periodic tasks accept `timestamp` when a scheduler supplies one.**
   A wrapper that requires it breaks under static beat ticks; one that rejects it
   breaks under tests and scheduler backends that inject a Unix timestamp. Keep

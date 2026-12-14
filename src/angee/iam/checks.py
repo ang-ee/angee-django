@@ -60,7 +60,7 @@ def check_audience_classification(
 
     del app_configs, kwargs
     users = get_user_model()
-    errors = []
+    errors: list[checks.CheckMessage] = []
     for alias in databases or ():
         connection = connections[alias]
         if users._meta.db_table not in connection.introspection.table_names():

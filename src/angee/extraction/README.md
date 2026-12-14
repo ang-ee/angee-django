@@ -107,6 +107,11 @@ for complete lineages. It locks allocation, requires every current revision,
 releases the head and deletes immutable children in dependency order. An outside
 protected reference rolls back the whole operation. Source and carrier files
 survive; their storage owner decides whether they can be purged.
+`Extraction.objects.discard_after(kept_id, ids, actor=actor)` resets only the
+revisions newer than one a record still cites: under the same lock and checks it
+requires exactly those revisions, deletes them and moves the head back to
+`kept_id`. The kept revision and older ones stay unchanged, and the next retention
+allocates the revision after it.
 
 Inference preserves source-grounded facts and retained
 carriers. Revisions reference the same digest-bound part files instead of copying

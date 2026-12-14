@@ -26,13 +26,14 @@ the registry no longer names reads as null while its declaration stays ``auto``.
 from __future__ import annotations
 
 import inspect
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
 
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
 from django.db import models
 from rebac.display import is_display_row
+from rebac.field_visibility import redacted_fields
 from strawberry import Info
 from strawberry.annotation import StrawberryAnnotation
 from strawberry.extensions import SchemaExtension
@@ -159,7 +160,7 @@ class ReferenceDisplayRead(SchemaExtension):
     through their native resolver without changing its value or query plan.
     """
 
-    def resolve(self, next_, root: Any, info: Any, *args: Any, **kwargs: Any) -> Any:
+    def resolve(self, _next: Callable, root: Any, info: Any, *args: Any, **kwargs: Any) -> Any:
         if isinstance(root, models.Model) and is_display_row(root) and info.field_name != "__typename":
             field = info.parent_type.fields[info.field_name].extensions[GraphQLCoreConverter.DEFINITION_BACKREF]
             if field.python_name == "id":
@@ -167,6 +168,6 @@ class ReferenceDisplayRead(SchemaExtension):
             if field.python_name == "display_name":
                 return record_display_label(root)
             if field.python_name == "redacted_fields":
-                return sorted(root.redacted_fields())
+                return sorted(redacted_fields(root))
             return None
-        return next_(root, info, *args, **kwargs)
+        return _next(root, info, *args, **kwargs)
