@@ -11,6 +11,7 @@ from rebac import to_subject_ref
 
 from angee.agents.models import AgentSessionQuerySet
 from angee.agents.runners import TurnOutcome
+from angee.agents.testing import drivers
 from angee.base.testing.locks import submit, wait_for_lock
 from angee.workflows.managers import CancellationBusy
 from angee.workflows.runner import runner
@@ -62,8 +63,12 @@ def test_mapped_conversation_label_is_bound_on_claim_but_not_while_queued(execut
     assert body.label == "Retries"
 
 
-ANSWER_SCHEMA = {"type": "object", "properties": {"markdown": {"type": "string"}}, "required": ["markdown"],
-                 "additionalProperties": False}
+ANSWER_SCHEMA = {
+    "type": "object",
+    "properties": {"markdown": {"type": "string"}},
+    "required": ["markdown"],
+    "additionalProperties": False,
+}
 
 
 def start_conversation(actor: Any, *, continued: bool = False) -> tuple[Any, Any]:
@@ -140,15 +145,17 @@ def test_busy_conversation_cleanup_retries_the_whole_cancellation(
 
 @pytest.mark.parametrize(("answer", "status"), [({"markdown": "# Page"}, "succeeded"), (None, "failed")])
 def test_a_conversation_with_an_output_schema_carries_the_answer_object(
-    execution: Any, answer: dict[str, Any] | None, status: str,
+    execution: Any,
+    answer: dict[str, Any] | None,
+    status: str,
 ) -> None:
     """The turn is posted with the schema. A turn without an answer fails the step."""
     actor, _ = execution
     run, session = start_conversation(actor)
-    turn = session.claim_turn()
-    assert turn.output_schema == ANSWER_SCHEMA
-    text = "" if answer is None else "{}"
-    session.settle_turn(turn, TurnOutcome(kind="completed", text=text or "Plain text", output=answer))
+    claim = drivers.claim(session)
+    assert claim.turn.output_schema == ANSWER_SCHEMA
+    text = "Plain text" if answer is None else "{}"
+    session.settle_turn(claim, TurnOutcome(kind="completed", text=text, output=answer))
     runner.wake_records()
     run = run_until(run)
     step = StepRun.system_queryset().get(run=run, node_key="ask")

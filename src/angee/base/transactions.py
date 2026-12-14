@@ -1,4 +1,10 @@
-"""Classify driver failures reported through Django's database exceptions."""
+"""Scope database timeouts to a transaction and classify driver failures reported by Django."""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import timedelta
+
+from django.db import connection
 
 # Keep the driver optional even when base loads before Django chooses a backend.
 SQLITE_BUSY = 5
@@ -35,3 +41,23 @@ def is_lock_conflict(error: Exception) -> bool:
     # The low byte of an extended SQLite result is its primary code.
     code = getattr(error.__cause__, "sqlite_errorcode", None)
     return isinstance(code, int) and code & 0xFF in (SQLITE_BUSY, SQLITE_LOCKED)
+
+
+@contextmanager
+def database_timeout(timeout: timedelta, *, setting: str = "statement_timeout") -> Iterator[None]:
+    """Bound each PostgreSQL statement, flooring sub-millisecond limits to 1 ms."""
+    previous = None
+    if connection.vendor == "postgresql":
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT current_setting(%s)", [setting])
+            previous = cursor.fetchone()[0]
+            cursor.execute(
+                "SELECT set_config(%s, %s, true)",
+                [setting, str(max(1, int(timeout.total_seconds() * 1000)))],
+            )
+    try:
+        yield
+    finally:
+        if previous is not None:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT set_config(%s, %s, true)", [setting, previous])

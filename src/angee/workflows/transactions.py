@@ -10,9 +10,10 @@ from contextvars import ContextVar
 from datetime import timedelta
 from typing import TypeGuard
 
-from django.db import OperationalError, connection, transaction
+from django.db import OperationalError, transaction
 
 from angee.base.transactions import LOCK_CONFLICT_SQLSTATES, LOCK_NOT_AVAILABLE, QUERY_CANCELED, sqlstate
+from angee.base.transactions import database_timeout as database_timeout
 from angee.workflows.steps import Superseded
 
 logger = logging.getLogger(__name__)
@@ -40,26 +41,6 @@ def recovery_expired() -> bool:
 def is_lock_timeout(error: object) -> TypeGuard[OperationalError]:
     """Recognize a busy lock, including failures returned by robust signal receivers."""
     return isinstance(error, OperationalError) and sqlstate(error) == LOCK_NOT_AVAILABLE
-
-
-@contextmanager
-def database_timeout(timeout: timedelta, *, setting: str = "statement_timeout") -> Iterator[None]:
-    """Bound each PostgreSQL statement, flooring sub-millisecond limits to 1 ms."""
-    previous = None
-    if connection.vendor == "postgresql":
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT current_setting(%s)", [setting])
-            previous = cursor.fetchone()[0]
-            cursor.execute(
-                "SELECT set_config(%s, %s, true)",
-                [setting, str(max(1, int(timeout.total_seconds() * 1000)))],
-            )
-    try:
-        yield
-    finally:
-        if previous is not None:
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT set_config(%s, %s, true)", [setting, previous])
 
 
 @contextmanager

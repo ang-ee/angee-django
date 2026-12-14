@@ -219,6 +219,17 @@ def strip_null_bytes(value: Any) -> Any:
     return value
 
 
+def storable_json(value: Any) -> Any:
+    """Return a detached JSON value safe for text and jsonb columns.
+
+    Normalize keys and non-finite numbers before removing NUL from keys and
+    values. Replace lone surrogates with the UTF-8 encoder's question mark.
+    """
+
+    text = canonical_json(strip_null_bytes(json_safe(value)))
+    return json.loads(text.encode("utf-8", "replace").decode("utf-8"))
+
+
 def json_safe(value: Any) -> Any:
     """Return a JSON-serializable representation of ``value``."""
 

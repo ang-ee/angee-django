@@ -59,3 +59,48 @@ A provider backend declares in-process chat support through
 
 See the [agent composition guide](skills/agent-composition/SKILL.md) for runtimes,
 models, tool selection, permissions and resource declarations.
+
+## Turn execution and recovery
+
+Each session runs one turn at a time. [Claim and settlement](models.py) check
+the attempt number, private token and current service user's write access.
+The [worker](sessions.py) freezes each update when the runtime emits it.
+It can save deeply nested tool output in a progress flush or with the answer.
+If a database acknowledgement is lost, the worker checks any saved overlap
+before appending the remaining updates. It can retry saving the result
+within the task's time reserve without repeating inference or tool calls.
+On PostgreSQL, each settlement attempt uses
+[`angee.base.transactions.database_timeout`](../base/transactions.py) to
+limit statement duration and lock waits within the transaction.
+
+If an update cannot be frozen, the worker keeps earlier pending updates and
+fails the turn. A runtime cannot turn a rejected write into a successful
+reply by catching the error. Returning while a flush is still in progress
+also fails the turn, leaving the in-flight write to its original writer.
+
+The last updates, answer, usage and session state commit together. A separate
+status notification lets ACP clients read the result even if the channel
+cannot encode a progress event. If the database rejects the content, the
+worker records the failure with valid integer usage counters and releases
+the session for the next turn.
+
+Stop and Close cancel immediately. Updates emitted before the worker observes
+cancellation can still arrive. A late answer cannot replace the cancellation
+or change usage or replay history. Stop releases a turn left running by a
+crashed worker. If a commit succeeds but its queue notification is lost, a
+queued turn can wait until the next post wakes the session.
+
+## Rolling upgrade
+
+Hosts with Agents need one [project migration](../../../docs/composer.md#project-migration-history).
+After composition, generate it with `manage.py makemigrations agents` on a
+host that authors history. Review the two added columns. The database default
+of zero on `attempt` lets older processes insert rows. A null `claim_token`
+leaves an existing running turn with its original worker until it finishes or
+someone stops it.
+
+On PostgreSQL, validating `attempt >= 0` can scan the turn table under
+`ACCESS EXCLUSIVE`. Time the migration on a populated copy to size the
+deployment window. Run `manage.py migrate` at low traffic **before restarting
+any process**. Web and worker processes can then restart in any order.
+No data migration or stack re-render is required.

@@ -141,8 +141,12 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    operator daemon owns instances, `provisioning.py` the orchestration (module docstring); stack operations are `angee-runtime`.
 
 8. **Converse over ACP.** `AgentSession`/`AgentTurn` persist the chat; `run_session` (`tasks.py`) calls `run_next_turn`, which
-   claims one turn and runs it outside the transaction under the agent principal through the runtime's
-   `SessionRunner.run_turn`, streaming ACP `session/update` payloads; the WebSocket route is `ACP_PATH` (`acp_server.py`).
+   runs one claimed turn outside the transaction under the agent principal through the runtime's
+   `SessionRunner.run_turn`. Send ACP `session/update` payloads through the supplied `emit` callback.
+   Let `TurnStopped` propagate and finish every emission before returning the outcome.
+   [TurnExecution](../../sessions.py) batches updates. [AgentTurn.append_journal](../../models.py)
+   checks the claim and offset on each flush. `run_next_turn` handles settlement retries.
+   The WebSocket route is `ACP_PATH` (`acp_server.py`).
    Sessions grant reader, contributor and inspector access independently of agent Call.
    The contributor can post and stop work. The creator manages sharing and closure.
    Committed direct grant and group membership changes refresh attached sessions.
@@ -160,10 +164,13 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    **Owner rule:** agents owns the seam, runtime addons the loop (`runners.py` docstring); the SDK owns protocol and schemas
    ([Stack](../../../../../docs/stack.md#backend), agent-client-protocol row).
 
-9. **Test with the shared concretes.** `angee.agents.testing.models` supplies the tables; `FakeRunner` and the `runner` fixture
-   (`testing/drivers.py`) stand in for a runtime; the `stub_inference` backend for a provider (`tests/test_agents.py`).
-   Assert actions ran as the principal: `with actor_context(session.agent.principal_subject())` (`test_append_reads_only_lock_and_save_fields_without_system_audits` in `tests/test_agent_sessions.py`);
-   ACP through `WebsocketCommunicator` (`tests/test_agents_acp.py`). **Owner rule:** [source-addon test models](../../../../../docs/checks.md#source-addon-test-models).
+9. **Test with the composed models.** Use `FakeRunner` and the `runner` fixture in
+   [testing/drivers.py](../../testing/drivers.py) for the runtime boundary.
+   For manual execution in tests, retain the claim from `drivers.claim(session)`, pass it to
+   `drivers.append` and `session.settle_turn`, and compare their result enums by identity.
+   See `test_flush_and_final_batch_check_the_agent_principal` in [test_agent_sessions.py](../../tests/test_agent_sessions.py)
+   and the [ACP socket tests](../../../agents_runtime_pydantic/tests/test_agents_acp.py).
+   Follow the [source-addon test model rules](../../../../../docs/checks.md#source-addon-test-models).
 
 ## Do not
 

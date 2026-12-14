@@ -10,6 +10,19 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Agent turns can retry saving a result without rerunning the agent.**
+  Each claim binds progress and settlement to one attempt and service user.
+  Retried writes preserve each update and count usage once. Deeply nested
+  tool output survives settlement. If the worker cannot serialize an update,
+  it keeps earlier pending updates and fails the turn. ACP receives a separate
+  terminal status even if a progress event exceeds the transport's integer
+  range. Stop and Close still cancel immediately.
+  Agents and workflows share `database_timeout` in `angee.base.transactions`,
+  alongside `sqlstate`. The existing workflow import still works.
+  **Upgrade** hosts with Agents using the [rolling migration](src/angee/agents/README.md#rolling-upgrade)
+  for `AgentTurn.attempt` and `claim_token`. Measure the PostgreSQL check scan
+  on a populated copy. Migrate before restarting processes in any order.
+  No stack re-render is required.
 - **Breaking workflow changes.** `WorkflowRun.objects.reap_interrupted()` and
   `WorkflowRun.interrupt()` are removed. Delete calls to them. Existing
   INTERRUPTED runs remain readable. Graceful interruption settles the worker's
@@ -8995,9 +9008,10 @@ live in code docstrings.
   `File.purge_if_unretained` treats
   every reverse foreign key as retention regardless of `on_delete`, including
   a committed `messaging.Part.file` with `SET_NULL`.
-- Workflows and extraction: `workflows.transactions` owns `RETRYABLE_SQLSTATES`,
-  `sqlstate`, `database_timeout` and `isolate_failure`; private manager copies
-  are removed. `StepContext` requires its `runner`. `Settlement` replaces the
+- Workflows and extraction drop private manager copies of transaction helpers.
+  `angee.base.transactions` owns `RETRYABLE_SQLSTATES`, `sqlstate` and
+  `database_timeout`. `angee.workflows.transactions` owns `isolate_failure`.
+  `StepContext` requires its `runner`. `Settlement` replaces the
   result union and private base with an abstract class; extending it is
   framework-internal, while addons return `Done`, `Wait`, `NextPage`, `Ask` or
   `Fail`. Attempt errors retain exception types and causes and, like stacktraces,
