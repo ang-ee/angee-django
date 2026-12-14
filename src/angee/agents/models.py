@@ -3276,22 +3276,20 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
                 .exclude(session_id__in=closing)
                 .values_list("session_id", flat=True)
             )
-            sessions = list(
-                self.model.system_queryset(lock=("self",))
-                .filter(pk__in=closing | stopping)
-                .exclude(status=SessionStatus.CLOSED)
-                .order_by("pk")
+            affected = (
+                self.model.system_queryset().filter(pk__in=closing | stopping).exclude(status=SessionStatus.CLOSED)
             )
-            for session in sessions:
-                if session.pk in closing:
-                    session._close_locked()
-                else:
-                    with system_context(reason="agents.session.cancel_turn"):
-                        selected = session.turns.system_context(reason="agents.session.cancel_turn").filter(pk__in=stop)
-                        session._stop_locked(selected)
-            for session in sessions:
-                if session.pk not in closing:
-                    session._reconcile_queue()
+            with self.model.status_transitions.lock_rows(affected) as sessions:
+                for session in sessions:
+                    if session.pk in closing:
+                        session._close_locked()
+                    else:
+                        with system_context(reason="agents.session.cancel_turn"):
+                            selected = session.turns.system_context(reason="agents.session.cancel_turn")
+                            session._stop_locked(selected.filter(pk__in=stop))
+                for session in sessions:
+                    if session.pk not in closing:
+                        session._reconcile_queue()
 
     def close_for_agent_as_system(self, agent: Any) -> None:
         """Close an agent's sessions as part of its authorized in-process teardown."""
@@ -3573,14 +3571,15 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
                 self.mark_closed()
 
     def _stop_locked(self, turns: AgentTurnQuerySet[AgentTurn], *, closing: bool = False) -> None:
-        """Apply Stop in queue order. Only the caller can choose the final head."""
-        for current in turns.lock_if_supported().order_by("index"):
-            if current.status == TurnStatus.PENDING:
-                current.mark_canceled()
-            elif current.status == TurnStatus.RUNNING:
-                current.mark_stopping()
-            elif current.status == TurnStatus.AWAITING_APPROVAL:
-                self._finish_turn(current, TurnStatus.CANCELED, project=not closing)
+        """Lock by primary key, then apply Stop in queue order before choosing a head."""
+        with self.turn_model().status_transitions.lock_rows(turns) as locked:
+            for current in sorted(locked, key=lambda turn: turn.index):
+                if current.status == TurnStatus.PENDING:
+                    current.mark_canceled()
+                elif current.status == TurnStatus.RUNNING:
+                    current.mark_stopping()
+                elif current.status == TurnStatus.AWAITING_APPROVAL:
+                    self._finish_turn(current, TurnStatus.CANCELED, project=not closing)
 
     def stop_turns(self, turn_ids: Collection[int], *, actor: Any = None) -> None:
         """Request Stop for these turns together and reconcile the queue once."""

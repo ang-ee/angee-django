@@ -261,9 +261,10 @@ remains in the writer's transaction through `run_stopping`.
 
 `WorkflowRun.generation` starts at zero. The first transition from open to
 terminal increments it in the terminal update, before cleanup. Retry keeps
-that generation. `WorkflowRun.objects.admits(run_id, generation, lock=...)`
-checks that the run still exists at that generation. A claim holds the
-no-key update lock until commit. A read without a lock sees committed state.
+that generation. [`WorkflowRunQuerySet.admits`](managers.py) checks that the
+run still exists at the bound generation. Claims call
+`WorkflowRun.objects.admits(run_id, generation, lock=True)` to hold the
+no-key update lock until commit. Use `lock=False` for a committed read.
 All existing Workflows hosts require [G1](../agents/README.md#prepare-project-history).
 
 The outermost `lock_run` sends [`run_lock_scope`](signals.py) once with its

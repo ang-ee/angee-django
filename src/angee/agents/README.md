@@ -140,8 +140,10 @@ governor ends still needs Stop, settlement or expiry.
 run after an agents session or turn or start another outermost run-lock
 scope in the same transaction after release. [Workflow cleanup](../workflows_agents/README.md#conversations)
 collects the whole tree. `AgentSession.objects.release(close=..., stop=...)`
-locks the union of open sessions in primary-key order, closes owned sessions,
-stops selected turns on survivors and reconciles each survivor once.
+locks the union of open sessions in one query, in primary-key order, before
+the first change. Close and Stop reuse that read for session transitions.
+Stop locks each session's turn batch in primary-key order and processes it
+in queue order. After all closes and stops, each survivor reconciles once.
 
 ### Delivery and control
 

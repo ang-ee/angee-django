@@ -1603,6 +1603,11 @@ those models ([shared test graph](../../tests/models.py)).
   Transition bodies assign companion field names to
   `StateTransitionsMixin.transition_fields`; `save_state` writes them with the
   state and resets the collection even on failure. Never delete this attribute.
+  `save_state` checks the source under a row lock and raises `TransitionNotAllowed`
+  if another transition won the race. For a batch, use the declaration's
+  `lock_rows(queryset)` context to lock all rows in primary-key order before
+  any write. Use each returned instance as the sole writer of that state in
+  the scope. Its first save of the guarded field reuses the locking read.
   Guards follow Django's final concrete fields, including inherited and deferred
   columns. See [seeded transition state](#seeded-transition-state) for initialization.
   Reload committed state through `AngeeModel.refresh_from_db`, or copy loaded
@@ -1782,10 +1787,6 @@ those models ([shared test graph](../../tests/models.py)).
   outside its scope. Compose `HierarchyQuerySet` before every other queryset
   guard, including on secondary managers; the base `angee.E021` check rejects
   ordering or `update` overrides that path maintenance would bypass.
-  `StateField` transitions guarded by `save_state` get an
-  optimistic-concurrency guard for free: the committed source is re-read under the
-  same lock before the write, so a lost race raises `TransitionNotAllowed` instead
-  of double-applying (e.g. double-posting a ledger).
 - **`MembershipDecisionMixin` owns plain roster decisions, not provenance.**
   A subclass that needs REBAC side effects overrides the transition; never add
   REBAC writes to the shared mixin.

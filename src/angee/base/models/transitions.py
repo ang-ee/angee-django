@@ -80,6 +80,7 @@ from django.dispatch import receiver
 from angee.base.exceptions import TransitionNotAllowed
 from angee.base.fields.state import StateField, enum_member_for
 from angee.base.models.persistence import PersistenceMixin
+from angee.base.querysets import AngeeQuerySetMixin
 
 Condition = Callable[[models.Model], bool]
 SuccessHook = Callable[..., None]
@@ -171,6 +172,7 @@ class StateTransitionsMixin(PersistenceMixin):
     transition_fields: set[str] | frozenset[str] = frozenset()
     _angee_transition_write_fields: set[str] | None = None
     _angee_transition_save: str | None = None
+    _angee_locked_source: tuple[int, Any, str, Any] | None = None
 
     class Meta:
         abstract = True
@@ -315,6 +317,28 @@ class StateTransitions:
                     continue
                 seen.add(method_name)
                 self._validate_declared_transition(spec)
+
+    @contextmanager
+    def lock_rows[T: StateTransitionsMixin](self, rows: AngeeQuerySetMixin[T]) -> Iterator[tuple[T, ...]]:
+        """Lock the whole batch in primary-key order before transitioning any row.
+
+        Use each returned instance as the sole writer of this state in the
+        scope. Its first save verifies the source against the locking read.
+        Deferred states, copies and later saves get the usual check.
+        """
+
+        field = self.field.attname
+        selection = rows.lock_if_supported().order_by("pk")
+        with transaction.atomic(using=selection.db, savepoint=False):
+            locked = tuple(selection)
+            try:
+                for row in locked:
+                    if field in row.__dict__:
+                        row._angee_locked_source = (id(row), row.pk, field, row.__dict__[field])
+                yield locked
+            finally:
+                for row in locked:
+                    row._angee_locked_source = None
 
     def run(
         self,
@@ -679,14 +703,12 @@ def save_state(
 ) -> None:
     """Persist a transition-owned state change plus method-touched fields.
 
-    An optimistic concurrency guard brackets the write: the row is locked and its
-    committed state re-read, and a divergence from ``source`` (a concurrent
-    transition already advanced the row) raises :class:`TransitionNotAllowed` rather
-    than silently double-applying the transition — the document-row race that would
-    post a ledger entry twice. The guard and the ``save`` share one transaction, and
-    the guard only *verifies*; ``instance.save`` still performs the ``source ->
-    target`` column write, so ``post_save`` receivers, audit stamping, ``changes``
-    publishers, and pre-save change trackers observe the real old->new transition.
+    The guard compares the state read under lock with ``source`` and raises
+    :class:`TransitionNotAllowed` if they differ. ``StateTransitions.lock_rows``
+    supplies that read for the first transition of each locked state.
+    The guard and ``instance.save`` share one transaction. The native save
+    performs the write so ``post_save`` receivers, audit stamping, ``changes``
+    publishers and pre-save change trackers observe the real transition.
     ``StateTransitionsMixin.transition_fields`` supplies companion field names
     and is reset after the attempt, whether the guard and save succeed or fail.
     """
@@ -698,19 +720,21 @@ def save_state(
     fields = {field_name, *guarded.transition_fields}
     try:
         with transaction.atomic():
-            _verify_uncontended_source(instance, field_name, source, target)
+            _verify_uncontended_source(guarded, field_name, source, target)
             instance.save(update_fields=fields)
     finally:
         guarded.transition_fields = frozenset()
 
 
-def _verify_uncontended_source(instance: models.Model, field_name: str, source: Any, target: Any) -> None:
-    """Lock the row and reject a committed state that already left ``source``."""
+def _verify_uncontended_source(instance: StateTransitionsMixin, field_name: str, source: Any, target: Any) -> None:
+    """Consume the matching locking read once, otherwise lock and read this row."""
 
-    if not isinstance(instance, PersistenceMixin):
-        raise TypeError("Guarded state transitions require PersistenceMixin.")
-    reader = type(instance).system_queryset(lock=("self",))
-    committed = reader.filter(pk=instance.pk).values_list(field_name, flat=True).first()
+    match instance._angee_locked_source:
+        case (identity, pk, name, committed) if identity == id(instance) and pk == instance.pk and name == field_name:
+            instance._angee_locked_source = None
+        case _:
+            reader = type(instance).system_queryset(lock=("self",))
+            committed = reader.filter(pk=instance.pk).values_list(field_name, flat=True).first()
     field = cast(StateField, instance._meta.get_field(field_name))
     if _state_key(field, committed) != _state_key(field, source):
         raise TransitionNotAllowed(_message(field, source, target, "state changed under a concurrent transition"))

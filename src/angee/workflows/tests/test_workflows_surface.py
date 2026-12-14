@@ -55,8 +55,8 @@ EXPECTED_VERBS = {
     "Workflow.queryset": "bulk_create update",
     "WorkflowRun.manager": "cancel cancel_abandoned discard_exact prune reprocess start",
     "WorkflowRun.queryset": (
-        "about about_filter blocking concerns for_subject lock_owned_runs lock_run lock_run_tree retention_candidates "
-        "with_ancestors with_descendants working_on"
+        "about about_filter admits blocking concerns for_subject lock_owned_runs lock_run lock_run_tree "
+        "retention_candidates with_ancestors with_descendants working_on"
     ),
 }
 

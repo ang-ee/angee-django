@@ -185,6 +185,33 @@ def test_coroutine_governor_is_refused_at_connection():
         signals.govern_turns(receive, sender=Agent, dispatch_uid="test.async")
 
 
+def test_release_reuses_locked_sessions_for_close_and_parked_stop(session, capture_tasks):
+    closing = AgentSession.objects.start(session.agent, user=session.user, context={})
+    closing.post("First")
+    closing.post("Second")
+    parked = session.post("Parked")
+    successor = session.post("Next")
+    drivers.make_parked(drivers.claim(session).turn)
+    capture_tasks.clear()
+
+    with CaptureQueriesContext(connection) as queries:
+        AgentSession.objects.release(close=[closing.pk], stop=[parked.pk])
+
+    reads = [q["sql"] for q in queries if 'FROM "agents_agentsession"' in q["sql"]]
+    assert len(reads) == 1 and 'ORDER BY "agents_agentsession"."id" ASC' in reads[0]
+    batches = [
+        q["sql"]
+        for q in queries
+        if q["sql"].startswith('SELECT "agents_agentturn"."id",')
+        and '"agents_agentturn"."session_id" =' in q["sql"].partition(" WHERE ")[2]
+    ]
+    assert len(batches) == 2 and all('ORDER BY "agents_agentturn"."id" ASC' in sql for sql in batches)
+    closing.refresh_from_db()
+    session.refresh_from_db()
+    assert (closing.status, session.status) == ("closed", "idle")
+    assert deliveries(capture_tasks) == [successor.pk]
+
+
 def test_release_locks_the_union_once_and_reconciles_survivors_once(session, capture_tasks):
     sessions = [session] + [AgentSession.objects.start(session.agent, user=session.user, context={}) for _ in range(2)]
     heads = [row.post("Stop") for row in sessions]

@@ -10,6 +10,11 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Workflow turn release.** Close and Stop reuse the single ordered session
+  lock through `StateTransitions.lock_rows`. Stop locks turn batches by primary
+  key and applies changes in queue order. This fix requires no additional
+  migration or stack re-render beyond the 4c upgrade below.
+
 - **Breaking change to workflow turn admission (4c).** Replace
   `AgentSession.post(dispatch_expires=...)` with `post(admission=...)`.
   The turn keeps its governor, generation and one start deadline.
