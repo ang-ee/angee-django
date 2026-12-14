@@ -92,6 +92,9 @@ live in code docstrings.
   `manage` and now explicitly refuse pair subjects. Message moves require
   `share` on the stored source thread even when the relation is hidden.
   File drafts reject stale record types and work keys require a guarded queue lookup.
+- **Celery beat preserves declared task expiry.** The jobs scheduler now
+  saves `options.expires` from `CELERY_BEAT_SCHEDULE` and passes it to Celery
+  after a database reload. The next beat start updates existing rows in place.
   Hosts need no migration or stack re-render (`angee stack update`).
 
 - **A mount sync stops at its time budget and continues.** A large mount no

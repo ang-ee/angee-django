@@ -5,20 +5,26 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from datetime import datetime, timedelta
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
-from celery import Task, shared_task
+from celery import Celery, Task, shared_task
 from celery.exceptions import Retry
 from django.apps import apps
 from django.db import transaction
+from django.db.utils import OperationalError
+from django_celery_beat import schedulers as native
+from django_celery_beat.models import IntervalSchedule, PeriodicTask
 from rebac import current_evaluator, evaluator_scope
 
 from angee.base.testing.host import render_project_entrypoint
+from angee.jobs import scheduler as jobs_scheduler
 from angee.jobs.enqueue import celery_app, enqueue_task
+from angee.jobs.scheduler import DatabaseScheduler
 from angee.jobs.testing import capture_task_sends
 from angee.jobs.testing import capture_tasks as capture_tasks
 from angee.jobs.timeouts import task_claim_lease, task_time_budget
@@ -252,42 +258,111 @@ def test_job_autoconfig_declares_celery_defaults_only() -> None:
     assert "CELERY_BEAT_SCHEDULE_FILENAME" not in SETTINGS
 
 
-@pytest.mark.django_db
-def test_beat_database_schedule_is_owned_by_code(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Setup writes declared entries and prunes rows code no longer declares."""
-
-    from celery import Celery
-    from django_celery_beat import schedulers as native
-    from django_celery_beat.models import IntervalSchedule, PeriodicTask
-
-    from angee.jobs.scheduler import DatabaseScheduler
-
-    # The library recycles connections between reads; the in-memory test
-    # database would not survive being closed.
+@pytest.fixture
+def beat_app(monkeypatch: pytest.MonkeyPatch) -> Iterator[Celery]:
+    """Keep beat's connection recycling from closing the test transaction."""
     monkeypatch.setattr(native, "close_old_connections", lambda: None)
+    with Celery("beat-test", set_as_current=False, broker="memory://") as app:
+        yield app
+
+
+@pytest.mark.django_db
+def test_beat_database_schedule_is_owned_by_code(beat_app: Celery) -> None:
+    """Setup writes declared entries and prunes rows code no longer declares."""
 
     every_minute = IntervalSchedule.objects.create(every=60, period=IntervalSchedule.SECONDS)
     PeriodicTask.objects.create(name="retired.tick", task="retired.tick", interval=every_minute)
-    app = Celery("beat-ownership-test", set_as_current=False)
-    app.conf.beat_schedule = {"kept.tick": {"task": "kept.tick", "schedule": 30.0}}
+    beat_app.conf.beat_schedule = {"kept.tick": {"task": "kept.tick", "schedule": 30.0}}
 
-    DatabaseScheduler(app=app)
+    scheduler = DatabaseScheduler(app=beat_app)
 
     names = set(PeriodicTask.objects.values_list("name", flat=True))
     assert "retired.tick" not in names
     assert "kept.tick" in names
+    assert "expires" not in scheduler.schedule["kept.tick"].options
     # Library defaults (the result backend cleanup) are declared too, never pruned.
-    assert "celery.backend_cleanup" in names
+    assert PeriodicTask.objects.get(name="celery.backend_cleanup").expire_seconds == 12 * 3600
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "expires,seconds",
+    [
+        pytest.param(45, 45, id="integer"),
+        pytest.param(0.25, 1, id="fractional"),
+        pytest.param(timedelta(days=1, seconds=5), 86_405, id="timedelta"),
+    ],
+)
+def test_beat_rebuilds_relative_expiry(expires: float | timedelta, seconds: int) -> None:
+    DatabaseScheduler.Entry.from_entry("tick", task="tick", schedule=15.0, options={"expires": expires})
+
+    row = PeriodicTask.objects.get(name="tick")
+    assert (row.expire_seconds, row.expires) == (seconds, None)
+    assert native.ModelEntry(row).options["expires"] == seconds
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("naive", [False, True])
+def test_beat_rebuilds_absolute_expiry(naive: bool) -> None:
+    deadline = datetime(2050, 1, 1, tzinfo=UTC)
+    expires = deadline.replace(tzinfo=None) if naive else deadline
+    entry = DatabaseScheduler.Entry.from_entry("tick", task="tick", schedule=15.0, options={"expires": expires})
+    assert entry.options["expires"] == deadline
+
+    row = PeriodicTask.objects.get(name="tick")
+    assert (row.expire_seconds, row.expires) == (None, deadline)
+    assert native.ModelEntry(row).options["expires"] == deadline
+
+
+@pytest.mark.django_db
+def test_beat_rejects_conflicting_expiry_options() -> None:
+    with pytest.raises(ValueError, match="expires.*expire_seconds"):
+        DatabaseScheduler.Entry.from_entry(
+            "tick", task="tick", schedule=15.0, options={"expires": 45, "expire_seconds": 60}
+        )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("expires,seconds", [(45, 45), (0, 0), (-1, 0)])
+def test_beat_publishes_expiry_after_reload(beat_app: Celery, expires: int, seconds: int) -> None:
+    task = Mock()
+    beat_app.tasks["tick"] = task
+    beat_app.conf.beat_schedule = {
+        "tick": {"task": "tick", "schedule": 15.0, "options": {"expires": expires, "queue": "periodic"}},
+    }
+    scheduler = DatabaseScheduler(app=beat_app)
+
+    scheduler.apply_async(scheduler.all_as_schedule()["tick"])
+
+    task.apply_async.assert_called_once()
+    options = task.apply_async.call_args.kwargs
+    assert (options["expires"], options["queue"]) == (seconds, "periodic")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "previous,options,seconds",
+    [
+        pytest.param(None, {"expires": 45}, 45, id="upgrade"),
+        pytest.param(datetime(2050, 1, 1, tzinfo=UTC), {"expires": 45}, 45, id="replace-deadline"),
+        pytest.param(datetime(2050, 1, 1, tzinfo=UTC), {}, None, id="remove-deadline"),
+    ],
+)
+def test_beat_setup_updates_existing_expiry(
+    beat_app: Celery, previous: datetime | None, options: dict[str, int], seconds: int | None
+) -> None:
+    interval = IntervalSchedule.objects.create(every=15, period=IntervalSchedule.SECONDS)
+    row = PeriodicTask.objects.create(name="tick", task="tick", interval=interval, expires=previous, total_run_count=7)
+    beat_app.conf.beat_schedule = {"tick": {"task": "tick", "schedule": 15.0, "options": options}}
+
+    DatabaseScheduler(app=beat_app, lazy=True).setup_schedule()
+
+    row.refresh_from_db()
+    assert (row.expire_seconds, row.expires, row.total_run_count) == (seconds, None, 7)
 
 
 def test_beat_keeps_its_last_schedule_when_the_database_read_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     """Embedded beat has no supervisor: a failed re-read must not end it."""
-
-    from django.db.utils import OperationalError
-    from django_celery_beat.schedulers import DatabaseScheduler as NativeDatabaseScheduler
-
-    from angee.jobs import scheduler as jobs_scheduler
-    from angee.jobs.scheduler import DatabaseScheduler
 
     recycled: list[bool] = []
     monkeypatch.setattr(jobs_scheduler, "close_old_connections", lambda: recycled.append(True))
@@ -297,7 +372,7 @@ def test_beat_keeps_its_last_schedule_when_the_database_read_fails(monkeypatch: 
     def unavailable(self: object) -> dict[str, object]:
         raise OperationalError("database restarting")
 
-    monkeypatch.setattr(NativeDatabaseScheduler, "all_as_schedule", unavailable)
+    monkeypatch.setattr(native.DatabaseScheduler, "all_as_schedule", unavailable)
 
     assert scheduler.all_as_schedule() == {"kept.tick": scheduler._schedule["kept.tick"]}
     # The broken connection is dropped so the next re-read reconnects.
