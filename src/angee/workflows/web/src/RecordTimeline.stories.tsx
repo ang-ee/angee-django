@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { type ComponentProps, useMemo } from "react";
 import { operationDocuments } from "@angee/gql/console/actions";
 import { decisionLinkFixture, decisionRecordFixture, decisionResourceFixture, decisionUserFixture } from "@angee/decisions/testing";
 import { storyAppearance, type RuntimeFixtureProps, RoutedRuntimeFixture, storySchema, type GraphQLWireRequest } from "@angee/storybook/testing";
@@ -33,10 +33,11 @@ const runtime = {
 };
 
 /** The real read and inline mutation owners over a neutral, disposable transport. */
-export function TimelineStory({ appearance, state = "decision", collapsed = false, duplicateRisk = false, data, onRequest }: {
+export function TimelineStory({ appearance, state = "decision", collapsed = false, duplicateRisk = false, data, onRequest, queryClient }: {
   appearance?: RuntimeFixtureProps["appearance"];
   state?: TimelineState; collapsed?: boolean; duplicateRisk?: boolean; onRequest?: (request: GraphQLWireRequest) => void;
   data?: TimelineSelection;
+  queryClient?: ComponentProps<typeof RoutedRuntimeFixture>["queryClient"];
 }) {
   const schemas = useMemo(() => {
     let current = data ?? timelineFixture(state);
@@ -55,7 +56,7 @@ export function TimelineStory({ appearance, state = "decision", collapsed = fals
       notes_by_pk: () => ({ id: "nte_7", revision: 1, display_name: current.open_decision_count ? "Review notes" : "Reviewed notes", body: "A record to check.", permissions: ["write"] }),
     }, { schema: "console", onRequest, resources: [resource, decisionResourceFixture, decisionLinkFixture, decisionUserFixture, runResourceFixture, stepRunResourceFixture, attemptResourceFixture, recordResourceFixture, watchResourceFixture] });
   }, [state, duplicateRisk, data, onRequest]);
-  return <RoutedRuntimeFixture appearance={appearance} activeSchema="console" schemas={schemas} initialEntry="/notes/nte_7" collectionPath="/notes" resourceLabel="Notes" runtime={runtime} operationDocuments={{ console: operationDocuments }}>
+  return <RoutedRuntimeFixture queryClient={queryClient} appearance={appearance} activeSchema="console" schemas={schemas} initialEntry="/notes/nte_7" collectionPath="/notes" resourceLabel="Notes" runtime={runtime} operationDocuments={{ console: operationDocuments }}>
     <RecordFieldMarksProvider><ChatterProvider defaultCollapsed={collapsed}><TimelineLayout set={state === "set"} /></ChatterProvider></RecordFieldMarksProvider>
   </RoutedRuntimeFixture>;
 }

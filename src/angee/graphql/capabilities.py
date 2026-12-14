@@ -14,13 +14,12 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import models
 from rebac import current_actor
 from rebac import permission_expression as native_permission_expression
-from rebac.relation_loading import relation_actor
 from strawberry.extensions import FieldExtension
 from strawberry.types.field import StrawberryField
 from strawberry_django.fields.field import StrawberryDjangoField
 
 from angee.base.managers import AngeeManager
-from angee.base.permissions import declared_rebac_definition, require_rebac_queryset
+from angee.base.permissions import declared_rebac_definition, queryset_reader, require_rebac_queryset
 
 _ACTOR = "_angee_permission_actor"
 
@@ -154,7 +153,7 @@ def permission_expression(queryset: models.QuerySet[Any], name: str) -> models.E
     without an actor holds nothing, as does an unpinned queryset inside
     ``system_context``, whose relation actor REBAC leaves unset.
     """
-    return _actor_permission(queryset.model, name, queryset.actor() or relation_actor(queryset))
+    return _actor_permission(queryset.model, name, queryset_reader(queryset))
 
 
 def _actor_permission(model: type[models.Model], name: str, actor: Any) -> models.Expression:

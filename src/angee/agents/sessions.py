@@ -31,8 +31,8 @@ from angee.agents.models import (
 )
 from angee.agents.protocol import TURN_PROGRESS_UNSAVED_MESSAGE, TURN_RUNTIME_FAILURE_MESSAGE
 from angee.agents.runners import TurnOutcome
-from angee.base.locks import database_timeout
 from angee.base.serialization import canonical_json, storable_json
+from angee.base.transactions import database_timeout
 from angee.jobs.timeouts import TASK_SETTLEMENT_RESERVE_SECONDS, task_time_budget
 
 logger = logging.getLogger(__name__)

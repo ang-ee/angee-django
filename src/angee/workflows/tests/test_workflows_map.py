@@ -355,7 +355,7 @@ def test_operator_wait_in_a_body_requires_duplicate_acknowledgement(execution, m
     assert item.status == "waiting" and item.waiting_kind == "error"
     with pytest.raises(ValidationError, match="duplicate"):
         StepRun.objects.retry_step(item, actor=actor)
-    StepRun.objects.retry_step(item, actor=actor, accept_duplicate=True)
+    StepRun.objects.retry_step(item, actor=actor, accept_duplicate=True, expected_attempt=item.attempt)
     run_until(run)
     assert run.status == "succeeded" and identities[0] == identities[1]
     assert body_rows(run).get().rank == mapped.rank

@@ -18,6 +18,8 @@ from rebac.errors import MissingActorError
 from rebac.testing import install_schema
 
 from angee.base.models.base import AngeeModel
+from angee.base.signals import pre_grant_write
+from angee.base.testing.queries import statement_startswith
 from angee.base.testing.tables import model_tables
 from angee.resources.entries import EntryGraph, GrantGroup, GrantRow, LoadResult, ResourceEntry
 from angee.resources.exceptions import ResourceLoadError
@@ -2021,19 +2023,12 @@ def test_grant_tuple_resolves_xref_const_role_and_wildcard(tmp_path: Path) -> No
 
 
 @pytest.mark.django_db(transaction=True)
-def test_grant_fixtures_load_and_are_idempotent(tmp_path: Path, monkeypatch: Any) -> None:
-    """A grants-tier fixture materializes REBAC tuples idempotently through the loader.
-
-    An unchanged re-load is a *true* no-op: only missing tuples are written, so the
-    second load has nothing for ``write_grants`` to write — no audit entry
-    or zookie bump for grants that already exist.
-    """
+def test_grant_fixtures_load_and_are_idempotent(tmp_path: Path, request: pytest.FixtureRequest) -> None:
+    """The initial load writes both standing shares. Reloading them sends no write notification."""
 
     from django.contrib.auth import get_user_model
     from rebac import to_subject_ref
     from rebac.models import active_relationship_model
-
-    from angee.resources import grants as grants_module
 
     install_schema("""
         definition auth/user {}
@@ -2042,15 +2037,13 @@ def test_grant_fixtures_load_and_are_idempotent(tmp_path: Path, monkeypatch: Any
     """)
 
     written: list[int] = []
-    real_write = grants_module.write_grants
 
-    def _spy_write(*, grants: Any, origin: str) -> Any:
-        rows = list(grants)
-        written.append(len(rows))
-        assert origin == "resources.grants.load"
-        return real_write(grants=rows, origin=origin)
+    def observe(*, grants: Any, origin: str, **kwargs: Any) -> None:
+        if origin == "resources.grants.load":
+            written.append(len(grants))
 
-    monkeypatch.setattr(grants_module, "write_grants", _spy_write)
+    pre_grant_write.connect(observe)
+    request.addfinalizer(lambda: pre_grant_write.disconnect(observe))
 
     class GrantLoadLedger(Resource):
         """Concrete resource ledger for grant-load tests."""
@@ -2281,7 +2274,12 @@ def test_unchanged_grant_batches_use_one_native_key_read(db: None, tmp_path: Pat
         audit_count = PermissionAuditEvent.objects.count()
         with CaptureQueriesContext(connection) as captured:
             assert materialize_grant_groups(groups, ledger_model=ResourceLedger, addon_aliases={}) == (0, 24)
-        assert len(captured) == 1
+        # The operation is atomic even when the comparison finds no work.
+        (read,) = (
+            query["sql"] for query in captured
+            if not statement_startswith(query["sql"], ("BEGIN", "COMMIT", "SAVEPOINT", "RELEASE"))
+        )
+        assert statement_startswith(read, "SELECT")
         assert PermissionAuditEvent.objects.count() == audit_count
 
 

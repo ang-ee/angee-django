@@ -23,6 +23,10 @@ When extending a generated manager, bind native `Manager.from_queryset(...)`
 to a module-level name before using it as a class base, as in
 [`AngeeManager`](../../src/angee/base/managers.py). Leave that assignment inferred:
 direct class-base calls and `Any` annotations bypass django-stubs' native factory hook.
+[Angee's typing plugin](../../src/angee/base/typing.py) uses that same factory
+for trash scopes and [`system_queryset()`](../../src/angee/base/models/persistence.py).
+A mixin that needs a richer host should declare it under `TYPE_CHECKING` while
+retaining its runtime bases and cooperative `super()` calls.
 
 ## Django-Native Rule
 
@@ -143,6 +147,11 @@ Use these owners instead of maintaining another contract in an addon:
   once. Replays recheck authority and validate the original setup-receipt fingerprint;
   they do not reset later edits. Resume existing partial rows through their
   owners instead of issuing independent browser writes.
+- REBAC subject enumeration can yield a `WildcardSubject` with exclusions.
+  Use [`actor_user_id`](../../src/angee/base/permissions.py) for a single user
+  key. A wildcard audience has none. Only pass concrete
+  `SubjectRef` values to `resolve_subjects`. See [the reader projection](../../src/angee/iam/schema.py)
+  and [the workflow preview](../../src/angee/workflows/triggers.py).
 - Actor summary fields compose native SQL scopes before counting. Proposals'
   [`clarification_waiting_users`](../../src/angee/proposals/models.py) owns
   both recipient projections and attention counts, so hidden questions and
@@ -2329,16 +2338,21 @@ with no lock owner.
 
 ### Direct record access
 
-All admitted tuple grants and revocations go through
-[`write_grants`](../../src/angee/base/grants.py), with a named origin. Callers keep
+All admitted tuple grants and revocations go through the
+[grant writer](../../src/angee/base/grants.py), with a named origin. Callers keep
 their owning permission checks and native exact/filter deletion semantics. The
 writer composes REBAC's validation, audit and consistency APIs; IAM's transactional
 receiver enforces member-only roles through the composed user hook. Record-share
 signals retain the model's lock and subject admission and carry the same origin.
 
-Temporary business shares pass a lifecycle `mark` through that same writer.
+Use `write_grants` for explicit changes. It writes and audits every addition.
+Use `reconcile_grants` to ensure standing shares or, in system context, to
+replace one lifecycle mark's desired set. Serialize callers for the same mark
+and keep the operation safe to replay. Each stage takes effect immediately.
+Only marked stages retain that mark when the operation returns.
+
 [`GrantOrigin`](../../src/angee/base/models/grants.py) attaches the mark to the
-native relationship row; it grants no authority itself. Admitted terminal
+native relationship row. It grants no authority itself. Admitted terminal
 cleanup uses `release_grants`, retaining standing shares and other live origins.
 Native revocation cascades the metadata, so later re-grants are independent.
 
@@ -2746,8 +2760,11 @@ bridge advisory lock as polling and delivery settlement.
   verbs cannot clear.
 - **Only a known-broken handshake latches.** A transient failure
   (`angee.integrate.errors.is_transient_failure`: a dropped connection, a DNS or
-  resource error, a crashed session process) is not evidence the account needs
-  repair, so it must never park a live bridge behind the operator's verb.
+  resource error, a crashed session process, a failure processing a received
+  event — `angee.integrate.session.LiveEventError`) is not evidence the account
+  needs repair, so it must never park a live bridge behind the operator's verb.
+  One received item that cannot land is logged and skipped by its session
+  (`LiveChannelSession` skips the message) rather than ending the session.
   `Bridge.record_live_session_failure` owns every live-session failure: it shows
   a transient one on the sync axis and defers the reconciler's restart
   (`live_retry_at`) by the shared doubling backoff. Pairing, the generic repair
@@ -2804,8 +2821,10 @@ bridge advisory lock as polling and delivery settlement.
   cleanup seam for terminal transitions. Deferred cancellation schedules the
   transition after the caller releases its locks. Decorate receivers with
   `isolated_run_cleanup` before connecting them; they must be idempotent.
-  The decorator isolates each receiver's database cleanup in a savepoint and logs its
-  failure without interrupting the terminal write or other receivers.
+  Each receiver runs in a savepoint. A PostgreSQL lock timeout during cleanup
+  rolls back the terminal transition so recovery or cancellation can retry it.
+  The decorator logs other failures and lets the terminal write and remaining
+  receivers proceed.
 - **`WorkflowGraph` owns graph policy.** The deterministic graph owns input
   bindings, readiness, failure routing and result projection.
   [`Definition`](../../src/angee/workflows/definition.py) composes
@@ -2839,9 +2858,9 @@ bridge advisory lock as polling and delivery settlement.
   transition is a `StepRun` verb (`wake`, `reap`) that
   reports whether its run must replan; managers and querysets own row-set verbs
   and act on a locked run only through its verbs (`admit_subject`, `reopen`,
-  `interrupt`, `cancel_owned_work`).
+  `cancel_owned_work`).
 - **Queryset verbs own transitions and companion fields.** `StepRunQuerySet`
-  owns `claim`, `settle`, `to_succeeded`, `fail_attempt`, `to_waiting`,
+  owns `claim`, `settle`, `to_succeeded`, `fail_attempt`, `interrupt_attempt`, `to_waiting`,
   `to_ready` and `cancel_open`. `StepAttemptQuerySet.close` owns attempt closure.
   Conditional updates check the attempt fence. Lifecycle recovery rechecks
   waits and expired claims under `lock_run`. The effect marker and heartbeat

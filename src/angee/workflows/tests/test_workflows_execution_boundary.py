@@ -9,6 +9,7 @@ from django.db import transaction
 from django.test import override_settings
 from rebac import system_context
 
+from angee.base import transactions
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.workflows.execution import executor
 from angee.workflows.scheduling import ExecutionLimits
@@ -19,6 +20,7 @@ from angee.workflows.testing.review import answer, questions, start_review
 from angee.workflows.testing.review import review as review
 from angee.workflows.testing.scheduling import FakeScheduler
 from angee.workflows.testing.steps import Echo, document
+from angee.workflows.transactions import database_timeout
 
 Decision = apps.get_model("decisions", "Decision")
 StepAttempt = apps.get_model("workflows", "StepAttempt")
@@ -26,6 +28,10 @@ StepRun = apps.get_model("workflows", "StepRun")
 WorkflowRun = apps.get_model("workflows", "WorkflowRun")
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("workflow_step_classes")]
+
+
+def test_workflows_reexport_the_base_database_timeout():
+    assert database_timeout is transactions.database_timeout
 
 
 def test_fake_delivery_executes_with_the_invocations_budget(execution, register_step, monkeypatch):
@@ -106,7 +112,9 @@ def test_invalid_scheduler_configuration_rolls_back_an_ordinary_decision(review,
 
 def independent_request(actor, people, subject):
     return DecisionRequest(
-        kind="independent_question", records=(subject,), assignees=people,
+        kind="independent_question",
+        records=(subject,),
+        assignees=people,
         requester=actor,
         proposal=DecisionProposal(alternatives=[{"key": "approve", "label": "Approve", "outcome": "approved"}]),
     )

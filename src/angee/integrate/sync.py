@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from angee.jobs.timeouts import task_time_budget
 
 if TYPE_CHECKING:
     from angee.integrate.models import Bridge
@@ -36,6 +38,19 @@ def current_progress_bridge() -> Bridge | None:
     """Return the bridge whose sync is running here; report through its ``report_progress``."""
 
     return _progress_bridge.get()
+
+
+def sync_cycle_deadline(config: Mapping[str, Any], *, now: float) -> float:
+    """Return the ``time.monotonic()`` instant a bridge sync starting at ``now`` must stop by.
+
+    The worker's task budget (``task_time_budget``), shortened by the bridge's
+    own ``sync_time_budget`` config seconds; a sync that stops there settles
+    before the worker's time limit and resumes on its next run. The caller
+    reads ``now`` from the clock its own deadline checks read.
+    """
+
+    worker_budget = task_time_budget().total_seconds()
+    return now + max(0.0, min(worker_budget, float(config.get("sync_time_budget", worker_budget))))
 
 
 _sync_deadline: ContextVar[float | None] = ContextVar("angee_sync_deadline", default=None)
@@ -77,6 +92,7 @@ __all__ = [
     "SyncDispatch",
     "progress_bridge_context",
     "current_progress_bridge",
+    "sync_cycle_deadline",
     "sync_deadline_context",
     "sync_deadline",
 ]

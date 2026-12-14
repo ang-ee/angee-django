@@ -393,6 +393,8 @@ class Party(
         letters = "".join(character for character in decomposed if not unicodedata.combining(character))
         return " ".join(letters.translate(_HYPHENS_AS_SPACES).split()).casefold()
 
+    _concrete_kind: str | None
+
     @property
     def concrete_kind(self) -> RelationshipKind.PartyKind | None:
         """Return this party's concrete kind (``"person"`` / ``"organization"``), or ``None``.
@@ -2388,7 +2390,7 @@ class Relationship(TrashMixin, PartyAspectMixin, HistoryMixin, AuditMixin, Angee
         """Either persisted endpoint's profile may report this relationship."""
 
         row = type(self)._base_manager.select_related("party", "other_party").get(pk=self.pk)
-        return (row.party,) if row.other_party_id is None else (row.party, row.other_party)
+        return (row.party,) if row.other_party is None else (row.party, row.other_party)
 
     statements = StatementRecords(
         link="integrate.RecordLink",

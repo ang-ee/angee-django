@@ -28,6 +28,7 @@ from django.http import HttpRequest
 from django.views.decorators.debug import sensitive_variables
 from rebac import (
     RebacQuerySet,
+    SubjectRef,
     current_actor,
     resolve_subjects,
     system_context,
@@ -883,16 +884,12 @@ class IAMConsoleQuery:
             if model.get_rebac_grantable()
             else authorized_permission_target(info, model, target_id, "read")
         )
-        refs = tuple(
-            islice(
-                rebac_backend().lookup_subjects(
-                    resource=to_object_ref(target),
-                    action="read",
-                    subject_type=user_subject_type(),
-                ),
-                100,
-            )
+        readers = rebac_backend().lookup_subjects(
+            resource=to_object_ref(target),
+            action="read",
+            subject_type=user_subject_type(),
         )
+        refs = tuple(ref for ref in islice(readers, 100) if isinstance(ref, SubjectRef))
         resolved = resolve_subjects(refs)
         viewer = to_subject_ref(session_user(info))
         return [

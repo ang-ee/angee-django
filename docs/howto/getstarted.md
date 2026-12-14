@@ -221,9 +221,12 @@ materializes its framework sources and boots the complete stack.
    `src` workspace, and runs the composed host at the stack root against its
    slots.
 
-For a host without `angee.jobs`, or one using separately managed workers, set
-the stack template input `enable_celery=false`. This omits worker services and
-their dependency holds; app activation still belongs to `INSTALLED_APPS`.
+With Celery enabled the stack reserves `control` for recovery and supervises
+one `celery-beat`. Keep `control` out of `celery_queues`. See
+[Jobs](../../src/angee/jobs/README.md#upgrading-a-stack) for the cutover
+from an older stack. For hosts without `angee.jobs` or with separately managed
+workers and beat, `enable_celery=false` omits all Celery services, their
+dependency holds and the queue settings. `INSTALLED_APPS` controls app activation.
 
 ### Configure workflow worker capacity
 
@@ -245,8 +248,9 @@ Apply the update without `--dry-run` and restart the application through the
 operator. [Restart the running stack](#restart-the-running-stack).
 
 To disable the dedicated worker on an existing stack, apply the template update
-with `celery_workflow_concurrency=0`. Restart Django and `celery-worker` through
-the operator, including `celery-queues` if configured, so new workflow work uses
+with `celery_workflow_concurrency=0`. Restart Django, `celery-worker`,
+`celery-control` and `celery-beat` through the operator, including
+`celery-queues` if configured, so new executions and wakes use
 the shared capacity. The update retains the old service entry. Keep its worker
 running until the `workflows` queue and its in-flight executions have drained,
 then stop and remove the service:

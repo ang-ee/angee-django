@@ -69,6 +69,9 @@ It can save deeply nested tool output in a progress flush or with the answer.
 If a database acknowledgement is lost, the worker checks any saved overlap
 before appending the remaining updates. It can retry saving the result
 within the task's time reserve without repeating inference or tool calls.
+On PostgreSQL, each settlement attempt uses
+[`angee.base.transactions.database_timeout`](../base/transactions.py) to
+limit statement duration and lock waits within the transaction.
 
 If an update cannot be frozen, the worker keeps earlier pending updates and
 fails the turn. A runtime cannot turn a rejected write into a successful

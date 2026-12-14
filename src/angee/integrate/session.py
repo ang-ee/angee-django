@@ -22,11 +22,13 @@ from typing import Any, Literal, NoReturn, overload
 import qrcode
 from django.utils import timezone
 
+from angee.integrate.errors import IntegrationError
 from angee.integrate.live import (
     AWAITING_PASSWORD_WAKE_SECONDS,
     STOP_JOIN_SECONDS,
     WAKE_SECONDS,
     PairingState,
+    SessionLoggedOut,
     is_skip_marker,
     reset_session_store,
     session_store_path,
@@ -34,6 +36,22 @@ from angee.integrate.live import (
 from angee.integrate.models import IntegrationRuntimeStatus
 
 logger = logging.getLogger(__name__)
+
+
+class LiveEventError(IntegrationError):
+    """The task thread failed to process one event its vendor connection delivered.
+
+    Landing a received item is local work after the handshake, so its failure
+    is no evidence the account needs repair: like a crashed session process it
+    is transient, and ``Bridge.record_live_session_failure`` restarts the
+    session on the doubling backoff instead of latching runtime health. The
+    failure itself stays chained as ``__cause__`` for the worker log.
+    """
+
+    transient = True
+
+    def __init__(self, kind: str) -> None:
+        super().__init__(f"The live session could not process a received {kind!r} event.")
 
 
 class PasswordSkipped:
@@ -84,6 +102,8 @@ class LiveSession:
         self.own_id = str(self.bridge.subscription_state.get(self.live_impl.state_identity_key) or "")
         self.created_store = False
         self.landed = 0
+        # Messages a permanent failure skipped (``LiveChannelSession``), reported beside ``items``.
+        self.skipped = 0
         self.store_released = False
         self.duplicate_error: Exception | None = None
         self._account_locks = ExitStack()
@@ -212,7 +232,13 @@ class LiveSession:
         elif kind == "disconnected":
             return False
         else:
-            return self._handle(kind, payload)
+            try:
+                return self._handle(kind, payload)
+            except (IntegrationError, SessionLoggedOut):
+                # Both declare their own outcome to the runner.
+                raise
+            except Exception as error:
+                raise LiveEventError(kind) from error
         return self._still_wanted()
 
     def _still_wanted(self) -> bool:
@@ -443,6 +469,8 @@ class LiveSession:
                 details["pairing"].setdefault(key, value)
         if self.landed:
             details["items"] = self.landed
+        if self.skipped:
+            details["skipped"] = self.skipped
         self.bridge.report_progress(stage, details=details)
 
     def _mark_paired(self, external_id: str) -> bool:

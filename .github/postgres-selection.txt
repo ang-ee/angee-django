@@ -5,8 +5,10 @@
 src/angee/workflows/tests/test_workflows_definition.py
 src/angee/workflows/tests/test_workflows_concurrency.py
 src/angee/workflows/tests/test_workflows_execution_boundary.py
+src/angee/workflows_agents/tests/test_workflow_agent_steps.py::test_busy_conversation_cleanup_retries_the_whole_cancellation
 src/angee/workflows_celery/tests/test_workflows_celery_concurrency.py
 src/angee/workflows_celery/tests/test_workflows_celery_delivery.py
+tests/test_grant_reconcile.py
 tests/test_impl_concurrency.py
 src/angee/integrate/tests/test_integrate_graphql.py::test_authorize_update_called_alone_takes_no_row_lock_and_writes_nothing
 src/angee/workflows/tests/test_workflows_runtime.py
@@ -16,6 +18,7 @@ src/angee/workflows/tests/test_workflows_publication.py
 src/angee/workflows/tests/test_workflows_testing.py
 tests/test_testing.py
 src/angee/workflows/tests/test_workflows_io.py
+src/angee/workflows/tests/test_attempt_result_upgrade.py
 src/angee/workflows/tests/test_workflows_contract.py
 src/angee/workflows/tests/test_workflows_graphql.py
 src/angee/workflows/tests/test_workflows_fix_round.py

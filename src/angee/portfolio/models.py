@@ -382,10 +382,13 @@ class InitiativeProject(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=
 class UpdateQuerySet[UpdateT: Update](AngeeHistoryQuerySet[UpdateT]):
     """Reports in projection order; bulk writes that would bypass the parent projection are refused."""
 
-    def for_parent(self, parent: models.Model) -> Self:
-        """Select ``parent``'s reports, latest first, in the order the health projection reads."""
+    def for_parent(self, parent: models.Model, *, actor: Any = None, permission: str | None = None) -> Self:
+        """Select reports in projection order under the report's own policy."""
 
-        return self.filter(**generic_target(parent).lookups(self.model, "parent")).order_by(
+        rows = self.with_actor(actor) if actor is not None else self
+        if permission is not None:
+            rows = rows.with_action(permission)
+        return rows.filter(**generic_target(parent).lookups(self.model, "parent")).order_by(
             "-updated_at", "-created_at", "-pk"
         )
 

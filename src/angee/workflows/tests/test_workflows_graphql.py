@@ -55,13 +55,15 @@ def callers(execution):
     return admin, owner, other
 
 
-def action(schema, name, target, actor):
+def action(schema, name, target, actor, *, attempt=None):
     """Send an operator request through the assembled GraphQL execution boundary."""
 
+    declaration = ", $attempt: Int!" if attempt is not None else ""
+    argument = ", attempt: $attempt" if attempt is not None else ""
     return execute_schema(
         schema,
-        f"mutation($id: ID!) {{ {name}(id: $id) {{ ok id }} }}",
-        {"id": target.sqid},
+        f"mutation($id: ID!{declaration}) {{ {name}(id: $id{argument}) {{ ok id }} }}",
+        {"id": target.sqid, **({"attempt": attempt} if attempt is not None else {})},
         user=actor,
     )
 
@@ -358,6 +360,18 @@ def test_reprocess_action_returns_replacement_id_and_operator_attribution(schema
     assert rows["workflowrun_by_pk"] == {"origin": "REPROCESS", "reprocess_of": {"id": run.sqid}}
 
 
+def test_confirmation_without_attempt_is_refused(schema, callers):
+    admin, _, _ = callers
+    workflow = load_workflow(document("entry", step="reject"), actor=admin)
+    run = start_run(workflow, actor=admin)
+    run_until(run)
+    step = StepRun.system_queryset().get(run=run)
+    result = action(schema, "retry_step_accepting_duplicate", step, admin)
+    assert result.errors and "attempt" in result.errors[0].message and "required" in result.errors[0].message
+    step.refresh_from_db()
+    assert step.status == StepRunStatus.FAILED
+
+
 def test_retry_action_uses_run_permission_instead_of_engine_row_write(schema, callers):
     """A workflow editor can retry while persistence rejects actor writes to engine rows."""
 
@@ -370,8 +384,9 @@ def test_retry_action_uses_run_permission_instead_of_engine_row_write(schema, ca
     with system_context(reason="fixtures.load"):
         run.version.workflow.system_grant_record_access('viewer', reader)
     for name in ("retry_step", "retry_step_accepting_duplicate"):
-        assert not result_data(action(schema, name, step, reader))[name]["ok"]
-        assert action(schema, name, step, None).errors
+        attempt = step.attempt if name == "retry_step_accepting_duplicate" else None
+        assert not result_data(action(schema, name, step, reader, attempt=attempt))[name]["ok"]
+        assert action(schema, name, step, None, attempt=attempt).errors
     assert StepRun.system_queryset().get(pk=step.pk).status == StepRunStatus.FAILED
     assert step.with_actor(owner).has_access("write")
     with pytest.raises(PermissionDenied, match="audited system scope"):
@@ -437,8 +452,9 @@ def test_duplicate_retry_action_records_requesting_operator(schema, callers, reg
     ))["workflowrun_by_pk"]["graph_step_runs"]
     assert steps == [{"can_retry": True, "requires_duplicate_acknowledgement": True}]
     assert not result_data(action(schema, "retry_step", step, operator))["retry_step"]["ok"]
-    acknowledged = result_data(action(schema, "retry_step_accepting_duplicate", step, operator))
-    assert acknowledged["retry_step_accepting_duplicate"]["ok"]
+    confirm = "retry_step_accepting_duplicate"
+    assert not result_data(action(schema, confirm, step, operator, attempt=step.attempt - 1))[confirm]["ok"]
+    assert result_data(action(schema, confirm, step, operator, attempt=step.attempt))[confirm]["ok"]
     run_until(run)
     attempts = list(StepAttempt.system_queryset().filter(step_run=step).order_by("number"))
     assert [attempt.acknowledged_by_id for attempt in attempts] == [None, operator.pk]

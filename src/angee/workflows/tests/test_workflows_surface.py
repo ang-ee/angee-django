@@ -34,9 +34,9 @@ EXPECTED_VERBS = {
     "StepRun.manager": "record_await retry_step",
     "StepRun.queryset": (
         "answered_decisions cancel_open changed_records claim collect_map due expire expired "
-        "extend_deadline fail_attempt fenced for_map graph_rows holding in_active_runs item_counts nodes "
-        "open_decisions overdue_deliveries ready_for_delivery ready_stamps reserve_delivery return_delivery settle "
-        "terminal_runs to_ready to_running to_succeeded to_waiting"
+        "extend_deadline fail_attempt fenced for_map graph_rows holding in_active_runs interrupt_attempt item_counts "
+        "nodes open_decisions overdue_deliveries ready_for_delivery ready_stamps reserve_delivery return_delivery "
+        "settle terminal_runs to_ready to_running to_succeeded to_waiting"
     ),
     "StepWatch.manager": "record_changes register wait_kind",
     "Trigger.manager": (
@@ -53,7 +53,7 @@ EXPECTED_VERBS = {
         "release_publication_hold save_draft save_identity verify_publication_hold"
     ),
     "Workflow.queryset": "bulk_create update",
-    "WorkflowRun.manager": "cancel cancel_abandoned discard_exact prune reap_interrupted reprocess start",
+    "WorkflowRun.manager": "cancel cancel_abandoned discard_exact prune reprocess start",
     "WorkflowRun.queryset": (
         "about about_filter blocking concerns for_subject lock_owned_runs lock_run lock_run_tree retention_candidates "
         "with_ancestors with_descendants working_on"
@@ -74,15 +74,31 @@ EXPECTED_TYPES = {
     "decision_steps": "AskDecision DecisionConfig DecisionStep",
     "scheduling": "ExecutionLimits MissingWorkflowScheduler WorkflowScheduler",
     "steps": (
-        "Ask AttemptRecord Done EmptyOutput Fail NextPage RetryPolicy Retryable Settlement Step StepMode Superseded "
-        "Wait"
+        "Ask AttemptInterrupted AttemptRecord Done EmptyOutput Fail NextPage RetryPolicy Retryable Settlement "
+        "Step StepMode Superseded Wait"
     ),
 }
 
 EXPECTED_RUNNER = tuple(
-    f"WorkflowExecutor.{name}" for name in (
-        "advance", "begin_effect", "cancel", "execute", "heartbeat", "raise_if_canceled", "reap", "reask_decision",
-        "record", "recover", "redispatch", "retract_effect", "tick", "wake", "wake_decisions", "wake_records",
+    f"WorkflowExecutor.{name}"
+    for name in (
+        "advance",
+        "begin_effect",
+        "cancel",
+        "checkpoint",
+        "execute",
+        "heartbeat",
+        "raise_if_canceled",
+        "reap",
+        "reask_decision",
+        "record",
+        "recover",
+        "redispatch",
+        "retract_effect",
+        "tick",
+        "wake",
+        "wake_decisions",
+        "wake_records",
         "wake_runs",
     )
 )
@@ -101,6 +117,8 @@ def test_workflow_models_and_verbs() -> None:
     assert manager_and_queryset_verbs(registered.values(), addon="angee.workflows") == {
         owner: set(names.split()) for owner, names in EXPECTED_VERBS.items()
     }
+    assert not hasattr(registered["WorkflowRun"], "interrupt")
+    assert "workflows.reap_interrupted" not in registered["StepRun"].system_write_reasons
     for name, names in EXPECTED_ROW_VERBS.items():
         assert all(callable(getattr(registered[name], verb, None)) for verb in names.split()), name
 

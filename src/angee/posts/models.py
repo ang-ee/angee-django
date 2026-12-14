@@ -58,6 +58,7 @@ from angee.posts.managers import (
 from angee.provenance.contrib.angee.history import HistoryMixin
 
 if TYPE_CHECKING:
+    from angee.iam.models import User
     from angee.messaging.models import Message
 
 
@@ -178,9 +179,15 @@ class FeedFollow(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
 
     sqid_prefix = "ffl_"
 
-    user = models.ForeignKey(
-        settings.AUTH_USER_MODEL, null=True, blank=True, default=None, db_default=None,
-        on_delete=models.CASCADE, related_name="feed_follows", editable=False,
+    user: models.ForeignKey[User | None] = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        on_delete=models.CASCADE,
+        related_name="feed_follows",
+        editable=False,
     )
     """The account owning this private subscription."""
 
