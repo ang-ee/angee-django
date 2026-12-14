@@ -121,12 +121,13 @@ def test_starter_cannot_retry_or_resume_with_cancel(operator_run, execution, reg
     assert not run.can_reprocess(starter)
     step.run = run
     assert not step.can_retry(starter)
+    consent = {"accept_duplicate": True, "expected_attempt": step.attempt} if operator_wait else {}
     with pytest.raises(PermissionDenied, match="write"):
-        StepRun.objects.retry_step(step, actor=starter, accept_duplicate=operator_wait)
+        StepRun.objects.retry_step(step, actor=starter, **consent)
     with pytest.raises(PermissionDenied, match="write"):
         WorkflowRun.objects.reprocess(run, actor=starter)
     assert step.can_retry(operator)
-    assert StepRun.objects.retry_step(step, actor=operator, accept_duplicate=operator_wait).status == "ready"
+    assert StepRun.objects.retry_step(step, actor=operator, **consent).status == "ready"
 
 
 def test_workflow_operator_retries_and_reprocesses_another_users_run(operator_run):

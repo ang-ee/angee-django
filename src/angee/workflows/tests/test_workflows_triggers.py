@@ -1,5 +1,6 @@
 """Level-triggered admission through native source, filter and permission owners."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -10,6 +11,7 @@ from django.core.exceptions import ImproperlyConfigured, PermissionDenied, Valid
 from django.db import IntegrityError, OperationalError, connection, models, transaction
 from django.db.models.functions import Now, Upper
 from django.db.models.signals import post_save
+from psycopg.errors import LockNotAvailable
 from rebac import (
     RelationshipTuple,
     actor_context,
@@ -27,6 +29,7 @@ from tests.mtidemo.models import MtiParent, TypedCaptureChild, UntypedCapturePar
 
 from angee.base.fields.implementation import impl_choices_enum
 from angee.base.querysets import row_lock_paths
+from angee.base.testing.locks import submit, wait_for_lock
 from angee.base.testing.packages import make_addon
 from angee.base.testing.queries import statement_startswith
 from angee.graphql.data.hasura import hasura_model_resource
@@ -39,6 +42,7 @@ from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
 from angee.workflows import schema as workflow_schema
 from angee.workflows import triggers
+from angee.workflows.runner import runner
 from angee.workflows.steps import Step
 from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows.testing.steps import Value, document
@@ -128,6 +132,44 @@ def test_each_admission_reads_inside_an_evaluator_scope_of_its_own(trigger_setup
             assert Trigger.objects.admit(event(third))
     assert len(seen) == 3 and None not in seen
     assert len({id(scope) for scope in (*seen, held)}) == 4
+
+
+@pytest.mark.django_db(transaction=True)
+def test_tick_retries_admission_after_a_busy_subject(trigger_setup, monkeypatch, caplog):
+    """A domain subject lock after the skip-locked source read must also yield to the next tick."""
+    actor, _, record, trigger = trigger_setup
+    with system_context(reason="tests.workflows.subject"):
+        subject = apps.get_model("workflows_testing", "RunSubjectRecord").objects.create()
+    Trigger.objects.enable(trigger, actor=actor)
+    capture(record)
+    event = TriggerEvent.system_queryset().get(trigger=trigger)
+
+    def check(self, record, *, actor):
+        subject.lock_subject()
+
+    monkeypatch.setattr(Trigger, "trigger_sources", ("record_changed",), raising=False)
+    monkeypatch.setattr(Trigger, "check_admission", check)
+    caplog.set_level("INFO", logger="angee.workflows")
+    if connection.vendor == "postgresql":
+        with ThreadPoolExecutor(max_workers=1) as pool, transaction.atomic():
+            subject.lock_subject()
+            future, pid = submit(pool, runner.tick)
+            wait_for_lock(pid, future)
+            result = future.result(timeout=2)
+    else:
+
+        def busy():
+            raise OperationalError from LockNotAvailable()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(subject, "lock_subject", busy)
+            result = runner.tick()
+    assert result["drained"] == 0 and "redispatched" in result
+    assert f"trigger admission for event {event.pk} skipped" in caplog.text
+    event.refresh_from_db()
+    assert event.evaluated_at is None
+    assert runner.tick()["drained"] == 1
+    assert WorkflowRun.system_queryset().get().trigger_event_id == event.pk
 
 
 def test_enable_cannot_persist_an_actorless_system_trigger(trigger_setup):

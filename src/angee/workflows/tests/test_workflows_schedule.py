@@ -212,6 +212,75 @@ def test_a_catch_up_longer_than_a_page_continues_next_tick_and_runs_only_the_lat
     assert WorkflowRun.system_queryset().filter(version__workflow=workflow).count() == 1
 
 
+@pytest.mark.parametrize("broken", [False, True], ids=["backlogged", "failing"])
+def test_schedule_batches_rotate_past_a_full_page_of_older_cursors(scheduled, monkeypatch, broken):
+    """Every slot stays due, even after successful capture. Both outcomes must yield to later work."""
+    actor, workflow = scheduled
+    monkeypatch.setattr(workflow_models, "SCHEDULE_PAGE_LIMIT", 2)
+    older = [hourly(workflow, actor, missed=hours) for hours in (8, 6)]
+    Trigger.system_queryset().filter(pk__in=[row.pk for row in older]).update(
+        updated_at=timezone.now() - timedelta(days=1)
+    )
+    later = hourly(workflow, actor, missed=1)
+    original = workflow_models.Trigger.due_occurrences
+
+    def capture(trigger, until):
+        if broken and trigger in older:
+            raise ValueError("Cannot expand this schedule.")
+        return original(trigger, until)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(triggers, "SCHEDULE_BATCH_LIMIT", 2)
+        patch.setattr(workflow_models.Trigger, "due_occurrences", capture)
+        assert Trigger.objects.record_occurrences() == (0 if broken else 4)
+        assert not occurrence_states(later)
+        for row in older:
+            assert len(occurrence_states(row)) == (0 if broken else 2)
+        Trigger.objects.record_occurrences()
+        assert len(occurrence_states(later)) == 1
+    Trigger.objects.record_occurrences()
+    for row in older:
+        assert occurrence_states(row)[0][0] == row.next_occurrence_at
+
+
+def test_schedule_cap_reports_remaining_due_rows(scheduled, monkeypatch, caplog):
+    actor, workflow = scheduled
+    monkeypatch.setattr(triggers, "SCHEDULE_BATCH_LIMIT", 2)
+    for _ in range(3):
+        hourly(workflow, actor, missed=1)
+    caplog.set_level("INFO", logger="angee.workflows")
+    assert Trigger.objects.record_occurrences() == 2
+    assert Trigger.objects.record_occurrences() == 1
+    assert caplog.text.count("schedule cap 2 reached") == 1
+    assert "1 due schedule" in caplog.text
+
+
+@pytest.mark.parametrize("failure", ["selection", "stamp"])
+def test_schedule_database_error_still_allows_admission(scheduled, monkeypatch, failure):
+    actor, workflow = scheduled
+    hourly(workflow, actor, missed=1)
+    assert Trigger.objects.record_occurrences() == 1
+    broken = hourly(workflow, actor, missed=1)
+    monkeypatch.setattr(triggers, "SCHEDULE_BATCH_LIMIT", 1)
+
+    def unavailable(*args, **kwargs):
+        raise IntegrityError("Schedule database error")
+
+    if failure == "selection":
+        first = triggers.TriggerQuerySet.first
+
+        def fail_once(rows):
+            monkeypatch.setattr(triggers.TriggerQuerySet, "first", first)
+            unavailable()
+
+        monkeypatch.setattr(triggers.TriggerQuerySet, "first", fail_once)
+    else:
+        monkeypatch.setattr(workflow_models.Trigger, "due_occurrences", unavailable)
+        monkeypatch.setattr(triggers.TriggerQuerySet, "update", unavailable)
+    assert runner.tick()["drained"] == 1
+    assert not occurrence_states(broken)
+
+
 def test_idle_schedules_add_no_statement_or_audit_row_to_the_tick(scheduled):
     actor, workflow = scheduled
 

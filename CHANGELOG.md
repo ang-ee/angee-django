@@ -10,6 +10,22 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Breaking workflow changes.** `WorkflowRun.objects.reap_interrupted()` and
+  `WorkflowRun.interrupt()` are removed. Delete calls to them. Existing
+  INTERRUPTED runs remain readable. Graceful interruption settles the worker's
+  IO attempt as INTERRUPTED. Expired claims on active runs are reaped as
+  TIMED_OUT. The production stop signal stays disabled in this release.
+  `StepContext` now requires a `horizon` field. The `WorkflowExecutor` methods
+  `begin_effect`, `retract_effect`, `heartbeat`, `raise_if_canceled` and `record`
+  now take `ctx` in place of `step_run`.
+  Duplicate-effect retry now requires the reviewed attempt number. Reload open
+  consoles before confirming a retry. Old bundles get a GraphQL argument error
+  on that action. Binding reprocess acknowledgement remains a separate follow-up.
+  **Hosts need a migration** to widen `StepAttempt.result` to 11 characters.
+  Run `makemigrations workflows`, migrate, regenerate the SDL and console
+  operations, and restart all workers and mutation servers together. No stack
+  re-render is needed. Once an interrupted attempt is stored, rollback requires
+  a database restore.
 - **A reset may keep one cited revision of a lineage.**
   `Extraction.objects.discard_after(kept_id, ids, actor=...)` discards exactly the
   revisions newer than `kept_id` and moves the lineage head back to it, under
@@ -92,7 +108,17 @@ live in code docstrings.
   `manage` and now explicitly refuse pair subjects. Message moves require
   `share` on the stored source thread even when the relation is hidden.
   File drafts reject stale record types and work keys require a guarded queue lookup.
+- **Celery beat preserves declared task expiry.** The jobs scheduler now
+  saves `options.expires` from `CELERY_BEAT_SCHEDULE` and passes it to Celery
+  after a database reload. The next beat start updates existing rows in place.
   Hosts need no migration or stack re-render (`angee stack update`).
+- **Celery workers support macOS spawn with namespace settings.** Jobs now
+  pins Celery from Git for thread-pool expiry and shutdown, routing and hard
+  timeout fixes. Celery brings in billiard 4.3.2 or later. Spawned workers and
+  embedded beat finish Django startup before accessing the database schedule.
+  Keep long-lived bridge sessions on their dedicated threads queues. Hosts
+  need a dependency refresh and restart. No migration or stack re-render
+  (`angee stack update`) is required.
 
 - **A mount sync stops at its time budget and continues.** A large mount no
   longer runs into the worker's soft time limit and fails: `Mount.sync` stops
@@ -105,6 +131,23 @@ live in code docstrings.
   skips the files earlier runs placed, by their File-owned freshness, until a
   walk completes. `Bridge.sync_budget_exhausted` is the one read of that report,
   shared with `Bridge.sync_status`.
+- **Celery recovery has dedicated capacity.** Land this change after both
+  #758 (`feature/beat-expires`), which preserves the workflow tick's 45-second
+  expiry, and #759 (`feature/celery-main`), which pins Celery to `0e500e09c40a`.
+  Celery 5.6.3 with threads and `--disable-prefetch` can over-reserve after
+  reconnect and execute expired or revoked work (#10345, #11078).
+  `angee stack update --template` adds two Python processes per Celery stack,
+  a two-thread `celery-control` worker and a singleton `celery-beat`. Until
+  re-render, `ANGEE_CONTROL_QUEUE` stays unset and routing and services stay
+  unchanged. No host migration is required. On code upgrade, workflow batches
+  and lock waits are bounded and all Jobs hosts default to Redis connect and
+  socket timeouts of 1 s and 2 s respectively. For external or TLS Redis, tune
+  dotted keys such as `CELERY_BROKER_TRANSPORT_OPTIONS.socket_connect_timeout`.
+  Assigning the whole mapping replaces the other bounds. On a process-mode
+  stack, restart the `angee dev` supervisor after the re-render: it cannot
+  load services added while it runs. See the
+  [upgrade and rollback steps](src/angee/jobs/README.md#upgrading-a-stack).
+
 - **A task names the parties its source names.** `projects.Participant` is a
   party's involvement in one project or one task (`task` beside a now optional
   `project`; exactly one is set). The task mapping resolves bound `parties`

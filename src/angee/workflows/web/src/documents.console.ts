@@ -19,10 +19,13 @@ export const StepDecisionDocument = graphql(`
   }
 `);
 
-/** The selected run-graph step's result: what it took and gave, and whether it may run again. */
+/** The selected graph step or map item and the attempt the operator can retry. */
 export const StepRunResultDocument = graphql(`
   query StepRunResult($id: String!) {
-    steprun_by_pk(id: $id) { id input output can_retry requires_duplicate_acknowledgement }
+    steprun_by_pk(id: $id) {
+      id node_label label map_index attempt updated_at status outcome_label failure_reason wait_reason
+      input output can_retry requires_duplicate_acknowledgement
+    }
   }
 `);
 
@@ -55,7 +58,7 @@ export const RecordTimelineDocument = graphql(`
           records { id label operation record_model record_id }
           decision { ...DecisionCardFields }
           map_steps {
-            id label node_label map_index status hold outcome_label failure_reason wait_reason notes { tone message attempt }
+            id attempt label node_label map_index status hold outcome_label failure_reason wait_reason notes { tone message attempt }
             can_retry requires_duplicate_acknowledgement updated_at
             awaited_run { id display_name status }
             child_runs { id display_name status }

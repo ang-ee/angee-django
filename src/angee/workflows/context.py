@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -10,7 +11,6 @@ from typing import TYPE_CHECKING, Any
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import InterfaceError, OperationalError, close_old_connections, models
-from django.utils import timezone
 from pydantic import JsonValue
 from rebac.resources import model_resource_type
 
@@ -43,6 +43,7 @@ class StepContext:
     config: Any
     actor: Any
     now: datetime
+    horizon: float
     runner: WorkflowExecutor = field(repr=False)
     _io_deadline_cap: datetime | None = field(default=None, repr=False, kw_only=True)
     pending_records: list[models.Model] = field(default_factory=list, init=False, repr=False)
@@ -175,20 +176,25 @@ class StepContext:
             raise PermissionDenied("The decision is absent or inaccessible in this run.")
         return row
 
+    def checkpoint(self) -> None:
+        """Yield to a stopping worker only when no call is in flight and no answer awaits settlement."""
+        self._require_mode(StepMode.IO)
+        self.runner.checkpoint(self)
+
     def begin_effect(self) -> None:
         """Record possible external effects only while this IO attempt owns its fence."""
         self._require_mode(StepMode.IO)
-        self.runner.begin_effect(self.step_run)
+        self.runner.begin_effect(self)
 
     def retract_effect(self) -> None:
         """Withdraw :meth:`begin_effect` when the external call provably sent nothing, so a write may retry."""
         self._require_mode(StepMode.IO)
-        self.runner.retract_effect(self.step_run)
+        self.runner.retract_effect(self)
 
     def heartbeat(self) -> None:
         """Extend this IO attempt's deadline through the fenced transition owner."""
         self._require_mode(StepMode.IO)
-        self.runner.heartbeat(self.step_run, until=self._io_deadline_cap)
+        self.runner.heartbeat(self, until=self._io_deadline_cap)
 
     def io_seconds(self) -> float:
         """Seconds a long external call may take: the claim left, less a reserve to settle its answer.
@@ -198,7 +204,7 @@ class StepContext:
         """
         self._require_mode(StepMode.IO)
         reserve = min(SETTLEMENT_ALLOWANCE, self.step.timeout / 2)
-        return (self.step_run.deadline_at - timezone.now() - reserve).total_seconds()
+        return self.horizon - time.monotonic() - reserve.total_seconds()
 
     def renew(self) -> None:
         """Renew the claim after a long external call; on a database failure, settle on what is left of it.
@@ -216,7 +222,7 @@ class StepContext:
     def raise_if_canceled(self) -> None:
         """Stop cooperative IO work when cancellation or a newer attempt won."""
         self._require_mode(StepMode.IO)
-        self.runner.raise_if_canceled(self.step_run)
+        self.runner.raise_if_canceled(self)
 
     def record(
         self, record: models.Model, label: str = "", *, operation: str = "read", reference: bool = False,
@@ -229,7 +235,12 @@ class StepContext:
         """
         try:
             link = self.runner.record(
-                self.step_run, record, label=label, operation=operation, actor=self.actor, reference=reference,
+                self,
+                record,
+                label=label,
+                operation=operation,
+                actor=self.actor,
+                reference=reference,
             )
         except PermissionDenied:
             self.pending_notes.clear()

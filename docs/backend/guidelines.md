@@ -2821,8 +2821,10 @@ bridge advisory lock as polling and delivery settlement.
   cleanup seam for terminal transitions. Deferred cancellation schedules the
   transition after the caller releases its locks. Decorate receivers with
   `isolated_run_cleanup` before connecting them; they must be idempotent.
-  The decorator isolates each receiver's database cleanup in a savepoint and logs its
-  failure without interrupting the terminal write or other receivers.
+  Each receiver runs in a savepoint. A PostgreSQL lock timeout during cleanup
+  rolls back the terminal transition so recovery or cancellation can retry it.
+  The decorator logs other failures and lets the terminal write and remaining
+  receivers proceed.
 - **`WorkflowGraph` owns graph policy.** The deterministic graph owns input
   bindings, readiness, failure routing and result projection.
   [`Definition`](../../src/angee/workflows/definition.py) composes
@@ -2856,9 +2858,9 @@ bridge advisory lock as polling and delivery settlement.
   transition is a `StepRun` verb (`wake`, `reap`) that
   reports whether its run must replan; managers and querysets own row-set verbs
   and act on a locked run only through its verbs (`admit_subject`, `reopen`,
-  `interrupt`, `cancel_owned_work`).
+  `cancel_owned_work`).
 - **Queryset verbs own transitions and companion fields.** `StepRunQuerySet`
-  owns `claim`, `settle`, `to_succeeded`, `fail_attempt`, `to_waiting`,
+  owns `claim`, `settle`, `to_succeeded`, `fail_attempt`, `interrupt_attempt`, `to_waiting`,
   `to_ready` and `cancel_open`. `StepAttemptQuerySet.close` owns attempt closure.
   Conditional updates check the attempt fence. Lifecycle recovery rechecks
   waits and expired claims under `lock_run`. The effect marker and heartbeat

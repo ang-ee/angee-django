@@ -44,7 +44,6 @@ from angee.base.querysets import AngeeQuerySet, by_key, query_batch_size, row_lo
 from angee.base.refs import RecordRef, generic_pointer_model, record_view_refs
 from angee.base.serialization import canonical_json_sha256
 from angee.base.signals import changes_muted, mute_changes, send_bulk_update
-from angee.base.transactions import LOCK_NOT_AVAILABLE, sqlstate
 from angee.base.validators import validate_value
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
@@ -76,7 +75,14 @@ from angee.workflows.states import (
     WaitingKind,
 )
 from angee.workflows.steps import StepMode, Superseded
-from angee.workflows.transactions import database_timeout, isolate_failure
+from angee.workflows.transactions import (
+    RECOVERY_LOCK_TIMEOUT,
+    atomic_with_lock_timeout,
+    database_timeout,
+    is_lock_timeout,
+    isolate_failure,
+    recovery_expired,
+)
 from angee.workflows.triggers import DelegationTarget, TriggerSource
 
 if TYPE_CHECKING:
@@ -112,6 +118,10 @@ class PublishResult:
 
     version: Any
     dependents: tuple[str, ...]
+
+
+class CancellationBusy(ValidationError):
+    """The run tree is still in use. Deferred cancellation can retry with the same actor."""
 
 
 @dataclass(frozen=True)
@@ -168,9 +178,14 @@ class _WorkflowPublicationWrites[T: Workflow](HistoryQuerySet[T]):
             return super().update(**kwargs)
         with transaction.atomic(using=self.db):
             targets = self.with_action("write").for_write().scoped() if isinstance(self, RebacQuerySet) else self
-            rows = list(targets.order_by("pk").select_for_update(
-                of=row_lock_paths(self.model), no_key=True,
-            ).values_list("pk", "publication_hold"))
+            rows = list(
+                targets.order_by("pk")
+                .select_for_update(
+                    of=row_lock_paths(self.model),
+                    no_key=True,
+                )
+                .values_list("pk", "publication_hold")
+            )
             if any(token is not None for _, token in rows):
                 raise PublicationHeld("Release the workflow publication hold before changing its identity or version.")
             return super(_WorkflowPublicationWrites, self.filter(pk__in=[pk for pk, _ in rows])).update(**kwargs)
@@ -190,8 +205,12 @@ class _WorkflowPublicationWrites[T: Workflow](HistoryQuerySet[T]):
         if any(row.publication_hold is not None for row in rows) or protected.intersection(fields or ()):
             raise PublicationHeld("Use the workflow publication owner for protected fields.")
         return super().bulk_create(
-            rows, batch_size=batch_size, ignore_conflicts=ignore_conflicts, update_conflicts=update_conflicts,
-            update_fields=fields, unique_fields=unique_fields,
+            rows,
+            batch_size=batch_size,
+            ignore_conflicts=ignore_conflicts,
+            update_conflicts=update_conflicts,
+            update_fields=fields,
+            unique_fields=unique_fields,
         )
 
 
@@ -223,8 +242,10 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
         database = connections[self.db]
         if database.vendor == "postgresql":
             with database.cursor() as cursor:
-                cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                               [LockKey("workflow-publication-hold", (str(token),)).name])
+                cursor.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    [LockKey("workflow-publication-hold", (str(token),)).name],
+                )
         accessible = self._publication_rows()
         rows = list(accessible.filter(pk__in=publications).order_by("pk").lock_if_supported(no_key=True))
         if len(rows) != len(publications):
@@ -279,7 +300,8 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
             try:
                 with actor_context(actor) if actor is not None else nullcontext():
                     resolved = apps.get_model("resources", "Resource").objects.resolve_config_reference(
-                        item, relation=relation,
+                        item,
+                        relation=relation,
                     )
                 # Relation paths index both objects (str) and arrays (int).
                 parent: Any = document
@@ -287,8 +309,13 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
                     parent = parent[part]
                 parent[path[-1]] = resolved
             except (
-                ValueError, LookupError, ValidationError, ImproperlyConfigured,
-                PermissionDenied, MissingActorError, NoActorResolvedError,
+                ValueError,
+                LookupError,
+                ValidationError,
+                ImproperlyConfigured,
+                PermissionDenied,
+                MissingActorError,
+                NoActorResolvedError,
             ) as error:
                 issues.append(Issue(node=key, path=list(path), code="config_reference", message=str(error)))
         if actor is not None:
@@ -310,31 +337,40 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
             try:
                 if node.parsed_config is None:
                     continue
-            except (ImproperlyConfigured, ValidationError):
+            except ImproperlyConfigured, ValidationError:
                 continue  # A config that fails to parse at all is the definition check's issue.
             try:
                 with actor_context(actor):
                     validate_value(
-                        node.implementation.config_model, node.config, field="config", context={"actor": actor},
+                        node.implementation.config_model,
+                        node.config,
+                        field="config",
+                        context={"actor": actor},
                     )
             except ValidationError as error:
                 issues.extend(
                     Issue(node=key, path=[*path, *field.split(".")], code="config_reference", message=message)
-                    for field, messages in error.message_dict.items() for message in messages
+                    for field, messages in error.message_dict.items()
+                    for message in messages
                 )
                 continue
             try:
                 targets = node.implementation.grant_targets(node.parsed_config)
             except ValidationError as error:
-                issues.extend(Issue(node=key, path=[*path, "config"], code="publisher_access", message=message)
-                              for message in error.messages)
+                issues.extend(
+                    Issue(node=key, path=[*path, "config"], code="publisher_access", message=message)
+                    for message in error.messages
+                )
                 continue
             issues.extend(
                 Issue(
-                    node=key, path=[*path, "config"], code="publisher_access",
+                    node=key,
+                    path=[*path, "config"],
+                    code="publisher_access",
                     message=f"You cannot give this workflow {target.relation} on {target.target_label(actor=actor)}.",
                 )
-                for target in targets if not target.permits(actor)
+                for target in targets
+                if not target.permits(actor)
             )
         return issues
 
@@ -353,16 +389,24 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
         """Resolve all awaited contracts from the readable published versions, in one read-scoped query."""
         readable = self.model.objects.with_actor(actor) if actor is not None else self.model.system_queryset()
         expects_keys = {
-            expects for _, node, _ in declarations
+            expects
+            for _, node, _ in declarations
             if node.step == "await_run" and isinstance(expects := node.config.get("expects"), str) and expects
         }
-        published = {
-            expected.key: expected.published for expected in
-            readable.select_related("published").filter(key__in=expects_keys, published__isnull=False)
-            if expected.published is not None
-        } if expects_keys else {}
+        published = (
+            {
+                expected.key: expected.published
+                for expected in readable.select_related("published").filter(
+                    key__in=expects_keys, published__isnull=False
+                )
+                if expected.published is not None
+            }
+            if expects_keys
+            else {}
+        )
         return resolve_await_contracts(
-            declarations, lambda key: published[key].definition.output_schemas if key in published else None,
+            declarations,
+            lambda key: published[key].definition.output_schemas if key in published else None,
         )
 
     def authoring_outcomes(
@@ -376,10 +420,12 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
         try:
             entries = _CONFIGURATIONS.validate_python(configurations)
         except PydanticValidationError as error:
-            raise ValidationError({
-                ".".join(["configurations", *(str(part) for part in issue["loc"])]): [issue["msg"]]
-                for issue in error.errors()
-            }) from error
+            raise ValidationError(
+                {
+                    ".".join(["configurations", *(str(part) for part in issue["loc"])]): [issue["msg"]]
+                    for issue in error.errors()
+                }
+            ) from error
         declarations: list[tuple[str, Body, list[str | int]]] = [
             (entry.node, entry, ["nodes", entry.node]) for entry in entries
         ]
@@ -395,31 +441,48 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
     def _published_dependents(self, workflow: Any, actor: Any) -> tuple[str, ...]:
         """Name readable published parents whose frozen contract names this workflow."""
         readable = self.model.objects.with_actor(actor) if actor is not None else self.model.system_queryset()
-        parents = readable.exclude(pk=workflow.pk).filter(published__isnull=False).values_list(
-            "key", "published__document",
-        )
-        return tuple(sorted(
-            key for key, document in parents
-            if any(
-                node.step == "await_run" and node.config.get("expects") == workflow.key
-                for _, node, _ in Definition.model_validate(document).declarations()
+        parents = (
+            readable.exclude(pk=workflow.pk)
+            .filter(published__isnull=False)
+            .values_list(
+                "key",
+                "published__document",
             )
-        ))
+        )
+        return tuple(
+            sorted(
+                key
+                for key, document in parents
+                if any(
+                    node.step == "await_run" and node.config.get("expects") == workflow.key
+                    for _, node, _ in Definition.model_validate(document).declarations()
+                )
+            )
+        )
 
     def save_identity(
-        self, *, key: str, name: str, description: str = "", subject_model: str = "", actor: Any = None,
+        self,
+        *,
+        key: str,
+        name: str,
+        description: str = "",
+        subject_model: str = "",
+        actor: Any = None,
     ) -> Any:
         """Save an authorized identity with a canonical, version-stable subject model."""
         if subject_model:
             try:
                 subject_model = ModelLabelField.normalize(subject_model)
             except ValidationError as error:
-                raise DefinitionInvalid([
-                    Issue(
-                        path=["subject_model"], code="subject_model",
-                        message=f"Unknown subject model {subject_model!r}.",
-                    ),
-                ]) from error
+                raise DefinitionInvalid(
+                    [
+                        Issue(
+                            path=["subject_model"],
+                            code="subject_model",
+                            message=f"Unknown subject model {subject_model!r}.",
+                        ),
+                    ]
+                ) from error
         with transaction.atomic():
             with system_context(reason="workflows.save_identity locate target"):
                 workflow = self.filter(key=key).first()
@@ -462,7 +525,9 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
                 raise DefinitionInvalid(issues)
             # Whoever saves the draft has it before them; a notice of what a declaration replaced has been met.
             values = {
-                "draft": draft, "draft_revision": F("draft_revision") + 1, "updated_at": Now(),
+                "draft": draft,
+                "draft_revision": F("draft_revision") + 1,
+                "updated_at": Now(),
                 "declaration_notice": "",
             }
             if layout is not None:
@@ -496,15 +561,16 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
             require_revision(expected=expected_revision, current=current.draft_revision, minimum=0)
             published = current.published
             if extensions is None:
-                extensions = (
-                    published.definition.retained_extensions()
-                    if published is not None
-                    else ()
-                )
+                extensions = published.definition.retained_extensions() if published is not None else ()
             source = current.draft
             try:
-                source = Definition.model_validate(source).with_extensions(extensions).model_dump(
-                    mode="json", by_alias=True,
+                source = (
+                    Definition.model_validate(source)
+                    .with_extensions(extensions)
+                    .model_dump(
+                        mode="json",
+                        by_alias=True,
+                    )
                 )
             except PydanticValidationError:
                 pass
@@ -516,13 +582,18 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
             assert definition is not None
             document = definition.published_document()
             admission = ReferenceAdmission.checked(
-                current.reference_admission, definition=definition, subject_model=current.subject_model,
+                current.reference_admission,
+                definition=definition,
+                subject_model=current.subject_model,
             ).model_dump(mode="json")
             digest = canonical_json_sha256(document)
             version: WorkflowVersion
-            if (published is not None and published.content_hash == digest
-                    and published.subject_model == current.subject_model
-                    and published.reference_admission == admission):
+            if (
+                published is not None
+                and published.content_hash == digest
+                and published.subject_model == current.subject_model
+                and published.reference_admission == admission
+            ):
                 version = published
             else:
                 if current.publication_hold is not None:
@@ -567,7 +638,8 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
             if actor is not None or not is_sudo():
                 raise PermissionDenied("Only a trusted install may set reference admission.")
             reference_admission = ReferenceAdmission.checked(
-                reference_admission, definition=Definition.model_validate(draft).with_extensions(extensions or ()),
+                reference_admission,
+                definition=Definition.model_validate(draft).with_extensions(extensions or ()),
                 subject_model=subject_model,
             ).model_dump(mode="json")
         with transaction.atomic(), actor_context(actor) if actor is not None else nullcontext():
@@ -630,8 +702,7 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
         """Select the canonical subject without changing this queryset's read scope."""
         return self.filter(self.model.record_filter(record))
 
-    def about_filter(self, records: Any, *, operations: tuple[str, ...] | None = None,
-                     limit: int | None = None) -> Q:
+    def about_filter(self, records: Any, *, operations: tuple[str, ...] | None = None, limit: int | None = None) -> Q:
         """Subject/evidence membership; a bounded selection retains this queryset's scope.
 
         Without a limit this is a structural predicate usable by the base manager.
@@ -650,20 +721,41 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
             links = links.filter(operation__in=operations)
         if limit is None:
             return subject_filter | Q(pk__in=links.order_by().values("run_id"))
-        subjects = self.filter(subject_filter).first_per_group(
-            "subject_content_type_id", "subject_object_id", order_by=["-created_at", "-pk"], limit=limit,
-        ).values("pk")
+        subjects = (
+            self.filter(subject_filter)
+            .first_per_group(
+                "subject_content_type_id",
+                "subject_object_id",
+                order_by=["-created_at", "-pk"],
+                limit=limit,
+            )
+            .values("pk")
+        )
         # django-stubs widens values(); Django retains the base queryset's window methods.
-        per_run = cast("AngeeUnscopedQuerySet[StepRecord]", links.values(
-            "content_type_id", "object_id", "run_id",
-        ).annotate(_created=Max("run__created_at")))
+        per_run = cast(
+            "AngeeUnscopedQuerySet[StepRecord]",
+            links.values(
+                "content_type_id",
+                "object_id",
+                "run_id",
+            ).annotate(_created=Max("run__created_at")),
+        )
         link_runs = per_run.first_per_group(
-            "content_type_id", "object_id", order_by=[F("_created").desc(), F("run_id").desc()], limit=limit,
+            "content_type_id",
+            "object_id",
+            order_by=[F("_created").desc(), F("run_id").desc()],
+            limit=limit,
         ).values("run_id")
         return Q(pk__in=subjects) | Q(pk__in=link_runs)
 
-    def about(self, records: Any, *, operations: tuple[str, ...] | None = None, ancestors: bool = True,
-              limit: int | None = None) -> Any:
+    def about(
+        self,
+        records: Any,
+        *,
+        operations: tuple[str, ...] | None = None,
+        ancestors: bool = True,
+        limit: int | None = None,
+    ) -> Any:
         """Runs that worked on readable records and all readable ancestors, oldest first.
 
         A run is about a record from its admission when the record is its subject or
@@ -692,9 +784,12 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
         if self.query.is_empty():
             return cast("Self", reader_queryset(self.model, relation_actor(self)).none())
         seeds = self if self.query.is_sliced else self.order_by()
-        return cast("Self", relation_read_queryset(self.model, self).filter(
-            pk__in=seeds._tree_ids(ancestors=ancestors),
-        ))
+        return cast(
+            "Self",
+            relation_read_queryset(self.model, self).filter(
+                pk__in=seeds._tree_ids(ancestors=ancestors),
+            ),
+        )
 
     def concerns[M: Model](self, model: type[M], *, descendants: bool = True) -> RebacQuerySet[M]:
         """The ``model`` records these runs and their readable descendants are about: the inverse of :meth:`about`.
@@ -724,9 +819,14 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
         content_type = ContentType.objects.get_for_model(generic_pointer_model(model))
         links = apps.get_model("workflows", "StepRecord")._base_manager.filter(run__in=runs, content_type=content_type)
         subjects = self.model._base_manager.filter(pk__in=runs, subject_content_type=content_type)
-        return relation_read_queryset(model, self).filter(pk__in=links.order_by().values("object_id").union(
-            subjects.order_by().values("subject_object_id"), all=True,
-        ))
+        return relation_read_queryset(model, self).filter(
+            pk__in=links.order_by()
+            .values("object_id")
+            .union(
+                subjects.order_by().values("subject_object_id"),
+                all=True,
+            )
+        )
 
     def _tree_ids(self, *, ancestors: bool) -> QuerySet[T, dict[str, Any]]:
         """Ids of these runs and every ancestor, or every descendant, as one recursive walk.
@@ -742,8 +842,9 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
             # nonrecursive term syntactically present even for an empty seed.
             seed = Q(pk__in=self.values("pk")) | Q(pk__isnull=True)
             start = base.filter(seed).values("pk", parent=parent)
-            reached = (tree.join(base, pk=tree.col.parent) if ancestors
-                       else tree.join(base, parent_step__run_id=tree.col.pk))
+            reached = (
+                tree.join(base, pk=tree.col.parent) if ancestors else tree.join(base, parent_step__run_id=tree.col.pk)
+            )
             return start.union(reached.values("pk", parent=parent))
 
         tree = CTE.recursive(walk, name="workflows_run_tree")
@@ -755,7 +856,9 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
         Deleting the record cancels these; their own ancestors are not included.
         """
         return self.exclude(status__in=RunStatus.terminal_values()).about(
-            record, operations=("created", "changed"), ancestors=False,
+            record,
+            operations=("created", "changed"),
+            ancestors=False,
         )
 
     def blocking(self, record: Any, action: str) -> Any:
@@ -783,7 +886,8 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
             version_ids = set(runs.order_by().values_list("version_id", flat=True))
             blocked = [
                 version_id
-                for version_id, document in version_model.system_queryset().filter(pk__in=version_ids)
+                for version_id, document in version_model.system_queryset()
+                .filter(pk__in=version_ids)
                 .values_list("pk", "document")
                 if token in Definition.model_validate(document).blocks
             ]
@@ -809,9 +913,11 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
                 if outermost:
                     # Commit callbacks may acquire a run lock in their own transaction.
                     scope.callback(_held_runs.reset, _held_runs.set(held))
-                with system_context(reason="workflows.lock_run"), (
-                    database_timeout(timeout, setting="lock_timeout") if timeout is not None else nullcontext()
-                ), (transaction.atomic() if timeout is not None else nullcontext()):
+                with (
+                    system_context(reason="workflows.lock_run"),
+                    database_timeout(timeout, setting="lock_timeout") if timeout is not None else nullcontext(),
+                    transaction.atomic() if timeout is not None else nullcontext(),
+                ):
                     run = self.filter(pk=run_id).lock_if_supported(no_key=True, skip_locked=skip_locked).first()
                     if run is not None and run.pk not in held:
                         held[run.pk] = dict(steps.filter(run_id=run.pk).ready_stamps())
@@ -820,8 +926,8 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
                     snapshots = {pk: stamp for rows in held.values() for pk, stamp in rows.items()}
                     with system_context(reason="workflows.lock_run.deliveries"):
                         ready = tuple(
-                            (pk, stamp) for pk, stamp in steps.filter(run_id__in=sorted(held))
-                            .ready_for_delivery().ready_stamps()
+                            (pk, stamp)
+                            for pk, stamp in steps.filter(run_id__in=sorted(held)).ready_for_delivery().ready_stamps()
                             if snapshots.get(pk) != stamp
                         )
                     if ready:
@@ -834,7 +940,11 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
 
     @contextmanager
     def lock_owned_runs(
-        self, run_id: int, *, skip_locked: bool = False, timeout: timedelta | None = None,
+        self,
+        run_id: int,
+        *,
+        skip_locked: bool = False,
+        timeout: timedelta | None = None,
     ) -> Iterator[Any]:
         """Freeze a run and the owned descendants its terminal cleanup may close."""
         with self._lock_run_tree((run_id,), owned_only=True, skip_locked=skip_locked, timeout=timeout) as runs:
@@ -842,7 +952,11 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
 
     @contextmanager
     def lock_run_tree(
-        self, run_ids: Iterable[int], *, skip_locked: bool = False, timeout: timedelta | None = None,
+        self,
+        run_ids: Iterable[int],
+        *,
+        skip_locked: bool = False,
+        timeout: timedelta | None = None,
     ) -> Iterator[list[T]]:
         """Freeze admitted root runs and all descendants as named system work.
 
@@ -854,13 +968,18 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
         """
         if not is_sudo():
             raise PermissionDenied("Freezing an entire run forest requires named system work.")
-        rows = self.model.system_queryset()
+        rows = cast("WorkflowRunQuerySet[T]", self.model.system_queryset())
         with rows._lock_run_tree(run_ids, owned_only=False, skip_locked=skip_locked, timeout=timeout) as runs:
             yield runs
 
     @contextmanager
     def _lock_run_tree(
-        self, run_ids: Iterable[int], *, owned_only: bool, skip_locked: bool, timeout: timedelta | None,
+        self,
+        run_ids: Iterable[int],
+        *,
+        owned_only: bool,
+        skip_locked: bool,
+        timeout: timedelta | None,
     ) -> Iterator[list[T]]:
         pending = list(set(run_ids))
         heapify(pending)
@@ -904,10 +1023,12 @@ class StepRecordQuerySet[T: StepRecord](AppendOnlyQuerySet[T], AngeeQuerySet[T])
         """
         rows = self.system_context(reason="workflows.change_concerns")
         identities = rows.order_by().values_list("content_type_id", "object_id").distinct()
-        return record_view_refs(*(
-            self.model(content_type_id=content_type_id, object_id=object_id).record_ref
-            for content_type_id, object_id in identities
-        ))
+        return record_view_refs(
+            *(
+                self.model(content_type_id=content_type_id, object_id=object_id).record_ref
+                for content_type_id, object_id in identities
+            )
+        )
 
 
 StepRecordManager = AngeeManager.from_queryset(StepRecordQuerySet)
@@ -946,7 +1067,7 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
         then readies the node and every other row that runs again.
         """
 
-        actor = workflow.require_access('comment', actor)
+        actor = workflow.require_access("comment", actor)
         if actor is None:
             raise PermissionDenied("A run requires an actor.")
         if from_node is not None and reprocess_of is None:
@@ -959,14 +1080,23 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
             raise ValidationError("A run can have only one cause.")
         if by_record and subject is None:
             raise ValidationError("A run its record starts needs that record as its subject.")
-        origin = (RunOrigin.WORKFLOW if parent_step is not None else
-                  RunOrigin.REPROCESS if reprocess_of is not None else
-                  RunOrigin.TRIGGER if trigger_event is not None else
-                  RunOrigin.RECORD if by_record else RunOrigin.MANUAL)
+        origin = (
+            RunOrigin.WORKFLOW
+            if parent_step is not None
+            else RunOrigin.REPROCESS
+            if reprocess_of is not None
+            else RunOrigin.TRIGGER
+            if trigger_event is not None
+            else RunOrigin.RECORD
+            if by_record
+            else RunOrigin.MANUAL
+        )
         payload = {} if input is None else input
-        with transaction.atomic(), (
-            self.lock_run(parent_step.run_id) if parent_step is not None else nullcontext(None)
-        ) as parent, system_context(reason="workflows.start"):
+        with (
+            transaction.atomic(),
+            self.lock_run(parent_step.run_id) if parent_step is not None else nullcontext(None) as parent,
+            system_context(reason="workflows.start"),
+        ):
             if parent_step is not None:
                 if parent is None:
                     raise ValidationError("The parent run no longer exists.")
@@ -1005,8 +1135,10 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                 return replay(existing)
             if parent is not None and (
                 parent.is_terminal
-                or not parent.step_runs.system_context(reason="workflows.start").fenced(parent_step)
-                .lock_if_supported(no_key=True).exists()
+                or not parent.step_runs.system_context(reason="workflows.start")
+                .fenced(parent_step)
+                .lock_if_supported(no_key=True)
+                .exists()
             ):
                 raise Superseded("The parent attempt cannot admit a child.")
             version = version or workflow.published
@@ -1020,26 +1152,39 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                 reused, _again = version.definition.reprocess_plan(prior.order_by("rank", "map_index", "pk"), from_node)
             principal_workflow = (
                 apps.get_model("workflows", "Workflow").system_queryset().filter(user_id=principal_id).first()
-                if principal_id is not None else None
+                if principal_id is not None
+                else None
             )
             if principal_workflow is not None:
-                granted = apps.get_model("workflows", "Trigger").system_queryset().filter(
-                    workflow=principal_workflow, enabled=True,
-                ).order_by("pk").values_list("granted_targets", flat=True)
+                granted = (
+                    apps.get_model("workflows", "Trigger")
+                    .system_queryset()
+                    .filter(
+                        workflow=principal_workflow,
+                        enabled=True,
+                    )
+                    .order_by("pk")
+                    .values_list("granted_targets", flat=True)
+                )
                 version.require_publisher_access(
                     DelegationTarget.from_stored(value) for values in granted for value in values
                 )
             normalized = version.definition.validate_input(payload)
             records = version.admit_references(
-                normalized, actor,
+                normalized,
+                actor,
                 subject=EvidenceReference(model=subject._meta.label, id=public_id_of(subject))
-                if subject is not None else None,
+                if subject is not None
+                else None,
             )
             targets = {generic_target(record) for record in records}
             try:
                 with transaction.atomic():
                     run = self.create(
-                        version=version, input=normalized, request_key=request_key, **identity,
+                        version=version,
+                        input=normalized,
+                        request_key=request_key,
+                        **identity,
                     )
             except IntegrityError:
                 existing = self.filter(request_key=request_key).first() if request_key is not None else None
@@ -1053,19 +1198,33 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
             )
             if reused:
                 steps = run.step_runs.system_context(reason="workflows.start")
-                steps.bulk_create([steps.model(
-                    run=run, node_key=row.node_key, map_index=row.map_index, rank=row.rank, status=row.status,
-                    outcome=row.outcome, input=row.input, output=row.output,
-                    # The attempts that produced a reused result stay on the row that ran them.
-                    reused_from_id=row.reused_from_id or row.pk,
-                ) for row in reused])
+                steps.bulk_create(
+                    [
+                        steps.model(
+                            run=run,
+                            node_key=row.node_key,
+                            map_index=row.map_index,
+                            rank=row.rank,
+                            status=row.status,
+                            outcome=row.outcome,
+                            input=row.input,
+                            output=row.output,
+                            # The attempts that produced a reused result stay on the row that ran them.
+                            reused_from_id=row.reused_from_id or row.pk,
+                        )
+                        for row in reused
+                    ]
+                )
             with self.lock_run(run.pk) as locked:
                 locked.admit_subject()
                 executor.advance(locked)
                 if locked.status == RunStatus.RUNNING:
                     notify_run_state_after_commit(
-                        type(locked), run_id=locked.pk, previous_status=None,
-                        status=locked.status, using=locked._state.db,
+                        type(locked),
+                        run_id=locked.pk,
+                        previous_status=None,
+                        status=locked.status,
+                        using=locked._state.db,
                     )
             return locked.with_actor(actor)
 
@@ -1077,23 +1236,11 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                 return
             awaited = parent.step_runs.exclude(awaited_run_id=None).values("awaited_run_id")
             abandoned = self.filter(parent_step__run=parent, relation=RunRelation.OWNED).exclude(pk__in=awaited)
-            for child_id in abandoned.order_by("pk").values_list("pk", flat=True):
-                with self.lock_owned_runs(child_id) as children:
-                    self._cancel_locked(children, actor=parent.run_as)
-
-    def reap_interrupted(self) -> int:
-        """Settle runs left running across a process restart and close their work."""
-
-        interrupted = 0
-        with system_context(reason="workflows.reap_interrupted"):
-            candidates = list(self.filter(status=RunStatus.RUNNING).order_by("-pk").values_list("pk", flat=True))
-            for run_id in candidates:
-                with self.lock_run(run_id, skip_locked=True) as run:
-                    if run is None or run.status != RunStatus.RUNNING:
-                        continue
-                    run.interrupt()
-                    interrupted += 1
-        return interrupted
+            for child in abandoned.order_by("pk").only("pk"):
+                try:
+                    self._cancel_tree(child.pk, actor=parent.run_as, timeout=RECOVERY_LOCK_TIMEOUT)
+                except CancellationBusy:
+                    child.cancel_on_commit(None)
 
     def _cancel_locked(self, runs: list[Any], *, actor: Any) -> Cancellation:
         """Cancel open rows in an already-held tree without rewriting terminal facts."""
@@ -1111,16 +1258,28 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
         if not self.model.system_queryset().filter(pk=run.pk).exists():
             return Cancellation(False, 0)
         actor = run.require_access("cancel", actor)
+        return self._cancel_tree(run.pk, actor=actor, timeout=timeout)
+
+    def _cancel_tree(self, run_id: int, *, actor: Any, timeout: timedelta | None) -> Cancellation:
+        """Keep the lock budget through descendant, decision, subject and receiver cleanup."""
         try:
-            with self.lock_owned_runs(run.pk, timeout=timeout) as runs:
-                return self._cancel_locked(runs, actor=actor or runs[0].run_as)
+            with atomic_with_lock_timeout(timeout), self.lock_owned_runs(run_id) as runs:
+                if runs and actor is None:
+                    actor = runs[0].run_as
+                return self._cancel_locked(runs, actor=actor)
         except OperationalError as error:
-            if sqlstate(error) == LOCK_NOT_AVAILABLE:
-                raise ValidationError("The run is still running; retry cancellation.") from error
+            if is_lock_timeout(error):
+                logger.info("Workflow cancellation for run %s deferred because a lock was busy.", run_id)
+                raise CancellationBusy("The run is still running. Retry cancellation.") from error
             raise
 
     def reprocess(
-        self, run: Any, *, actor: Any = None, from_node: str | None = None, accept_duplicate: bool = False,
+        self,
+        run: Any,
+        *,
+        actor: Any = None,
+        from_node: str | None = None,
+        accept_duplicate: bool = False,
     ) -> Any:
         """Reprocess a terminal run as its requesting operator; the retained run never changes.
 
@@ -1157,8 +1316,13 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                         )
                     version = retained.version
             return self.start(
-                workflow, actor=actor, subject=subject, input=retained.input, reprocess_of=retained,
-                version=version, from_node=from_node,
+                workflow,
+                actor=actor,
+                subject=subject,
+                input=retained.input,
+                reprocess_of=retained,
+                version=version,
+                from_node=from_node,
             )
 
     def discard_exact(self, run_ids: Collection[int], *, actor: Any) -> int:
@@ -1187,18 +1351,24 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                 raise ValidationError("A replacement lies outside the admitted work.")
             if steps.filter(awaited_run_id__in=expected).exclude(run_id__in=expected).exists():
                 raise ValidationError("A waiter lies outside the admitted work.")
-            if (steps.filter(run_id__in=expected, status=StepRunStatus.RUNNING).exists()
-                    or attempts.filter(step_run__run_id__in=expected, finished_at__isnull=True).exists()):
+            if (
+                steps.filter(run_id__in=expected, status=StepRunStatus.RUNNING).exists()
+                or attempts.filter(step_run__run_id__in=expected, finished_at__isnull=True).exists()
+            ):
                 raise ValidationError("A live claim or external IO lease must settle before discard.")
             requesters = decisions.model.requester_querysets()
             questions = {
-                pk for rows in requesters if rows.model is self.model
-                for pk in rows.filter(pk__in=expected, _decision_id__isnull=False)
-                .values_list("_decision_id", flat=True)
+                pk
+                for rows in requesters
+                if rows.model is self.model
+                for pk in rows.filter(pk__in=expected, _decision_id__isnull=False).values_list(
+                    "_decision_id", flat=True
+                )
             }
             if any(
                 (rows.exclude(pk__in=expected) if rows.model is self.model else rows)
-                .filter(_decision_id__in=questions).exists()
+                .filter(_decision_id__in=questions)
+                .exists()
                 for rows in requesters
             ):
                 raise ValidationError("A question is shared with work outside the admitted set.")
@@ -1215,8 +1385,14 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
         """Delete an admitted locked set in native dependency order, shared with retention."""
         ids = {run.pk for run in runs}
         before: dict[int, set[int]] = {pk: set() for pk in sorted(ids)}
-        for pk, parent, predecessor in self.filter(pk__in=ids).order_by("pk").values_list(
-            "pk", "parent_step__run_id", "reprocess_of_id",
+        for pk, parent, predecessor in (
+            self.filter(pk__in=ids)
+            .order_by("pk")
+            .values_list(
+                "pk",
+                "parent_step__run_id",
+                "reprocess_of_id",
+            )
         ):
             for cause in (parent, predecessor):
                 if cause in before:
@@ -1230,11 +1406,16 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
         """Delete bounded old owned trees, marking protected roots for a later retry."""
         count = 0
         with system_context(reason="workflows.retention"):
-            candidates = list(self.retention_candidates().order_by("finished_at", "pk")
-                              .values_list("pk", flat=True)[:PRUNE_BATCH_LIMIT])
+            candidates = list(
+                self.retention_candidates()
+                .order_by("finished_at", "pk")
+                .values_list("pk", flat=True)[:PRUNE_BATCH_LIMIT]
+            )
             for run_id in candidates:
+                if recovery_expired():
+                    break
                 with (
-                    isolate_failure(f"prune candidate {run_id}"),
+                    isolate_failure(f"prune candidate {run_id}", lock_timeout=RECOVERY_LOCK_TIMEOUT),
                     self.lock_owned_runs(run_id, skip_locked=True) as runs,
                 ):
                     if not runs or not self.retention_candidates().filter(pk=run_id).exists():
@@ -1242,15 +1423,27 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                     try:
                         with transaction.atomic(), ExitStack() as continuation_locks:
                             ids = [run.pk for run in runs]
-                            if apps.get_model("decisions", "Decision").objects.filter(
-                                requesting_steps__run_id__in=ids,
-                            ).open().exists():
+                            if (
+                                apps.get_model("decisions", "Decision")
+                                .objects.filter(
+                                    requesting_steps__run_id__in=ids,
+                                )
+                                .open()
+                                .exists()
+                            ):
                                 raise ProtectedError("A decision is still open.", runs)
-                            continuation_ids = self.filter(
-                                parent_step__run_id__in=ids, relation=RunRelation.CONTINUATION,
-                            ).order_by("pk").values_list("pk", flat=True)
-                            continuations = [continuation_locks.enter_context(self.lock_run(pk, skip_locked=True))
-                                             for pk in continuation_ids]
+                            continuation_ids = (
+                                self.filter(
+                                    parent_step__run_id__in=ids,
+                                    relation=RunRelation.CONTINUATION,
+                                )
+                                .order_by("pk")
+                                .values_list("pk", flat=True)
+                            )
+                            continuations = [
+                                continuation_locks.enter_context(self.lock_run(pk, skip_locked=True))
+                                for pk in continuation_ids
+                            ]
                             if any(run is None or not run.is_terminal for run in [*runs, *continuations]):
                                 raise ProtectedError("A descendant is still running.", runs)
                             self._delete_locked(runs)
@@ -1298,7 +1491,8 @@ class StepWatchManager[T: StepWatch](AngeeHistoryManager[T]):
                 model = target.content_type.model_class()
                 assert model is not None
                 model._default_manager.filter(pk=target.object_id).select_for_update(
-                    no_key=True, of=row_lock_paths(model),
+                    no_key=True,
+                    of=row_lock_paths(model),
                 ).get()
             for record in records:
                 readable = type(record).objects.with_actor(actor)
@@ -1328,20 +1522,22 @@ class StepWatchManager[T: StepWatch](AngeeHistoryManager[T]):
                 with transaction.atomic(), system_context(reason="workflows.watch_capture"):
                     prepare_id = self.model._meta.get_field("object_id").get_prep_value
                     observations = [
-                        ((target.content_type.pk, prepare_id(target.object_id)), target)
-                        for target in locked_targets
+                        ((target.content_type.pk, prepare_id(target.object_id)), target) for target in locked_targets
                     ]
                     groups: dict[int, set[int]] = {}
                     for (content_type_id, object_id), _target in observations:
                         groups.setdefault(content_type_id, set()).add(object_id)
                     watched: set[tuple[int, int]] = set()
                     for content_type_id, keys in sorted(groups.items()):
-                        matches = (self.filter(content_type_id=content_type_id).order_by()
-                                   .values_list("object_id", flat=True).distinct())
+                        matches = (
+                            self.filter(content_type_id=content_type_id)
+                            .order_by()
+                            .values_list("object_id", flat=True)
+                            .distinct()
+                        )
                         for chunk in batched(sorted(keys), query_batch_size(matches)):
                             watched.update(
-                                (content_type_id, object_id)
-                                for object_id in matches.filter(object_id__in=chunk)
+                                (content_type_id, object_id) for object_id in matches.filter(object_id__in=chunk)
                             )
                 locked_targets = tuple(target for key, target in observations if key in watched)
             except Exception:
@@ -1403,9 +1599,12 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
 
     def item_counts(self) -> Any:
         """Aggregate every admitted map item per run without fetching its payload."""
-        return (self.filter(node_key__endswith=MAP_BODY_SUFFIX)
-                .values("run_id", "node_key", "status").annotate(count=Count("pk"), attempts=Sum("attempt"))
-                .order_by("run_id", "node_key", "status"))
+        return (
+            self.filter(node_key__endswith=MAP_BODY_SUFFIX)
+            .values("run_id", "node_key", "status")
+            .annotate(count=Count("pk"), attempts=Sum("attempt"))
+            .order_by("run_id", "node_key", "status")
+        )
 
     def for_map(self, run_id: Any, node_key: Any) -> Any:
         """Select a containing map's body rows, accepting native ORM expressions."""
@@ -1419,13 +1618,18 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
             return None
         if any(row.status not in (StepRunStatus.SUCCEEDED, StepRunStatus.FAILED) for row in rows):
             raise ValidationError("A canceled or skipped map body cannot produce a result.")
-        return [{
-            "index": row.map_index, "outcome": row.outcome,
-            **(
-                {"error": row.failure_reason or "", **({"transient": True} if row.failed_transiently else {})}
-                if row.status == StepRunStatus.FAILED else {"output": row.output}
-            ),
-        } for row in rows]
+        return [
+            {
+                "index": row.map_index,
+                "outcome": row.outcome,
+                **(
+                    {"error": row.failure_reason or "", **({"transient": True} if row.failed_transiently else {})}
+                    if row.status == StepRunStatus.FAILED
+                    else {"output": row.output}
+                ),
+            }
+            for row in rows
+        ]
 
     @staticmethod
     def _cleared_wait() -> dict[str, Any]:
@@ -1442,41 +1646,55 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
 
     def ready_stamps(self) -> Any:
         """Project READY identifiers and stamps in deterministic order."""
-        return self.filter(status=StepRunStatus.READY)._with_delivery_stamp().order_by("pk").values_list(
-            "pk", "_delivery_stamp",
+        return (
+            self.filter(status=StepRunStatus.READY)
+            ._with_delivery_stamp()
+            .order_by("pk")
+            .values_list(
+                "pk",
+                "_delivery_stamp",
+            )
         )
 
     def in_active_runs(self) -> Any:
         """Select step rows whose runs still accept execution work."""
         return self.exclude(run__status__in=RunStatus.terminal_values())
 
-    def ready_for_delivery(self) -> Any:
-        """Select ready rows whose runs can still accept a claim."""
-        return self.in_active_runs().filter(status=StepRunStatus.READY)
+    def ready_for_delivery(self, *, age: timedelta | None = None) -> Any:
+        """Select claimable READY rows, optionally restricted to overdue deliveries."""
+        rows = self.in_active_runs().filter(status=StepRunStatus.READY)
+        return rows if age is None else rows.filter(dispatched_at__lte=Now() - age)
 
     def overdue_deliveries(self, age: timedelta, *, limit: int) -> tuple[tuple[int, str], ...]:
         """Lock eligible runs before the oldest-first candidate limit is applied."""
         locked = (
-            self.ready_for_delivery().filter(dispatched_at__lte=Now() - age)
-            .select_related("run").only("pk", "run_id", "run__status")._with_delivery_stamp()
-            .order_by("dispatched_at", "pk").lock_if_supported(of=("run",), no_key=True, skip_locked=True)
+            self.ready_for_delivery(age=age)
+            .select_related("run")
+            .only("pk", "run_id", "run__status")
+            ._with_delivery_stamp()
+            .order_by("dispatched_at", "pk")
+            .lock_if_supported(of=("run",), no_key=True, skip_locked=True)
         )
         return tuple((row.pk, row._delivery_stamp) for row in locked[:limit])
 
     def reserve_delivery(self, step_run_id: int, stamp: str, *, age: timedelta | None = None) -> bool:
         """Reserve an initial send once, or advance an overdue stamp with its run locked."""
-        rows = self.ready_for_delivery()._with_delivery_stamp().filter(pk=step_run_id, _delivery_stamp=stamp)
+        rows = self.ready_for_delivery(age=age)._with_delivery_stamp().filter(pk=step_run_id, _delivery_stamp=stamp)
         values: dict[str, Any] = {"dispatches": F("dispatches") + 1}
         if age is None:
             rows = rows.filter(dispatches=0)
         else:
-            rows = rows.filter(dispatched_at__lte=Now() - age)
             values["dispatched_at"] = Now()
         locked = rows.lock_if_supported(of=("self",), no_key=True, skip_locked=True)
         with system_context(reason="workflows.delivery.reserve"):
-            return rows.sudo(reason="workflows.delivery.reserve").filter(
-                pk__in=locked.order_by().values("pk"),
-            ).update(**values) == 1
+            return (
+                rows.sudo(reason="workflows.delivery.reserve")
+                .filter(
+                    pk__in=locked.order_by().values("pk"),
+                )
+                .update(**values)
+                == 1
+            )
 
     @staticmethod
     def _new_ready_stamp() -> Greatest:
@@ -1486,17 +1704,16 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
     def return_delivery(self, step_run_id: int, *, wait: timedelta) -> None:
         """Mark a used-up copy under a bounded step lock so it can be sent again."""
         try:
-            with (
-                system_context(reason="workflows.delivery.return_delivery"),
-                transaction.atomic(), database_timeout(wait, setting="lock_timeout"), transaction.atomic(),
-            ):
+            with system_context(reason="workflows.delivery.return_delivery"), atomic_with_lock_timeout(wait):
                 self.sudo(reason="workflows.delivery.return_delivery").filter(
-                    pk=step_run_id, status=StepRunStatus.READY,
+                    pk=step_run_id,
+                    status=StepRunStatus.READY,
                 ).update(
-                    dispatched_at=self._new_ready_stamp(), dispatches=0,
+                    dispatched_at=self._new_ready_stamp(),
+                    dispatches=0,
                 )
         except OperationalError as error:
-            if sqlstate(error) != LOCK_NOT_AVAILABLE:
+            if not is_lock_timeout(error):
                 raise
 
     def claim(self, step_run: Any, *, limits: ExecutionLimits | None = None) -> Any:
@@ -1512,7 +1729,9 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
             return None
         step_run.refresh_from_db(fields=list(values))
         attempt = step_run.attempts.create(
-            number=step_run.attempt, page_index=step_run.page_index, acknowledged_by_id=acknowledged_by_id,
+            number=step_run.attempt,
+            page_index=step_run.page_index,
+            acknowledged_by_id=acknowledged_by_id,
         )
         deadline = limits.hard_limit
         until = attempt.started_at + deadline
@@ -1525,7 +1744,9 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
                     deadline = step.timeout
                     until = attempt.started_at + limits.io_budget
                 step_run.input = step_run.run.version.definition.input_for(
-                    step_run.node_key, step_run.run.input, step_run.run.step_runs.all(),
+                    step_run.node_key,
+                    step_run.run.input,
+                    step_run.run.step_runs.all(),
                     map_index=step_run.map_index,
                 )
                 self.filter(pk=step_run.pk).to_running(deadline, until=until, input=step_run.input)
@@ -1535,17 +1756,26 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
             # allowing the caller to retain the attempt's failure.
             if not running:
                 self.filter(pk=step_run.pk).to_running(deadline, until=until)
-            step_run.refresh_from_db(fields=[
-                "status", "deadline_at", "waiting_kind", "wake_at", "wait_reason", "dispatches",
-                "retry_acknowledged_by_id",
-            ])
+            step_run.refresh_from_db(
+                fields=[
+                    "status",
+                    "deadline_at",
+                    "waiting_kind",
+                    "wake_at",
+                    "wait_reason",
+                    "dispatches",
+                    "retry_acknowledged_by_id",
+                ]
+            )
         return attempt
 
     def to_running(self, timeout: timedelta, *, until: datetime, input: Any = NOT_PROVIDED) -> int:
         """Persist the running fence and, when prepared, its input in one write."""
         values = self._cleared_wait() | {
-            "deadline_at": Least(Now() + timeout, until), "status": StepRunStatus.RUNNING,
-            "dispatches": 0, "retry_acknowledged_by_id": None,
+            "deadline_at": Least(Now() + timeout, until),
+            "status": StepRunStatus.RUNNING,
+            "dispatches": 0,
+            "retry_acknowledged_by_id": None,
         }
         if input is not NOT_PROVIDED:
             values["input"] = input
@@ -1558,7 +1788,10 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
     def fenced(self, step_run: Any) -> Any:
         """Select this still-live claim; every live attempt write uses this predicate."""
         return self.filter(
-            pk=step_run.pk, status=StepRunStatus.RUNNING, attempt=step_run.attempt, deadline_at__gt=Now(),
+            pk=step_run.pk,
+            status=StepRunStatus.RUNNING,
+            attempt=step_run.attempt,
+            deadline_at__gt=Now(),
         )
 
     def settle(self, step_run: Any, attempt: Any) -> None:
@@ -1568,7 +1801,8 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
     def expire(self, step_run: Any, attempt: Any) -> None:
         """Recover an expired claim under the tick's run and step locks."""
         self.expired().filter(pk=step_run.pk, attempt=step_run.attempt)._record_settlement(
-            step_run, attempt,
+            step_run,
+            attempt,
         )
 
     def _record_settlement(self, step_run: Any, attempt: Any) -> None:
@@ -1579,19 +1813,31 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
             raise Superseded
         if not attempt.settlement.keeps_watches:
             step_run.watches.all().delete()
-        if step_run.attempts.filter(number=step_run.attempt).close(
-            attempt.result, attempt.diagnostic_error or attempt.error, attempt.stacktrace, notes=list(attempt.notes),
-        ) != 1:
+        if (
+            step_run.attempts.filter(number=step_run.attempt).close(
+                attempt.result,
+                attempt.diagnostic_error or attempt.error,
+                attempt.stacktrace,
+                notes=list(attempt.notes),
+            )
+            != 1
+        ):
             raise Superseded
         current = self.model._base_manager.defer("input", "output", "state").get(pk=step_run.pk)
         send_bulk_update(
-            sender=self.model, instances=(current,), update_fields=frozenset(("status", "decision_id")),
+            sender=self.model,
+            instances=(current,),
+            update_fields=frozenset(("status", "decision_id")),
         )
 
     def to_succeeded(self, *, output: Any, outcome: str) -> int:
         """Complete selected claims with their validated result and clear their wait."""
         return self.update(
-            **self._cleared_wait(), status=StepRunStatus.SUCCEEDED, output=output, outcome=outcome, retries=0,
+            **self._cleared_wait(),
+            status=StepRunStatus.SUCCEEDED,
+            output=output,
+            outcome=outcome,
+            retries=0,
         )
 
     def fail_attempt(self, step_run: Any, attempt: Any, *, error: str) -> int:
@@ -1604,43 +1850,89 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
             return self.to_waiting(kind=WaitingKind.ERROR, reason=reason, retries=retries)
         if attempt.retryable and retries < step_run.step.retry.max_attempts:
             return self.to_waiting(
-                until=Now() + step_run.step.retry.delay_for(retries), state=step_run.state, retries=retries,
+                until=Now() + step_run.step.retry.delay_for(retries),
+                state=step_run.state,
+                retries=retries,
             )
         error_field = apps.get_model("workflows", "StepAttempt")._meta.get_field("error")
         # A failure the step may retry that ran out of attempts says so: running it again later may succeed.
         transient = {"transient": True} if attempt.retryable else {}
         return self.update(
-            **self._cleared_wait(), status=StepRunStatus.FAILED, outcome=ERROR_OUTCOME,
-            output={"error": error_field.get_prep_value(error), **transient}, retries=retries,
+            **self._cleared_wait(),
+            status=StepRunStatus.FAILED,
+            outcome=ERROR_OUTCOME,
+            output={"error": error_field.get_prep_value(error), **transient},
+            retries=retries,
+        )
+
+    def interrupt_attempt(self, step_run: Any) -> int:
+        """Carry consent only across attempts that never started an effect."""
+        began, acknowledged = (
+            step_run.attempts.filter(number=step_run.attempt)
+            .values_list(
+                "effect_started_at",
+                "acknowledged_by_id",
+            )
+            .get()
+        )
+        if began is None:
+            return self.to_ready(acknowledged_by_id=acknowledged)
+        if step_run.run.policy_version.definition.effect_idempotent(step_run.node_key):
+            return self.to_ready()
+        return self.to_waiting(
+            kind=WaitingKind.ERROR,
+            reason="Interrupted after a possible external effect; confirm before running it again.",
         )
 
     def to_waiting(
-        self, *, until: Any = None, state: Any = None, retries: int | None = None,
-        kind: WaitingKind = cast(WaitingKind, WaitingKind.TIME), reason: str = "", decision_id: Any = None,
+        self,
+        *,
+        until: Any = None,
+        state: Any = None,
+        retries: int | None = None,
+        kind: WaitingKind = cast(WaitingKind, WaitingKind.TIME),
+        reason: str = "",
+        decision_id: Any = None,
     ) -> int:
         """Park running rows, preserving retries unless a failure consumed one."""
         if kind == WaitingKind.ERROR and not reason:
             raise ValueError("An operator wait requires its reason.")
         return self.filter(status__in=(StepRunStatus.RUNNING, StepRunStatus.READY))._write_transition(
-            **(self._cleared_wait() | {
-                "waiting_kind": kind, "wake_at": until, "wait_reason": reason if kind == WaitingKind.ERROR else "",
-            }),
-            status=StepRunStatus.WAITING, state=F("state") if state is None else state, outcome="",
+            **(
+                self._cleared_wait()
+                | {
+                    "waiting_kind": kind,
+                    "wake_at": until,
+                    "wait_reason": reason if kind == WaitingKind.ERROR else "",
+                }
+            ),
+            status=StepRunStatus.WAITING,
+            state=F("state") if state is None else state,
+            outcome="",
             retries=F("retries") if retries is None else retries,
             decision_id=F("decision_id") if decision_id is None else decision_id,
         )
 
     def to_ready(
-        self, *, state: Any = None, reset_retries: bool = False,
-        acknowledged_by_id: Any = None, next_page: bool = False,
+        self,
+        *,
+        state: Any = None,
+        reset_retries: bool = False,
+        acknowledged_by_id: Any = None,
+        next_page: bool = False,
     ) -> int:
         """Wake waiting rows and clear wait/deadline state; delivery is commit-owned."""
         return self.filter(
             status__in=(StepRunStatus.WAITING, StepRunStatus.FAILED, StepRunStatus.RUNNING),
         )._write_transition(
-            **self._cleared_wait(), status=StepRunStatus.READY, dispatched_at=self._new_ready_stamp(),
-            state=F("state") if state is None else state, retries=0 if reset_retries else F("retries"),
-            outcome="", output={}, retry_acknowledged_by_id=acknowledged_by_id,
+            **self._cleared_wait(),
+            status=StepRunStatus.READY,
+            dispatched_at=self._new_ready_stamp(),
+            state=F("state") if state is None else state,
+            retries=0 if reset_retries else F("retries"),
+            outcome="",
+            output={},
+            retry_acknowledged_by_id=acknowledged_by_id,
             dispatches=0,
             page_index=F("page_index") + 1 if next_page else F("page_index"),
         )
@@ -1659,8 +1951,9 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
 
     def due(self) -> Any:
         """Return time or record waits whose optional database deadline has arrived."""
-        return self.filter(status=StepRunStatus.WAITING,
-                           waiting_kind__in=(WaitingKind.TIME, WaitingKind.RECORD), wake_at__lte=Now())
+        return self.filter(
+            status=StepRunStatus.WAITING, waiting_kind__in=(WaitingKind.TIME, WaitingKind.RECORD), wake_at__lte=Now()
+        )
 
     def changed_records(self, *, content_type_id: int | None = None, object_id: Any = None) -> Any:
         """Select each live waiter once, even when several watched records changed."""
@@ -1672,12 +1965,18 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
 
     def answered_decisions(self, *, decision_id: int | None = None) -> Any:
         """Wake an answered step without joining its question into the row lock."""
-        answered = apps.get_model("decisions", "Decision").system_queryset().filter(
-            pk=OuterRef("decision_id"),
-        ).exclude(verdict__isnull=True)
+        answered = (
+            apps.get_model("decisions", "Decision")
+            .system_queryset()
+            .filter(
+                pk=OuterRef("decision_id"),
+            )
+            .exclude(verdict__isnull=True)
+        )
         waiting = self.filter(
             Exists(answered),
-            status=StepRunStatus.WAITING, waiting_kind=WaitingKind.DECISION,
+            status=StepRunStatus.WAITING,
+            waiting_kind=WaitingKind.DECISION,
             decision_id__isnull=False,
         )
         if decision_id is not None:
@@ -1686,18 +1985,28 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
 
     def open_decisions(self, *, decision_id: Any) -> Any:
         """Select the steps still waiting on the open question ``decision_id``, which asking it again wakes."""
-        still_open = cast(Any, apps.get_model("decisions", "Decision")).system_queryset().open().filter(
-            pk=OuterRef("decision_id"),
+        still_open = (
+            cast(Any, apps.get_model("decisions", "Decision"))
+            .system_queryset()
+            .open()
+            .filter(
+                pk=OuterRef("decision_id"),
+            )
         )
         return self.filter(
             Exists(still_open),
-            status=StepRunStatus.WAITING, waiting_kind=WaitingKind.DECISION, decision_id=decision_id,
+            status=StepRunStatus.WAITING,
+            waiting_kind=WaitingKind.DECISION,
+            decision_id=decision_id,
         )
 
     def terminal_runs(self) -> Any:
         """Select run waiters whose protected target has reached a terminal state."""
-        return self.filter(status=StepRunStatus.WAITING, waiting_kind=WaitingKind.RUN,
-                           awaited_run__status__in=RunStatus.terminal_values())
+        return self.filter(
+            status=StepRunStatus.WAITING,
+            waiting_kind=WaitingKind.RUN,
+            awaited_run__status__in=RunStatus.terminal_values(),
+        )
 
     def expired(self) -> Any:
         """Return committed claims whose database deadline has expired."""
@@ -1718,9 +2027,12 @@ class StepAttemptQuerySet[T: StepAttempt](AngeeQuerySet[T]):
     def close(self, result: str, error: str = "", stacktrace: str = "", *, notes: Sequence[dict[str, Any]] = ()) -> int:
         """Close unfinished attempts once, sanitizing their diagnostic columns and bounding their notes."""
         return self.filter(finished_at__isnull=True).update(
-            finished_at=Now(), result=result,
+            finished_at=Now(),
+            result=result,
             error=error,
-            stacktrace=stacktrace, notes=self.model.keep_notes(list(notes)), updated_at=Now(),
+            stacktrace=stacktrace,
+            notes=self.model.keep_notes(list(notes)),
+            updated_at=Now(),
         )
 
 
@@ -1741,14 +2053,24 @@ class StepRunManager[T: StepRun](_StepRunManagerBase[T]):
             if self.fenced(step_run).update(awaited_run_id=run_id) != 1:
                 raise Superseded
 
-    def retry_step(self, step_run: Any, *, actor: Any = None, accept_duplicate: bool = False) -> Any:
-        """Retry one failed or operator-waiting node, retaining all settled evidence."""
+    def retry_step(
+        self,
+        step_run: Any,
+        *,
+        actor: Any = None,
+        accept_duplicate: bool = False,
+        expected_attempt: int | None = None,
+    ) -> Any:
+        """Retry a failed or operator-waiting node, binding any consent to the reviewed attempt."""
         with self.run_model.objects.lock_run(step_run.run_id) as run:
             if run is None:
                 raise ValidationError("The workflow run no longer exists.")
             actor = run.require_access("write", actor)
-            if accept_duplicate and actor is None:
-                raise PermissionDenied("A duplicate-effect acknowledgement requires an actor.")
+            if accept_duplicate:
+                if actor is None:
+                    raise PermissionDenied("A duplicate-effect acknowledgement requires an actor.")
+                if expected_attempt is None:
+                    raise ValidationError("expected_attempt is required when accept_duplicate is true.")
             # The authorized run keeps the requester's pin, which its related manager
             # keeps inside system_context; the step rows are read and written elevated,
             # as reopening advances them.
@@ -1756,6 +2078,8 @@ class StepRunManager[T: StepRun](_StepRunManagerBase[T]):
                 steps = run.step_runs.system_context(reason="workflows.retry_step")
                 current = steps.filter(pk=step_run.pk).lock_if_supported(no_key=True).get()
                 current.run = run
+                if accept_duplicate and expected_attempt != current.attempt:
+                    raise ValidationError("The step changed since you reviewed it; review it again.")
                 if blocker := current.retry_blocker:
                     raise ValidationError(blocker)
                 if current.requires_duplicate_acknowledgement and not accept_duplicate:

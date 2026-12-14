@@ -1,11 +1,16 @@
 """Settings fragments contributed by the checklist workflow bridge."""
 
-from typing import TypedDict
+from collections.abc import Mapping
+from typing import Any, TypedDict
+
+from angee.jobs.autoconfig import control_queue
+
+SWEEP_ALL_TASK = "workflows_checklists.sweep_all"
+SWEEP_ALL_SECONDS = 60
 
 _Settings = TypedDict(
     "_Settings",
     {
-        "CELERY_BEAT_SCHEDULE:append": dict[str, dict[str, object]],
         "ANGEE_WORKFLOW_STEP_CLASSES.checklist_item": str,
         "ANGEE_WORKFLOW_STEP_CLASSES.checklist_unchecked": str,
         "ANGEE_WORKFLOW_CHECKLIST_MAX_ATTEMPTS": int,
@@ -13,14 +18,6 @@ _Settings = TypedDict(
 )
 
 SETTINGS: _Settings = {
-    # The recovery of a lost refresh: every model's out-of-date records, once a minute.
-    "CELERY_BEAT_SCHEDULE:append": {
-        "workflows_checklists.sweep_all": {
-            "task": "workflows_checklists.sweep_all",
-            "schedule": 60.0,
-            "options": {"expires": 60},
-        },
-    },
     "ANGEE_WORKFLOW_STEP_CLASSES.checklist_item": "angee.workflows_checklists.steps.RunChecklistItem",
     "ANGEE_WORKFLOW_STEP_CLASSES.checklist_unchecked": "angee.workflows_checklists.steps.RecordUncheckedItems",
     # How many runs may leave one item without a result before the item is
@@ -29,3 +26,16 @@ SETTINGS: _Settings = {
     # unchanged token.
     "ANGEE_WORKFLOW_CHECKLIST_MAX_ATTEMPTS": 10,
 }
+
+
+def settings(namespace: Mapping[str, Any]) -> dict[str, Any]:
+    """Recover lost refresh requests. Per-model sweeps run on the general worker."""
+    return {
+        "CELERY_BEAT_SCHEDULE:append": {
+            SWEEP_ALL_TASK: {
+                "task": SWEEP_ALL_TASK,
+                "schedule": float(SWEEP_ALL_SECONDS),
+                "options": {"expires": SWEEP_ALL_SECONDS, "queue": control_queue(namespace)},
+            },
+        },
+    }

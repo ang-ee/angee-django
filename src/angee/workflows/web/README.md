@@ -6,7 +6,7 @@ and their recent runs. The studio edits and publishes workflow drafts.
 
 Full-bleed tabs, including Workflows Studio, intentionally keep the full record header so it stays steady across tabs.
 
-The default Graph run tab draws the pinned version and complete map progress through
+The routed run opens on Progress. The Graph tab draws the pinned version and complete map progress through
 the shared read-only canvas. Selecting a node stores `node` in the URL and opens the
 shell inspector with node-scoped step evidence, checkpoint, attempts and decisions.
 Run changes refresh the graph and inspector summary, including IO claims. StepRun
@@ -43,8 +43,12 @@ same card in the run drill-in. The set view groups open questions and held runs
 by record or question. The shared timeline owns record-aside chronology and
 attention; collection hosts choose placement when composing `RecordTimeline`
 over several records.
-Timeline retry shares the step drawer's action descriptors and typed
-acknowledgement when an external effect could repeat.
+The graph, timeline (including mapped items) and step drawer share the retry
+action. The graph reads a selected map item's status, reason and retry action
+from the same step result. A node offers retry only when its summary and result
+show the same attempt. Opening duplicate-effect confirmation captures the step ID
+and attempt number. A refresh leaves that choice intact. If the attempt changed,
+review the current step and open a new confirmation.
 Routed `ResourceList` declarations own collection state, filters, grouping, paging
 and the `Form` record frame. Catalogue versions and the shared runs list render in
 record tabs; contextual run collections reuse that same runs declaration.

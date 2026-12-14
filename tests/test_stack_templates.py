@@ -69,8 +69,8 @@ PROJECT_GITIGNORE = ROOT / "templates" / "projects" / "web" / "template" / ".git
 PROJECT_PYPROJECT_TEMPLATE = ROOT / "templates" / "projects" / "web" / "template" / "pyproject.toml.jinja"
 PROJECT_SETTINGS_TEMPLATE = ROOT / "templates" / "projects" / "web" / "template" / "settings.yaml.jinja"
 
-# Services both stack templates render from the one shared body.
-SHARED_SERVICES = {"operator", "postgres", "redis", "django", "celery-worker"}
+CELERY_SERVICES = ("celery-worker", "celery-control", "celery-beat")
+SHARED_SERVICES = {"operator", "postgres", "redis", "django", *CELERY_SERVICES}
 DJANGO_READY = {
     "cmd": [
         "uv", "run", "--no-sync", "python", "-c",
@@ -838,8 +838,8 @@ def test_local_django_source_mode_shares_one_held_environment() -> None:
     assert django["image"] == "ghcr.io/ang-ee/django-angee-base:latest"
     assert "uv sync" not in django["command"][-1]
     assert "exec uv run --no-sync python manage.py serve --host 0.0.0.0 --port 8000" in django["command"][-1]
-    assert stack["jobs"]["py-sync"]["holds"] == ["django", "celery-worker"]
-    assert stack["jobs"]["compose"]["holds"] == ["django", "celery-worker"]
+    assert stack["jobs"]["py-sync"]["holds"] == ["django", *CELERY_SERVICES]
+    assert stack["jobs"]["compose"]["holds"] == ["django", *CELERY_SERVICES]
     assert "exec uv sync --locked" in stack["jobs"]["py-sync"]["command"][-1]
     assert stack["jobs"]["provision"]["command"][-3:] == ["provision", "--wait-db", "60"]
     assert stack["jobs"]["provision"]["depends_on"] == ["compose", "postgres"]
@@ -893,8 +893,14 @@ def test_local_stack_renders_single_caddy_frontend_ingress() -> None:
     assert "redis" in stack["services"]
     assert stack["services"]["django"]["env"]["REDIS_URL"] == "redis://redis:6379/0"
     assert stack["services"]["django"]["env"]["CELERY_BROKER_URL"] == "redis://redis:6379/1"
-    assert stack["services"]["celery-worker"]["command"][:8] == [
-        "uv", "run", "--no-sync", "python", "manage.py", "celery", "worker", "--beat",
+    assert stack["services"]["celery-worker"]["command"][:7] == [
+        "uv",
+        "run",
+        "--no-sync",
+        "python",
+        "manage.py",
+        "celery",
+        "worker",
     ]
 
     caddy = stack["services"]["caddy"]
@@ -1413,8 +1419,8 @@ def test_dev_stack_has_explicit_lifecycle_job_graph() -> None:
         assert set(jobs) == {
             "deps", "declaration-check", "py-sync", "compose", "makemigrations", "provision", "operator-schema",
         }
-        assert jobs["py-sync"]["holds"] == ["django", "celery-worker", "celery-queues"]
-        assert jobs["compose"]["holds"] == ["django", "celery-worker", "celery-queues"]
+        assert jobs["py-sync"]["holds"] == ["django", *CELERY_SERVICES, "celery-queues"]
+        assert jobs["compose"]["holds"] == ["django", *CELERY_SERVICES, "celery-queues"]
         assert jobs["declaration-check"]["depends_on"] == ["deps"] and "holds" not in jobs["declaration-check"]
         assert jobs["py-sync"]["depends_on"] == ["declaration-check"]
         check = jobs["declaration-check"]["command"][-1]
@@ -1603,9 +1609,6 @@ def test_dev_stack_runs_redis_and_celery_services() -> None:
     assert stack["services"]["celery-worker"]["env"]["CELERY_BROKER_URL"] == "redis://127.0.0.1:${ports.redis}/1"
     assert "celery" in stack["services"]["celery-worker"]["command"]
     assert "worker" in stack["services"]["celery-worker"]["command"]
-    # One worker per stack embeds beat; there is no separate beat process.
-    assert "--beat" in stack["services"]["celery-worker"]["command"]
-    assert "celery-beat" not in stack["services"]
 
 
 def test_dev_stack_ollama_is_opt_in_and_persistent() -> None:
@@ -2582,7 +2585,7 @@ def test_celery_queues_share_one_queue_worker_in_both_modes() -> None:
 
     for render in (_render_dev_stack, _render_dev_docker_stack, _render_local_stack):
         stack = render()
-        assert {name for name in stack["services"] if name.startswith("celery-")} == {"celery-worker"}
+        assert {name for name in stack["services"] if name.startswith("celery-")} == set(CELERY_SERVICES)
         assert stack["services"]["celery-worker"]["stop_grace_period"] == "10s"
 
     dev = _render_dev_stack(celery_queues="whatsapp")
@@ -2612,7 +2615,7 @@ def test_celery_queues_share_one_queue_worker_in_both_modes() -> None:
 
     # More queues join the same worker with 8 threads each; the shared worker stays untouched.
     five = _render_dev_stack(celery_queues="whatsapp,telegram,signal,matrix,discord")
-    assert {name for name in five["services"] if name.startswith("celery-")} == {"celery-worker", "celery-queues"}
+    assert {name for name in five["services"] if name.startswith("celery-")} == {*CELERY_SERVICES, "celery-queues"}
     command = five["services"]["celery-queues"]["command"]
     assert command[command.index("-Q") + 1] == "whatsapp,telegram,signal,matrix,discord"
     assert command[command.index("--concurrency") + 1] == "40"
@@ -2857,6 +2860,8 @@ def test_worker_free_hosts_have_no_celery_services_or_dependency_holds(render) -
     assert not any(name.startswith("celery-") for name in stack["services"])
     assert stack["jobs"]["py-sync"]["holds"] == ["django"]
     assert stack["jobs"]["compose"]["holds"] == ["django"]
+    for node in [*stack["services"].values(), *stack["jobs"].values()]:
+        assert "ANGEE_CONTROL_QUEUE" not in node.get("env", {})
     assert "ANGEE_WORKFLOW_QUEUE" not in stack["services"]["django"]["env"]
     assert "ANGEE_WORKFLOW_QUEUE" not in stack["jobs"]["compose"]["env"]
 
@@ -2910,7 +2915,7 @@ def test_staging_stack_is_the_containerized_dev_shape_with_production_serving() 
     }
 
     services = stack["services"]
-    assert set(services) == {"operator", "postgres", "redis", "django", "celery-worker", "frontend"}
+    assert set(services) == SHARED_SERVICES | {"frontend"}
     assert all(service["runtime"] == "container" for service in services.values())
     assert "manage.py serve" in services["django"]["command"][-1]
     assert services["django"]["command"][-1].endswith("--workers 2 --production")
@@ -3350,12 +3355,44 @@ def test_a_product_settings_file_is_a_relative_layer_the_host_declares() -> None
 @pytest.mark.parametrize(
     "render", [_render_dev_stack, _render_dev_docker_stack, _render_local_stack, _render_staging_stack],
 )
+def test_control_worker_and_single_beat_share_the_python_lifecycle(render) -> None:
+    stack = render()
+    services, jobs = stack["services"], stack["jobs"]
+    general = services["celery-worker"]
+    control = services["celery-control"]
+    beat = services["celery-beat"]
+    assert [name for name in services if "beat" in services[name].get("command", [])] == ["celery-beat"]
+    assert beat["command"] == ["uv", "run", "--no-sync", "python", "manage.py", "celery", "beat", "--loglevel=INFO"]
+    assert beat["restart"] == "always"
+    command = control["command"]
+    assert command[:7] == [*beat["command"][:6], "worker"]
+    assert command[command.index("-Q") + 1] == "control"
+    assert get_implementation(command[command.index("--pool") + 1]) is get_implementation("threads")
+    assert command[command.index("--concurrency") + 1] == "2"
+    assert "--disable-prefetch" in command
+    shared = general["command"]
+    assert shared[shared.index("-X") + 1] == "control"
+    assert "--beat" not in shared and "-B" not in shared
+    for key in ("runtime", "image", "workdir", "mounts", "env", "after", "stop_grace_period"):
+        assert control.get(key) == beat.get(key) == general.get(key)
+    for name in ("py-sync", "compose", "makemigrations"):
+        if name in jobs:
+            assert jobs[name]["holds"] == ["django", *CELERY_SERVICES]
+    for node in [*services.values(), *jobs.values()]:
+        if "CELERY_BROKER_URL" in node.get("env", {}):
+            assert node["env"]["ANGEE_CONTROL_QUEUE"] == "control"
+
+
+@pytest.mark.parametrize(
+    "render",
+    [_render_dev_stack, _render_dev_docker_stack, _render_local_stack, _render_staging_stack],
+)
 def test_the_shared_celery_worker_runs_a_bounded_prefork_pool(render) -> None:
     """Celery's own default is one child per CPU, each loading the whole app; the shared worker takes two."""
 
     stack = render(celery_queues="reports")
     worker = " ".join(stack["services"]["celery-worker"]["command"])
-    assert "--beat --concurrency 2" in worker
+    assert "--concurrency 2" in worker
     queues = " ".join(stack["services"]["celery-queues"]["command"])
     assert "--pool threads --concurrency 8" in queues
     for path in (DEV_COPIER, LOCAL_COPIER, STAGING_COPIER):
@@ -3378,7 +3415,7 @@ def test_workflow_worker_has_isolated_capacity_and_shares_the_python_lifecycle(r
     for key in ("runtime", "image", "workdir", "mounts", "env"):
         assert workflow.get(key) == general.get(key)
 
-    roles = ["celery-worker"]
+    roles = list(CELERY_SERVICES)
     if queues:
         roles.append("celery-queues")
     roles.append("celery-workflows")
@@ -3391,12 +3428,14 @@ def test_workflow_worker_has_isolated_capacity_and_shares_the_python_lifecycle(r
 
     commands = {name: services[name]["command"] for name in roles}
     for name, command in commands.items():
+        assert "--beat" not in command and "-B" not in command
+        if name == "celery-beat":
+            continue
         assert command[:7] == ["uv", "run", "--no-sync", "python", "manage.py", "celery", "worker"]
         assert command[command.index("--hostname") + 1] == f"{name}@%h"
-    assert [name for name, command in commands.items() if "--beat" in command] == ["celery-worker"]
     general_command = commands["celery-worker"]
     assert "-Q" not in general_command
-    assert general_command[general_command.index("-X") + 1] == "workflows"
+    assert general_command[general_command.index("-X") + 1] == "control,workflows"
     workflow_command = commands["celery-workflows"]
     assert workflow_command[workflow_command.index("-Q") + 1] == "workflows"
     pool = workflow_command[workflow_command.index("--pool") + 1]
@@ -3414,11 +3453,12 @@ def test_default_workflow_capacity_preserves_extra_queues(render) -> None:
     stack = render(celery_queues="reports,workflows")
     services, jobs = stack["services"], stack["jobs"]
     assert "celery-workflows" not in services
-    assert jobs["py-sync"]["holds"] == jobs["compose"]["holds"] == ["django", "celery-worker", "celery-queues"]
+    assert jobs["py-sync"]["holds"] == jobs["compose"]["holds"] == ["django", *CELERY_SERVICES, "celery-queues"]
     assert "ANGEE_WORKFLOW_QUEUE" not in services["django"]["env"]
     assert "ANGEE_WORKFLOW_QUEUE" not in services["celery-worker"]["env"]
     assert "ANGEE_WORKFLOW_QUEUE" not in jobs["compose"]["env"]
-    assert "-X" not in " ".join(services["celery-worker"]["command"])
+    command = services["celery-worker"]["command"]
+    assert command[command.index("-X") + 1] == "control"
     assert "-Q reports,workflows --pool threads --concurrency 16" in " ".join(services["celery-queues"]["command"])
 
 
@@ -3432,6 +3472,10 @@ def test_workflow_capacity_question_rejects_negative_capacity_and_the_reserved_q
     validator = WORKFLOW_CAPACITY_VALIDATOR.read_text(encoding="utf-8")
     for enabled, concurrency, queues, error in (
         (True, -1, "", "nonnegative"),
+        (True, 0, "reports, control ", "Remove control"),
+        (True, 2, "control", "Remove control"),
+        (True, 0, "control-preview", ""),
+        (False, 0, "control", ""),
         (True, 2, "workflows,reports", "Remove workflows"),
         (True, 2, "reports, workflows ,imports", "Remove workflows"),
         (True, 2, "reports,workflows-preview", ""),

@@ -5,7 +5,9 @@ from datetime import timedelta
 import pytest
 from django.apps import apps
 from django.core.exceptions import ValidationError
+from django.db.models.functions import Now
 from pydantic import BaseModel, ConfigDict
+from rebac import system_context
 
 from angee.base.models.identity import public_id_of
 from angee.base.schemas.references import schemas_match
@@ -14,6 +16,7 @@ from angee.iam.testing import create_user
 from angee.workflows.awaits import AwaitRun, AwaitRunConfig, AwaitRunInput, _AwaitedRun
 from angee.workflows.definition import Definition
 from angee.workflows.runner import runner
+from angee.workflows.states import INTERRUPTED_OUTCOME, RunStatus
 from angee.workflows.steps import Done, EmptyOutput, Step
 from angee.workflows.testing.drivers import load_workflow, run_until, start_run
 
@@ -248,8 +251,8 @@ def test_historical_await_without_interrupted_keeps_its_frozen_contract():
         AwaitRun.check(_AwaitedRun(run_id=123, completed=True, outcome="interrupted", output={}), config=config)
 
 
-def test_parent_routes_a_natively_interrupted_child_after_its_terminal_wake(execution):
-    """Restart recovery's empty interruption settles an already waiting observer."""
+def test_interrupted_run_observer_without_reap_interrupted(execution):
+    """An observer still routes a historical interrupted run through its retained contract."""
     actor, _ = execution
     workflow = load_workflow(child_document(), key="interrupted_child", actor=actor)
     child = start_run(workflow, actor=actor, input={"value": 3})
@@ -264,7 +267,13 @@ def test_parent_routes_a_natively_interrupted_child_after_its_terminal_wake(exec
     parent = start_run(parent_workflow, actor=actor, input={"run_id": public_id_of(child), "empty": {}})
     run_until(parent)
     assert parent.status == "waiting"
-    assert WorkflowRun.objects.reap_interrupted() == 1
+    assert not hasattr(WorkflowRun.objects, "reap_interrupted")
+    with system_context(reason="fixtures.load"):
+        WorkflowRun._base_manager.filter(pk=child.pk).update(
+            status=RunStatus.INTERRUPTED,
+            outcome=INTERRUPTED_OUTCOME,
+            finished_at=Now(),
+        )
     child.refresh_from_db()
     assert (child.status, child.outcome, child.output) == ("interrupted", "interrupted", {})
     runner.wake_runs(child.pk)

@@ -9,19 +9,23 @@ from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import DataError, OperationalError, connection, transaction
 from django.db.models.functions import Now
+from django.utils import timezone
 from rebac import actor_context, current_actor, current_evaluator, evaluator_scope, system_context, to_subject_ref
 from rebac.actors import is_sudo
 
 from angee.base.signals import change_observed, change_published
 from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
+from angee.workflows import execution as execution_module
 from angee.workflows import models as models_module
-from angee.workflows.managers import StepRunQuerySet
+from angee.workflows import steps
+from angee.workflows.managers import StepRunQuerySet, WorkflowRunQuerySet
 from angee.workflows.runner import runner
 from angee.workflows.scheduling import ExecutionLimits
 from angee.workflows.states import RunStatus, StepRunStatus, WaitingKind
-from angee.workflows.steps import Retryable, RetryPolicy, StepMode, Superseded
+from angee.workflows.steps import SETTLEMENT_ALLOWANCE, Retryable, RetryPolicy, StepMode, Superseded
 from angee.workflows.testing.drivers import load_workflow, observe, register_steps, run_until
+from angee.workflows.testing.scheduling import FakeScheduler
 from angee.workflows.testing.steps import Echo, document
 
 StepAttempt = apps.get_model("workflows", "StepAttempt")
@@ -246,7 +250,7 @@ def test_cancel_fences_every_io_context_write(execution, register_step):
 
         def run(self, ctx):
             WorkflowRun.objects.cancel(ctx.run, actor=ctx.actor)
-            for operation in (ctx.begin_effect, ctx.heartbeat, ctx.raise_if_canceled):
+            for operation in (ctx.begin_effect, ctx.checkpoint, ctx.heartbeat, ctx.raise_if_canceled):
                 with pytest.raises(Superseded):
                     operation()
                 stopped.append(operation.__name__)
@@ -256,7 +260,7 @@ def test_cancel_fences_every_io_context_write(execution, register_step):
     workflow = load_workflow(document("entry"), key="cancel_io", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     assert runner.execute(step_row(run).pk) is False
-    assert len(stopped) == 3
+    assert len(stopped) == 4
     assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.CANCELED
     assert step_row(run).output == {}
     attempt = StepAttempt.system_queryset().get(step_run__run=run)
@@ -403,13 +407,21 @@ def test_operator_retry_records_duplicate_acceptance_on_only_the_new_attempt(exe
         StepRun.objects.retry_step(waiting, actor=actor)
     with pytest.raises(PermissionDenied):
         StepRun.objects.retry_step(
-            waiting, actor=create_user("retry_outsider", audience="member"), accept_duplicate=True
+            waiting,
+            actor=create_user("retry_outsider", audience="member"),
+            accept_duplicate=True,
+            expected_attempt=waiting.attempt,
         )
     with system_context(reason="test duplicate acknowledgement needs attribution"):
         with pytest.raises(PermissionDenied, match="requires an actor"):
-            StepRun.objects.retry_step(waiting, accept_duplicate=True)
+            StepRun.objects.retry_step(waiting, accept_duplicate=True, expected_attempt=waiting.attempt)
     with actor_context(actor):
-        ready = StepRun.objects.retry_step(waiting, actor=actor if explicit_actor else None, accept_duplicate=True)
+        ready = StepRun.objects.retry_step(
+            waiting,
+            actor=actor if explicit_actor else None,
+            accept_duplicate=True,
+            expected_attempt=waiting.attempt,
+        )
     assert ready.status == StepRunStatus.READY and ready.wait_reason == ""
     retained = WorkflowRun.system_queryset().get(pk=run.pk)
     assert retained.status == RunStatus.RUNNING and retained.finished_at is None and retained.error == ""
@@ -893,3 +905,460 @@ def test_late_io_result_data_error_stays_on_its_attempt(execution, register_step
     assert observed["status"] == RunStatus.FAILED
     assert WorkflowRun.system_queryset().filter(pk=run.pk).values(*observed).get() == observed
     assert not StepRun.system_queryset().filter(run=run, node_key="join").exists()
+
+
+@pytest.fixture
+def start_io(execution, register_step):
+    """Run an IO body through real admission, one delivery at a time."""
+    actor, _ = execution
+
+    def start(body, *, idempotent=False):
+        class Interruptible(Echo):
+            mode = StepMode.IO
+            effect_idempotent = idempotent
+            retry = RetryPolicy(max_attempts=2, backoff=timedelta())
+
+            def run(self, ctx):
+                return body(ctx)
+
+        register_step(Interruptible)
+        workflow = load_workflow(document("entry"), key="attempt", actor=actor)
+        return step_row(WorkflowRun.objects.start(workflow, actor=actor))
+
+    return start
+
+
+@pytest.fixture
+def stopping():
+    """Only a test requests a graceful worker stop."""
+    event = runner.stopping
+    assert not event.is_set()
+    try:
+        yield event
+    finally:
+        event.clear()
+
+
+def test_interrupted_before_effect_returns_to_ready_without_a_retry(start_io, execution, stopping, monkeypatch):
+    _, sent = execution
+    keys = []
+    commits = []
+    scheduler = FakeScheduler.dispatch
+
+    def dispatch(self, ready):
+        commits.append(connection.in_atomic_block)
+        scheduler(self, ready)
+
+    def body(ctx):
+        keys.append(ctx.idempotency_key)
+        if ctx.attempt.number == 1:
+            return ctx.next_page({"cursor": 3})
+        if ctx.attempt.number == 2:
+            raise Retryable("Transient read")
+        ctx.begin_effect()
+        return ctx.done(ctx.input)
+
+    step = start_io(body)
+    assert runner.execute(step.pk) and runner.execute(step.pk)
+    assert runner.wake() == 1
+    step.refresh_from_db()
+    token = step.idempotency_token
+    sent.clear()
+    monkeypatch.setattr(FakeScheduler, "dispatch", dispatch)
+    stopping.set()
+    assert runner.execute(step.pk)
+    step.refresh_from_db()
+    assert (step.status, step.attempt, step.retries) == ("ready", 3, 1)
+    assert (step.idempotency_token, step.page_index, step.state) == (token, 1, {"cursor": 3})
+    assert sent == [("execute", (step.pk,))] and commits == [False]
+    attempt = StepAttempt.system_queryset().get(step_run=step, number=3)
+    assert attempt.result == "interrupted" and attempt.finished_at and attempt.effect_started_at is None
+    assert "AttemptInterrupted" in attempt.error and "AttemptInterrupted" in attempt.stacktrace
+    stopping.clear()
+    assert runner.execute(step.pk)
+    assert StepAttempt.system_queryset().get(step_run=step, number=4).result == "succeeded"
+    assert keys[1:] == [f"{token}:1"] * 3
+
+
+def interrupt_after_effect(ctx):
+    ctx.begin_effect()
+    runner.stopping.set()
+    ctx.checkpoint()
+    return ctx.done(ctx.input)
+
+
+def test_interrupted_after_effect_parks_for_confirmation(start_io, stopping):
+    step = start_io(interrupt_after_effect)
+    assert runner.execute(step.pk)
+    step.refresh_from_db()
+    assert (step.status, step.waiting_kind, step.retries) == ("waiting", "error", 0)
+    assert "confirm" in step.wait_reason and step.retry_acknowledged_by_id is None
+    attempt = StepAttempt.system_queryset().get(step_run=step)
+    assert attempt.effect_started_at and attempt.result == "interrupted"
+    assert not runner.execute(step.pk)
+
+
+def test_interrupted_idempotent_effect_returns_to_ready(start_io, execution, stopping):
+    actor, _ = execution
+
+    def body(ctx):
+        if ctx.attempt.number == 1:
+            return ctx.fail("Retry with explicit acknowledgement")
+        return interrupt_after_effect(ctx)
+
+    step = start_io(body, idempotent=True)
+    assert runner.execute(step.pk)
+    step.refresh_from_db()
+    StepRun.objects.retry_step(step, actor=actor, accept_duplicate=True, expected_attempt=step.attempt)
+    assert runner.execute(step.pk)
+    step.refresh_from_db()
+    assert (step.status, step.retries, step.retry_acknowledged_by_id) == ("ready", 1, None)
+    attempt = StepAttempt.system_queryset().get(step_run=step, number=2)
+    assert attempt.result == "interrupted" and attempt.effect_started_at and attempt.acknowledged_by_id == actor.pk
+
+
+def test_consent_carries_across_marker_free_interruptions_only(start_io, execution, stopping):
+    actor, _ = execution
+    step = start_io(interrupt_after_effect)
+    assert runner.execute(step.pk)
+    step.refresh_from_db()
+    StepRun.objects.retry_step(step, actor=actor, accept_duplicate=True, expected_attempt=step.attempt)
+    for number in (2, 3):
+        assert runner.execute(step.pk)
+        step.refresh_from_db()
+        assert step.retry_acknowledged_by_id == actor.pk
+        attempt = StepAttempt.system_queryset().get(step_run=step, number=number)
+        assert attempt.acknowledged_by_id == actor.pk and attempt.effect_started_at is None
+        assert attempt.result == "interrupted"
+    stopping.clear()
+    assert runner.execute(step.pk)
+    step.refresh_from_db()
+    assert (step.attempt, step.waiting_kind, step.retry_acknowledged_by_id) == (4, "error", None)
+    with pytest.raises(ValidationError, match="duplicate"):
+        StepRun.objects.retry_step(step, actor=actor)
+
+
+def test_checkpointed_wait_continuation_is_not_parked(start_io, stopping):
+    def body(ctx):
+        ctx.begin_effect()
+        return ctx.wait(until=ctx.now, state={"cursor": 2})
+
+    step = start_io(body)
+    assert runner.execute(step.pk) and runner.wake() == 1
+    stopping.set()
+    assert runner.execute(step.pk)
+    step.refresh_from_db()
+    assert step.requires_duplicate_acknowledgement
+    assert (step.status, step.state, step.page_index) == ("ready", {"cursor": 2}, 0)
+    assert StepAttempt.system_queryset().get(step_run=step, number=2).result == "interrupted"
+
+
+def test_retracted_effect_returns_to_ready(start_io, stopping):
+    def body(ctx):
+        ctx.begin_effect()
+        stopping.set()
+        ctx.retract_effect()
+        ctx.checkpoint()
+        return ctx.done(ctx.input)
+
+    step = start_io(body)
+    assert runner.execute(step.pk)
+    step.refresh_from_db()
+    attempt = StepAttempt.system_queryset().get(step_run=step)
+    assert step.status == "ready" and attempt.result == "interrupted" and attempt.effect_started_at is None
+
+
+def test_stale_confirmation_is_refused(start_io, execution):
+    actor, _ = execution
+
+    def body(ctx):
+        ctx.begin_effect()
+        raise Retryable("Answer unknown")
+
+    step = start_io(body)
+    assert runner.execute(step.pk)
+    step.refresh_from_db()
+    other = create_user("second_operator", audience="member")
+    step.run.version.workflow.with_actor(actor).grant_record_access("editor", other)
+    reviewed = step.attempt
+    StepRun.objects.retry_step(step, actor=actor, accept_duplicate=True, expected_attempt=reviewed)
+    assert runner.execute(step.pk)
+    with pytest.raises(ValidationError, match="review it again"):
+        StepRun.objects.retry_step(step, actor=other, accept_duplicate=True, expected_attempt=reviewed)
+    step.refresh_from_db()
+    assert (step.attempt, step.waiting_kind, step.retry_acknowledged_by_id) == (2, "error", None)
+
+
+def test_manager_refuses_unbound_confirmation(start_io, execution):
+    actor, _ = execution
+    step = start_io(lambda ctx: ctx.fail("Try again"))
+    assert runner.execute(step.pk)
+    with pytest.raises(ValidationError, match="expected_attempt is required"):
+        StepRun.objects.retry_step(step, actor=actor, accept_duplicate=True)
+
+
+@pytest.mark.parametrize("point", ["begin", "checkpoint", "in_flight", "answer", "renewal", "settlement"])
+def test_interruption_only_at_begin_effect_and_checkpoint(start_io, stopping, point, monkeypatch):
+    calls = []
+    settle = StepRunQuerySet.settle
+    extend = StepRunQuerySet.extend_deadline
+
+    def settling(self, *args, **kwargs):
+        if point == "settlement":
+            stopping.set()
+        return settle(self, *args, **kwargs)
+
+    def renewing(self, *args, **kwargs):
+        if point == "renewal":
+            stopping.set()
+        return extend(self, *args, **kwargs)
+
+    def body(ctx):
+        if point == "checkpoint":
+            stopping.set()
+        ctx.checkpoint()
+        if point == "begin":
+            stopping.set()
+        ctx.begin_effect()
+        if point == "in_flight":
+            stopping.set()
+            ctx.heartbeat()
+        calls.append("answer")
+        if point == "answer":
+            stopping.set()
+        ctx.raise_if_canceled()
+        ctx.renew()
+        return ctx.done({"value": 42})
+
+    step = start_io(body)
+    monkeypatch.setattr(StepRunQuerySet, "settle", settling)
+    monkeypatch.setattr(StepRunQuerySet, "extend_deadline", renewing)
+    assert runner.execute(step.pk) and stopping.is_set()
+    step.refresh_from_db()
+    attempt = StepAttempt.system_queryset().get(step_run=step)
+    if point in {"begin", "checkpoint"}:
+        assert not calls and attempt.effect_started_at is None and attempt.result == "interrupted"
+    else:
+        assert calls == ["answer"] and step.output == {"value": 42} and attempt.result == "succeeded"
+
+
+def test_interrupted_attempt_discards_staged_records(start_io, stopping):
+    def body(ctx):
+        ctx.record(ctx.run)
+        ctx.note("Before stopping")
+        stopping.set()
+        ctx.checkpoint()
+        return ctx.done(ctx.input)
+
+    step = start_io(body)
+    assert runner.execute(step.pk)
+    attempt = StepAttempt.system_queryset().get(step_run=step)
+    assert attempt.result == "interrupted" and attempt.notes[0]["message"] == "Before stopping"
+    assert not StepRecord.system_queryset().filter(step_run=step).exists()
+
+
+@pytest.mark.parametrize("recovery", ["active", "reopen", "cancel"])
+def test_interruption_requires_the_live_fence(execution, register_step, run_factory, stopping, recovery):
+    """An expired interruption remains open while its run is terminal."""
+    actor, _ = execution
+    interrupted = []
+
+    class ExpiringSibling(Echo):
+        key = "expiring_sibling"
+        mode = StepMode.IO
+
+        def run(self, ctx):
+            ctx.begin_effect()
+            if recovery != "active":
+                assert runner.execute(failed.pk)
+            stopping.set()
+            try:
+                ctx.checkpoint()
+            except steps.AttemptInterrupted:
+                interrupted.append(ctx.attempt.number)
+                with system_context(reason="fixtures.load"):
+                    StepRun.objects.filter(pk=ctx.step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
+                raise
+
+    register_step(RecoverableBranch)
+    register_step(ExpiringSibling)
+    workflow = load_workflow(recovery_fork(ExpiringSibling.key), key="expiring_fork", actor=actor)
+    run = run_factory(workflow, actor=actor).at("sibling")
+    rows = StepRun.system_queryset().filter(run=run)
+    failed, step = rows.get(node_key="failed"), rows.get(node_key="sibling")
+    assert not runner.execute(step.pk)
+    assert interrupted == [1]
+    attempt = StepAttempt.system_queryset().get(step_run=step)
+    assert attempt.finished_at is None and attempt.result is None
+    if recovery != "active":
+        assert runner.reap() == 0 and rows.get(pk=step.pk).status == "running"
+        if recovery == "cancel":
+            WorkflowRun.objects.cancel(run, actor=actor)
+            attempt.refresh_from_db()
+            assert attempt.result == "superseded" and rows.get(pk=step.pk).status == "canceled"
+            return
+        StepRun.objects.retry_step(failed, actor=actor)
+    assert runner.reap() == 1
+    attempt.refresh_from_db()
+    step.refresh_from_db()
+    assert attempt.result == "timed_out" and step.retries == 1 and step.waiting_kind == "error"
+
+
+def test_settle_io_attempts_once_with_a_fast_application_clock(start_io, monkeypatch):
+    def body(ctx):
+        fast = timezone.now() + timedelta(days=1)
+        monkeypatch.setattr(timezone, "now", lambda: fast)
+        ctx.horizon = time.monotonic() - 1
+        return ctx.done({"value": 42})
+
+    step = start_io(body)
+    assert runner.execute(step.pk)
+    assert step_row(step.run).output == {"value": 42}
+
+
+def test_horizon_comes_from_database_time(start_io, monkeypatch):
+    samples = []
+
+    def body(ctx):
+        for _ in range(2):
+            sampled = time.monotonic()
+            deadline, now = (
+                StepRun._base_manager.filter(pk=ctx.step_run.pk)
+                .annotate(
+                    db_now=Now(),
+                )
+                .values_list("deadline_at", "db_now")
+                .get()
+            )
+            samples.append((ctx.horizon - sampled, (deadline - now).total_seconds(), ctx.io_seconds()))
+            ctx.horizon = time.monotonic() + 5
+            ctx.heartbeat()
+        return ctx.done(ctx.input)
+
+    step = start_io(body)
+    fast = timezone.now() + timedelta(days=1)
+    monkeypatch.setattr(timezone, "now", lambda: fast)
+    assert runner.execute(step.pk)
+    assert len(samples) == 2
+    for horizon, remaining, budget in samples:
+        assert horizon == pytest.approx(remaining, abs=1)
+        assert budget == pytest.approx(remaining - SETTLEMENT_ALLOWANCE.total_seconds(), abs=1)
+
+
+def test_renewal_does_not_publish_a_rolled_back_deadline(start_io, monkeypatch):
+    observed = []
+
+    def failed_commit():
+        raise OperationalError("Renewal rolled back")
+
+    def body(ctx):
+        ctx.horizon = time.monotonic() + 10
+        before = (ctx.horizon, ctx.step_run.deadline_at)
+        with monkeypatch.context() as patch:
+            patch.setattr(connection, "commit", failed_commit)
+            ctx.renew()
+        observed.append((before, (ctx.horizon, ctx.step_run.deadline_at)))
+        return ctx.done(ctx.input)
+
+    step = start_io(body)
+    assert runner.execute(step.pk)
+    assert len(observed) == 1 and observed[0][0] == observed[0][1]
+    assert step_row(step.run).status == "succeeded"
+
+
+def test_effect_rechecks_expiry_after_locking_the_step(start_io, monkeypatch):
+    """Move the DB deadline after the locking read, before its result reaches the caller."""
+    locked = StepRunQuerySet.first
+    observed = []
+
+    def expire(self):
+        row = locked(self)
+        if row is not None:
+            with system_context(reason="fixtures.load"):
+                StepRun.objects.filter(pk=row.pk).update(deadline_at=Now() - timedelta(seconds=1))
+            observed.append(row.pk)
+        return row
+
+    def body(ctx):
+        with monkeypatch.context() as patch:
+            patch.setattr(StepRunQuerySet, "first", expire)
+            with pytest.raises(Superseded):
+                ctx.begin_effect()
+        return ctx.done(ctx.input)
+
+    step = start_io(body)
+    assert runner.execute(step.pk)
+    assert observed == [step.pk] and step_row(step.run).status == "succeeded"
+    assert StepAttempt.system_queryset().get(step_run=step).effect_started_at is None
+
+
+def test_only_first_settlement_probe_gets_a_minimum_timeout(start_io, monkeypatch):
+    budgets = []
+    lock_run = WorkflowRunQuerySet.lock_run
+
+    @contextmanager
+    def timed_lock(self, *args, **kwargs):
+        if "timeout" in kwargs:
+            budgets.append(kwargs["timeout"])
+        with lock_run(self, *args, **kwargs) as run:
+            yield run
+
+    def body(ctx):
+        ctx.horizon = time.monotonic() + 0.5
+        ctx.begin_effect()
+        ctx.horizon = time.monotonic() - 1
+        return ctx.done(ctx.input)
+
+    monkeypatch.setattr(WorkflowRunQuerySet, "lock_run", timed_lock)
+    step = start_io(body)
+    assert runner.execute(step.pk)
+    assert len(budgets) == 2 and timedelta() < budgets[0] <= timedelta(seconds=0.5)
+    assert budgets[1] == timedelta(seconds=1)
+
+
+def test_effect_budget_is_recomputed_after_run_lock(start_io, monkeypatch):
+    budgets = []
+    lock_run = WorkflowRunQuerySet.lock_run
+    timeout = execution_module.database_timeout
+
+    def body(ctx):
+        @contextmanager
+        def delayed(self, *args, **kwargs):
+            with lock_run(self, *args, **kwargs) as run:
+                patch.setattr(time, "monotonic", lambda: ctx.horizon - 0.25)
+                yield run
+
+        def timed(value, **kwargs):
+            budgets.append(value)
+            return timeout(value, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(WorkflowRunQuerySet, "lock_run", delayed)
+            patch.setattr(execution_module, "database_timeout", timed)
+            ctx.begin_effect()
+        return ctx.done(ctx.input)
+
+    step = start_io(body)
+    assert runner.execute(step.pk)
+    assert len(budgets) == 1 and timedelta() < budgets[0] <= timedelta(seconds=0.25)
+
+
+def test_settlement_does_not_retry_after_budget_exhaustion(start_io, monkeypatch):
+    probes = []
+    settle = StepRunQuerySet.settle
+
+    def unavailable(self, step_run, attempt):
+        probes.append(step_run.attempt)
+        if len(probes) == 1:
+            raise OperationalError("Connection lost")
+        settle(self, step_run, attempt)
+
+    def body(ctx):
+        ctx.horizon = time.monotonic() - 1
+        return ctx.done(ctx.input)
+
+    step = start_io(body)
+    monkeypatch.setattr(StepRunQuerySet, "settle", unavailable)
+    assert not runner.execute(step.pk)
+    assert probes == [1]
+    assert StepAttempt.system_queryset().get(step_run=step).result is None
