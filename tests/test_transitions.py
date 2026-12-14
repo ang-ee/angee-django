@@ -13,7 +13,7 @@ import pytest
 from django.core.exceptions import ImproperlyConfigured
 from django.db import OperationalError, connection, models, transaction
 from django.test import override_settings
-from django.test.utils import isolate_apps
+from django.test.utils import CaptureQueriesContext, isolate_apps
 from rebac import system_context
 
 from angee.agents.models import AgentLifecycle, SessionStatus, TurnStatus
@@ -478,6 +478,55 @@ def test_save_state_persists_transition_and_touched_fields(transition_task_table
     task.refresh_from_db()
     assert task.state == TransitionTask.State.DONE
     assert task.note == "persisted"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_batch_transitions_use_the_ordered_lock_as_their_source(transition_task_table: None) -> None:
+    tasks = [TransitionTask.objects.create(state=TransitionTask.State.RUNNING) for _ in range(2)]
+    with (
+        CaptureQueriesContext(connection) as queries,
+        TransitionTask.state_transitions.lock_rows(TransitionTask.objects.order_by("-pk")) as locked,
+    ):
+        assert list(locked) == tasks
+        for row in locked:
+            row.persist_done()
+            assert row.save_contexts == ["state"]
+            assert not row.transition_fields
+
+    reads = [q["sql"] for q in queries if 'FROM "tests_transitiontask"' in q["sql"]]
+    assert len(reads) == 1 and 'ORDER BY "tests_transitiontask"."id" ASC' in reads[0]
+    assert TransitionTask.objects.filter(state=TransitionTask.State.DONE, note="persisted").count() == 2
+
+
+@pytest.mark.django_db(transaction=True)
+def test_locked_transition_source_is_scoped_to_its_row_and_field(transition_task_table: None) -> None:
+    task = TransitionTask.objects.create(state=TransitionTask.State.RUNNING)
+    with TransitionTask.state_transitions.lock_rows(TransitionTask.objects.all()) as (locked,):
+        TransitionTask.objects.filter(pk=task.pk).update(review_state=TransitionTask.State.DONE)
+        with pytest.raises(TransitionNotAllowed):
+            locked.persist_review()
+        stale = copy(locked)
+        locked.persist_done()
+        with pytest.raises(TransitionNotAllowed):
+            stale.persist_done()
+
+    with TransitionTask.state_transitions.lock_rows(TransitionTask.objects.all()) as (unused,):
+        assert unused.state == TransitionTask.State.DONE
+    TransitionTask.objects.filter(pk=task.pk).update(state=TransitionTask.State.RUNNING)
+    with pytest.raises(TransitionNotAllowed):
+        unused.state_transitions.force_state(unused, TransitionTask.State.ARCHIVED, reason="stale after release")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_locked_transition_rejects_an_unpersisted_source(transition_task_table: None) -> None:
+    task = TransitionTask.objects.create()
+    with TransitionTask.state_transitions.lock_rows(TransitionTask.objects.all()) as (locked,):
+        locked.success_events = []
+        locked.mark_running()  # Only changes the in-memory state.
+        with pytest.raises(TransitionNotAllowed, match="state changed"):
+            locked.persist_done()
+    task.refresh_from_db()
+    assert task.state == TransitionTask.State.DRAFT
 
 
 @pytest.mark.django_db(transaction=True)

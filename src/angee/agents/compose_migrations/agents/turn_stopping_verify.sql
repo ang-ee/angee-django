@@ -34,7 +34,7 @@ WITH target AS (
             AND i.single_key AND i.key = e.key AND i.predicate = e.predicate) IS TRUE AS matches
     FROM expected e LEFT JOIN indexes i ON i.name = e.name
 ), heads AS (
-    SELECT t.dispatched_at, t.dispatch_expires
+    SELECT t.dispatched_at, t.admission_content_type_id
     FROM :"host".agents_agentturn t
     JOIN :"host".agents_agentsession s ON s.id = t.session_id
     WHERE s.status <> 'closed' AND t.status = 'pending'
@@ -69,16 +69,16 @@ UNION ALL
 SELECT 'no_invalid_indexes', count(*) = 0, coalesce(string_agg(idx::text, ', ' ORDER BY idx::text), 'none')
 FROM indexes WHERE NOT indisvalid
 UNION ALL
-SELECT 'columns', count(*) = 4 AND bool_and(atttypid = 'timestamp with time zone'::regtype AND NOT attnotnull),
+SELECT 'columns', count(*) = 3 AND bool_and(atttypid = 'timestamp with time zone'::regtype AND NOT attnotnull),
        string_agg(attname, ', ' ORDER BY attname)
 FROM pg_attribute, target
 WHERE attrelid = rel AND NOT attisdropped
-  AND attname IN ('started_at', 'deadline_at', 'dispatched_at', 'dispatch_expires')
+  AND attname IN ('started_at', 'deadline_at', 'dispatched_at')
 UNION ALL
-SELECT 'backlog', true, format('ordinary unstamped=%s, ordinary aged=%s, governed=%s',
-    count(*) FILTER (WHERE dispatch_expires IS NULL AND dispatched_at IS NULL),
-    count(*) FILTER (WHERE dispatch_expires IS NULL AND dispatched_at <= statement_timestamp() - interval '60 seconds'),
-    count(*) FILTER (WHERE dispatch_expires IS NOT NULL))
+SELECT 'backlog', true, format('unstamped=%s, aged=%s, governed=%s',
+    count(*) FILTER (WHERE dispatched_at IS NULL),
+    count(*) FILTER (WHERE dispatched_at <= statement_timestamp() - interval '60 seconds'),
+    count(*) FILTER (WHERE admission_content_type_id IS NOT NULL))
 FROM heads;
 
 -- psql skips this statement entirely where the bridge tables do not exist.
@@ -94,11 +94,11 @@ JOIN :"host".agents_agentturn t ON t.id = w.object_id
 WHERE NOT w.pending AND r.status = 'waiting' AND r.waiting_kind = 'record'
   AND t.status IN ('completed', 'failed', 'canceled')
 UNION ALL
-SELECT 'governed_legacy', count(*) = 0, count(*)::text
+SELECT 'unbound_workflow_turns', count(*) = 0, count(*)::text
 FROM :"host".workflows_steprecord r
 JOIN turn_type ON turn_type.id = r.content_type_id
 JOIN :"host".agents_agentturn t ON t.id = r.object_id
-WHERE r.operation = 'created' AND t.status = 'pending' AND t.dispatch_expires IS NULL;
+WHERE r.operation = 'created' AND t.status = 'pending' AND t.admission_content_type_id IS NULL;
 \else
-SELECT * FROM (VALUES ('watches', true, 'n/a'), ('governed_legacy', true, 'n/a')) AS skipped("check", ok, detail);
+SELECT * FROM (VALUES ('watches', true, 'n/a'), ('unbound_workflow_turns', true, 'n/a')) AS skipped("check", ok, detail);
 \endif

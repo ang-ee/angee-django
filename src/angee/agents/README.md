@@ -108,9 +108,42 @@ retrying. Wait for active turns to end before deleting a turn, session or agent.
 
 Deleting the creator clears their attribution and keeps the session and its
 turns. If a claim holds the session lock, deletion waits for it to commit.
-[Turn transitions](models.py) save the lease, Stop deadline or expiry
-diagnostic with the new state. This keeps PostgreSQL from rechecking an
+[Turn transitions](models.py) save the lease, refusal cause, Stop deadline
+or expiry diagnostic with the new state. This keeps PostgreSQL from rechecking an
 unchanged creator reference while deletion holds the user row.
+
+### Turn admission
+
+An [AdmissionBinding](models.py) passed to `AgentSession.post(admission=...)`
+records a saved governor's concrete content type, id, generation and aware
+deadline on the turn's insert. The four fields are immutable. The binding
+can only restrict a start. Ordinary turns have no binding and ask no governor.
+
+A claim reads the pending head's identity, asks its governor under lock,
+then locks the session and rechecks that exact turn. A changed head gets
+its own delivery. After all lock waits, a governed claim uses the same
+database instant to check admission, record the start and set the lease.
+The stored deadline is floored to a whole second. Equality is too late.
+The [synchronous signal](signals.py) requires at least one answer and every
+answer must be literal `True`. Connect through `govern_turns`. `None` abstains.
+A five-second governor lock timeout leaves the reservation for repair.
+Unexpected failures abort the claim. A deadlock indicates a lock-order error.
+
+A refused turn is canceled before any attempt. `admission_refusal` records
+`deadline` for a late start, `revoked` for a missing or refusing governor
+(including a run that ended, even if reopened), or `unverified` for
+incomplete evidence. Other cancellations leave it blank. Refusal reconciles
+the queue without claiming a successor. A turn already running when its
+governor ends still needs Stop, settlement or expiry.
+
+**Lock order.** Lock workflow runs before sessions, then turns. Never lock a
+run after an agents session or turn or start another outermost run-lock
+scope in the same transaction after release. [Workflow cleanup](../workflows_agents/README.md#conversations)
+collects the whole tree. `AgentSession.objects.release(close=..., stop=...)`
+locks the union of open sessions in one query, in primary-key order, before
+the first change. Close and Stop reuse that read for session transitions.
+Stop locks each session's turn batch in primary-key order and processes it
+in queue order. After all closes and stops, each survivor reconciles once.
 
 ### Delivery and control
 
@@ -122,10 +155,10 @@ the head. A broker error leaves the committed post and its reservation intact.
 
 Every 15 seconds [agents.sweep_turns](tasks.py) runs on control. It fails
 expired running turns and cancels expired stopping turns without running
-inference again. It also resends eligible ordinary heads that lack a
-reservation or whose reservation is at least 60 seconds old. A workflow
-turn retains `dispatch_expires` on every send. Only [its step](../workflows_agents/README.md#conversations)
-renews that window. A lost workflow wake leaves the record watch latched for
+inference again. It also resends every eligible head that lacks a reservation
+or whose reservation is at least 60 seconds old, including governed work.
+Deliveries have no broker expiry. Resending never extends admission.
+A lost workflow wake leaves the record watch latched for
 the workflow tick. ACP reloads pending rows under the viewer's permissions
 on resume, before advancing brackets and every 30 seconds. A deleted turn
 ends its waiter or bracket. Loss of read access detaches the session.
@@ -146,7 +179,7 @@ individual queries to two seconds. A shared broadcast waits up to one second
 or the remaining time. The first timeout suppresses later broadcasts in that
 phase. Each robust broker send gets one attempt. After a failure the phase
 continues expiring claims but skips further sends and reservations. The
-attempted head keeps its stamp. Other ordinary heads remain due for repair,
+attempted head keeps its stamp. Other heads remain due for repair,
 which has an independent budget.
 
 One statement or publish already in flight can outlast each budget. Allow
@@ -157,16 +190,36 @@ a settings query before the limit takes effect, native commit or rollback,
 or the task lock outside the phases. Measure actual durations. Overlapping
 ticks skip a held task lock.
 
-## Coordinated upgrade (4b)
+## Turn admission upgrade (4c)
 
-Existing Agents hosts need a forward-only maintenance window. Old workers
-cannot read the new state, satisfy the claim check or accept new deliveries.
-Fresh installations use their initial history. Existing hosts must already
-run the 4a turn fence (`attempt` and `claim_token`) and the [Jobs control
-worker and standalone beat](../jobs/README.md#upgrading-a-stack), including
-their beat-expiry and broker-timeout prerequisites. Complete that rollout
-separately. A running process-compose supervisor cannot load newly rendered
-services. **4b needs no stack template re-render.**
+Existing hosts need a brief full stop. **No stack template re-render is
+required.** Fresh installations use their initial history. Existing Agents
+hosts need the 4a turn fence (`attempt` and `claim_token`) and the
+[Jobs control worker and standalone beat](../jobs/README.md#upgrading-a-stack),
+including beat expiry and broker timeouts, deployed separately. A running
+process-compose supervisor cannot load newly rendered services.
+
+- **From 4b**, activate 4b and drain its backlog before this window.
+  Bridge hosts add A1 and G1, then W2 and A2. Agents-only hosts add A1 and A2.
+- **Direct from 4a**, include the coordinated stopping upgrade in this
+  same window. Apply M1 → M2 → M3, then W1 on bridge hosts, followed by the
+  applicable 4c chain. Old workers cannot consume the new states or messages.
+- **Workflows without Agents** require G1 alone. Omit agent-specific checks.
+  A host with both addons but no conversation bridge also needs G1.
+
+**PostgreSQL bridge hosts require `deadlock_timeout` strictly greater than
+250 ms**, the [recovery lock timeout](../base/transactions.py). Before
+rehearsal and deployment, check each application and worker database role
+with its usual connection settings.
+
+```sql
+SHOW deadlock_timeout;
+```
+
+Stop if the result is 250 ms or less. Correct the setting and verify it
+again before proceeding. The lock wait must time out first so a busy
+cancellation can retry (`55P03`). If PostgreSQL detects a deadlock first,
+the cancel task fails with `40P01` and does not retry.
 
 **Do not use `--chained-restart` or Settings > Operator > Restart application
 until step 9 is complete.** The [normal restart](../../../docs/howto/getstarted.md#restart-the-running-stack)
@@ -191,9 +244,15 @@ migration and commit the host history.
 | [M1 fields](compose_migrations/agents/turn_stopping_fields.py) | `runtime/agents/migrations/` | Applied 4a agents leaf |
 | [M2 interrupted turns](compose_migrations/agents/turn_stopping_interrupted.py) | `runtime/agents/migrations/` | M1 |
 | [M3 constraints and indexes](compose_migrations/agents/turn_stopping_constraints.py) | `runtime/agents/migrations/` | M2 |
-| [W1 watches](../workflows_agents/compose_migrations/workflows/turn_stopping_watches.py), bridge hosts only | `runtime/workflows/migrations/` | M3 and the previous workflows leaf |
+| [W1 watches](../workflows_agents/compose_migrations/workflows/turn_stopping_watches.py), direct bridge only | `runtime/workflows/migrations/` | M3 and the previous workflows leaf |
+| [A1 admission fields](compose_migrations/agents/turn_admission_fields.py) | `runtime/agents/migrations/` | Agents leaf after M3 and `contenttypes.0002_remove_content_type_name` |
+| [G1 generation](../workflows/compose_migrations/workflows/run_generation.py) | `runtime/workflows/migrations/` | Workflows leaf including W1 where installed |
+| [W2 disposition](../workflows_agents/compose_migrations/workflows/turn_admission_disposition.py), bridge only | `runtime/workflows/migrations/` | A1 and G1. Set `STOPPING_FIELDS` to the host's M1 name |
+| [A2 delivery window removal](compose_migrations/agents/turn_admission_delivery_window.py) | `runtime/agents/migrations/` | A1. Pin `DISPOSITION` to W2 on bridge hosts and to `""` elsewhere |
 
-Keep the transactions separate. M1 adds four nullable columns.
+Keep the transactions separate. Leave applied copies intact. A1 and G1
+are independent. Only direct upgrades need the M1–M3 and W1 prefix.
+M1 adds four nullable columns.
 M2 classifies orphaned running turns in batches of 1,000
 and sets stranded running sessions to error. M3 drops the old unique index
 and holds `ACCESS EXCLUSIVE` through all four table scans for uniqueness,
@@ -201,11 +260,35 @@ the check and both partial indexes. W1 looks up settled turns per waiting
 watch and restores pending workflow delivery windows. An unreadable deadline
 expires immediately.
 
+A1 holds `ACCESS EXCLUSIVE` on the turns table and `SHARE ROW EXCLUSIVE`
+on content types. Its nullable fields and constant default need no scan or
+rewrite. G1 scans the entire run table under `ACCESS EXCLUSIVE` to validate
+the nonnegative generation check. It does not rewrite the table.
+W2 walks **all pending turns** under row locks in one transaction. Each
+batch of 1,000 bounds memory. Per-turn evidence reads, writes, watch latches
+and four validation counts determine duration. A2 checks pending rows again
+before a catalog-only drop under `ACCESS EXCLUSIVE`. In the provision job
+environment `PGOPTIONS='-c lock_timeout=5s'` bounds each lock wait. Scans
+and total outage time must be measured separately.
+
+W2 reads the application time of M1 from Django's migration recorder.
+Unmarked turns without creation records posted since that boundary remain
+ordinary. Only a single recorded workflow post with matching session,
+exact record wait, original deadline and uninterrupted run history can be
+bound at generation zero. W2 cancels all other pending work as `unverified`
+and latches its waiting watches. This includes unprovable **ordinary**
+queued turns on a direct upgrade and runs with even a routed past failure.
+Started turns are untouched. The tick wakes quarantined waits, which fail
+with a retry message. Operator Retry posts a fresh bound turn. Repair
+delivers the next head and ACP refreshes within 30 seconds.
+
 ### Maintenance window
 
 0. **Rehearse before scheduling.** On a production-sized copy, time all of
-   steps 1–9, including the snapshot, full M3 transaction, analysis, hooks,
-   verification and restarts. Rehearse both recovery procedures. Confirm
+   steps 1–9. Record shutdown, quiescence, snapshot, preparation, each
+   migration, `ANALYZE`, hooks, receipt, verification and each service start.
+   Record W2 bound and quarantined counts and the broker inventory.
+   Rehearse recovery. For direct upgrades include the full M3 transaction. Confirm
    `EXPLAIN (ANALYZE, BUFFERS)` uses `agents_turn_claimed` and
    `agents_turn_pending` for the two candidate reads. Measure backlog
    drain rate and check Redis memory for the queued work. Set `ANGEE_ROOT`
@@ -280,7 +363,7 @@ expires immediately.
    angee --root "$ANGEE_ROOT" job run declaration-check
    angee --root "$ANGEE_ROOT" job run py-sync
    angee --root "$ANGEE_ROOT" job run compose
-   # Verify or install the pinned M1–M3 and, on bridge hosts, W1 here.
+   # Install or verify the pinned host chain here, through A2 and G1 where applicable.
    angee --root "$ANGEE_ROOT" job run makemigrations
    host_manage() (cd "$APP_ROOT" && uv run --no-sync python manage.py "$@")
    ```
@@ -311,8 +394,9 @@ expires immediately.
    ```
 
    **Both modes.** Review any authored history. Require a clean migration
-   check and the expected M1 → M2 → M3 → W1 plan (omit W1 without the
-   bridge). Stop for unexpected operations. Only the operator's `provision`
+   check and the [host plan](#prepare-project-history). Verify M3 precedes
+   A1, W1 precedes G1, both A1 and G1 precede W2, and W2 precedes A2 where
+   applicable. Stop for unexpected operations. Only the operator's `provision`
    job applies the chain, analyzes, runs hooks and writes the receipt
    required for worker boot. Messages from hooks must wait.
 
@@ -336,10 +420,19 @@ expires immediately.
    consumers are still stopped. If inputs change, repeat preparation and
    verification before activation.
 
-6. **Verify before activation.** Inspect every result. A successful command can still return a false
-   `ok`. Require all ten checks true. Bridge hosts must have the turn content
-   type and numeric watch and governance counts. On failure use pre-activation
-   recovery.
+6. **Verify before activation.** W2 and A2 refuse unresolved rows.
+   On Agents hosts record the counts below and compare them with rehearsal.
+   Check broker keys and queue depths against step 4, accounting for hook
+   publications. Use pre-activation recovery for discrepancies.
+
+   ```sh
+   host_psql -c "SELECT status, admission_refusal, admission_object_id IS NOT NULL, count(*) FROM agents_agentturn WHERE status = 'pending' OR admission_refusal = 'unverified' GROUP BY 1, 2, 3"
+   ```
+
+   **Direct 4a upgrades only** also run the verification file. Check
+   every result even when the command succeeds. Require all ten `ok`
+   values true. Bridge hosts require a turn content type and zero for
+   `watches` and `unbound_workflow_turns`.
 
    ```sh
    host_psql -f - < "$VERIFY_SQL"
@@ -379,16 +472,27 @@ expires immediately.
    ```
 
    Check readiness and lift maintenance. Monitor `angee.agents.sweep` and
-   repeat the backlog query until ordinary unstamped and aged heads both
-   reach zero. Governed heads have their own deadlines. The zero-claims check
-   applies only before activation.
+   admission refusal logs. Check the backlog until unstamped and aged heads
+   both reach zero. The direct upgrade's zero-claims check applies only
+   before activation. On 4b upgrades the sweep expires orphaned claims.
 
 ### Recovery before step 7
 
 For an environmental failure such as a stray connection, remove the cause
-and repeat from step 5 with services stopped. M2 and W1 are idempotent.
+and repeat from step 5 with services stopped. Each applied migration stays
+applied. M2, W1 and W2 are idempotent before the delivery column drops.
 
-For a release defect requiring 4a, keep all services stopped. Check the
+**Returning to 4b after a release defect.** Keep all services stopped.
+Compare the broker with the step-4 inventory. Isolate any provision-hook
+messages or use the incident procedure. Restore the snapshot including
+the 4b receipt. Restore 4b sources, locks, pinned history and image pins.
+Repeat step 5 for 4b. Check the restored receipt with
+`host_manage provision --check` before the operator provision job.
+Expect no pending migrations. Resume 4b in the order of steps 7–9.
+Queued messages retain their 4b shape and its sweep expires orphaned
+claims. No manual disposition is needed.
+
+**Returning to 4a after a direct upgrade defect.** Keep all services stopped. Check the
 broker against the step-4 inventory. If a provision hook published new
 work, isolate it before returning to 4a. If you cannot separate those
 messages safely, use the incident procedure below. Restore the step-4
@@ -414,7 +518,8 @@ run the rehearsed 4a `host_manage shell` disposition under
 
 ### Recovery from step 7 onward
 
-Fix forward. If disaster recovery requires the snapshot, treat it as an
+Fix forward. The column drop and quarantine cancellations are irreversible.
+If disaster recovery requires the snapshot, treat it as an
 incident and reconcile external effects before allowing execution.
 
 1. Stop every service as in steps 1–2.
@@ -426,8 +531,9 @@ incident and reconcile external effects before allowing execution.
 3. From the dump list turns with `started_at >=` the recorded activation
    instant, their journaled tool calls and every workflow attempt started
    since activation. Reconcile with the external systems they touched.
-4. Restore the step-4 snapshot and redeploy and verify 4a as above.
-5. **Before any worker starts**, use 4a Stop, Close and workflow cancellation
-   to exclude all executed or ambiguous work. Run the 4a disposition above
-   and rebuild deliveries only for verified eligible heads.
+4. Restore the step-4 snapshot. Redeploy and verify the pre-upgrade
+   release as above, keeping all services stopped.
+5. **Before any worker starts**, use that release's Stop, Close and workflow
+   cancellation to exclude executed or ambiguous work. On 4a perform the
+   disposition above. Rebuild deliveries only for verified eligible heads.
 6. Resume in the order of steps 7–9. Never restore the quarantined broker DB to the live index.

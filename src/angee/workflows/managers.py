@@ -7,7 +7,7 @@ from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import cached_property
 from graphlib import TopologicalSorter
@@ -63,7 +63,7 @@ from angee.workflows.definition import (
 )
 from angee.workflows.execution import executor
 from angee.workflows.scheduling import ExecutionLimits, MissingWorkflowScheduler, get_scheduler
-from angee.workflows.signals import notify_run_state_after_commit
+from angee.workflows.signals import notify_run_state_after_commit, run_lock_scope
 from angee.workflows.states import (
     ERROR_OUTCOME,
     AttemptResult,
@@ -100,7 +100,34 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 PRUNE_BATCH_LIMIT = 25
 """Prune examines at most 25 roots per tick; blocked roots retry after one day."""
-_held_runs: ContextVar[dict[int, dict[int, str]] | None] = ContextVar("workflows_held_runs", default=None)
+
+
+@dataclass
+class _RunLocks:
+    """READY snapshots and deferred watch cleanup for one outermost run lock."""
+
+    ready: dict[int, dict[int, str]] = field(default_factory=dict)
+    settled_steps: set[int] = field(default_factory=set)
+
+    @contextmanager
+    def collect(self) -> Iterator[None]:
+        token = _held_runs.set(self)
+        try:
+            yield
+            # A concurrent writer can latch its watch while addon release waits for the record.
+            # A savepoint rollback or a later wait in this scope may still need the watch.
+            if self.settled_steps:
+                with system_context(reason="workflows.lock_run"):
+                    watches = apps.get_model("workflows", "StepWatch").objects
+                    watches.filter(step_run_id__in=self.settled_steps).exclude(
+                        step_run__status=StepRunStatus.WAITING,
+                        step_run__waiting_kind=WaitingKind.RECORD,
+                    ).delete()
+        finally:
+            _held_runs.reset(token)
+
+
+_held_runs: ContextVar[_RunLocks | None] = ContextVar("workflows_held_runs", default=None)
 _BLOCK_ACTION: TypeAdapter[NodeKey] = TypeAdapter(NodeKey)
 
 
@@ -895,6 +922,16 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
                 pk__in=list(runs.filter(version_id__in=blocked).order_by().values_list("pk", flat=True)),
             )
 
+    def admits(self, run_id: int, generation: int, *, lock: bool) -> bool:
+        """Check that the run still exists and has never ended since this work was admitted.
+
+        With lock=True keep the same no-key update lock as lock_run through the caller's commit.
+        """
+        rows = self.filter(pk=run_id)
+        if lock:
+            rows = rows.lock_if_supported(no_key=True)
+        return rows.values_list("generation", flat=True).first() == generation
+
     @contextmanager
     def lock_run(self, run_id: int, *, skip_locked: bool = False, timeout: timedelta | None = None) -> Iterator[Any]:
         """Snapshot READY stamps under the run lock and deliver changes after commit.
@@ -902,17 +939,19 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
         The outermost scope owns one dispatch for all its nested run locks.
         A failed nested scope restores the snapshot before its savepoint.
         """
-        held = _held_runs.get()
-        outermost = held is None
-        if held is None:
-            held = {}
+        locks = _held_runs.get()
+        outermost = locks is None
+        if locks is None:
+            locks = _RunLocks()
+        held = locks.ready
         previous = held.copy()
         steps = apps.get_model("workflows", "StepRun").objects
         try:
             with transaction.atomic(), ExitStack() as scope:
                 if outermost:
                     # Commit callbacks may acquire a run lock in their own transaction.
-                    scope.callback(_held_runs.reset, _held_runs.set(held))
+                    scope.enter_context(locks.collect())
+                    run_lock_scope.send(sender=self.model, contexts=scope)
                 with (
                     system_context(reason="workflows.lock_run"),
                     database_timeout(timeout, setting="lock_timeout") if timeout is not None else nullcontext(),
@@ -1805,6 +1844,14 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
             attempt,
         )
 
+    @staticmethod
+    def _clear_watches(step_ids: Collection[int]) -> None:
+        """Leave watches available to concurrent writers until all locked runs release their resources."""
+        if (locks := _held_runs.get()) is not None:
+            locks.settled_steps.update(step_ids)
+        else:
+            apps.get_model("workflows", "StepWatch").objects.filter(step_run_id__in=step_ids).delete()
+
     def _record_settlement(self, step_run: Any, attempt: Any) -> None:
         """Persist one eligible claim and close its attempt through shared policy."""
         with mute_changes():
@@ -1812,7 +1859,7 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         if changed != 1:
             raise Superseded
         if not attempt.settlement.keeps_watches:
-            step_run.watches.all().delete()
+            self._clear_watches((step_run.pk,))
         if (
             step_run.attempts.filter(number=step_run.attempt).close(
                 attempt.result,
@@ -1940,10 +1987,10 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
     def cancel_open(self) -> int:
         """Cancel open steps while leaving their questions and answers intact."""
         opened = self.exclude(status__in=StepRunStatus.terminal_values())
-        list(opened.order_by("pk").lock_if_supported(no_key=True).values_list("pk", flat=True))
+        step_ids = list(opened.order_by("pk").lock_if_supported(no_key=True).values_list("pk", flat=True))
         attempts = apps.get_model("workflows", "StepAttempt")
         attempts.objects.filter(step_run__in=opened).close(AttemptResult.SUPERSEDED)
-        apps.get_model("workflows", "StepWatch").objects.filter(step_run__in=opened).delete()
+        self._clear_watches(step_ids)
         return opened._write_transition(
             **self._cleared_wait(),
             status=StepRunStatus.CANCELED,

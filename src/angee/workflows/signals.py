@@ -94,6 +94,14 @@ def isolated_run_cleanup[**P, R](receiver: Callable[P, R]) -> Callable[P, R | Ex
     return receive
 
 
+run_lock_scope = Signal()
+"""Enter addon contexts on the outermost run lock's ExitStack (contexts).
+
+They exit after all nested work and run_stopping receivers, before commit,
+and receive the exception on failure. Keep one outermost scope per transaction.
+"""
+
+
 run_stopping = Signal()
 """Release run-owned resources once on each transition from open to terminal.
 
@@ -106,7 +114,8 @@ transaction. Other failures roll back only the affected receiver's savepoint.
 The decorator logs the failure and lets later receivers finish. An undecorated
 receiver that leaves the transaction unusable rolls back every receiver's
 cleanup, still without blocking the terminal write.
-Retried runs can reach another terminal transition.
+Receivers needing other addons' locks register their work with a run_lock_scope
+context for ordered release. Retried runs can reach another terminal transition.
 The run instance may still carry its previous status. Deferred cancellation
 performs cleanup when the executor acquires the run locks.
 """

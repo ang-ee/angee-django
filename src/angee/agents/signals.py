@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
+from asgiref.sync import iscoroutinefunction
 from django.core.exceptions import ValidationError
+from django.db import models
 from django.db.models.signals import post_delete, pre_delete
+from django.dispatch import Signal
 
 from angee.agents.models import ACTIVE_TURN_DELETE_MESSAGE, Agent, AgentSession, AgentTurn
 from angee.base.signals import (
@@ -15,6 +19,22 @@ from angee.base.signals import (
     record_access_revoked,
     starts_delete,
 )
+
+turn_admission = Signal()
+"""Ask the concrete governor model whether work bound at a generation may still start or act.
+
+Receivers get object_id, generation and lock. They share the caller's transaction.
+For claims (lock=True) hold the governor row to commit. For effects read committed
+state. None abstains, only literal True admits and exceptions abort the caller.
+Connect through govern_turns. At least one receiver must answer and all must agree.
+"""
+
+
+def govern_turns(receiver: Callable[..., bool | None], *, sender: type[models.Model], dispatch_uid: str) -> None:
+    """Connect a synchronous admission receiver for the given governor model."""
+    if iscoroutinefunction(receiver):
+        raise TypeError("Turn admission receivers must be synchronous to share the claim's transaction.")
+    turn_admission.connect(receiver, sender=sender, dispatch_uid=dispatch_uid, weak=False)
 
 
 def connect() -> None:

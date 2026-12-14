@@ -17,6 +17,6 @@ def run_session(session_id: int, turn_id: int | None = None) -> None:
 
 @shared_task(name=TURN_SWEEP_TASK)
 def sweep_turns() -> dict[str, int]:
-    """Recover lost claims and ordinary deliveries once per control tick."""
+    """Recover lost claims and deliveries once per control tick."""
     with task_lock(LockKey("agents", ("sweep_turns",))) as acquired:
         return apps.get_model("agents", "AgentSession").objects.sweep_turns() if acquired else {}

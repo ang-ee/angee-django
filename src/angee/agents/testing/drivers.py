@@ -14,12 +14,14 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
+from django.apps import apps
 from django.db import OperationalError, connection, transaction
 from django.db.models.functions import Now
 from rebac import actor_context, current_actor, system_context
 
 from angee.agents import models, tasks
 from angee.agents.runners import SessionRunner, SessionUpdateSink, TurnOutcome
+from angee.agents.signals import govern_turns, turn_admission
 from angee.agents_runtime_pydantic.runtime import PydanticAIRuntime
 from angee.base import serialization
 from angee.base.testing.locks import submit
@@ -262,3 +264,23 @@ def hold(model: Any, pk: int) -> Iterator[None]:
         finally:
             release.set()
             future.result(timeout=5)
+
+
+@contextmanager
+def governor(answer: Any) -> Iterator[list[dict[str, Any]]]:
+    """Answer for the concrete Agent and record each synchronous admission request."""
+    calls: list[dict[str, Any]] = []
+    model = apps.get_model("agents", "Agent")
+    uid = str(uuid4())
+
+    def receive(sender: Any, *, signal: Any, **request: Any) -> bool | None:
+        calls.append({"sender": sender, **request})
+        if isinstance(answer, Exception):
+            raise answer
+        return answer() if callable(answer) else answer
+
+    govern_turns(receive, sender=model, dispatch_uid=uid)
+    try:
+        yield calls
+    finally:
+        turn_admission.disconnect(sender=model, dispatch_uid=uid)

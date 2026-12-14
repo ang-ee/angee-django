@@ -58,9 +58,7 @@ from angee.workflows.runner import runner
 from angee.workflows.testing.drivers import load_workflow, run_until, start_run, step_notes
 from angee.workflows.triggers import TriggerSource
 from angee.workflows_agents.steps import (
-    MAX_PENDING_REDISPATCHES,
     GroundingPolicy,
-    StartConversation,
     render_prompt,
 )
 from angee.workflows_celery.tasks import cancel as cancel_workflow
@@ -675,8 +673,18 @@ class CommentReplyTests(TransactionTestCase):
 
     def test_operator_retry_opens_a_session_after_failed_run_cleanup(self):
         run, session = self.waiting_run()
+        self.expire(run)
+        self.assertEqual(AgentTurn.system_queryset().get(session=session).status, "canceled")
+        self.retry_closed_conversation(run, session)
+
+    def test_operator_retry_after_provider_failure(self):
+        run, session = self.waiting_run()
         self.fake.outcome = TurnOutcome(kind="failed", error="Temporary provider failure.")
         self.complete(run, session)
+        self.assertEqual(AgentTurn.system_queryset().get(session=session).status, "failed")
+        self.retry_closed_conversation(run, session)
+
+    def retry_closed_conversation(self, run, session):
         self.assertEqual(run.status, "failed")
         self.assertFalse(self.replies().exists())
         StepRun.objects.retry_step(self.step(run), actor=self.admin)
@@ -815,22 +823,15 @@ class CommentReplyTests(TransactionTestCase):
         )
         self.assertEqual(runner.wake_records(), 1)
 
-    def test_deadline_redispatches_pending_turn_boundedly_then_cancels(self):
+    def test_pending_deadline_cancels_without_redispatch(self):
         run, session = self.waiting_run()
-        self.tasks.reset_mock()
-        for expected in range(1, MAX_PENDING_REDISPATCHES + 1):
-            self.expire(run)
-            self.assertEqual(self.step(run).state["redispatches"], expected)
-            self.assertEqual(AgentTurn.system_queryset().get(session=session).status, "pending")
         self.expire(run)
         self.assertEqual(run.status, "failed")
         self.assertEqual(
             self.step(run).failure_reason, "The agent turn did not start before its deadline, so it was canceled."
         )
         self.assertEqual(AgentTurn.system_queryset().get(session=session).status, "canceled")
-        self.assertEqual(
-            sum(call.args[0] == "agents.run_session" for call in self.tasks.call_args_list), MAX_PENDING_REDISPATCHES
-        )
+        self.assertEqual(sum(call.args[0] == "agents.run_session" for call in self.tasks.call_args_list), 1)
 
     def test_running_turn_deadline_cancellation_survives_failed_body_rollback(self):
         run, session = self.waiting_run()
@@ -848,11 +849,8 @@ class CommentReplyTests(TransactionTestCase):
 
     def test_claim_after_queue_backlog_starts_a_fresh_execution_deadline(self):
         run, session = self.waiting_run()
-        self.tasks.reset_mock()
-        self.expire(run)
-        self.expire(run)
         drivers.claim(session)
-        # Simulate a claim immediately before the last queue deadline expires.
+        # Simulate a claim immediately before the admission deadline.
         self.expire(run)
         state = self.step(run).state
         self.assertEqual(self.step(run).status, "waiting")
@@ -863,7 +861,7 @@ class CommentReplyTests(TransactionTestCase):
         runner.wake_records()
         run_until(run)
         self.assertEqual(self.step(run).state["deadline"], before)
-        self.assertEqual(sum(call.args[0] == "agents.run_session" for call in self.tasks.call_args_list), 2)
+        self.assertEqual(sum(call.args[0] == "agents.run_session" for call in self.tasks.call_args_list), 1)
 
     def test_first_observed_claim_on_approval_starts_a_fresh_execution_deadline(self):
         run, session = self.waiting_run()
@@ -883,45 +881,19 @@ class CommentReplyTests(TransactionTestCase):
         turn.refresh_from_db()
         self.assertEqual((run.status, turn.status), ("failed", "canceled"))
 
-    def test_repeated_wakes_keep_one_unexpired_pending_delivery(self):
+    def test_repeated_wakes_keep_one_pending_delivery(self):
         run, session = self.waiting_run()
-        first = [call for call in self.tasks.call_args_list if call.args[0] == "agents.run_session"][-1]
-        first_expiry = datetime.fromisoformat(self.step(run).state["deadline"])
-        self.assertEqual(first.kwargs["expires"], first_expiry)
-        expected = {"session_id": session.pk, "turn_id": AgentTurn.system_queryset().get(session=session).pk}
-        self.assertEqual(first.kwargs["kwargs"], expected)
-        original = StartConversation.run
-        now = first_expiry + timedelta(seconds=1)
-
-        def after_delivery_expiry(step, ctx):
-            ctx.now = now
-            return original(step, ctx)
-
-        for _ in range(MAX_PENDING_REDISPATCHES):
-            self.tasks.reset_mock()
-            with system_context(reason="fixtures.load"):
-                turn = AgentTurn.system_queryset().get(session=session)
-                turn.save(update_fields=["status"])
-            self.assertEqual(runner.wake_records(), 1)
-            with patch.object(StartConversation, "run", after_delivery_expiry):
-                runner.execute(self.step(run).pk)
-            deliveries = [call for call in self.tasks.call_args_list if call.args[0] == "agents.run_session"]
-            self.assertEqual(len(deliveries), 1)
-            self.assertEqual(deliveries[0].kwargs["kwargs"], expected)
-            expiry = deliveries[0].kwargs["expires"]
-            self.assertLessEqual(first_expiry, now)
-            self.assertGreater(expiry, now)
-            self.assertEqual(expiry, datetime.fromisoformat(self.step(run).state["deadline"]))
-            # Repeated observations inside the same lease do not enqueue another copy.
-            self.tasks.reset_mock()
+        turn = AgentTurn.system_queryset().get(session=session)
+        deadline = self.step(run).state["deadline"]
+        for _ in range(2):
             with system_context(reason="fixtures.load"):
                 turn.save(update_fields=["status"])
             self.assertEqual(runner.wake_records(), 1)
-            with patch.object(StartConversation, "run", after_delivery_expiry):
-                runner.execute(self.step(run).pk)
-            self.assertFalse(any(call.args[0] == "agents.run_session" for call in self.tasks.call_args_list))
-            first_expiry = expiry
-            now = expiry + timedelta(seconds=1)
+            runner.execute(self.step(run).pk)
+            self.assertEqual(self.step(run).state["deadline"], deadline)
+        (delivery,) = [call for call in self.tasks.call_args_list if call.args[0] == "agents.run_session"]
+        self.assertIsNone(delivery.kwargs["expires"])
+        self.assertEqual(delivery.kwargs["kwargs"], {"session_id": session.pk, "turn_id": turn.pk})
 
     def test_catalogue_sync_errors_leave_provisioning_state_unchanged(self):
         ledger = apps.get_model("resources", "Resource")

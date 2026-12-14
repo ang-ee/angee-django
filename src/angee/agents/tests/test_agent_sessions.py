@@ -933,7 +933,7 @@ def test_selected_session_close_keeps_sessions_outside_the_selection_open(sessio
     drivers.claim(session)
     other = AgentSession.objects.start(session.agent, user=session.user, context={})
 
-    AgentSession.system_queryset().filter(pk=session.pk).close_as_system(reason="test selected close")
+    AgentSession.objects.release(close=[session.pk])
 
     session.refresh_from_db()
     other.refresh_from_db()

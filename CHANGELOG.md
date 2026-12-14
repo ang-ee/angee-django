@@ -10,6 +10,25 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Workflow turn release.** Close and Stop reuse the single ordered session
+  lock through `StateTransitions.lock_rows`. Stop locks turn batches by primary
+  key and applies changes in queue order. This fix requires no additional
+  migration or stack re-render beyond the 4c upgrade below.
+
+- **Breaking change to workflow turn admission (4c).** Replace
+  `AgentSession.post(dispatch_expires=...)` with `post(admission=...)`.
+  The turn keeps its governor, generation and one start deadline.
+  `WorkflowRun.generation` advances on each open-to-terminal transition.
+  `AgentTurn.admission_refusal` preserves the cause of refusal across wakes.
+  `dispatch_expires`, `redeliver_turn`, `MAX_PENDING_REDISPATCHES` and
+  `close_as_system` are removed. Delivery repair includes governed heads.
+  The new `run_lock_scope` collects cleanup for one ordered
+  `AgentSession.objects.release` before commit. Cancellation and deadline
+  settlement remove watches after that release. PostgreSQL bridge hosts
+  require `deadlock_timeout` above 250 ms. Existing hosts require
+  [a brief full stop and migrations](src/angee/agents/README.md#turn-admission-upgrade-4c).
+  W2 cancels unverified pending work and wakes its waiters. Retry posts a new
+  bound turn. All Workflows hosts need G1. No stack template re-render is required.
 - **Fixed a PostgreSQL deadlock when deleting a session creator.** A concurrent
   claim, Stop or expiry can finish before deletion clears the creator's
   attribution. The session and turns are retained. This fix needs no additional
@@ -31,18 +50,17 @@ live in code docstrings.
   SDL and clients. Runners must call `emit.record_usage` before asynchronous
   cleanup. Stop keeps confirmed counters and verified progress. Check tool
   effects before retrying interrupted work. The new control task expires lost
-  claims and repairs ordinary head deliveries. Workflow-owned windows stay
-  bounded. `AgentSession.enqueue_execution` is removed. Post through the
+  claims and repairs head deliveries. `AgentSession.enqueue_execution` is removed. Post through the
   session and use `stop_turns` for a batch. New deliveries call
   `agents.run_session(session_id, turn_id)`. The session-only form remains
-  for pre-upgrade messages until the release after 4b.
+  for pre-upgrade messages.
   Recovery uses `statement_deadline` and `atomic_with_lock_timeout` from
   `angee.base.transactions` to bound new statements and lock waits.
   **Existing hosts require a coordinated migration.** Apply the 4a fence
   (`attempt`, `claim_token`) first. Follow the
-  [cutover and recovery runbook](src/angee/agents/README.md#coordinated-upgrade-4b)
+  [cutover and recovery runbook](src/angee/agents/README.md#turn-admission-upgrade-4c)
   for the fields, interruption and constraint templates (M1–M3) plus the
-  workflows watch template (W1) on bridge hosts. Skip the normal chained
+  workflows watch template (W1) on bridge hosts before the 4c chain. Skip the normal chained
   restart. Snapshot the stopped host, run the individual operator jobs
   and check the verification SQL before starting control, beat, workers
   and web in order. Templates and verification SQL ship through 3.x

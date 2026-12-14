@@ -20,7 +20,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, S
 from contextlib import AbstractAsyncContextManager, nullcontext
 from copy import copy
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from itertools import groupby, islice
 from time import monotonic
@@ -46,6 +46,7 @@ from asgiref.sync import async_to_sync, sync_to_async
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from django.db import (
     DataError,
@@ -56,7 +57,8 @@ from django.db import (
     models,
     transaction,
 )
-from django.db.models.functions import Least, Now
+from django.db.models.functions import Least, Now, TruncSecond
+from django.utils.timezone import is_aware
 from django_compose.models import Composable
 from fastmcp.tools import Tool
 from pydantic import AfterValidator, Field, ValidationInfo
@@ -78,7 +80,7 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import RequestUsage, RunUsage
 from pydantic_core import PydanticCustomError
-from rebac import SubjectRef, actor_context, current_actor, system_context, to_subject_ref
+from rebac import SubjectRef, actor_context, current_actor, generic_target, system_context, to_subject_ref
 from rebac.mixins import RebacModelBase
 
 from angee.agents.backends import InferenceBackend, TransientInferenceError
@@ -120,6 +122,7 @@ from angee.base.refs import RecordRef
 from angee.base.serialization import canonical_json, json_equal, storable_json
 from angee.base.signals import publish_change
 from angee.base.transactions import (
+    DEADLOCK_DETECTED,
     StatementDeadlineExceeded,
     atomic_with_lock_timeout,
     database_timeout,
@@ -461,6 +464,7 @@ ACTIVE_TURN_DELETE_MESSAGE = (
     "An agent turn is still running, stopping or awaiting approval; stop it first and wait for it to end."
 )
 
+TURN_ADMISSION_LOCK_TIMEOUT = timedelta(seconds=5)
 TURN_STOP_GRACE = timedelta(seconds=60)
 TURN_DISPATCH_AGE = timedelta(seconds=60)
 TURN_SWEEP_PAGE = 100
@@ -492,6 +496,37 @@ class SettleResult(StrEnum):
     SETTLED = "settled"
     ACKNOWLEDGED = "acknowledged"
     REFUSED = "refused"
+
+
+ADMISSION_FIELDS = ("admission_content_type_id", "admission_object_id", "admission_generation", "admission_deadline")
+
+
+class AdmissionRefusal(models.TextChoices):
+    """The durable reason a pending turn was denied a start."""
+
+    DEADLINE = "deadline", "Did not start before its deadline"
+    REVOKED = "revoked", "Its governor ended or refused it"
+    UNVERIFIED = "unverified", "Its admission could not be verified"
+
+
+@dataclass(frozen=True, slots=True)
+class AdmissionBinding:
+    """The posting governor, its generation then and the instant the turn must start before."""
+
+    governor: models.Model
+    generation: int
+    deadline: datetime
+
+    def __post_init__(self) -> None:
+        if (
+            self.governor.pk is None
+            or self.governor._state.adding
+            or type(self.generation) is not int
+            or self.generation < 0
+            or not isinstance(self.deadline, datetime)
+            or not is_aware(self.deadline)
+        ):
+            raise ValueError("An admission binding needs a saved governor, a generation and an aware deadline.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -2978,19 +3013,7 @@ def _matches_retained_context(record: AgentSession | AgentTurn, context: Mapping
 
 
 class AgentSessionQuerySet[SessionT: AgentSession](ClosedUpdateQuerySet[SessionT], AngeeHistoryQuerySet[SessionT]):
-    """Conversation selections and their selected-set lifecycle writes."""
-
-    def close_as_system(self, *, reason: str) -> None:
-        """Close the selected sessions with their open turns, leaving closed rows unlocked."""
-
-        with system_context(reason=reason), transaction.atomic():
-            for session in (
-                self.model.system_queryset(lock=("self",))
-                .filter(pk__in=self.values("pk"))
-                .exclude(status=SessionStatus.CLOSED)
-                .order_by("pk")
-            ):
-                session._close_locked()
+    """Keep conversation history with lifecycle writes restricted to the session owner."""
 
 
 _AgentSessionManagerBase = AngeeHistoryManager.from_queryset(AgentSessionQuerySet)
@@ -3016,7 +3039,7 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
     """Create conversations under the caller's native REBAC create gate."""
 
     def sweep_turns(self) -> dict[str, int]:
-        """Expire abandoned claims and independently repair overdue ordinary heads."""
+        """Expire abandoned claims and independently repair overdue heads."""
         counts: dict[str, int] = {}
         with system_context(reason="agents.session.sweep"):
             turns = self.model.turn_model()._base_manager
@@ -3031,7 +3054,6 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
                 ~models.Exists(earlier),
                 ~models.Exists(active),
                 status=TurnStatus.PENDING,
-                dispatch_expires__isnull=True,
             ).exclude(session__status=SessionStatus.CLOSED)
             phases: tuple[tuple[str, models.QuerySet[Any], Callable[[SessionT, int], bool]], ...] = (
                 ("expired", turns.filter(AgentTurn.expired_q()), lambda session, pk: session.expire_turn(pk)),
@@ -3243,16 +3265,43 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
                 session.system_grant_record_access("viewer", locked.principal_subject())
             return session
 
+    def release(self, *, close: Collection[int] = (), stop: Collection[int] = ()) -> None:
+        """Lock all affected open sessions in pk order, then close or stop and reconcile survivors once."""
+
+        turns = self.model.turn_model()._base_manager
+        closing = set(close)
+        with system_context(reason="agents.session.release"), transaction.atomic():
+            stopping = set(
+                turns.filter(pk__in=stop, status__in=OPEN_TURN_STATUSES)
+                .exclude(session_id__in=closing)
+                .values_list("session_id", flat=True)
+            )
+            affected = (
+                self.model.system_queryset().filter(pk__in=closing | stopping).exclude(status=SessionStatus.CLOSED)
+            )
+            with self.model.status_transitions.lock_rows(affected) as sessions:
+                for session in sessions:
+                    if session.pk in closing:
+                        session._close_locked()
+                    else:
+                        with system_context(reason="agents.session.cancel_turn"):
+                            selected = session.turns.system_context(reason="agents.session.cancel_turn")
+                            session._stop_locked(selected.filter(pk__in=stop))
+                for session in sessions:
+                    if session.pk not in closing:
+                        session._reconcile_queue()
+
     def close_for_agent_as_system(self, agent: Any) -> None:
         """Close an agent's sessions as part of its authorized in-process teardown."""
 
-        self.model.system_queryset().filter(agent=agent).close_as_system(reason="agents.session.deprovision")
+        with system_context(reason="agents.session.deprovision"):
+            self.release(close=self.model.system_queryset().filter(agent=agent).values_list("pk", flat=True))
 
 
 class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
     """Runtime-neutral conversation with one execution slot and an ordered queue.
 
-    The sweep repairs lost ordinary deliveries and ends abandoned claims without
+    The sweep repairs lost deliveries and ends abandoned claims without
     ever running the same turn twice. Stop holds the slot until acknowledgement
     or committed expiry. Close also cancels the waiting queue.
     Delete authority derives from the agent, independently of the session's user.
@@ -3446,8 +3495,13 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
                 publish_change(locked, action="update", update_fields=("disabled_tools",))
 
     def post(
-        self, text: str, *, context: Mapping[str, Any] = MappingProxyType({}), actor: Any = None,
-        dispatch_expires: datetime | None = None, output_schema: Mapping[str, Any] | None = None,
+        self,
+        text: str,
+        *,
+        context: Mapping[str, Any] = MappingProxyType({}),
+        actor: Any = None,
+        admission: AdmissionBinding | None = None,
+        output_schema: Mapping[str, Any] | None = None,
     ) -> Any:
         """Queue a prompt with this message's view context under the posting actor.
 
@@ -3456,8 +3510,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
 
         Context must be an object; omission retains no view context and never
         inherits the session's starting view. Broker failure leaves the turn pending.
-        ``dispatch_expires`` bounds delivery for callers recovering lost dispatch;
-        the worker discards that delivery before a replacement can run.
+        An admission binding restricts when this turn may start. It never grants access.
         """
 
         actor = actor or instance_actor(self)
@@ -3479,10 +3532,15 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
             next_index = int(locked.turns.with_actor(actor).aggregate(last=models.Max("index"))["last"] or 0) + 1
             turn = self.turn_model()(
                 session=locked, index=next_index, prompt=prompt,
-                dispatch_expires=dispatch_expires,
                 context=admitted_view_context(locked.agent, context, session=locked),
                 output_schema=None if output_schema is None else dict(output_schema),
             )
+            if admission is not None:
+                target = generic_target(admission.governor)
+                turn.admission_content_type = target.content_type
+                turn.admission_object_id = target.object_id
+                turn.admission_generation = admission.generation
+                turn.admission_deadline = admission.deadline.replace(microsecond=0)
             turn.require_access("create", actor)
             turn.sudo(reason="agents.turn.post").save(force_insert=True)
             turn.unsudo()
@@ -3513,14 +3571,15 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
                 self.mark_closed()
 
     def _stop_locked(self, turns: AgentTurnQuerySet[AgentTurn], *, closing: bool = False) -> None:
-        """Apply Stop in queue order. Only the caller can choose the final head."""
-        for current in turns.lock_if_supported().order_by("index"):
-            if current.status == TurnStatus.PENDING:
-                current.mark_canceled()
-            elif current.status == TurnStatus.RUNNING:
-                current.mark_stopping()
-            elif current.status == TurnStatus.AWAITING_APPROVAL:
-                self._finish_turn(current, TurnStatus.CANCELED, project=not closing)
+        """Lock by primary key, then apply Stop in queue order before choosing a head."""
+        with self.turn_model().status_transitions.lock_rows(turns) as locked:
+            for current in sorted(locked, key=lambda turn: turn.index):
+                if current.status == TurnStatus.PENDING:
+                    current.mark_canceled()
+                elif current.status == TurnStatus.RUNNING:
+                    current.mark_stopping()
+                elif current.status == TurnStatus.AWAITING_APPROVAL:
+                    self._finish_turn(current, TurnStatus.CANCELED, project=not closing)
 
     def stop_turns(self, turn_ids: Collection[int], *, actor: Any = None) -> None:
         """Request Stop for these turns together and reconcile the queue once."""
@@ -3555,9 +3614,32 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
             self.refresh_from_db()
 
     def claim_turn(self, *, expected_turn_id: int | None = None) -> TurnClaim | None:
-        """Claim the oldest pending turn, refreshing this runner's replay state under the session lock."""
+        """Claim the same head after locking its governor, then this session, then the turn."""
 
+        turns = self.turn_model()._base_manager
         with system_context(reason="agents.session.claim"), transaction.atomic():
+            # Read only immutable identity before taking any agents lock.
+            target = (
+                turns.filter(session_id=self.pk, status=TurnStatus.PENDING)
+                .order_by("index")
+                .only("pk", *ADMISSION_FIELDS)
+                .first()
+            )
+            if target is not None and expected_turn_id not in (None, target.pk):
+                target = None
+            admitted = None
+            if target is not None and target.governed:
+                try:
+                    with atomic_with_lock_timeout(TURN_ADMISSION_LOCK_TIMEOUT):
+                        admitted = target.governor_admits(lock=True)
+                except OperationalError as error:
+                    if sqlstate(error) == DEADLOCK_DETECTED:
+                        logger.exception("Agent turn %s admission lock-order violation.", target.pk)
+                    if not is_lock_timeout(error):
+                        raise
+                    logger.info("Agent turn %s waits for its busy governor. Repair will resend it.", target.pk)
+                    return None
+
             locked = type(self).system_queryset(lock=("self",)).filter(pk=self.pk).first()
             if locked is None or locked.status == SessionStatus.CLOSED or locked.turns.active().exists():
                 return None
@@ -3568,13 +3650,33 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
                 self.refresh_from_db()
                 return None
 
-            if expected_turn_id is not None and turn.pk != expected_turn_id:
+            if target is None or turn.pk != target.pk:
+                locked._reconcile_queue()
+                self.refresh_from_db()
+                return None
+
+            refusal = ""
+            started_at = None
+            if turn.governed and admitted is not True:
+                refusal = AdmissionRefusal.REVOKED if turn.bound else AdmissionRefusal.UNVERIFIED
+            elif turn.governed:
+                # Sample after all lock waits. The instant that passed the deadline check is the claim start.
+                started_at = (
+                    turns.filter(AgentTurn.admission_open_q(), pk=turn.pk, status=TurnStatus.PENDING)
+                    .values_list(Now(), flat=True)
+                    .first()
+                )
+                if started_at is None:
+                    refusal = AdmissionRefusal.DEADLINE
+            if refusal:
+                logger.info("Agent turn %s was refused admission (%s).", turn.pk, refusal)
+                turn.mark_canceled(refusal=refusal)
                 locked._reconcile_queue()
                 self.refresh_from_db()
                 return None
 
             token = uuid4()
-            turn.mark_running(token=token)
+            turn.mark_running(token=token, started_at=started_at)
             locked.mark_running()
             try:
                 with system_context(reason="agents.session.principal"):
@@ -3741,7 +3843,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         """Reserve only the oldest pending identity under this session lock.
 
         Read the head without skipping locked rows. A conditional update waits for
-        that exact head. Callers with expiring deliveries own their own retries.
+        that exact head.
         """
         if self.status == SessionStatus.CLOSED:
             return False
@@ -3750,11 +3852,8 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
             if turns.active().exists():
                 return False
             pending = turns.filter(status=TurnStatus.PENDING).order_by("index")
-            head = pending.values_list("pk", "dispatch_expires").first()
-            if head is None:
-                return False
-            pk, expires = head
-            if resend and expires is not None:
+            pk = pending.values_list("pk", flat=True).first()
+            if pk is None:
                 return False
             deadline = effect_deadline.get()
             if deadline is not None and deadline.remaining("publish") is None:
@@ -3771,23 +3870,8 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
                 == 1
             )
         if reserved:
-            enqueue_task(
-                "agents.run_session", kwargs={"session_id": self.pk, "turn_id": pk}, expires=expires, robust=True
-            )
+            enqueue_task("agents.run_session", kwargs={"session_id": self.pk, "turn_id": pk}, robust=True)
         return reserved
-
-    def redeliver_turn(self, turn_id: int, *, until: datetime) -> bool:
-        """Renew this pending turn's delivery window and send it only at the head."""
-        with system_context(reason="agents.session.dispatch"), transaction.atomic():
-            locked = type(self).system_queryset(lock=("self",)).filter(pk=self.pk).first()
-            if locked is None:
-                return False
-            self.turn_model()._base_manager.filter(
-                pk=turn_id,
-                session_id=locked.pk,
-                status=TurnStatus.PENDING,
-            ).owner_update(dispatch_expires=until, dispatched_at=None)
-            return locked._reconcile_queue()
 
     @transition(
         status,
@@ -3894,7 +3978,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
     system_fields = ("index", "context", "status", "updates", "text", "output", "usage", "error")
 
     sqid_prefix = "atn_"
-    immutable_fields = ("session_id", "index", "created_by_id", "prompt", "context", "output_schema")
+    immutable_fields = ("session_id", "index", "created_by_id", "prompt", "context", "output_schema", *ADMISSION_FIELDS)
     session = models.ForeignKey("agents.AgentSession", on_delete=models.CASCADE, related_name="turns")
     index = models.PositiveIntegerField()
     prompt = models.TextField()
@@ -3907,8 +3991,28 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
     deadline_at = models.DateTimeField(null=True, blank=True, editable=False)
     dispatched_at = models.DateTimeField(null=True, blank=True, editable=False)
     """Last delivery reservation as a pending head. Retained after claim."""
-    dispatch_expires = models.DateTimeField(null=True, blank=True, editable=False)
-    """Expiry for every delivery of a turn whose caller owns recovery."""
+    admission_content_type = models.ForeignKey(
+        "contenttypes.ContentType",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        editable=False,
+        related_name="+",
+        db_index=False,
+    )
+    admission_object_id = models.BigIntegerField(null=True, blank=True, editable=False)
+    admission_generation = models.BigIntegerField(null=True, blank=True, editable=False)
+    admission_deadline = models.DateTimeField(null=True, blank=True, editable=False)
+    """A whole second. The turn must start strictly before it in database time."""
+    admission_refusal = models.CharField(
+        max_length=10,
+        choices=AdmissionRefusal.choices,
+        blank=True,
+        default="",
+        db_default="",
+        editable=False,
+    )
+    """Why admission canceled this turn. Blank for every other cancellation."""
     updates = models.JSONField(default=list, blank=True)
     text = models.TextField(blank=True)
     output_schema = models.JSONField(null=True, blank=True, editable=False)
@@ -3985,6 +4089,42 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             status__in=CLAIMED_TURN_STATUSES,
             deadline_at__gt=Now(),
         ).exists()
+
+    @property
+    def governed(self) -> bool:
+        """Even a partial binding requires a decision."""
+        return any(getattr(self, name) is not None for name in ADMISSION_FIELDS)
+
+    @property
+    def bound(self) -> bool:
+        """Only a complete binding can be verified."""
+        return all(getattr(self, name) is not None for name in ADMISSION_FIELDS)
+
+    @staticmethod
+    def admission_open_q(now: models.Expression = Now()) -> models.Q:
+        """No admission deadline, or one strictly after the current whole second in database time."""
+        return models.Q(admission_deadline__isnull=True) | models.Q(admission_deadline__gt=TruncSecond(now, tzinfo=UTC))
+
+    def governor_admits(self, *, lock: bool) -> bool | None:
+        """Ordinary turns return None. Every answering receiver must explicitly admit a bound turn."""
+        if not self.governed:
+            return None
+        if not self.bound:
+            return False
+        from angee.agents.signals import turn_admission
+
+        assert self.admission_content_type_id is not None  # A complete binding includes its governor type.
+        governor = ContentType.objects.get_for_id(self.admission_content_type_id).model_class()
+        if governor is None:
+            return False
+        responses = turn_admission.send(
+            sender=governor,
+            object_id=self.admission_object_id,
+            generation=self.admission_generation,
+            lock=lock,
+        )
+        answers = [answer for _, answer in responses if answer is not None]
+        return bool(answers) and all(answer is True for answer in answers)
 
     @staticmethod
     def expired_q() -> models.Q:
@@ -4317,17 +4457,20 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         target=TurnStatus.RUNNING,
         on_success=save_state,
     )
-    def mark_running(self, *, token: UUID) -> None:
+    def mark_running(self, *, token: UUID, started_at: datetime | None = None) -> None:
         """Claim this pending turn and stamp its lease in the same update.
 
+        Governed claims use the database instant admitted under lock.
+        Ordinary claims take database time in this update.
         A second update would make PostgreSQL recheck the unchanged creator
         FK at commit while creator deletion can be waiting for this session.
         """
 
         self.attempt += 1
         self.claim_token = token
-        self.started_at = Now()
-        self.deadline_at = Now() + task_claim_lease()
+        start = started_at or Now()
+        self.started_at = start
+        self.deadline_at = start + task_claim_lease()
         self.error = ""
         self.transition_fields = {"error", "attempt", "claim_token", "started_at", "deadline_at"}
 
@@ -4354,7 +4497,8 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         target=TurnStatus.CANCELED,
         on_success=save_state,
     )
-    def mark_canceled(self) -> None:
-        """Cancel this turn without deleting its audit trail."""
+    def mark_canceled(self, *, refusal: str = "") -> None:
+        """Cancel this turn, recording a refusal only when admission denied the start."""
 
-        self.transition_fields = {"updated_at"}
+        self.admission_refusal = refusal
+        self.transition_fields = {"updated_at", "admission_refusal"} if refusal else {"updated_at"}
