@@ -77,25 +77,53 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
         rather than silently widening a reset. Native collectors protect cited rows
         and roll back the head and all children if any outside reference survives.
         """
+        return self._discard(extraction_ids, actor=actor)
+
+    def discard_after(self, kept_id: int, extraction_ids: Collection[int], *, actor: Any) -> int:
+        """Discard exactly the revisions newer than ``kept_id``, which becomes its lineage's head again.
+
+        For a caller that must keep one revision, because a record still cites it,
+        while it resets the readings made after it. ``kept_id``, every older revision
+        and the lineage stay unchanged but for the head, so the next retention
+        allocates the revision after ``kept_id``. The caller's IDs must equal the
+        current newer revisions under the same lock and protection as
+        :meth:`discard_exact`.
+        """
+        return self._discard(extraction_ids, actor=actor, kept_id=kept_id)
+
+    def _discard(self, extraction_ids: Collection[int], *, actor: Any, kept_id: int | None = None) -> int:
+        """Lock, verify and delete exactly ``extraction_ids``: whole lineages, or one lineage after ``kept_id``."""
         if actor is None:
             raise PermissionDenied("Discarding extraction evidence requires an explicit managing actor.")
         expected = frozenset(extraction_ids)
         lineage_model = self.model._meta.apps.get_model("extraction", "ExtractionLineage")
         with transaction.atomic(), system_context(reason="extraction.discard"):
-            lineage_ids = self.filter(pk__in=expected).order_by().values("lineage_id")
+            selected = self.filter(pk__in=expected) if kept_id is None else self.filter(pk=kept_id)
+            lineage_ids = selected.order_by().values("lineage_id")
             lineages = list(lineage_model.objects.filter(pk__in=lineage_ids).order_by("pk").lock_if_supported())
             ids = [lineage.pk for lineage in lineages]
-            revisions = list(self.filter(lineage_id__in=ids).order_by("pk").lock_if_supported())
-            if {revision.pk for revision in revisions} != expected:
-                raise ValidationError("Discard requires the complete unchanged extraction lineage.")
-            for revision in revisions:
+            revisions = self.filter(lineage_id__in=ids)
+            kept = None
+            if kept_id is not None:
+                kept = self.filter(pk=kept_id, lineage_id__in=ids).first()
+                if kept is None:
+                    raise ValidationError("The kept extraction revision does not exist.")
+                revisions = revisions.filter(revision__gt=kept.revision)
+            discarded = list(revisions.order_by("pk").lock_if_supported())
+            if {revision.pk for revision in discarded} != expected:
+                raise ValidationError(
+                    "Discard requires the complete unchanged extraction lineage." if kept is None
+                    else "Discard requires every unchanged revision after the kept one."
+                )
+            for revision in discarded:
                 revision.require_access("manage", actor)
-            lineage_model.objects.filter(pk__in=ids).owner_update(head=None)
+            lineage_model.objects.filter(pk__in=ids).owner_update(head=kept)
             for name in ("ExtractionPart", "ExtractionPage", "ExtractionSource"):
                 model = self.model._meta.apps.get_model("extraction", name)
                 model.objects.filter(extraction_id__in=expected).owner_delete()
             self.filter(pk__in=expected).owner_delete()
-            lineage_model.objects.filter(pk__in=ids).owner_delete()
+            if kept is None:
+                lineage_model.objects.filter(pk__in=ids).owner_delete()
         return len(expected)
 
     def prepare_pages(

@@ -4325,9 +4325,7 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
                 return status.IMPORTING
             return status.SYNCING_CHANGES if streams else status.SYNCING
 
-        details = self._sync_activity.get("details")
-        budget_exhausted = isinstance(details, Mapping) and details.get("budget_exhausted") is True
-        if needs_baseline or budget_exhausted:
+        if needs_baseline or self.sync_budget_exhausted:
             if self.next_sync_at is not None:
                 return status.WAITING_TO_RESUME_IMPORT if needs_baseline else status.WAITING_TO_RESUME
             return status.IMPORT_INCOMPLETE if needs_baseline else status.SYNC_INCOMPLETE
@@ -4336,6 +4334,12 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
                 return status.COMPLETE_WITH_ISSUES
             return status.CAUGHT_UP if streams else status.COMPLETE
         return status.NOT_STARTED
+
+    @property
+    def sync_budget_exhausted(self) -> bool:
+        """Whether the retained attempt reported stopping at its time budget, its work unfinished."""
+        details = self._sync_activity.get("details")
+        return isinstance(details, Mapping) and details.get("budget_exhausted") is True
 
     @property
     def _sync_activity(self) -> Mapping[str, Any]:
