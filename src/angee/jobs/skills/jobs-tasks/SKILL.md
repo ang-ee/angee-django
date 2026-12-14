@@ -116,11 +116,13 @@ that owns the state change. Reference examples are `src/angee/parties/tasks.py` 
    (`SETTINGS` in `src/angee/jobs/autoconfig.py`). A bounded body stops at `task_time_budget()` and a persisted claim
    fence outlives both limits by `task_claim_lease()` (`src/angee/jobs/timeouts.py`; users:
    `sync_bridge` in `src/angee/integrate/streams.py` and `WorkflowExecutor.heartbeat` in `src/angee/workflows/execution.py`).
-   If the task outlives a tick (a live connection) → a dedicated queue name on the owning impl, `time_limit=None` on the task, and the
-   three-check wake loop (`run_bridge_session` in `src/angee/integrate/tasks.py`, [Task pitfalls](references/pitfalls.md) "A long-lived Celery task needs the three-check wake loop"); the stack
-   runs those queues on a threads-pool worker that enforces no limits (the `celery-{{ role }}` services in `templates/stacks/_shared/stack-body.yaml.jinja`).
-   Everything else stays on the default queue consumed by the shared `worker --beat`. **Owner rule:** the stack
-   owns broker and worker topology; the addon owns per-task budgets ([stack](../../../../../docs/stack.md#backend), the Celery row).
+   Give live connections a dedicated `session_queue` on the owning impl and use the
+   [three-check wake loop](references/pitfalls.md) in `run_bridge_session` (`src/angee/integrate/tasks.py`).
+   The stack runs those queues on the threads pool (`templates/stacks/_shared/stack-body.yaml.jinja`).
+   Bounded tasks use the shared prefork worker by default. Workflows can opt into a dedicated
+   prefork queue through [`workflow_queue`](../../../workflows_celery/delivery.py).
+   **Owner rule:** the stack owns broker and worker topology. The addon owns per-task budgets
+   ([stack](../../../../../docs/stack.md#backend), the Celery row).
 
 6. **Make it idempotent.** A redelivered or duplicated task must converge: the verb locks the row
    (`lock_if_supported`), revalidates its state, and returns without writing when already done

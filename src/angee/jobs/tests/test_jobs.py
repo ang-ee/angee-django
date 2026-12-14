@@ -88,6 +88,52 @@ def test_jobs_app_exports_celery_app() -> None:
     assert app.main == "angee"
 
 
+@pytest.mark.parametrize("module", ["settings", "project.settings"])
+def test_spawned_beat_loads_the_database_scheduler(tmp_path: Path, module: str) -> None:
+    """A fresh beat interpreter can resolve the ORM scheduler, including under a namespace root."""
+
+    source = tmp_path.joinpath(*module.split(".")).with_suffix(".py")
+    source.parent.mkdir(exist_ok=True)
+    source.write_text(f"from {os.environ['DJANGO_SETTINGS_MODULE']} import *\n")
+    environment = dict(os.environ, DJANGO_SETTINGS_MODULE=module)
+    environment["PYTHONPATH"] = os.pathsep.join((str(tmp_path), environment["PYTHONPATH"]))
+    environment.pop("DJANGO_PROJECT_DIR", None)
+    script = tmp_path / "beat_probe.py"
+    script.write_text("""
+from billiard import get_context
+from celery.beat import Service
+from celery.signals import worker_init
+from django.apps import apps
+
+def check_beat(beat):
+    # Embedded beat closes open descriptors here. Django must have released
+    # the composition lock before that, even before scheduler resolution.
+    assert apps.ready
+    beat.get_scheduler(lazy=True)
+
+if __name__ == "__main__":
+    from angee.jobs.celery import app
+
+    app.loader.init_worker()
+    worker_init.send(sender=app.Worker)
+    beat = Service(app, scheduler_cls=app.conf.beat_scheduler)
+    child = get_context("spawn").Process(target=check_beat, args=(beat,))
+    child.start()
+    child.join()
+    assert child.exitcode == 0
+""")
+    result = subprocess.run(
+        [sys.executable, str(script)],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_workflow_app_discovery_leaves_celery_unconstructed() -> None:
     """App discovery must finish autoconfig before Celery selects its task base."""
 

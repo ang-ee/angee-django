@@ -96,6 +96,13 @@ live in code docstrings.
   saves `options.expires` from `CELERY_BEAT_SCHEDULE` and passes it to Celery
   after a database reload. The next beat start updates existing rows in place.
   Hosts need no migration or stack re-render (`angee stack update`).
+- **Celery workers support macOS spawn with namespace settings.** Jobs now
+  pins Celery from Git for thread-pool expiry and shutdown, routing and hard
+  timeout fixes. Celery brings in billiard 4.3.2 or later. Spawned workers and
+  embedded beat finish Django startup before accessing the database schedule.
+  Keep long-lived bridge sessions on their dedicated threads queues. Hosts
+  need a dependency refresh and restart. No migration or stack re-render
+  (`angee stack update`) is required.
 
 - **A mount sync stops at its time budget and continues.** A large mount no
   longer runs into the worker's soft time limit and fails: `Mount.sync` stops
