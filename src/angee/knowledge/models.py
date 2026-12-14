@@ -1038,7 +1038,9 @@ class RecordBindingQuerySet[BindingT: RecordBinding](AngeeHistoryQuerySet[Bindin
         """Return bindings only while their canonical record is listed for this actor."""
 
         target = generic_target(self.model.require_saved(record, "record"))
-        records = scoped_relation_read(target.content_type.model_class(), self).filter(pk=target.object_id)
+        model = target.content_type.model_class()
+        assert model is not None  # The content type comes from the saved record above.
+        records = scoped_relation_read(model, self).filter(pk=target.object_id)
         queryset = self.filter(
             models.Exists(records), **target.lookups(self.model, "target"),
         ).select_related("page", "vault")

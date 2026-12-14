@@ -28,6 +28,7 @@ from angee.agents.context import AgentViewAccessStatus, render_view_context, ses
 from angee.agents.models import DEFAULT_SPECIALIST_LIMIT
 from angee.agents.models import Agent as AgentModel
 from angee.agents.models import AgentSession as AgentSessionBase
+from angee.agents.models import InferenceModel as InferenceModelBase
 from angee.base.identity import public_subject_ref
 from angee.base.models.identity import public_id_for
 from angee.graphql.actions import (
@@ -560,6 +561,8 @@ _INFERENCE_PROVIDER_RESOURCE = hasura_model_resource(
 
 class InferenceModelWriteBackend(AngeeHasuraWriteBackend):
     """Dispatch catalogue configuration to its admitted model writers."""
+
+    model: type[InferenceModelBase]
 
     def _require_create(self, info: strawberry.Info, values: dict[str, Any]) -> None:
         self.model(**values).require_access("create")

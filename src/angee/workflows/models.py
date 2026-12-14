@@ -68,6 +68,7 @@ from angee.workflows.managers import (
     StepAttemptQuerySet,
     StepRecordManager,
     StepRunManager,
+    StepRunQuerySet,
     StepWatchManager,
     WorkflowManager,
     WorkflowRunManager,
@@ -168,6 +169,7 @@ class _MapSteps(InstancePrefetch):
     single = False
 
     def related(self, instances: list[Any], queryset: models.QuerySet[Any]) -> tuple[Any, Any, Any]:
+        queryset = cast(StepRunQuerySet, queryset)
         rows = queryset.none()
         for step in instances:
             rows |= queryset.for_map(step.run_id, step.node_key)

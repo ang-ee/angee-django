@@ -314,6 +314,13 @@ class ChecklistResult(ParentAccessMixin, AppendOnlyModel, AuditMixin, RecordRefM
 
         return f"{self.key}: {self.status}"
 
+    def require_parent(self) -> models.Model:
+        """Both the result and its evidence need a live canonical target."""
+        parent = self.parent
+        if parent is None:
+            raise ValidationError({"parent": "The checklist parent must exist."})
+        return parent
+
     def change_related_records(self) -> tuple[RecordRef, ...]:
         """A recorded result changes its parent's reads, including the views its parent inherits."""
 
@@ -331,7 +338,7 @@ class ChecklistResult(ParentAccessMixin, AppendOnlyModel, AuditMixin, RecordRefM
 
         super().validate_persistence(previous, fields=fields, reason=reason)
         if previous is None:
-            target = generic_target(self.parent, using=self._state.db)
+            target = generic_target(self.require_parent(), using=self._state.db)
             if (self.parent_content_type_id, self.parent_object_id) != (target.content_type.pk, target.object_id):
                 raise ValidationError({"parent": "A result must use its parent's canonical identity."})
             if not recording.get():
@@ -457,7 +464,7 @@ class ChecklistEvidence(DerivedFrom, concrete=True):
     sqid_prefix = "cke_"
 
     result = models.ForeignKey("checklists.ChecklistResult", on_delete=models.CASCADE, related_name="evidence")
-    parent_content_type = models.ForeignKey(
+    parent_content_type: models.ForeignKey[ContentType | None] = models.ForeignKey(
         ContentType,
         null=True,
         blank=True,
@@ -510,7 +517,7 @@ class ChecklistEvidence(DerivedFrom, concrete=True):
             return
         # The persisted result owns this immutable parent, not a caller's cached instance.
         result = _result_model()._base_manager.using(self._state.db).get(pk=self.result_id)
-        parent = result.parent
+        parent = result.require_parent()
         target = generic_target(parent, using=self._state.db)
         supplied = (self.parent_content_type_id, self.parent_object_id)
         if supplied != (None, None) and supplied != (target.content_type.pk, target.object_id):

@@ -27,6 +27,10 @@ from angee.base.querysets import AngeeQuerySetMixin, query_batch_size
 if TYPE_CHECKING:
     from django.db.models.fetch_modes import FetchMode
 
+    from angee.base.models.base import AngeeModel as _HierarchyBase
+else:
+    _HierarchyBase = PersistenceMixin
+
 _hierarchy_writers: ContextVar[frozenset[type[models.Model]]] = ContextVar("hierarchy_writers", default=frozenset())
 _body_imports: ContextVar[dict[int, models.Model]] = ContextVar("hierarchy_body_imports", default={})
 
@@ -120,7 +124,7 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
             field = self.model._hierarchy_column(name)
             owned.update((field.name, field.attname))
         if any(
-            not retained_null(self.model._meta.get_field(name), kwargs[name], system_write_reason(self))
+            not retained_null(self.model._hierarchy_column(name), kwargs[name], system_write_reason(self))
             for name in owned & kwargs.keys()
         ):
             raise ValidationError("The hierarchy parent, scope and path belong to the saved-row owner.")
@@ -252,7 +256,7 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
         return super().update(**kwargs)
 
 
-class HierarchyMixin(PersistenceMixin):
+class HierarchyMixin(_HierarchyBase):
     """Materialized-path tree membership for a self-parented model.
 
     Adds a ``parent`` self-FK and a maintained ``path`` column of zero-padded,
@@ -396,6 +400,11 @@ class HierarchyMixin(PersistenceMixin):
         return field
 
     @classmethod
+    def _hierarchy_owner(cls) -> type[HierarchyMixin]:
+        """The table declaring path owns the tree even on a multi-table child."""
+        return cast(type[HierarchyMixin], cls._hierarchy_column("path").model)
+
+    @classmethod
     def _hierarchy_parent_field(cls) -> models.ForeignKey:
         field = cls._hierarchy_column("parent")
         if not isinstance(field, models.ForeignKey):
@@ -415,7 +424,7 @@ class HierarchyMixin(PersistenceMixin):
         deferred load simply stays lazy.
         """
 
-        instance = super().from_db(db, field_names, values, fetch_mode=fetch_mode)
+        instance = cast(Self, super().from_db(db, field_names, values, fetch_mode=fetch_mode))
         if "parent_id" in field_names:
             instance._hierarchy_saved_parent_id = instance.parent_id
         return instance
@@ -509,8 +518,7 @@ class HierarchyMixin(PersistenceMixin):
         super().validate_persistence(previous, fields=fields - {"parent_id"} if initializing else fields, reason=reason)
         owned = {"path", "parent_id", *(self._hierarchy_column(name).attname for name in self.hierarchy_scope_fields)}
         if type(self) not in _hierarchy_writers.get() and any(
-            not retained_null(self._meta.get_field(name), getattr(self, name), reason)
-            for name in owned & fields
+            not retained_null(self._hierarchy_column(name), getattr(self, name), reason) for name in owned & fields
         ):
             raise ValidationError("The hierarchy parent, scope and path belong to the saved-row owner.")
 
@@ -529,7 +537,7 @@ class HierarchyMixin(PersistenceMixin):
         using = using or router.db_for_write(type(self), instance=self)
         kwargs = dict(raw=raw, force_insert=force_insert, force_update=force_update,
                       using=using, update_fields=update_fields)
-        owner = self._hierarchy_column("path").model
+        owner = self._hierarchy_owner()
         targets = []
         with transaction.atomic(using=using, savepoint=not raw):
             if self.pk is not None and owner.system_queryset().using(using).filter(pk=self.pk).exists():
@@ -589,7 +597,7 @@ class HierarchyMixin(PersistenceMixin):
         Django retains ownership of child insertion, signals and history.
         """
 
-        owner = cls._hierarchy_column("path").model
+        owner = cls._hierarchy_owner()
         if owner is cls:
             raise ValueError("Body imports require a multi-table child of a hierarchy row.")
         for body in bodies:
@@ -661,7 +669,7 @@ class HierarchyMixin(PersistenceMixin):
         if update_fields is not None:
             kwargs["update_fields"] = set(update_fields) | {"parent", "path"}
         old_path = self._lock_moved_paths()
-        owner = self._hierarchy_column("path").model
+        owner = self._hierarchy_owner()
         subtree = owner.system_queryset(lock=("self",)).using(kwargs["using"]).filter(**{
             self._hierarchy_column(name).attname: getattr(stored, self._hierarchy_column(name).attname)
             for name in self.hierarchy_scope_fields
@@ -690,10 +698,15 @@ class HierarchyMixin(PersistenceMixin):
             self._hierarchy_move = None
 
     def _do_update(
-        self, base_qs: models.QuerySet[Any], using: str, pk_val: Any,
-        values: Sequence[tuple[models.Field, Any, Any]], update_fields: Collection[str] | None,
-        forced_update: Any, returning_fields: Sequence[models.Field],
-    ) -> list[tuple[Any, ...]]:
+        self,
+        base_qs: models.QuerySet[Self],
+        using: str | None,
+        pk_val: Any,
+        values: Collection[tuple[models.Field, type[models.Model] | None, Any]],
+        update_fields: Iterable[str] | None,
+        forced_update: bool,
+        returning_fields: Sequence[models.Field],
+    ) -> list[Sequence[Any]]:
         """Combine Django's prepared row values and every subtree path in one statement.
 
         Django still owns field pre_save, signals, save guards and returned values.
@@ -701,7 +714,7 @@ class HierarchyMixin(PersistenceMixin):
         columns (including timestamps and audit stamps) local to the moved row.
         """
 
-        if self._hierarchy_move is None or base_qs.model is not self._hierarchy_column("path").model:
+        if self._hierarchy_move is None or base_qs.model is not self._hierarchy_owner():
             return super()._do_update(base_qs, using, pk_val, values, update_fields, forced_update, returning_fields)
         subtree, replacement, stored = self._hierarchy_move
         # A full save prepares unchanged columns too. Do not turn those into

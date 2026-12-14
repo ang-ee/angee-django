@@ -989,7 +989,7 @@ _CONSOLE_PROPOSALS_SCHEMA_BUCKET = _proposals_schema_bucket(
 )
 _CONSOLE_PROPOSALS_SCHEMA_BUCKET["types"].append(UserType)
 _CONSOLE_PROPOSALS_SCHEMA_BUCKET["type_extensions"].extend(
-    [ConsoleTaskProposalsExtension, ConsoleProjectProposalsExtension],
+    (ConsoleTaskProposalsExtension, ConsoleProjectProposalsExtension),
 )
 
 schemas = {

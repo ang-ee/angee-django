@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from datetime import UTC, datetime
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from math import ceil
+from typing import TYPE_CHECKING, Any
 
+from celery.utils.time import maybe_make_aware
 from django.db import close_old_connections
 from django.db.utils import DatabaseError, InterfaceError
 from django.utils import timezone
 from django_celery_beat.schedulers import DatabaseScheduler as NativeDatabaseScheduler
+from django_celery_beat.schedulers import ModelEntry
+
+if TYPE_CHECKING:
+    from celery import Celery
+    from django_celery_beat.models import PeriodicTask
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +29,36 @@ def periodic_now(timestamp: int | None) -> datetime:
     """
 
     return timezone.now() if timestamp is None else datetime.fromtimestamp(timestamp, tz=UTC)
+
+
+class _ModelEntry(ModelEntry):
+    """Persist Celery's ``options.expires`` on the periodic task.
+
+    Delete the mapping when the pinned django-celery-beat includes
+    celery/django-celery-beat#1018.
+    """
+
+    @classmethod
+    def _unpack_options(cls, *, expires: float | timedelta | datetime | None = None, **options: Any) -> dict[str, Any]:
+        fields = super()._unpack_options(**options)
+        # Write both columns so removing or changing an expiry clears the old value.
+        fields["expires"] = None
+        if expires is None:
+            return fields
+        if fields["expire_seconds"] is not None:
+            raise ValueError("Set only one of expires and expire_seconds.")
+        if isinstance(expires, datetime):
+            fields["expires"] = maybe_make_aware(expires)
+        else:
+            seconds = expires.total_seconds() if isinstance(expires, timedelta) else expires
+            fields["expire_seconds"] = max(0, ceil(seconds))
+        return fields
+
+    def __init__(self, model: PeriodicTask, app: Celery | None = None) -> None:
+        super().__init__(model, app=app)
+        # The native reader skips zero, which means immediate expiry in Celery.
+        if model.expire_seconds == 0:
+            self.options["expires"] = 0
 
 
 class DatabaseScheduler(NativeDatabaseScheduler):
@@ -37,6 +74,7 @@ class DatabaseScheduler(NativeDatabaseScheduler):
     error during a full re-read keeps the last schedule until the next read.
     """
 
+    Entry = _ModelEntry
     _declared: set[str] | None = None
 
     def setup_schedule(self) -> None:
@@ -62,7 +100,7 @@ class DatabaseScheduler(NativeDatabaseScheduler):
 
         try:
             return super().all_as_schedule()
-        except (DatabaseError, InterfaceError):
+        except DatabaseError, InterfaceError:
             logger.warning("Beat could not re-read its schedule; keeping the last one.", exc_info=True)
             close_old_connections()
             return dict(self._schedule or {})

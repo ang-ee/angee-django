@@ -58,13 +58,14 @@ from strawberry_django_hasura.inputs import comparison_for_python_type
 from angee.base.fields import create_only_selectors
 from angee.base.hooks import resolve_hook, resolve_hooks
 from angee.base.identity import public_data_id_field
+from angee.base.managers import AngeeManager
 from angee.base.models.base import AngeeModel
 from angee.base.models.identity import instance_from_public_id, instances_from_public_ids, public_id_for
 from angee.base.models.inputs import InputExtensionsMixin
 from angee.base.models.locks import OptimisticLockMixin, RowLockMixin
 from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.refs import RecordRefMixin
-from angee.base.models.trash import ARCHIVE_FLAG_FIELD, TRASH_FLAG_FIELD, ArchiveMixin, TrashMixin
+from angee.base.models.trash import ARCHIVE_FLAG_FIELD, TRASH_FLAG_FIELD, ArchiveMixin, TrashMixin, TrashQuerySet
 from angee.base.pagination import MAX_PAGE_SIZE, valid_page_size
 from angee.base.permissions import declared_rebac_definition, relation_read_queryset, require_save_allowed
 from angee.base.querysets import AngeeQuerySet, row_lock_paths
@@ -971,7 +972,7 @@ def _model_queryset(
     def get_queryset(info: strawberry.Info) -> models.QuerySet[Any]:
         del info
         if issubclass(model, TrashMixin):
-            return model._default_manager.including_trashed()
+            return cast(AngeeManager, model._default_manager).including_trashed()
         return model._default_manager.all()
 
     return get_queryset
@@ -2048,7 +2049,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
 
         if issubclass(model, TrashMixin):
             if TRASH_FLAG_FIELD not in predicate.referenced_base_fields:
-                queryset = queryset.untrashed()
+                queryset = cast(TrashQuerySet, queryset).untrashed()
             else:
                 queryset = queryset.filter(
                     models.Q(**{TRASH_FLAG_FIELD: False}) | models.Q(permission_expression(queryset, "delete")),

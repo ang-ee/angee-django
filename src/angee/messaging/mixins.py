@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
@@ -37,7 +37,7 @@ from rebac.resources import model_resource_type
 from angee.base.exceptions import DomainError
 from angee.base.fields.relations import RetainedGenericRelation
 from angee.base.models.identity import instance_from_public_id
-from angee.base.models.trash import TrashMixin
+from angee.base.models.trash import TrashMixin, TrashQuerySet
 from angee.base.permissions import actor_user_id
 from angee.base.refs import generic_pointer_model
 from angee.messaging.evidence import authenticated_author_id
@@ -934,7 +934,7 @@ class ThreadedModelMixin(models.Model):
         """
 
         if isinstance(self, TrashMixin) and not (
-            self.trash_model().system_queryset().untrashed().filter(pk=self.pk).exists()
+            cast(TrashQuerySet, self.trash_model().system_queryset()).untrashed().filter(pk=self.pk).exists()
         ):
             return set()
         subjects = (to_subject_ref(account) for account in accounts)

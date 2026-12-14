@@ -225,7 +225,7 @@ class OwnerMixin(AuditMixin, PersistenceMixin):
             .exists()
         )
 
-    def save(self, *args: Any, ownerless: bool = False, **kwargs: Any) -> None:
+    def save(self, *, ownerless: bool = False, **kwargs: Any) -> None:
         """Apply the insert-only owner default before the audit and permission hooks.
 
         ``ownerless=True`` requires a new row with no owner and skips only the
@@ -237,7 +237,7 @@ class OwnerMixin(AuditMixin, PersistenceMixin):
             raise ValidationError({"owner": "Ownerless insertion requires a new row with no owner."})
         if self._state.adding and self.owner_id is None and not ownerless:
             self.owner_id = self.insert_owner_default()
-        super().save(*args, **kwargs)
+        super().save(**kwargs)
 
     def insert_owner_default(self) -> Any:
         """Return the owner an insert without one takes: its creator, else its acting user.

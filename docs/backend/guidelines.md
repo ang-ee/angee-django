@@ -23,6 +23,10 @@ When extending a generated manager, bind native `Manager.from_queryset(...)`
 to a module-level name before using it as a class base, as in
 [`AngeeManager`](../../src/angee/base/managers.py). Leave that assignment inferred:
 direct class-base calls and `Any` annotations bypass django-stubs' native factory hook.
+[Angee's typing plugin](../../src/angee/base/typing.py) uses that same factory
+for trash scopes and [`system_queryset()`](../../src/angee/base/models/persistence.py).
+A mixin that needs a richer host should declare it under `TYPE_CHECKING` while
+retaining its runtime bases and cooperative `super()` calls.
 
 ## Django-Native Rule
 
@@ -143,6 +147,11 @@ Use these owners instead of maintaining another contract in an addon:
   once. Replays recheck authority and validate the original setup-receipt fingerprint;
   they do not reset later edits. Resume existing partial rows through their
   owners instead of issuing independent browser writes.
+- REBAC subject enumeration can yield a `WildcardSubject` with exclusions.
+  Use [`actor_user_id`](../../src/angee/base/permissions.py) for a single user
+  key. A wildcard audience has none. Only pass concrete
+  `SubjectRef` values to `resolve_subjects`. See [the reader projection](../../src/angee/iam/schema.py)
+  and [the workflow preview](../../src/angee/workflows/triggers.py).
 - Actor summary fields compose native SQL scopes before counting. Proposals'
   [`clarification_waiting_users`](../../src/angee/proposals/models.py) owns
   both recipient projections and attention counts, so hidden questions and
@@ -2746,8 +2755,11 @@ bridge advisory lock as polling and delivery settlement.
   verbs cannot clear.
 - **Only a known-broken handshake latches.** A transient failure
   (`angee.integrate.errors.is_transient_failure`: a dropped connection, a DNS or
-  resource error, a crashed session process) is not evidence the account needs
-  repair, so it must never park a live bridge behind the operator's verb.
+  resource error, a crashed session process, a failure processing a received
+  event — `angee.integrate.session.LiveEventError`) is not evidence the account
+  needs repair, so it must never park a live bridge behind the operator's verb.
+  One received item that cannot land is logged and skipped by its session
+  (`LiveChannelSession` skips the message) rather than ending the session.
   `Bridge.record_live_session_failure` owns every live-session failure: it shows
   a transient one on the sync axis and defers the reconciler's restart
   (`live_retry_at`) by the shared doubling backoff. Pairing, the generic repair

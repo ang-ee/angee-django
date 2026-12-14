@@ -10,6 +10,12 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A reset may keep one cited revision of a lineage.**
+  `Extraction.objects.discard_after(kept_id, ids, actor=...)` discards exactly the
+  revisions newer than `kept_id` and moves the lineage head back to it, under
+  `discard_exact`'s lock, manage authority and native protection. The kept
+  revision and older ones stay unchanged; the next retention allocates the
+  revision after it. `discard_exact` still takes only complete lineages.
 - **A Slack conversation the token cannot read no longer fails the sync.**
   `conversations.history`, `conversations.replies` or `conversations.members`
   refusing one conversation (`channel_not_found`, `not_in_channel`,
@@ -67,6 +73,48 @@ live in code docstrings.
   source is missing or unreadable; restore it or remove the mount." instead of
   the generic invalid-configuration refusal. Provisioning still receives the
   backend's `ValidationError`.
+- **A live session survives a message it cannot land.** `LiveChannelSession`
+  logs and skips one queued message whose parse or ingest fails permanently and
+  lands the rest of its batch; a transient failure still restarts the session.
+  An unclassified failure while the task thread processes a received event is
+  raised as the transient `angee.integrate.session.LiveEventError`, so
+  `Bridge.record_live_session_failure` restarts the session on its backoff
+  instead of latching `runtime_status=error` until the operator's repair. Before,
+  one message whose attachment could not be stored parked WhatsApp and Telegram
+  channels for days. **Migration: none.** A bridge already latched by such a
+  failure stays latched until its repair verb (or a disconnect/connect) runs.
+- **Django typing follows the declared queryset and model.** System reads and
+  trash scopes preserve custom queryset methods. Signature repairs cover field
+  readability on project bindings, actor and permission arguments on portfolio
+  reports, and permission projections on plain Django querysets.
+  Reader lookups distinguish wildcard audiences from individual accounts.
+  Checklist results reject missing parents. Statement resets still require
+  `manage` and now explicitly refuse pair subjects. Message moves require
+  `share` on the stored source thread even when the relation is hidden.
+  File drafts reject stale record types and work keys require a guarded queue lookup.
+- **Celery beat preserves declared task expiry.** The jobs scheduler now
+  saves `options.expires` from `CELERY_BEAT_SCHEDULE` and passes it to Celery
+  after a database reload. The next beat start updates existing rows in place.
+  Hosts need no migration or stack re-render (`angee stack update`).
+- **Celery workers support macOS spawn with namespace settings.** Jobs now
+  pins Celery from Git for thread-pool expiry and shutdown, routing and hard
+  timeout fixes. Celery brings in billiard 4.3.2 or later. Spawned workers and
+  embedded beat finish Django startup before accessing the database schedule.
+  Keep long-lived bridge sessions on their dedicated threads queues. Hosts
+  need a dependency refresh and restart. No migration or stack re-render
+  (`angee stack update`) is required.
+
+- **A mount sync stops at its time budget and continues.** A large mount no
+  longer runs into the worker's soft time limit and fails: `Mount.sync` stops
+  before its next directory or file at the bridge's cycle deadline
+  (`angee.integrate.sync.sync_cycle_deadline`, the worker's task budget shortened
+  by `sync_time_budget`, which `sync_bridge` now reads too), reports
+  `budget_exhausted`, and skips the trash and folder sweep a partial walk cannot
+  decide. `Mount._next_sync_at` makes such a run due again at once, polling or
+  not, so the due scheduler continues it within a minute; each continuation
+  skips the files earlier runs placed, by their File-owned freshness, until a
+  walk completes. `Bridge.sync_budget_exhausted` is the one read of that report,
+  shared with `Bridge.sync_status`.
 - **Celery recovery has dedicated capacity.** Land this change after both
   #758 (`feature/beat-expires`), which preserves the workflow tick's 45-second
   expiry, and #759 (`feature/celery-main`), which pins Celery to `0e500e09c40a`.

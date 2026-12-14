@@ -108,21 +108,27 @@ that owns the state change. Reference examples are `src/angee/parties/tasks.py` 
    ```
 
    `DatabaseScheduler` writes these into `PeriodicTask` rows at beat startup and deletes rows code no longer
-   declares (`DatabaseScheduler.setup_schedule` in `src/angee/jobs/scheduler.py`); rows hold run state and the enabled flag only.
+   declares (`DatabaseScheduler.setup_schedule` in `src/angee/jobs/scheduler.py`). Rows retain run state and the enabled flag.
+   Declare expiry with Celery's `options.expires`. The scheduler preserves relative and absolute expiry across reloads
+   ([Celery in the stack](../../../../../docs/stack.md#backend)).
    **Owner rule:** code owns the schedule, the database owns run state; user-authored cadence is a workflow
    Trigger ([Autoconfig](../../../../../docs/composer.md#autoconfig), `DatabaseScheduler` in `src/angee/jobs/scheduler.py`).
 
 5. **Budget time, choose the queue.** Worker limits are `CELERY_TASK_SOFT_TIME_LIMIT=840` / `CELERY_TASK_TIME_LIMIT=900`
-   (`SETTINGS` in `src/angee/jobs/autoconfig.py`). A bounded body stops at `task_time_budget()` and a persisted claim
-   fence outlives both limits by `task_claim_lease()` (`src/angee/jobs/timeouts.py`; users:
-   `sync_bridge` in `src/angee/integrate/streams.py` and `WorkflowExecutor.heartbeat` in `src/angee/workflows/execution.py`).
-   If the task outlives a tick (a live connection) → a dedicated queue name on the owning impl, `time_limit=None` on the task, and the
-   three-check wake loop (`run_bridge_session` in `src/angee/integrate/tasks.py`, [Task pitfalls](references/pitfalls.md) "A long-lived Celery task needs the three-check wake loop"); the stack
-   runs those queues on a threads-pool worker that enforces no limits (the `celery-{{ role }}` services in `templates/stacks/_shared/stack-body.yaml.jinja`).
-   For short, bounded recovery work, use `control_queue(namespace)` from `angee.jobs.autoconfig`
-   in beat options or `control_queue()` for a runtime send. The control threads enforce no time
-   limits. Keep long work on its execution queue and default work on `celery`.
-   See [Jobs routing](../../README.md#workers-and-routing).
+   (`SETTINGS` in `src/angee/jobs/autoconfig.py`). Use [`task_time_budget()`](../../timeouts.py) to reserve settlement time
+   as `sync_bridge` and [`CeleryScheduler.execution_limits`](../../../workflows_celery/delivery.py) do.
+   For a persisted effect claim that must outlive both limits, use `task_claim_lease()` as
+   [`claim_delivery`](../../../messaging/managers.py) does.
+   Bounded tasks use the general prefork worker on `celery` by default. Workflows can opt into a dedicated
+   prefork queue for executions and wakes through [`workflow_queue`](../../../workflows_celery/delivery.py).
+   For short recovery tasks, use `control_queue(namespace)` from `angee.jobs.autoconfig` in beat options
+   or `control_queue()` for a runtime send. Bound the work and waits explicitly because the control threads
+   enforce no time limits. Keep long work on its execution queue. See [Jobs routing](../../README.md#workers-and-routing).
+   Give live connections a dedicated `session_queue` on the owning implementation and use the
+   [three-check wake loop](references/pitfalls.md) in `run_bridge_session` (`src/angee/integrate/tasks.py`).
+   The stack runs those queues on the threads pool (`templates/stacks/_shared/stack-body.yaml.jinja`).
+   **Owner rule:** the stack owns broker and worker topology. The addon owns per-task budgets
+   ([stack](../../../../../docs/stack.md#backend), the Celery row).
 
 6. **Make it idempotent.** A redelivered or duplicated task must converge: the verb locks the row
    (`lock_if_supported`), revalidates its state, and returns without writing when already done
