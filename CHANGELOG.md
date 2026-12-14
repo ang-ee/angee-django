@@ -115,6 +115,23 @@ live in code docstrings.
   skips the files earlier runs placed, by their File-owned freshness, until a
   walk completes. `Bridge.sync_budget_exhausted` is the one read of that report,
   shared with `Bridge.sync_status`.
+- **Celery recovery has dedicated capacity.** Land this change after both
+  #758 (`feature/beat-expires`), which preserves the workflow tick's 45-second
+  expiry, and #759 (`feature/celery-main`), which pins Celery to `0e500e09c40a`.
+  Celery 5.6.3 with threads and `--disable-prefetch` can over-reserve after
+  reconnect and execute expired or revoked work (#10345, #11078).
+  `angee stack update --template` adds two Python processes per Celery stack,
+  a two-thread `celery-control` worker and a singleton `celery-beat`. Until
+  re-render, `ANGEE_CONTROL_QUEUE` stays unset and routing and services stay
+  unchanged. No host migration is required. On code upgrade, workflow batches
+  and lock waits are bounded and all Jobs hosts default to Redis connect and
+  socket timeouts of 1 s and 2 s respectively. For external or TLS Redis, tune
+  dotted keys such as `CELERY_BROKER_TRANSPORT_OPTIONS.socket_connect_timeout`.
+  Assigning the whole mapping replaces the other bounds. On a process-mode
+  stack, restart the `angee dev` supervisor after the re-render: it cannot
+  load services added while it runs. See the
+  [upgrade and rollback steps](src/angee/jobs/README.md#upgrading-a-stack).
+
 - **A task names the parties its source names.** `projects.Participant` is a
   party's involvement in one project or one task (`task` beside a now optional
   `project`; exactly one is set). The task mapping resolves bound `parties`

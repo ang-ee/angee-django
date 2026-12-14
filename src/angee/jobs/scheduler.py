@@ -70,9 +70,8 @@ class DatabaseScheduler(NativeDatabaseScheduler):
     nor the library's own defaults declared: rows hold run state, not a second
     place to author schedules (user-authored schedules are workflow Triggers).
 
-    Beat runs embedded in the shared worker, where nothing restarts it, so a
-    database error during the periodic full re-read keeps the last schedule
-    instead of ending beat.
+    The stack supervises one standalone beat service. A transient database
+    error during a full re-read keeps the last schedule until the next read.
     """
 
     Entry = _ModelEntry

@@ -114,9 +114,15 @@ rule unrolls in, blank for the project `TIME_ZONE`. Its workflow declares no sub
 model. Enabling refuses a schedule with no occurrence after now (a past one-off start,
 an ended or never-matching rule) and one whose workflow rejects the input it would
 start with. An enabled schedule keeps its next occurrence in `next_occurrence_at`;
-the workflow tick reads only schedules that cursor has reached, records at most
-1,000 occurrences per schedule per pass, moves the cursor in the same transaction,
-then drains. The latest due occurrence becomes a `TriggerEvent` keyed by
+the workflow tick takes up to ten unlocked due schedules, least recently
+updated first. It records up to 100 occurrences per schedule and moves the
+cursor in the same transaction before draining. A successful page and a
+failed capture both advance `updated_at`, so neither can keep taking the
+first slot. Failure preserves `next_occurrence_at` for retry. The visible
+`updated_at` audit field therefore reflects scheduler attempts as well as
+user edits, and an edit can move a due schedule back in the rotation.
+When ten schedules are attempted, the tick logs how many remain due,
+including failures and schedules with more pages. The latest due occurrence becomes a `TriggerEvent` keyed by
 `(trigger, occurs_at)` and starts one run with no subject and the request key
 `trigger:<trigger>:<occurrence>`; earlier ones, missed while workers were down, are
 recorded with `skipped_at` and never run. Disabling skips the schedule's pending
@@ -308,8 +314,14 @@ declared IO timeout against the scheduler's budget.
 deployment. Workflow core can be installed and composed on its own. To execute
 work, either author a dotted scheduler class in host settings or enable the
 [optional Celery addon](../workflows_celery/README.md) to supply the default.
-The executor's recovery wakes due waits, reaps expired claims, admits and
-drains trigger occurrences, and prunes retained runs and occurrences.
+The executor reaps expired claims, wakes due waits, admits and drains trigger
+occurrences, and prunes retained runs and occurrences before redispatching
+overdue deliveries. A monotonic ten-second recovery budget stops new phases
+and candidates. Work already in progress finishes or rolls back before
+redispatch. Recovery and deferred cancellation limit each PostgreSQL lock
+wait to 250 ms, including locks taken by admission and terminal cleanup.
+A busy candidate stays pending for a later tick. A cleanup lock timeout
+rolls back the terminal transition so a retry can release every resource.
 
 The first valid claim of a READY row wins. Duplicate deliveries create no
 attempt and consume no body retries. A canceled transaction discards pending

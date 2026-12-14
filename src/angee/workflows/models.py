@@ -93,7 +93,7 @@ from angee.workflows.states import (
 )
 from angee.workflows.steps import AttemptRecord, Fail, Step
 from angee.workflows.subjects import RunSubject
-from angee.workflows.transactions import isolate_failure
+from angee.workflows.transactions import is_lock_timeout, isolate_failure
 from angee.workflows.triggers import (
     SCHEDULE_PAGE_LIMIT,
     DelegationTarget,
@@ -741,13 +741,16 @@ class WorkflowRun(ReferenceSource, RecordRefMixin, AngeeDataModel, concrete=True
             finished_at=Now() if status in RunStatus.terminal_values() else None, updated_at=Now(),
         )
         if status in RunStatus.terminal_values() and not self.is_terminal:
-            # The sender owns this savepoint: a receiver that poisons the
-            # transaction rolls back its cleanup, never the terminal write.
+            # A busy resource must stay owned by an open run until cleanup can retry.
             try:
                 with transaction.atomic():
-                    run_stopping.send_robust(sender=type(self), run=self)
+                    responses = run_stopping.send_robust(sender=type(self), run=self)
             except DatabaseError:
                 logger.exception("Workflow run cleanup left the transaction unusable; its cleanup was rolled back.")
+            else:
+                for _, response in responses:
+                    if is_lock_timeout(response):
+                        raise response
             decisions = apps.get_model("decisions", "Decision").objects
             # A question a step of another open run took over is that run's now: it stays open.
             held_elsewhere = apps.get_model("workflows", "StepRun")._base_manager.filter(

@@ -2816,8 +2816,10 @@ bridge advisory lock as polling and delivery settlement.
   cleanup seam for terminal transitions. Deferred cancellation schedules the
   transition after the caller releases its locks. Decorate receivers with
   `isolated_run_cleanup` before connecting them; they must be idempotent.
-  The decorator isolates each receiver's database cleanup in a savepoint and logs its
-  failure without interrupting the terminal write or other receivers.
+  Each receiver runs in a savepoint. A PostgreSQL lock timeout during cleanup
+  rolls back the terminal transition so recovery or cancellation can retry it.
+  The decorator logs other failures and lets the terminal write and remaining
+  receivers proceed.
 - **`WorkflowGraph` owns graph policy.** The deterministic graph owns input
   bindings, readiness, failure routing and result projection.
   [`Definition`](../../src/angee/workflows/definition.py) composes
