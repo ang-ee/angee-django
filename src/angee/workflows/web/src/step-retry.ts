@@ -19,7 +19,7 @@ export function useDuplicateAcknowledgement(description: string) {
   }, widgets, { translate: uiT }), [description, t, uiT, widgets]);
 }
 
-/** Both execution views use the same retry and duplicate-effect acknowledgement. */
+/** The graph, timeline and step detail share retry and duplicate-effect acknowledgement. */
 export function useStepRetryActions(inline = false): readonly ActionDescriptor[] {
   const t = useWorkflowsT();
   const [retry] = useRecordActionMutation<ActionFieldName>("retry_step", {
@@ -36,8 +36,20 @@ export function useStepRetryActions(inline = false): readonly ActionDescriptor[]
   }, {
     // Inline beside a step it is a toolbar verb like Retry; its form still asks for the acknowledgement.
     id: "retry-duplicate", label: t("action.retry_step_accepting_duplicate"), placement: inline ? "toolbar" : undefined,
-    primary: !inline, danger: !inline, args: acknowledgement,
+    primary: !inline, danger: !inline,
     visibleWhen: (row) => row.can_retry === true && row.requires_duplicate_acknowledgement === true,
-    submit: (_values, { record }, options) => typeof record?.id === "string" ? retryDuplicate(record.id, {}, options) : null,
+    args: ({ record }) => {
+      // The dialog resolves args once per opening. Its submit context can already show a later attempt.
+      const { id, attempt } = record ?? {};
+      return {
+        ...acknowledgement,
+        resolver: async (...args) => {
+          const result = await acknowledgement.resolver!(...args);
+          return Object.keys(result.errors).length ? result : { values: { id, attempt }, errors: {} };
+        },
+      };
+    },
+    submit: ({ id, attempt }, _context, options) => typeof id === "string" && typeof attempt === "number"
+      ? retryDuplicate(id, { attempt }, options) : null,
   }];
 }

@@ -1,4 +1,4 @@
-"""Workflow-owned action blocks and restart interruption recovery."""
+"""Workflow-owned action blocks."""
 
 from __future__ import annotations
 
@@ -9,8 +9,6 @@ from rebac import generic_target, system_context
 
 from angee.iam.testing import create_user
 from angee.workflows.definition import Definition
-from angee.workflows.runner import runner
-from angee.workflows.states import RunStatus, StepRunStatus
 from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows.testing.steps import document
 
@@ -85,33 +83,3 @@ def test_blocking_finds_open_subject_and_recorded_runs(execution) -> None:
         assert not blocking.filter(pk=unrelated_run.pk).exists()
         assert not blocking.filter(pk=finished_run.pk).exists()
         assert not WorkflowRun.objects.blocking(actor, "read").exists()
-
-
-def test_reap_interrupted_settles_only_running_runs(execution) -> None:
-    """Restart recovery is terminal, closes open rows, and is idempotent."""
-
-    actor, _sent = execution
-    running_workflow = load_workflow(document("entry"), key="interrupted-running", actor=actor)
-    running = WorkflowRun.objects.start(running_workflow, actor=actor)
-
-    waiting_workflow = load_workflow(
-        document("entry", step="pause"), key="interrupted-waiting", actor=actor,
-    )
-    waiting = WorkflowRun.objects.start(waiting_workflow, actor=actor)
-    assert runner.execute(StepRun.system_queryset().get(run=waiting).pk)
-
-    finished_workflow = load_workflow(document("entry"), key="interrupted-finished", actor=actor)
-    finished = WorkflowRun.objects.start(finished_workflow, actor=actor)
-    run_until(finished)
-
-    assert WorkflowRun.objects.reap_interrupted() == 1
-    running.refresh_from_db()
-    waiting.refresh_from_db()
-    finished.refresh_from_db()
-    assert (running.status, running.outcome) == (RunStatus.INTERRUPTED, "interrupted")
-    assert running.finished_at is not None and running.is_terminal
-    assert StepRun.system_queryset().get(run=running).status == StepRunStatus.CANCELED
-    assert waiting.status == RunStatus.WAITING
-    assert StepRun.system_queryset().get(run=waiting).status == StepRunStatus.WAITING
-    assert finished.status == RunStatus.SUCCEEDED
-    assert WorkflowRun.objects.reap_interrupted() == 0

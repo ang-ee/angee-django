@@ -228,8 +228,8 @@ adds registered step contracts, publication validation and reader projections.
 [`WorkflowExecutor`](execution.py) invokes bodies under the declared transaction
 mode, classifies failures and coordinates lifecycle recovery. The run row owns
 its state: [`WorkflowRun`](models.py) settles, plans and writes its status
-in `advance`, and its verbs `admit_subject`, `reopen`, `interrupt` and
-`cancel_owned_work` admit, retry, settle after a restart and cancel a locked run. The
+in `advance`, and its verbs `admit_subject`, `reopen` and
+`cancel_owned_work` admit, retry and cancel a locked run. The
 run and step managers and querysets in [`managers.py`](managers.py) own the run lock
 (`lock_run`, `lock_owned_runs`), admission, row-set transitions and retention, and act on a locked run only
 through those verbs. A database step holds its run lock for its
@@ -309,6 +309,26 @@ IO bodies run outside a transaction after their claim commits. The attempt
 number and deadline fence the result, and heartbeats honor the absolute IO
 budget selected for that attempt. Publication and claims check the step's
 declared IO timeout against the scheduler's budget.
+The executor locks the run and step before checking the numbered claim in a
+fresh database statement. A monotonic budget derived from database time bounds
+calls and retries. Settlement always gets one database check. A heartbeat
+publishes its new budget on commit.
+
+An IO step may yield to a stopping worker at `ctx.begin_effect()` before
+recording the marker, or at `ctx.checkpoint()` when no call is in flight and
+no answer still needs settlement. Use `heartbeat()`, `renew()` and
+`raise_if_canceled()` during a call or after an answer. They preserve the
+opportunity to settle it. DATABASE steps roll back with their claims.
+The process-local stop flag has no production producer in this release.
+
+An INTERRUPTED attempt keeps its notes and discards staged record links.
+The next claim increments the attempt number and retains the retry count,
+page, state and idempotency key. A marker-free interruption returns the step
+to READY with any existing acknowledgement, even after an earlier effect on
+the same page. A marked idempotent effect also returns to READY but clears
+consent. Any other marked effect waits for a fresh operator confirmation.
+Pass `expected_attempt` to `StepRun.objects.retry_step` when accepting a
+possible duplicate. The locked step must still match that number.
 
 `ANGEE_WORKFLOW_SCHEDULER` selects a [scheduler](scheduling.py) for the
 deployment. Workflow core can be installed and composed on its own. To execute
@@ -335,9 +355,13 @@ settlement; failed and superseded attempts retain no staged record links.
 The first claim stores a random idempotency token. Each page uses
 `token:page_index`, retaining its key across retries and time waits;
 `ctx.next_page` starts the next page with a new suffix and retry allowance.
-A failed run preserves unfinished sibling rows. Delivery and recovery leave
-them inert until retry reopens the run and replans from all retained rows;
-already-running IO siblings may record their results without planning.
+A failed run preserves unfinished siblings. A live IO sibling can settle
+without planning. If interrupted back to READY, it stays dormant while the run
+is terminal. After an authorized retry reopens the run, overdue delivery picks
+it up once its delivery stamp reaches `DELIVERY_AGE`. A sibling that expires
+while the run is terminal loses its fence and stays RUNNING because the reaper
+skips terminal runs. Reopening allows the reaper to close it as TIMED_OUT.
+Cancellation closes an outstanding claim as SUPERSEDED.
 Retry refuses while other unrouted failures remain and names those nodes.
 Cancel also cancels open rows of a terminal run while preserving that run's
 terminal status, outcome, output and error.

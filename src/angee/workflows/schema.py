@@ -1015,11 +1015,16 @@ class WorkflowActionMutation:
 
     @strawberry.mutation
     @action_guard("Retry step failed.")
-    def retry_step_accepting_duplicate(self, info: strawberry.Info, id: PublicID) -> ActionResult:
-        """Explicitly acknowledge a possible duplicate effect before retrying."""
+    def retry_step_accepting_duplicate(self, info: strawberry.Info, id: PublicID, attempt: int) -> ActionResult:
+        """Acknowledge the reviewed attempt's possible duplicate effect before retrying."""
         step_run = authorized_permission_target(info, StepRun, id, "read")
         authorized_action_target(info, WorkflowRun, step_run.run.sqid, "write")
-        StepRun.objects.retry_step(step_run, actor=get_current_user(info), accept_duplicate=True)
+        StepRun.objects.retry_step(
+            step_run,
+            actor=get_current_user(info),
+            accept_duplicate=True,
+            expected_attempt=attempt,
+        )
         return ActionResult(ok=True, message="Step retried with duplicate risk acknowledged.")
 
 

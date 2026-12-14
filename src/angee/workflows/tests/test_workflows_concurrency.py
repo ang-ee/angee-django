@@ -436,7 +436,7 @@ def test_t3_t4_worker_loss_obeys_the_durable_effect_marker(execution, register_s
         if effect_idempotent is False:
             assert waiting.waiting_kind == "error" and waiting.wait_reason
             assert not runner.execute(step_run.pk)
-            StepRun.objects.retry_step(waiting, actor=actor, accept_duplicate=True)
+            StepRun.objects.retry_step(waiting, actor=actor, accept_duplicate=True, expected_attempt=waiting.attempt)
         else:
             assert waiting.waiting_kind == "time" and waiting.wait_reason == ""
             assert runner.wake() == 1
@@ -473,12 +473,13 @@ def test_t4_marked_transient_failure_requires_acknowledged_redelivery(execution,
     step_run = row(run)
     with ThreadPoolExecutor(max_workers=1) as pool:
         assert pool.submit(in_connection, runner.execute, step_run.pk).result(timeout=10)
-        assert row(run).waiting_kind == "error"
-        assert row(run).wait_reason.lower() == "possible duplicate effect"
+        waiting = row(run)
+        assert waiting.waiting_kind == "error"
+        assert waiting.wait_reason.lower() == "possible duplicate effect"
         assert pool.submit(in_connection, runner.wake).result(timeout=10) == 0
         with pytest.raises(ValidationError, match="duplicate"):
             StepRun.objects.retry_step(step_run, actor=actor)
-        StepRun.objects.retry_step(step_run, actor=actor, accept_duplicate=True)
+        StepRun.objects.retry_step(waiting, actor=actor, accept_duplicate=True, expected_attempt=waiting.attempt)
         assert pool.submit(in_connection, runner.execute, step_run.pk).result(timeout=10)
     assert StepAttempt.system_queryset().get(step_run=step_run, number=2).acknowledged_by_id == actor.pk
     assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.SUCCEEDED
@@ -798,3 +799,47 @@ def test_io_settlement_stops_at_deadline_when_step_row_stays_locked(execution, r
     assert row(run).output == {"error": "The attempt deadline expired.", "transient": True}
     assert row(run).status == StepRunStatus.FAILED
     assert StepAttempt.system_queryset().get(step_run=step_run).result == "timed_out"
+
+
+def test_effect_cannot_start_after_waiting_past_expiry_for_the_step_lock(execution, register_step):
+    """PostgreSQL Now() in the locking SELECT predates the wait on the row."""
+    actor, _ = execution
+    entered, locked, selecting = Event(), Event(), Event()
+    submitted = []
+
+    class DelayedEffect(Echo):
+        mode = StepMode.IO
+
+        def run(self, ctx):
+            entered.set()
+            assert locked.wait(10)
+
+            def observe(execute, sql, params, many, context):
+                if StepRun._meta.db_table in sql and "FOR NO KEY UPDATE" in sql:
+                    selecting.set()
+                return execute(sql, params, many, context)
+
+            with connection.execute_wrapper(observe):
+                ctx.begin_effect()
+            submitted.append(ctx.attempt.number)
+            return ctx.done(ctx.input)
+
+    register_step(DelayedEffect)
+    run = WorkflowRun.objects.start(load_workflow(document("entry"), actor=actor), actor=actor)
+    step = row(run)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(in_connection, runner.execute, step.pk)
+        assert entered.wait(10)
+        with system_context(reason="fixtures.load"):
+            StepRun.objects.filter(pk=step.pk).update(deadline_at=Now() + timedelta(seconds=1))
+            with transaction.atomic():
+                StepRun.objects.filter(pk=step.pk).lock_if_supported(no_key=True).get()
+                locked.set()
+                assert selecting.wait(10)
+                assert StepRun.objects.filter(pk=step.pk, deadline_at__gt=Now()).exists()
+                sleep(1.1)
+        assert not result.result(timeout=10)
+    assert submitted == []
+    assert runner.reap() == 1
+    attempt = StepAttempt.system_queryset().get(step_run=step)
+    assert attempt.result == "timed_out" and attempt.effect_started_at is None

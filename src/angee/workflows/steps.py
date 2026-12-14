@@ -51,6 +51,10 @@ class Superseded(Exception):
     """An attempt lost its fence; its settlement and further effects are forbidden."""
 
 
+class AttemptInterrupted(Exception):
+    """A worker stopped at an IO boundary where the attempt can safely yield."""
+
+
 class StepMode(StrEnum):
     """Transaction boundary for a workflow step body."""
 
@@ -190,6 +194,14 @@ class Fail(Settlement):
 
 
 @dataclass(frozen=True)
+class _Interrupted(Fail):
+    """Discard staged evidence while retaining the settlement's numbered claim fence."""
+
+    def transition(self, rows: Any, step_run: Any, attempt: Any) -> int:
+        return rows.interrupt_attempt(step_run)
+
+
+@dataclass(frozen=True)
 class Ask(Settlement):
     """One question whose concerns use the run's reference map when applicable.
 
@@ -278,6 +290,16 @@ class AttemptRecord:
         if isinstance(settlement, Fail):
             return cls(settlement, result=cast(AttemptResult, AttemptResult.FAILED), error=settlement.error)
         return cls(settlement)
+
+    @classmethod
+    def interrupted(cls, *, diagnostic_error: str | None = None, stacktrace: str = "") -> AttemptRecord:
+        """Close a stopped attempt without spending a retry."""
+        return cls(
+            _Interrupted(),
+            result=cast(AttemptResult, AttemptResult.INTERRUPTED),
+            diagnostic_error=diagnostic_error,
+            stacktrace=stacktrace,
+        )
 
     @classmethod
     def failure(

@@ -166,7 +166,7 @@ test("a mapping step's items stand in its place, and a step row reads by the nam
   const data = timelineFixture("clean");
   const items = timelineStep(data, "wsr_read1");
   const item = (id: string, label: string, map_index: number): NonNullable<typeof items.map_steps>[number] => ({
-    id, label, node_label: "Read source", map_index, status: "SUCCEEDED", hold: null, outcome_label: "Checked",
+    id, attempt: 1, label, node_label: "Read source", map_index, status: "SUCCEEDED", hold: null, outcome_label: "Checked",
     failure_reason: null, wait_reason: "", notes: [], can_retry: false, requires_duplicate_acknowledgement: false,
     updated_at: "2026-10-03T10:00:00Z", awaited_run: null, child_runs: [], records: [], decision: null,
   });
@@ -203,7 +203,7 @@ test("a mapping step that holds a note of its own keeps its row above its items"
   const data = timelineFixture("clean");
   const items = timelineStep(data, "wsr_read1");
   items.map_steps = [{
-    id: "wsr_item_0", label: "Supplier known", node_label: "Read source", map_index: 0, status: "SUCCEEDED", hold: null,
+    id: "wsr_item_0", attempt: 1, label: "Supplier known", node_label: "Read source", map_index: 0, status: "SUCCEEDED", hold: null,
     outcome_label: "Checked", failure_reason: null, wait_reason: "", notes: [], can_retry: false,
     requires_duplicate_acknowledgement: false, updated_at: "2026-10-03T10:00:00Z", awaited_run: null, child_runs: [],
     records: [], decision: null,
