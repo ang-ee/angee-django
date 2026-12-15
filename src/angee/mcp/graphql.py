@@ -135,25 +135,14 @@ class MutationBoundary:
     guard: Callable[[], None] | None
     _outcome: MutationOutcome = field(default=MutationOutcome.NONE, init=False)
     _started: bool = field(default=False, init=False)
-    _independent_writes: list[Callable[[bool], None]] = field(default_factory=list, init=False)
 
     @property
     def outcome(self) -> MutationOutcome:
-        """The evidence available for this invocation across all writing connections."""
+        """The evidence available from this invocation's transaction."""
         return self._outcome
 
     def _committed(self) -> None:
         self._outcome = MutationOutcome.COMMITTED
-
-    def on_independent_write(self, close: Callable[[bool], None]) -> None:
-        """A captured worker write may survive even if the owning transaction rolls back."""
-        self._independent_writes.append(close)
-        self._outcome = MutationOutcome.SENT
-
-    @property
-    def can_withdraw(self) -> bool:
-        """A refusal at the guard can withdraw only writes covered by this transaction."""
-        return not self._independent_writes
 
     def may_have_written(self, error: Exception) -> bool:
         """Only a proved refusal can safely invite another write."""
@@ -193,13 +182,7 @@ class MutationBoundary:
                 raise MutationUnconfirmed(MUTATION_UNCONFIRMED) from error
             self._outcome = MutationOutcome.ROLLED_BACK
             raise
-        finally:
-            # A worker's changeset survives even a rollback of the owning connection.
-            for close in self._independent_writes:
-                close(self.outcome is MutationOutcome.COMMITTED)
         if self.outcome is not MutationOutcome.COMMITTED:
-            if not self.can_withdraw:
-                raise MutationUnconfirmed(MUTATION_UNCONFIRMED)
             self._outcome = MutationOutcome.ROLLED_BACK
             raise ToolError(MUTATION_NOT_SAVED)
 
@@ -253,7 +236,8 @@ def _execute_sync(
 ) -> ExecutionResult:
     """Preserve the ambient actor and isolate every MCP operation's attribution.
 
-    A query can call an external provider. Only mutations own a transaction.
+    Only mutations own a transaction. Queries isolate database errors with a
+    savepoint when the caller already has an atomic block.
     Recycle connections outside it, without obscuring the observed outcome.
     """
     operation = get_operation_ast(parse(document))
@@ -263,9 +247,8 @@ def _execute_sync(
     if recycle:
         close_old_connections()
     try:
-        built = build_schema()
 
-        def execute(boundary: MutationBoundary | None = None) -> ExecutionResult:
+        def execute(built: Schema) -> ExecutionResult:
             user = _actor_user()
             request = HttpRequest()
             request.user = (
@@ -274,11 +257,7 @@ def _execute_sync(
             result = built.execute_sync(
                 document,
                 variable_values=dict(variables or {}),
-                context_value=SimpleNamespace(
-                    request=request,
-                    separate_write=True,
-                    on_independent_write=boundary.on_independent_write if boundary else None,
-                ),
+                context_value=SimpleNamespace(request=request, separate_write=True, owns_transaction=mutation),
             )
             if result.errors:
                 if mutation:
@@ -287,9 +266,11 @@ def _execute_sync(
             return result
 
         if not mutation:
-            return execute()
+            with transaction.atomic() if connection.in_atomic_block else nullcontext():
+                return execute(build_schema())
+        built = build_schema()
         with _operation_boundary() as boundary, boundary.write():
-            return execute(boundary)
+            return execute(built)
     finally:
         try:
             if recycle:

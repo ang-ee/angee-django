@@ -70,8 +70,8 @@ class SessionUpdateSink(Protocol):
     def dispatch(self, admission: ToolAdmission | None, *, call_id: str, tool: str, args: Mapping[str, Any]) -> None:
         """Consume this exact invocation's admission after blocking preparation."""
 
-    def guard_mutation(self, *, admission: ToolAdmission, can_withdraw: bool = True) -> None:
-        """Guard native commit. Refusal withdraws the call only if rollback covers every write."""
+    def guard_mutation(self, *, admission: ToolAdmission) -> None:
+        """Guard native commit. A terminal refusal withdraws the call."""
 
     def record_usage(self, usage: Mapping[str, int]) -> None: ...
 

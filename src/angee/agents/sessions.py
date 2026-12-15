@@ -390,16 +390,15 @@ class TurnExecution:
             call.state = _State.DISPATCHED
             admission.dispatched = True
 
-    def guard_mutation(self, *, admission: ToolAdmission, can_withdraw: bool = True) -> None:
+    def guard_mutation(self, *, admission: ToolAdmission) -> None:
         """Take only the turn lock, without waiting, until the caller commits the mutation."""
         with self._lock:
             call = self._calls.get(admission.call_id)
             cause = self._liveness_locked().cause
             if call is None or call.handle is not admission or call.state is not _State.DISPATCHED:
                 raise cause or self._refuse_locked("invalid")
-            withdraw = call if can_withdraw else None
             if cause:
-                raise self._refuse_locked(cause.reason, withdraw=withdraw)
+                raise self._refuse_locked(cause.reason, withdraw=call)
         model = type(self.claim.turn)
         try:
             status = (
@@ -418,7 +417,7 @@ class TurnExecution:
             if call.state is not _State.DISPATCHED:
                 raise self._refuse_locked("invalid")
             if cause or status != TurnStatus.RUNNING or not live:
-                raise self._refuse_locked("stop" if status == TurnStatus.STOPPING else "lost", withdraw=withdraw)
+                raise self._refuse_locked("stop" if status == TurnStatus.STOPPING else "lost", withdraw=call)
 
     def _flush(self, start: int, items: tuple[str, ...], *, opening: str | None = None) -> JournalResult | None:
         began = monotonic()

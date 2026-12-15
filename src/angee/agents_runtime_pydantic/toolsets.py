@@ -14,14 +14,17 @@ from collections import defaultdict
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Any
 
+import httpx
 from asgiref.sync import sync_to_async
 from django.apps import apps
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError, ValidationError
 from fastmcp.tools import ToolResult
+from mcp.shared._httpx_utils import create_mcp_http_client
 from mcp.types import TextContent
 from pydantic_ai import RunContext
 from pydantic_ai.exceptions import ModelRetry, RunCancelled, ToolFailed
@@ -43,7 +46,6 @@ from angee.mcp.graphql import (
     MUTATION_SAVED_UNREADABLE,
     MUTATION_UNCONFIRMED,
     MutationOutcome,
-    MutationUnconfirmed,
     mutation_boundary,
 )
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
@@ -226,10 +228,8 @@ class AngeeToolset(AbstractToolset[Any]):
         assert registered.annotations is not None  # validated by registered_native_tool
         writer = registered.annotations.readOnlyHint is False
 
-        def guard() -> None:
-            self.access.execution.guard_mutation(admission=handle, can_withdraw=boundary.can_withdraw)
-
-        with mutation_boundary(guard if writer else None) as boundary:
+        guard = partial(self.access.execution.guard_mutation, admission=handle) if writer else None
+        with mutation_boundary(guard) as boundary:
             try:
                 with actor_context(self.access.agent):
                     result = await registered.run(tool_args)
@@ -237,8 +237,6 @@ class AngeeToolset(AbstractToolset[Any]):
             except TurnStopped:
                 raise
             except Exception as error:
-                if isinstance(error, MutationUnconfirmed) and isinstance(error.__cause__, TurnStopped):
-                    raise error.__cause__
                 if boundary.may_have_written(error):
                     if boundary.outcome is MutationOutcome.COMMITTED:
                         return MUTATION_SAVED_UNREADABLE
@@ -270,6 +268,18 @@ class ToolGrantToolset(WrapperToolset[Any]):
 
     access: ToolGrantAccess
     server_sqid: str
+    _redirect: httpx.HTTPStatusError | None = field(default=None, init=False, repr=False)
+
+    async def __aexit__(self, *args: Any) -> bool | None:
+        try:
+            return await super().__aexit__(*args)
+        except httpx.HTTPStatusError as error:
+            # FastMCP awaits the failed session task again on disconnect.
+            if error is not self._redirect:
+                raise
+            return None
+        finally:
+            self._redirect = None
 
     async def get_tools(self, ctx: Any) -> dict[str, ToolsetTool[Any]]:
         """Filter remote advertisement through the shared ``use`` grant set."""
@@ -303,7 +313,9 @@ class ToolGrantToolset(WrapperToolset[Any]):
             return await self.wrapped.call_tool(name, tool_args, ctx, tool)
         except TurnStopped, asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as error:
+            if isinstance(error, httpx.HTTPStatusError) and error.response.is_redirect:
+                self._redirect = error
             logger.warning("Remote MCP tool %s failed after dispatch.", name, exc_info=True)
             return unknown_result()
 
@@ -372,7 +384,20 @@ def _bounded_tool_result(value: Any, *, writer: bool) -> Any:
     return serialized[:MAX_TOOL_RESULT_CHARS - len(marker)] + marker
 
 
-def _transport_for(server: Any, agent: Any) -> Any:
+def _mcp_http_client(
+    headers: dict[str, str] | None = None,
+    timeout: httpx.Timeout | None = None,
+    auth: httpx.Auth | None = None,
+    **_: Any,
+) -> httpx.AsyncClient:
+    """Keep SDK defaults while preventing a redirect from replaying an admitted POST."""
+    client = create_mcp_http_client(headers=headers, timeout=timeout, auth=auth)
+    # MCP follows same-origin redirects itself even with HTTPX redirect following off.
+    client.max_redirects = 0
+    return client
+
+
+def _transport_for(server: Any, agent: Any) -> StreamableHttpTransport:
     """Return the owner-native HTTP transport ``agent`` uses for one MCP server row.
 
     The server owns the ``Authorization`` it receives, freshness included
@@ -385,7 +410,7 @@ def _transport_for(server: Any, agent: Any) -> Any:
     headers: dict[str, str] | None = None
     if server.credential_id:
         headers = {"Authorization": server.authorization_for(agent)}
-    return StreamableHttpTransport(url, headers=headers)
+    return StreamableHttpTransport(url, headers=headers, httpx_client_factory=_mcp_http_client)
 
 
 def _tool_filter(names: frozenset[str]) -> Callable[[Any, Any], bool]:

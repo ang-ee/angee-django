@@ -1484,7 +1484,9 @@ interactive shells keep the command boundary); a bridge live-session run through
 [`run_bridge_session_job`](../../src/angee/integrate/session_runner.py). A
 boundary stores one changeset row per writing thread and actor under its shared
 facts, so `copy_context().run` in a worker pool and a per-event actor loop
-attribute exactly. A response status of 400 or more, a GraphQL result with
+attribute exactly. [MCP operations](../../src/angee/provenance/README.md#boundaries)
+restrict captures and refinements to the owning connection.
+A response status of 400 or more, a GraphQL result with
 `errors` (marked by the [provenance result receiver](../../src/angee/provenance/graphql.py)) or an
 exception closes the rows as failed. Tests inherit a boundary from the root
 `conftest.py`; modules marked `entrypoint_boundaries` exercise the production ones.

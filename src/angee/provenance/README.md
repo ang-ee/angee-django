@@ -93,8 +93,8 @@ Strict mode refuses a captured write without an open boundary
 `current_changeset()` is optional; `required=True` refuses unavailable storage.
 The configured storage owner supplies actor, reason and strict-mode policy.
 
-A boundary stores one changeset row per writing thread and actor under its
-shared facts: Django connections are per thread, so a worker started with
+Outside MCP, a boundary stores one changeset row per writing thread and actor
+under its shared facts. Django connections are per thread, so a worker started with
 `copy_context().run` records its own row in its own transaction, and a loop that
 changes the ambient actor records one row per actor. All rows close with the
 boundary's outcome. An entrypoint that owns the whole process (a management
@@ -183,10 +183,10 @@ an explicit savepoint surrounds a capture or refinement. Catching the exception
 doesn't clear the failure. On that connection the business change, closed changesets,
 history and creation receipts commit or roll back together.
 
-Workers that copy the context can commit independently. The operation reports
-their captures to MCP and closes their committed changesets with the operation's
-outcome after the owning transaction ends. A rollback on the owning connection
-then leaves the tool result unknown. The caller's attribution stays independent.
+MCP queries and mutations bind attribution to the operation's Django connection.
+A copied context carries that restriction into workers and nested fresh claims.
+Provenance raises `ChangesetRequired` before a worker can refine the facts or
+make a captured write. The mutation rolls back even if the resolver catches it.
 
 The factory receives Strawberry's sync flag so asynchronous teardown uses the
 changeset owner's thread-sensitive close path. In ordinary GraphQL, handled execution

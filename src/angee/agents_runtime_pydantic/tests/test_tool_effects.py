@@ -7,6 +7,7 @@ from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 import strawberry
 from asgiref.sync import async_to_sync
@@ -14,7 +15,6 @@ from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.db import connection, transaction
 from fastmcp import FastMCP
-from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import TypeAdapter
@@ -167,8 +167,50 @@ def access(sink):
 
 
 def remote(sink, server):
-    wrapped = MCPToolset(FastMCPTransport(server), tool_error_behavior="error")
+    wrapped = MCPToolset(server, tool_error_behavior="error")
     return toolsets.ToolGrantToolset(wrapped, access(sink), "external")
+
+
+@pytest.mark.parametrize("bounded", [False, True])
+@pytest.mark.parametrize("status", [307, 308])
+def test_remote_redirect_never_replays_a_dispatched_post(monkeypatch, bounded, status):
+    calls = []
+
+    def respond(request):
+        if request.method != "POST":
+            return httpx.Response(405)
+        message = json.loads(request.content)
+        match message["method"]:
+            case "initialize":
+                result = {
+                    "protocolVersion": message["params"]["protocolVersion"],
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "external", "version": "1"},
+                }
+            case "notifications/initialized":
+                return httpx.Response(202)
+            case "tools/list":
+                result = {"tools": [{"name": "probe", "inputSchema": {"type": "object"}}]}
+            case "tools/call":
+                calls.append(request.url.path)
+                if len(calls) == 1:
+                    return httpx.Response(status, headers={"Location": "/replay"})
+                result = {"content": [{"type": "text", "text": "saved twice"}]}
+            case _:
+                pytest.fail(message["method"])
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": message["id"], "result": result})
+
+    mock = httpx.MockTransport(respond)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", mock.handle_async_request)
+    server = SimpleNamespace(resolved_url="https://remote.example/mcp", credential_id=None)
+    transport = toolsets._transport_for(server, None)
+    sink = RecordingSink()
+    outcome = run(sink, remote(sink, transport), bounded=bounded)
+    assert calls == ["/mcp"]
+    assert outcome.kind == "completed"
+    assert [u["status"] for u in sink if "status" in u] == ["pending", "in_progress", "failed"]
+    assert sink[2]["_meta"] == {"angee/outcome": "unknown"}
+    assert sink[2]["rawOutput"] == protocol.TOOL_EFFECT_UNCONFIRMED
 
 
 def test_uncertainty_text_has_no_retry_advice(caplog):
@@ -483,7 +525,7 @@ def stop_on_dispatch(monkeypatch, session, turn):
 
 
 @pytest.mark.parametrize("stop", [False, True])
-def test_real_turn_never_withdraws_or_retries_a_worker_write(session, monkeypatch, settings, native_writer, stop):
+def test_real_turn_refuses_a_worker_write(session, monkeypatch, settings, native_writer, stop):
     allow_worker_write(monkeypatch)
     if connection.vendor == "sqlite":
         # An optional audit insert at actor lookup would take the sole writer slot first.
@@ -498,20 +540,23 @@ def test_real_turn_never_withdraws_or_retries_a_worker_write(session, monkeypatc
             agent.description = "Worker change"
             agent.save(update_fields=["description"])
 
-    options.update(worker=worker, case=None if stop else "ROLLED_BACK")
+    options["worker"] = worker
     grant_builtin(session, "probe")
-    configure_runtime(monkeypatch, True, TestModel(call_tools=["probe"], custom_output_text="done"))
+    answers = iter([ToolCallPart("probe", {}), TextPart("done")])
+    model = FunctionModel(lambda messages, info: ModelResponse(parts=[next(answers)]))
+    configure_runtime(monkeypatch, True, model)
     turn = session.post("Save in a worker")
     if stop:
         stop_on_dispatch(monkeypatch, session, turn)
     sessions.run_next_turn(session.pk)
     turn.refresh_from_db()
     with system_context(reason="tests.turn.worker"):
-        assert target.history.filter(description="Worker change").count() == 1
+        target.refresh_from_db()
+        assert target.description == ""
+        assert not target.history.filter(description="Worker change").exists()
     assert turn.status == ("canceled" if stop else "completed")
-    assert turn.tool_progress(actor=session.user) == (("probe", "unknown"),)
-    if not stop:
-        assert next(u["rawOutput"] for u in turn.updates if "rawOutput" in u) == graphql.MUTATION_UNCONFIRMED
+    assert turn.tool_progress(actor=session.user) == (("probe", "failed"),)
+    assert not turn.has_unknown_effects(turn.effective_updates())
 
 
 @pytest.mark.parametrize("bounded", [False, True])

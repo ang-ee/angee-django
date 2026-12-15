@@ -13,16 +13,18 @@ live in code docstrings.
 - **Breaking change to agent tools and MCP writes (4d).** Runtimes enter
   `SessionUpdateSink.runner(deadline)`, call `checkpoint()` before model
   requests, obtain a `ToolAdmission` from `open_call`, then `dispatch` once.
-  Native writers pass `can_withdraw=boundary.can_withdraw` to `guard_mutation`
-  before commit. Ordinary emissions refuse openings. Import `TurnStopped` from `angee.agents.runners` and
+  Native writers call `guard_mutation(admission=admission)` before commit.
+  Ordinary emissions refuse openings. Import `TurnStopped` from `angee.agents.runners` and
   pass execution to `toolsets_for_session(session, execution)`.
   `acp_projection` returns inspection, updates, failure and notice.
   Built-in writers must be compiled GraphQL mutations. Each owns a transaction
   with fresh attribution that retains workflow origin and task correlation.
-  Queries leave the caller's transaction intact. Use `atomic()` for savepoints
-  around captures or refinements. A joined failure or discarded refinement
-  aborts the transaction. After a captured write on another connection, a
-  rollback leaves the result unknown. Registration checks include
+  Queries use a savepoint inside a caller's atomic block. MCP operations refuse
+  captured writes and attribution refinements on other connections. Use
+  `atomic()` for savepoints around captures or refinements. A joined failure
+  or discarded refinement aborts the mutation. The runner never follows remote
+  MCP redirects and reports **Result unknown** after dispatch if the server
+  redirects the call. Registration checks include
   hidden and middleware-injected writers. Writers must retain both FastMCP's
   `_run` and the compiler's `run`.
   Removed `PydanticAISessionRunner.agent_capabilities()` and

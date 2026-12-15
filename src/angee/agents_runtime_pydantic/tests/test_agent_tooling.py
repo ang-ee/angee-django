@@ -349,7 +349,9 @@ def test_general_turn_discovers_granted_tools_without_the_reader_bundle(
     remote.tool(forbidden, name="remote_forbidden")
     monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
     monkeypatch.setattr(
-        toolsets_module, "StreamableHttpTransport", lambda _url, *, headers=None: FastMCPTransport(remote),
+        toolsets_module,
+        "StreamableHttpTransport",
+        lambda _url, **kwargs: FastMCPTransport(remote),
     )
 
     visible_requests: list[set[str]] = []
@@ -457,7 +459,9 @@ def test_discovered_tools_use_catalogue_approval_for_direct_and_selected_grants(
 
     monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
     monkeypatch.setattr(
-        toolsets_module, "StreamableHttpTransport", lambda _url, *, headers=None: FastMCPTransport(remote),
+        toolsets_module,
+        "StreamableHttpTransport",
+        lambda _url, **kwargs: FastMCPTransport(remote),
     )
     session = AgentSession.objects.start(agent, actor=owner, user=owner, context={})
     expected = {"direct_approval", "selected_approval", "remote_approval"}

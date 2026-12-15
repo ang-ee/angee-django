@@ -398,9 +398,20 @@ def test_failed_mcp_query_preserves_the_callers_transaction(document):
     assert (row.state, row.outcome) == ("closed", "success")
 
 
-@pytest.mark.parametrize("failure", ["joined", "graphql", "guard", None])
-def test_mcp_worker_write_is_outside_rollback_evidence(monkeypatch, failure):
+@pytest.mark.parametrize("attempt", ["refinement", "write", "claim"])
+def test_mcp_refuses_worker_attribution_even_if_handled(monkeypatch, attempt):
     allow_worker_write(monkeypatch)
+    refused = []
+
+    def worker():
+        with transaction.atomic():
+            if attempt == "refinement":
+                with changeset(change_reason="worker"):
+                    pass
+            elif attempt == "claim":
+                create_claimed("worker")
+            else:
+                write("worker")
 
     @strawberry.type
     class Query:
@@ -410,35 +421,36 @@ def test_mcp_worker_write_is_outside_rollback_evidence(monkeypatch, failure):
     class Mutation:
         @strawberry.mutation
         def save(self) -> bool:
-            in_worker(lambda: write("independent"))
+            try:
+                in_worker(worker)
+            except ChangesetRequired as error:
+                refused.append(str(error))
             write("owned")
-            if failure == "joined":
-                with changeset() as mark_failed:
-                    mark_failed()
-            if failure == "graphql":
-                raise ValueError("declined")
             return True
 
-    def guard():
-        if failure == "guard":
-            raise ToolError("refused")
-
     schema = AngeeSchema(query=Query, mutation=Mutation)
-    with mcp_graphql.mutation_boundary(guard) as boundary:
-        if failure:
-            with pytest.raises(ToolError) as caught:
-                _execute_sync(lambda: schema, "mutation { save }", None)
-            assert str(caught.value) == mcp_graphql.MUTATION_UNCONFIRMED
-            assert boundary.outcome is not mcp_graphql.MutationOutcome.ROLLED_BACK
-            assert boundary.may_have_written(caught.value)
-        else:
-            _execute_sync(lambda: schema, "mutation { save }", None)
-            boundary.require_commit()
-    titles = ["independent"] if failure else ["independent", "owned"]
-    assert list(OwnedRow.system_queryset().order_by("pk").values_list("title", flat=True)) == titles
-    independent = changeset_of(OwnedRow.system_queryset().get(title="independent"))
-    assert (independent.state, independent.outcome) == ("closed", "failure" if failure else "success")
-    assert independent.counts[OwnedRow._meta.label_lower] == 1
+    with mcp_graphql.mutation_boundary() as boundary, pytest.raises(ToolError) as caught:
+        _execute_sync(lambda: schema, "mutation { save }", None)
+    assert len(refused) == 1 and "connection" in refused[0]
+    assert boundary.outcome is mcp_graphql.MutationOutcome.ROLLED_BACK
+    assert not boundary.may_have_written(caught.value)
+    assert not OwnedRow.system_queryset().exists()
+    assert not OwnedRow.history.exists()
+    assert not changesets()
+
+
+def test_mcp_query_refuses_worker_capture():
+    @strawberry.type
+    class Query:
+        @strawberry.field
+        def probe(self) -> bool:
+            in_worker(lambda: write("worker"))
+            return True
+
+    with pytest.raises(ToolError):
+        _execute_sync(lambda: AngeeSchema(query=Query), "{ probe }", None)
+    assert not OwnedRow.system_queryset().exists()
+    assert not changesets()
 
 
 FAILED_ATTRIBUTION = (

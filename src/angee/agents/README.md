@@ -94,13 +94,15 @@ owns its capabilities and output forms.
 A skipped application function cannot count as a completed call.
 Native MCP mutations resolve deferred references before
 locking the claimed turn without waiting and checking its deadline.
-A busy turn refuses the local commit. If a worker already made a captured
-write on another connection, refusal leaves the result unknown. A committed
-change survives a later Stop or a failure to read its result.
+A busy turn refuses the commit. [Provenance](../provenance/README.md#boundaries)
+refuses captured writes and attribution refinements on other connections.
+A committed change survives a later Stop or a failure to read its result.
 
 Check the records before repeating a call marked **Result unknown**.
 An error from a remote tool can follow a successful write, even with a
-read-only hint. Remote tools remain available. An unconfirmed result carries
+read-only hint. Configure the final MCP endpoint directly. The runner never
+follows redirects and reports a redirected call as unknown after dispatch.
+Remote tools remain available. An unconfirmed result carries
 `angee/outcome: unknown` and never invites an automatic retry. A proven
 refusal can be retried. Stop cannot recall a call already sent.
 

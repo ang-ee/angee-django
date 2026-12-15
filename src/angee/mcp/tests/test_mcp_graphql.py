@@ -50,6 +50,7 @@ from rebac import (
     write_relationships,
 )
 from rebac.backends import LocalBackend, backend, reset_backend
+from rebac.models import PermissionAuditEvent
 from rebac.schema import parse_zed
 from rebac.testing import install_schema
 from strawberry.schema.config import StrawberryConfig
@@ -707,6 +708,30 @@ def test_mcp_cold_schema_can_use_orm_and_only_mutations_hold_an_outer_transactio
     result = async_to_sync(execute_under_actor)("public", document)
     assert result == {"operation": True}
     assert seen == [("build", False), ("execute", mutation)]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("phase", ["build", "actor"])
+def test_mcp_query_database_error_preserves_the_callers_write(settings, phase):
+    settings.REBAC_AUDIT_BYPASSES = True
+    user = create_user("mcp-query-caller")
+
+    def fail_audit(execute, sql, params, many, context):
+        if sql.startswith("INSERT") and PermissionAuditEvent._meta.db_table in sql:
+            raise OperationalError("audit unavailable")
+        return execute(sql, params, many, context)
+
+    def build():
+        if phase == "build":
+            with system_context(reason="test.mcp.cold_schema"):
+                pytest.fail("Expected an audit insert during schema construction")
+        return strawberry.Schema(query=PageQuery)
+
+    with actor_context(user), transaction.atomic():
+        before = ContentType.objects.create(app_label="caller", model="before")
+        with connection.execute_wrapper(fail_audit), pytest.raises(OperationalError, match="audit unavailable"):
+            mcp_graphql._execute_sync(build, "{ page }", None)
+    assert ContentType.objects.filter(pk=before.pk).exists()
 
 
 def test_mcp_cold_schema_error_recycles_connections(monkeypatch: pytest.MonkeyPatch) -> None:

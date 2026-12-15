@@ -129,12 +129,9 @@ class _ChangesetExtension(SchemaExtension):
 
     def _boundary(self) -> ChangesetContext:
         context = self.execution_context.context
-        independent = getattr(context, "on_independent_write", None)
-        return changeset(
-            fresh=bool(getattr(context, "separate_write", False)),
-            transactional=independent is not None,
-            on_independent_write=independent,
-        )
+        if getattr(context, "separate_write", False):
+            return changeset(fresh=True, transactional=context.owns_transaction)
+        return changeset()
 
     def _mark_failed(self, mark_failed: Callable[[], None]) -> None:
         result = self.execution_context.result
