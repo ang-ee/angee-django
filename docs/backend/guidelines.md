@@ -1359,7 +1359,7 @@ out belongs to its native owner: a person's save writes those fields as an ordin
 save. A person's create states no group whose values are all empty; clearing a
 field later is an edit and is stated. Retained statements protect their subject and
 every row they name from deletion. A subject owner whose own hard deletion is admitted
-overrides `StatementsMixin.statement_purge_blocker()` and purges the subject's own rows
+overrides `StatementsMixin.statement_purge_blocker()` and purges the subject's own rows and withdrawn claims
 first ([`purge_statements`](../../src/angee/provenance/statements.py)); everything else
 keeps the retained default. A subject whose local rows stay deletable sets
 `StatementsMixin.person_stances_once_stated`: a person's save states nothing until

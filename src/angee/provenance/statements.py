@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import importlib
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass
@@ -74,7 +74,13 @@ RETAINED_STATEMENTS = "Statements are retained; withdraw them instead."
 _PURGING: ContextVar[Mapping[type[models.Model], frozenset[Any]]] = ContextVar(
     "angee_statement_purge", default={},
 )
-"""The statement tables and subject keys a running ``purge_statements`` may delete."""
+"""The statement rows, by table and key, a running ``purge_statements`` may delete."""
+
+
+def _statement_tables() -> Iterator[type[Statement]]:
+    """Every installed statement table."""
+
+    return (model for model in apps.get_models() if issubclass(model, Statement))
 
 
 def _statement_column(model: type[models.Model], name: str) -> models.Field:
@@ -112,7 +118,7 @@ class _StatementQuerySet[T: Statement](models.QuerySet[T]):
         """Refuse: statements are retained. Only ``StatementsMixin.purge_statements`` deletes its subject's rows."""
 
         purged = _PURGING.get().get(self.model)
-        if purged is None or self.exclude(subject_id__in=purged).exists():
+        if purged is None or self.exclude(pk__in=purged).exists():
             raise ValidationError(RETAINED_STATEMENTS)
         return super().delete()
 
@@ -1029,26 +1035,48 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
 
         return RETAINED_STATEMENTS
 
+    def asserted_claims(self) -> Iterator[tuple[type[Statement], models.QuerySet[Any]]]:
+        """This row's claims as a source on other records' statements, table by table, outside any actor scope."""
+
+        source = str(to_subject_ref(self))
+        own = set(self.statement_models())
+        for model in _statement_tables():
+            rows = model._base_manager.filter(asserted_by=source)
+            yield model, rows.exclude(subject_id=self.pk) if model in own else rows
+
+    def withdrawn_claims(self, model: type[Statement]) -> Q:
+        """This row's withdrawn, unapplied claims in ``model``: its purge removes them with its own statements."""
+
+        return Q(asserted_by=str(to_subject_ref(self)), status=model.StatementStatus.WITHDRAWN, applied=False)
+
+    def holds_live_claims(self) -> bool:
+        """Whether this row still asserts a claim on another record that is not withdrawn and unapplied."""
+
+        return any(rows.exclude(self.withdrawn_claims(model)).exists() for model, rows in self.asserted_claims())
+
     def cited_by_statements(self) -> bool:
-        """Whether another record's statement names this row in a column, pairs it, or cites it as evidence.
+        """Whether another source's statement names this row in a column, pairs it, or cites it as evidence.
 
         Read outside any actor scope across the row's MTI lineage. The row's own
-        statements do not count: they name it as their subject.
+        statements do not count: they name it as their subject. Nor do its own
+        claims on other records (:meth:`asserted_claims`): its purge removes the
+        withdrawn ones and refuses while it holds a live one.
         """
 
         own = set(self.statement_models())
+        source = str(to_subject_ref(self))
         for reference in references(type(self)):
             if issubclass(reference.model, (Statement, StatementPair)):
                 rows = reference.rows(self)
                 if reference.model in own:
                     rows = rows.exclude(subject_id=self.pk)
+                if issubclass(reference.model, Statement):
+                    rows = rows.exclude(asserted_by=source)
                 if rows.exists():
                     return True
         cited = EvidenceReference.of(self)
-        for model in apps.get_models():
-            if not issubclass(model, Statement):
-                continue
-            rows = model._base_manager.filter(evidence__icontains=cited.id)
+        for model in _statement_tables():
+            rows = model._base_manager.filter(evidence__icontains=cited.id).exclude(asserted_by=source)
             if model in own:
                 rows = rows.exclude(subject_id=self.pk)
             for evidence in rows.values_list("evidence", flat=True).iterator():
@@ -1058,16 +1086,18 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
         return False
 
     def purge_statements(self, *, actor: Any) -> int:
-        """Delete this subject's own statement rows ahead of its deletion; return how many left.
+        """Delete this subject's own statements and withdrawn claims ahead of its deletion; return how many left.
 
         The explicit ``actor`` needs ``delete`` on the subject, and the subject
-        owner must admit the purge (:meth:`statement_purge_blocker`). A statement of
-        another record that names, pairs or cites this one refuses it
-        (:meth:`cited_by_statements`): that statement stays retained and keeps
-        protecting the subject. Every MTI table participates once, a superseded
-        row before the row that superseded it, and each deletion is recorded in
-        the statement history. The caller deletes the subject in the same
-        transaction.
+        owner must admit the purge (:meth:`statement_purge_blocker`). The purge
+        takes the subject's statements in every MTI table and its own withdrawn,
+        unapplied claims on other records, so nothing is left citing it. A claim
+        the subject still holds on another record (:meth:`holds_live_claims`), or a
+        statement of another source that names, pairs or cites it
+        (:meth:`cited_by_statements`), refuses the purge and stays retained. A
+        superseded row leaves before the row that superseded it, and each deletion
+        is recorded in the statement history. The caller deletes the subject in the
+        same transaction.
         """
         if actor is None:
             raise PermissionDenied("Purging a subject's statements requires an explicit actor.")
@@ -1080,16 +1110,25 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
             with actor_context(actor), system_context(reason="statements.purge_subject"):
                 if subject.cited_by_statements():
                     raise ValidationError("Another record's statement cites this subject; it stays retained.")
-                tables = tuple(subject.statement_models())
-                token = _PURGING.set({model: frozenset((subject.pk,)) for model in tables})
+                if subject.holds_live_claims():
+                    raise ValidationError("This subject still asserts claims on other records; withdraw them first.")
+                selected: dict[type[Statement], set[Any]] = {
+                    model: set(model._base_manager.filter(subject_id=subject.pk).values_list("pk", flat=True))
+                    for model in subject.statement_models()
+                }
+                for model, rows in subject.asserted_claims():
+                    selected.setdefault(model, set()).update(
+                        rows.filter(subject.withdrawn_claims(model)).values_list("pk", flat=True),
+                    )
+                token = _PURGING.set({model: frozenset(ids) for model, ids in selected.items() if ids})
                 try:
                     count = 0
-                    for model in tables:
-                        rows = model._base_manager.filter(subject_id=subject.pk)
+                    for model, ids in sorted(selected.items(), key=lambda item: item[0]._meta.label):
+                        rows = model._base_manager.filter(pk__in=ids)
                         while rows.exists():
                             leaves = rows.exclude(pk__in=rows.filter(superseded__isnull=False).values("superseded_id"))
                             if not leaves.exists():
-                                raise ValidationError("This subject's statements supersede one another in a cycle.")
+                                raise ValidationError("These statements supersede one another in a cycle.")
                             count += leaves.delete()[1].get(model._meta.label, 0)
                     return count
                 finally:

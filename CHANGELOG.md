@@ -15,10 +15,13 @@ live in code docstrings.
   subject owner whose own hard deletion is admitted overrides
   `StatementsMixin.statement_purge_blocker()`, which refuses by default; then
   `subject.purge_statements(actor=actor)` deletes the subject's own statement
-  rows, records each deletion in the statement history, and the caller deletes
-  the subject in the same transaction. The actor needs `delete` on the subject.
-  A statement of another record that names, pairs or cites the subject refuses
-  the purge (`cited_by_statements()`). No migration or stack re-render.
+  rows and its own withdrawn, unapplied claims on other records, so nothing is
+  left citing it, records each deletion in the statement history, and the caller
+  deletes the subject in the same transaction. The actor needs `delete` on the
+  subject. A claim the subject still holds on another record
+  (`holds_live_claims()`), or a statement of another source that names, pairs or
+  cites the subject (`cited_by_statements()`), refuses the purge. No migration or
+  stack re-render.
 
 - **A check-logic version rechecks open records; sweeps start a bounded number
   of runs.** A result stays current while its record's content token is

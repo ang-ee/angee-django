@@ -199,8 +199,8 @@ trace is one indexed read.
 held back from resolution (PREMIS). Sync's quarantine of a failed inbound
 application is a **SyncFailure**, not a statement status. Statements are retained
 by default; only a subject whose owner admits its own hard deletion may **purge**
-them (`purge_statements`), and only while no other record's statement names or
-cites it.
+them (`purge_statements`), with its own withdrawn claims on other records, and only
+while it holds no live claim and no other source's statement names or cites it.
 
 **SyncFailure** — one failed inbound application or refused write-back, retained
 on its `RecordLink` (or on the `SyncStream` when no link exists) with kind, code,
