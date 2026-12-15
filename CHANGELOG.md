@@ -10,6 +10,21 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A check-logic version rechecks open records; sweeps start a bounded number
+  of runs.** A result stays current while its record's content token is
+  unchanged, so a fix to a check's rule left recorded results in place. Each
+  addon that contributes check logic now declares its version under its app
+  label, `Checklist.extend(logic_versions={...})`, and the model's
+  `checklist_revision_expression()` covers `Checklist.logic_digest`: bumping a
+  version makes every open record's results stale, and the refresh or sweep
+  records them again, keeping the earlier results as history. Closed records
+  keep the results they were decided on. `Checklist.digest` leaves the versions
+  out. A bridge sweep starts no run while
+  `ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY` (default 10) check runs of its
+  model are running, newest records first, and leaves the rest to the next
+  sweep, so a token change on every record no longer floods the workflow
+  queue. No migration or stack re-render.
+
 - **Workflow turn release.** Close and Stop reuse the single ordered session
   lock through `StateTransitions.lock_rows`. Stop locks turn batches by primary
   key and applies changes in queue order. This fix requires no additional
