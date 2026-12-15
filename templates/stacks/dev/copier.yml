@@ -577,8 +577,9 @@ enable_celery:
 
 # Extra Celery queues, comma-separated; they share one `celery-queues` worker
 # service (threads pool, 8 threads per queue) beside the shared worker. An addon
-# running long-lived tasks names its queue here — e.g. `whatsapp,telegram` for
-# live channel sessions (messaging_integrate_whatsapp, messaging_integrate_telegram).
+# running long-lived tasks names its queue here — e.g. `whatsapp,telegram,slack`
+# for live channel sessions (messaging_integrate_whatsapp, messaging_integrate_telegram,
+# messaging_integrate_slack).
 celery_queues:
   type: str
   default: ""

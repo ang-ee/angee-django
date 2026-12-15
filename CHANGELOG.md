@@ -379,6 +379,24 @@ live in code docstrings.
   them to the native policy compiler. This is the second retirement of
   `angee.E054`. The width check reused the ID after messaging retired its
   webform migration check. Never reuse this ID.
+- **Slack messages can arrive live; Slack sender emails are kept.** A
+  connected Slack channel now runs a live session on the `slack` queue
+  (`SlackSession`). The session runs the channel's cursor-based stream sync when
+  it starts and then on each `poll_interval`. Give the channel an app-level
+  token (`xapp-`, scope `connections:write`) at connect time or later with
+  `update_slack_app_token`. The session then also opens Socket Mode, and each
+  pushed `message` event lands within seconds. Events are acknowledged on
+  receipt, so one that fails to land, or one missed during a disconnect, is
+  read by the next timed sync. A permanent refusal of the sync (a revoked user
+  token) ends the session with a runtime error; a rate limit waits for the next
+  interval. The manifest is now named Angee Automations. It enables Socket Mode,
+  subscribes the installing user's `message.channels`, `message.groups`,
+  `message.im` and `message.mpim` events, and adds `users:read.email`, whose
+  address lands on the sender's Slack handle as `metadata.email`.
+  **Upgrade:** add `slack` to the stack's `celery_queues` so its threads worker
+  hosts the session; without it, a Slack channel is no longer read. Then
+  reinstall the Slack app from the updated manifest to grant the new scope and
+  events.
 - **A Slack conversation the token cannot read no longer fails the sync.**
   `conversations.history`, `conversations.replies` or `conversations.members`
   refusing one conversation (`channel_not_found`, `not_in_channel`,
