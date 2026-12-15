@@ -1,58 +1,18 @@
-"""Managers shared by Angee model primitives."""
-
-from __future__ import annotations
-
-from typing import Any
+"""Named Django managers for the scoped and structural sides of a record."""
 
 from django.db import models
 from rebac.managers import RebacManager
 
-from angee.base.models.trash import TrashQuerySet
 from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, MergeableUnscopedQuerySet
 
-_AngeeManagerBase = RebacManager.from_queryset(AngeeQuerySet)
+
+class AngeeManager(RebacManager.from_queryset(AngeeQuerySet)):
+    """Read through REBAC, preserving actor pins on Django reverse managers."""
 
 
-class AngeeManager[T: models.Model](_AngeeManagerBase[T]):
-    """Manager backed by :class:`AngeeQuerySet`."""
-
-    model: type[T]
-    _hints: dict[str, models.Model]
-
-    def get_queryset(self) -> Any:
-        rows = super().get_queryset()
-        return rows.untrashed() if isinstance(rows, TrashQuerySet) else rows
-
-    def including_trashed(self) -> Any:
-        """Explicit trash/restore selection, retaining the native actor scope."""
-
-        return super().get_queryset()
-
-    def trashed(self) -> Any:
-        rows = self.including_trashed()
-        if not isinstance(rows, TrashQuerySet):
-            raise TypeError(f"{self.model._meta.label} does not support trash.")
-        return rows.trashed()
-
-    def admit_view_as(self, actor: Any, public_id: str) -> T | None:
-        """Refuse a preview identity unless its manager declares an admission policy."""
-
-        return None
+class AngeeUnscopedManager(models.Manager.from_queryset(AngeeUnscopedQuerySet)):
+    """Django's unfiltered base manager for relations and the deletion collector."""
 
 
-_AngeeUnscopedManagerBase = models.Manager.from_queryset(AngeeUnscopedQuerySet)
-
-
-class AngeeUnscopedManager[T: models.Model](_AngeeUnscopedManagerBase[T]):
-    """Manager backed by :class:`AngeeUnscopedQuerySet`."""
-
-    model: type[T]
-
-
-_MergeableUnscopedManagerBase = AngeeUnscopedManager.from_queryset(MergeableUnscopedQuerySet)
-
-
-class MergeableUnscopedManager[T: models.Model](_MergeableUnscopedManagerBase[T]):
-    """Unfiltered manager for a model's declared merge identity capability."""
-
-    model: type[T]
+class MergeableUnscopedManager(models.Manager.from_queryset(MergeableUnscopedQuerySet)):
+    """Structural reads with explicit redirect operations."""

@@ -1,4 +1,4 @@
-"""The retained derivation edge from an evidence owner to a canonical source record."""
+"""Retained citations for evidence models."""
 
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
@@ -11,7 +11,7 @@ from angee.base.models.refs import RecordRefMixin
 
 
 class DerivedFrom(AppendOnlyModel, RecordRefMixin, AngeeDataModel):
-    """One retained edge from an evidence owner to a canonical source record."""
+    """Keep an evidence row's original source identity across operational merges."""
 
     merge_policy = MergePolicy.KEEP
 

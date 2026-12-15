@@ -1,4 +1,4 @@
-"""Text, model-label and colour field value contracts."""
+"""Fields for diagnostic text, registered Django model labels and hex colors."""
 
 from __future__ import annotations
 
@@ -14,37 +14,37 @@ from angee.base.validators import HEX_COLOR_VALIDATOR
 
 
 class DiagnosticTextField(models.TextField):
-    """Store bounded diagnostic text without database-invalid NUL characters."""
+    """Strip NUL characters and cap diagnostic text before storage."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        max_length = kwargs.setdefault("max_length", 8192)
-        if not isinstance(max_length, int) or max_length < 1:
+        limit = kwargs.setdefault("max_length", 8192)
+        if not isinstance(limit, int) or limit < 1:
             raise ValueError("DiagnosticTextField requires a positive max_length.")
         super().__init__(*args, **kwargs)
 
     def get_prep_value(self, value: Any) -> Any:
-        value = super().get_prep_value(value)
-        return strip_null_bytes(value)[: self.max_length] if isinstance(value, str) else value
+        text = super().get_prep_value(value)
+        if text is None:
+            return None
+        return strip_null_bytes(text)[:self.max_length]
 
     def pre_save(self, model_instance: models.Model, add: bool) -> Any:
-        value = self.get_prep_value(super().pre_save(model_instance, add))
-        setattr(model_instance, self.attname, value)
-        return value
+        value = super().pre_save(model_instance, add)
+        if hasattr(value, "resolve_expression"):
+            return value
+        prepared = self.get_prep_value(value)
+        setattr(model_instance, self.attname, prepared)
+        return prepared
 
 
 class ModelLabelField(models.CharField):
-    """Store Django's canonical ``app_label.ModelName`` for a configured model.
-
-    Resource metadata classifies the column to the shared ``modelLabel`` picker, so
-    owners place the field and never name the widget.
-    """
+    """Persist Django's canonical app_label.ModelName and use the model picker."""
 
     angee_widget = "modelLabel"
 
     @staticmethod
     def get_model(value: str) -> type[models.Model]:
-        """Return the configured model a label names; ``ValueError`` when none does."""
-
+        """Find a registered model or raise ValueError with the supplied label."""
         try:
             return apps.get_model(value)
         except (LookupError, ValueError) as error:
@@ -52,6 +52,7 @@ class ModelLabelField(models.CharField):
 
     @classmethod
     def normalize(cls, value: str) -> str:
+        """Return the registry's spelling, with Django errors for unknown labels."""
         if not value:
             return ""
         try:
@@ -60,14 +61,14 @@ class ModelLabelField(models.CharField):
             raise ValidationError(str(error)) from error
 
     def get_prep_value(self, value: Any) -> Any:
-        value = super().get_prep_value(value)
-        if isinstance(value, str):
+        text = super().get_prep_value(value)
+        if isinstance(text, str):
             try:
-                return self.normalize(value)
+                return self.normalize(text)
             except ValidationError:
-                # Django also passes substring operands through field prep.
-                return value
-        return value
+                # Substring lookups also prepare their operands through the field.
+                pass
+        return text
 
     def get_db_prep_save(self, value: Any, connection: Any) -> Any:
         if isinstance(value, str):
@@ -75,29 +76,27 @@ class ModelLabelField(models.CharField):
         return super().get_db_prep_save(value, connection)
 
     def pre_save(self, model_instance: models.Model, add: bool) -> Any:
-        value = self.normalize(super().pre_save(model_instance, add))
-        setattr(model_instance, self.attname, value)
-        return value
+        value = super().pre_save(model_instance, add)
+        if (value is None and self.null) or hasattr(value, "resolve_expression"):
+            return value
+        label = self.normalize(value)
+        setattr(model_instance, self.attname, label)
+        return label
 
 
 class ColorField(models.CharField):
-    """A ``#rrggbb`` colour column, chosen with the shared colour widget.
-
-    Declared natively, e.g. ``ColorField(blank=True, default="")``; ``max_length``
-    defaults to the seven characters of a hex colour. Blank means "no colour".
-    Resource metadata classifies the column to the ``color`` widget, so owners
-    place the field and never name the widget.
-    """
+    """Persist #rrggbb text selected through the shared color widget."""
 
     angee_widget = "color"
     default_validators = [HEX_COLOR_VALIDATOR]
+    _hex_length = 7
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        kwargs.setdefault("max_length", 7)
+        kwargs.setdefault("max_length", self._hex_length)
         super().__init__(*args, **kwargs)
 
     def deconstruct(self) -> tuple[str, str, Sequence[Any], dict[str, Any]]:
         name, path, args, kwargs = super().deconstruct()
-        if kwargs.get("max_length") == 7:
-            del kwargs["max_length"]
+        if kwargs.get("max_length") == self._hex_length:
+            kwargs.pop("max_length")
         return name, path, args, kwargs

@@ -1,9 +1,9 @@
-"""Keyed implementation declarations, native config schemas and registry checks."""
+"""Resolve selected classes from Django settings and project their native config."""
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Callable, Iterator, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Any, ClassVar, Protocol, cast
 
@@ -20,7 +20,7 @@ from angee.base.validators import validate_config_aliases, validate_value
 
 @dataclass(frozen=True, slots=True)
 class ImplChoice:
-    """Pickable implementation metadata shared by GraphQL and form defaults."""
+    """Metadata for choosing an implementation and preparing its config."""
 
     key: str
     label: str
@@ -32,7 +32,7 @@ class ImplChoice:
 
 
 class RegistryBase(Protocol):
-    """The declared setting that owns a family of native implementation classes."""
+    """A class family selected by keys from one Django setting."""
 
     registry_setting: ClassVar[str]
     key: ClassVar[str]
@@ -41,103 +41,79 @@ class RegistryBase(Protocol):
     def matches_registry_key(cls, key: str) -> bool: ...
 
 
-class ImplBase:
-    """Base for a keyed implementation selected by a field or rowless contract.
+def _schema_defaults(schema: dict[str, Any] | None) -> dict[str, Any]:
+    if schema is None:
+        return {}
+    return {
+        name: deepcopy(property_schema["default"])
+        for name, property_schema in schema.get("properties", {}).items()
+        if property_schema.get("default") not in (None, "")
+    }
 
-    Registry bases name their composed setting. Subclasses declare class-level
-    ``key``/``label``/``icon``/``category`` and a ``defaults`` mapping of model-field
-    values to seed. Behaviour lives on the
-    domain subclass (e.g. ``IntegrationImpl``, ``OAuthProviderType``).
-    """
+
+class ImplBase:
+    """Shared configuration and picker behavior for addon-owned implementations."""
 
     key: ClassVar[str] = ""
     registry_setting: ClassVar[str] = ""
     label: ClassVar[str] = ""
     summary: ClassVar[str] = ""
-    """One reader-facing sentence on what choosing this implementation does."""
     icon: ClassVar[str] = ""
     category: ClassVar[str] = ""
     defaults: ClassVar[dict[str, Any]] = {}
     config_model: ClassVar[type[BaseModel] | None] = None
     config_form_spec_json_fields: ClassVar[bool] = False
-    """Render unsupported non-root config shapes through the JSON control."""
     check_config_form_spec: ClassVar[bool] = True
-    """False for rowless contracts whose typed config is never offered as a FormSpec."""
 
     @classmethod
     def matches_registry_key(cls, key: str) -> bool:
-        """Keyed declarations must repeat their selected registry identity."""
-
-        return cls.key == key
+        return key == cls.key
 
     @classmethod
     def effective_defaults(cls, *, config_schema: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Return this impl's defaults merged along the MRO, with derived values winning.
+        """Merge declared row defaults across the MRO and overlay typed config defaults."""
 
-        Dict-valued defaults merge one level deep, so a refinement adds keys to
-        its base's dict default instead of replacing it; scalar values are
-        overridden outright.
-        """
-
-        merged: dict[str, Any] = {}
-        for base in reversed(cls.__mro__):
-            own = base.__dict__.get("defaults")
-            if not own:
-                continue
-            for field_name, value in own.items():
-                current = merged.get(field_name)
-                if isinstance(current, dict) and isinstance(value, dict):
-                    merged[field_name] = {**current, **value}
-                else:
-                    merged[field_name] = value
-        config_defaults = _config_defaults(config_schema if config_schema is not None else cls.config_json_schema())
-        if config_defaults:
-            inherited = merged.get("config")
-            merged["config"] = {
-                **(inherited if isinstance(inherited, dict) else {}),
-                **config_defaults,
-            }
-        return merged
+        result: dict[str, Any] = {}
+        for owner in reversed(cls.__mro__):
+            for name, value in vars(owner).get("defaults", {}).items():
+                existing = result.get(name)
+                result[name] = existing | value if isinstance(existing, dict) and isinstance(value, dict) else value
+        defaults = cls.config_defaults() if config_schema is None else _schema_defaults(config_schema)
+        if defaults:
+            configured = result.get("config")
+            result["config"] = (configured if isinstance(configured, dict) else {}) | defaults
+        return result
 
     @classmethod
     def config_defaults(cls) -> dict[str, Any]:
-        """Return non-empty static input suggestions from Pydantic's JSON Schema.
+        """Return the Pydantic schema's nonempty static defaults by wire alias."""
 
-        Pydantic's validation schema owns default encoding and omits factories;
-        ``parse_config`` resolves those when validating runtime input.
-        FormSpec support does not determine which backend defaults are available.
-        """
-
-        return _config_defaults(cls.config_json_schema())
+        return _schema_defaults(cls.config_json_schema())
 
     @classmethod
     def config_json_schema(cls) -> dict[str, Any] | None:
-        """Read the one checked Pydantic wire contract for defaults and forms."""
-        if cls.config_model is None:
-            return None
-        validate_config_aliases(cls.config_model, owner=cls.__name__)
-        return cls.config_model.model_json_schema(by_alias=True)
+        """Return the validated wire schema for the declared config model."""
+
+        if cls.config_model is not None:
+            validate_config_aliases(cls.config_model, owner=cls.__name__)
+            return cls.config_model.model_json_schema(by_alias=True)
+        return None
 
     @classmethod
     def display_label(cls) -> str:
-        """Return this impl's own label, falling back to a title-cased key."""
+        """Use a label declared by this class, or derive one from its key."""
 
-        own_label = cls.__dict__.get("label")
-        if own_label:
-            return str(own_label)
-        return cls.key.replace("_", " ").title() if cls.key else (cls.label or cls.__name__)
+        if label := vars(cls).get("label"):
+            return str(label)
+        return cls.key.replace("_", " ").title() if cls.key else cls.label or cls.__name__
 
     @classmethod
     def addon_label(cls) -> str:
-        """The contributing addon's name: a picker's group when the impl declares no ``category``."""
-
         config = apps.get_containing_app_config(cls.__module__)
-        return str(config.verbose_name) if config is not None else ""
+        return "" if config is None else str(config.verbose_name)
 
     @classmethod
     def choice(cls) -> ImplChoice:
-        """Return this impl's pickable choice metadata for forms."""
-
         schema = cls.config_json_schema()
         return ImplChoice(
             key=cls.key,
@@ -151,105 +127,111 @@ class ImplBase:
 
     @classmethod
     def parse_config(cls, value: Any) -> BaseModel | None:
-        """Return the declared config model, rejecting non-empty config without one."""
+        """Validate typed config and refuse input when the class declares no config."""
 
-        if cls.config_model is None:
-            if value:
-                raise ValidationError({"config": f"{cls.__name__} does not accept configuration."})
-            return None
-        return cast(BaseModel, validate_value(cls.config_model, value, field="config"))
+        if cls.config_model is not None:
+            return cast(BaseModel, validate_value(cls.config_model, value, field="config"))
+        if value:
+            raise ValidationError({"config": f"{cls.__name__} does not accept configuration."})
+        return None
 
     @classmethod
     def normalize_config(cls, value: Any) -> dict[str, Any]:
-        """Parse config once and serialize the model with its declared wire aliases."""
-
-        validated = cls.parse_config(value)
-        return validated.model_dump(mode="json", by_alias=True) if validated is not None else {}
+        config = cls.parse_config(value)
+        return config.model_dump(mode="json", by_alias=True) if config is not None else {}
 
     @classmethod
     def carried_config(cls, stored: Any) -> dict[str, Any]:
-        """The config this implementation carries over from another implementation's ``stored`` config.
+        """Carry recognized config keys, replacing refused candidates with defaults."""
 
-        Choosing an implementation chooses its config's shape, so the result is valid by construction,
-        and nothing it changes is reported beyond the result itself (a repair read shows it before the
-        save):
-
-        - **kept:** a stored value under a key its wire contract names (by alias) that the config accepts;
-        - **reset to the default:** a kept value the config refuses; and every value, the defaults alone,
-          where a refusal names no key (a rule across several, such as one value smaller than another);
-          the defaults also fill the keys it names that the stored config lacks;
-        - **dropped:** every other key, an extra its config would allow included.
-
-        The result is normalized as a save normalizes it. An implementation without a config model leaves
-        a row's config untyped, so it carries the stored config whole.
-        """
-
-        given = dict(stored) if isinstance(stored, Mapping) else {}
+        values = dict(stored) if isinstance(stored, Mapping) else {}
         schema = cls.config_json_schema()
         if schema is None:
-            return given
-        readable = set(schema.get("properties", {}))
-        kept = {key: value for key, value in given.items() if key in readable}
+            return values
+        candidates = {name: values[name] for name in schema.get("properties", ()) if name in values}
         defaults = cls.effective_defaults(config_schema=schema).get("config")
         base = defaults if isinstance(defaults, dict) else {}
-        while True:
+        while candidates:
             try:
-                return cls.normalize_config({**base, **kept})
+                return cls.normalize_config(base | candidates)
             except ValidationError as error:
-                if not kept:
-                    # The implementation's own defaults are refused: its defect, never a record's.
-                    raise
-                named = {path.split(".", 2)[1] for path in error.message_dict if path.startswith("config.")}
-                kept = {key: value for key, value in kept.items() if key not in named} if named & kept.keys() else {}
+                refused = {
+                    path.split(".", 2)[1]
+                    for path in error.message_dict
+                    if path.startswith("config.")
+                }
+                named = candidates.keys() & refused
+                if not named:
+                    break
+                for name in named:
+                    del candidates[name]
+        return cls.normalize_config(base)
 
     @classmethod
     def config_form_spec(cls, *, config_schema: dict[str, Any] | None = None) -> dict[str, Any] | None:
-        """Translate Pydantic's supported JSON Schema subset into FormSpec."""
-
         schema = cls.config_json_schema() if config_schema is None else config_schema
-        return (
-            config_form_spec(schema, owner=cls.__name__, json_fields=cls.config_form_spec_json_fields)
-            if schema is not None
-            else None
-        )
+        if schema is not None:
+            return config_form_spec(schema, owner=cls.__name__, json_fields=cls.config_form_spec_json_fields)
+        return None
 
 
 def impl_registry(registry_setting: str) -> dict[str, str]:
-    """Return the configured ``key -> dotted path`` mapping for ``registry_setting``."""
+    """Read a settings-owned mapping of string keys to dotted import paths."""
 
-    mapping = getattr(settings, registry_setting) if registry_setting else {}
-    if not isinstance(mapping, Mapping):
+    if not registry_setting:
+        return {}
+    registry = getattr(settings, registry_setting, None)
+    if not isinstance(registry, Mapping):
         raise ImproperlyConfigured(f"settings.{registry_setting} must be a mapping of key to dotted path.")
-    return {str(key): str(value) for key, value in mapping.items()}
+    result: dict[str, str] = {}
+    for key, path in registry.items():
+        if not isinstance(key, str) or not key or not isinstance(path, str) or not path:
+            raise ImproperlyConfigured(f"settings.{registry_setting} must contain nonempty string keys and paths.")
+        result[key] = path
+    return result
+
+
+def _load[T: RegistryBase](base: type[T], key: str, path: str, owner: str) -> type[T]:
+    lead = f"{owner}: " if owner else ""
+    source = f"{lead}settings.{base.registry_setting}[{key!r}]"
+    implementation = import_string(path)
+    if not isinstance(implementation, type) or not issubclass(implementation, base):
+        raise ImproperlyConfigured(f"{source} = {path!r} is not a {base.__name__}.")
+    if not implementation.matches_registry_key(key):
+        raise ImproperlyConfigured(f"{source} resolves {implementation.__name__} with key {implementation.key!r}.")
+    return implementation
 
 
 def resolve_impl_class[T: RegistryBase](base_class: type[T], key: str, *, owner: str = "") -> type[T]:
-    """Return the impl class the base's named registry binds to ``key``.
+    """Load the class selected by key in this family's trusted setting."""
 
-    The dotted path comes from composed, trusted settings and is checked against
-    ``base_class`` before returning. ``owner``, the selector holding ``key`` (an
-    ``ImplClassField``'s ``app.Model.field``), leads every refusal.
-    """
-
-    lead = f"{owner}: " if owner else ""
-    registry_setting = base_class.registry_setting
-    registry = impl_registry(registry_setting)
-    try:
-        dotted = registry[key]
-    except KeyError as error:
+    registry = impl_registry(base_class.registry_setting)
+    if key not in registry:
+        lead = f"{owner}: " if owner else ""
         known = ", ".join(sorted(registry)) or "none configured"
         raise ImproperlyConfigured(
-            f"{lead}No impl for key {key!r} in settings.{registry_setting} (known: {known})."
-        ) from error
-    impl = import_string(dotted)
-    if not (isinstance(impl, type) and issubclass(impl, base_class)):
-        base_name = base_class.__name__
-        raise ImproperlyConfigured(f"{lead}settings.{registry_setting}[{key!r}] = {dotted!r} is not a {base_name}.")
-    if not impl.matches_registry_key(key):
-        raise ImproperlyConfigured(
-            f"{lead}settings.{registry_setting}[{key!r}] resolves {impl.__name__} with key {impl.key!r}."
+            f"{lead}No impl for key {key!r} in settings.{base_class.registry_setting} (known: {known})."
         )
-    return impl
+    return _load(base_class, key, registry[key], owner)
+
+
+def iter_impl_classes[T: RegistryBase](
+    base_class: type[T],
+    *,
+    owner: str = "",
+    on_error: Callable[[Exception], None] | None = None,
+) -> Iterator[tuple[str, type[T]]]:
+    """Yield valid implementations in key order, optionally collecting entry errors."""
+
+    for key, path in sorted(impl_registry(base_class.registry_setting).items()):
+        try:
+            implementation = _load(base_class, key, path, owner)
+        except (ImproperlyConfigured, ImportError) as error:
+            if on_error is None:
+                raise
+            on_error(error)
+        else:
+            yield key, implementation
 
 
 def resolve_all_impl_classes[T: RegistryBase](
@@ -257,34 +239,7 @@ def resolve_all_impl_classes[T: RegistryBase](
     *,
     on_error: Callable[[Exception], None] | None = None,
 ) -> tuple[type[T], ...]:
-    """Resolve and validate every configured impl in deterministic key order.
-
-    Implementations that declare class keys must agree with their registry keys.
-    Native implementation classes without that contract use the registry key
-    alone. System-check callers may supply ``on_error`` to collect every
-    invalid declaration while ordinary callers retain fail-fast resolution.
-    """
-
-    return tuple(impl for _key, impl in _impl_classes(base_class, on_error=on_error))
-
-
-def _impl_classes[T: RegistryBase](
-    base_class: type[T],
-    *,
-    on_error: Callable[[Exception], None] | None = None,
-) -> Iterator[tuple[str, type[T]]]:
-    """Enumerate trusted keyed classes once for checks and metadata projections."""
-
-    registry_setting = base_class.registry_setting
-    for key in sorted(impl_registry(registry_setting)):
-        try:
-            impl = resolve_impl_class(base_class, key)
-        except (ImportError, ImproperlyConfigured) as error:
-            if on_error is None:
-                raise
-            on_error(error)
-            continue
-        yield key, impl
+    return tuple(implementation for _, implementation in iter_impl_classes(base_class, on_error=on_error))
 
 
 def check_impl_registry(
@@ -293,31 +248,22 @@ def check_impl_registry(
     obj: object | None = None,
     **kwargs: object,
 ) -> list[checks.CheckMessage]:
-    """Check registry declarations and offered config forms, including rowless registries.
+    """Check configured implementation paths and the forms their classes expose."""
 
-    Empty registries are valid catalogues. Model fields and enum projections
-    require entries, and consumers own any required selected-key policy.
-    """
-
-    del kwargs
     errors: list[checks.CheckMessage] = []
+
+    def invalid_entry(error: Exception) -> None:
+        check_id = "angee.E003" if isinstance(error, ImportError) else "angee.E004"
+        errors.append(checks.Error(str(error), obj=obj, id=check_id))
+
     try:
-        classes = resolve_all_impl_classes(
-            cast(type[RegistryBase], base_class),
-            on_error=lambda error: errors.append(
-                checks.Error(
-                    str(error),
-                    obj=obj,
-                    id="angee.E003" if isinstance(error, ImportError) else "angee.E004",
-                )
-            ),
-        )
-    except ImproperlyConfigured as error:
+        configured = resolve_all_impl_classes(cast(type[RegistryBase], base_class), on_error=invalid_entry)
+    except (AttributeError, ImproperlyConfigured) as error:
         return [checks.Error(str(error), obj=obj, id="angee.E002")]
-    for impl in classes:
-        if issubclass(impl, ImplBase) and impl.check_config_form_spec:
+    for cls in configured:
+        if issubclass(cls, ImplBase) and cls.check_config_form_spec:
             try:
-                impl.config_form_spec()
+                cls.config_form_spec()
             except ImproperlyConfigured as error:
                 errors.append(checks.Error(str(error), obj=obj, id="angee.E005"))
     return errors
@@ -328,24 +274,10 @@ def impl_choices[T: RegistryBase](
     *,
     include: Callable[[type[object]], bool] | None = None,
 ) -> list[ImplChoice]:
-    """Project pickable metadata in registry-key order, without requiring a column."""
+    """Return the picker choices for the selected registry."""
 
-    choices: list[ImplChoice] = []
-    for key, impl in _impl_classes(base_class):
-        if include is not None and not include(impl):
-            continue
-        if issubclass(impl, ImplBase):
-            choices.append(replace(impl.choice(), key=key))
-        else:
-            choices.append(ImplChoice(key=key, label=key, icon="", category="", defaults={}, config_schema=None))
-    return choices
-
-
-def _config_defaults(schema: dict[str, Any] | None) -> dict[str, Any]:
-    if schema is None:
-        return {}
-    return {
-        name: copy.deepcopy(field["default"])
-        for name, field in schema["properties"].items()
-        if field.get("default") not in (None, "")
-    }
+    return [
+        replace(cls.choice(), key=key) if issubclass(cls, ImplBase) else ImplChoice(key, key, "", "", {}, None)
+        for key, cls in iter_impl_classes(base_class)
+        if include is None or include(cls)
+    ]

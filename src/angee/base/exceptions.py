@@ -1,4 +1,4 @@
-"""Transport-independent domain refusals."""
+"""Application refusals and their shared public classification."""
 
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -9,9 +9,36 @@ from rebac import MissingActorError
 INTERNAL_ERROR_MESSAGE = "An unexpected error occurred."
 
 
+class TransitionNotAllowed(Exception):
+    """The model refused a state transition or direct state assignment."""
+
+
+class DomainError(Exception):
+    """An authored refusal with a stable wire code."""
+
+    code: str = ""
+
+    def __init_subclass__(cls) -> None:
+        super().__init_subclass__()
+        if not isinstance(cls.code, str) or not cls.code.strip():
+            raise TypeError("DomainError subclasses require a non-empty string code.")
+
+    def __init__(self) -> None:
+        super().__init__(self.code)
+
+
+class RecordAccessSubjectRefused(DomainError, ValidationError):
+    """A record invariant refused the specified holder."""
+
+    code = "RECORD_ACCESS_SUBJECT_REFUSED"
+
+    def __init__(self) -> None:
+        ValidationError.__init__(self, self.code, code=self.code)
+
+
 @dataclass(frozen=True)
 class ErrorClassification:
-    """Public refusal classification; internal exception values never leave it."""
+    """A code and message suitable for an API response."""
 
     code: str
     message: str
@@ -21,29 +48,29 @@ class ErrorClassification:
         return self.code != "INTERNAL"
 
 
-def _chain(error: BaseException | None) -> Iterator[BaseException]:
-    """Walk an exception chain as Python reports it: each error, then its cause, else its unsuppressed context.
-
-    A raise that suppressed its context (``raise … from None``) ends the chain,
-    and a cycle is walked once.
-    """
-
+def _causes(error: BaseException | None) -> Iterator[BaseException]:
     seen: set[int] = set()
     while error is not None and id(error) not in seen:
         seen.add(id(error))
         yield error
-        error = error.__cause__ or (error.__context__ if not error.__suppress_context__ else None)
+        if error.__cause__ is not None:
+            error = error.__cause__
+        elif error.__suppress_context__:
+            return
+        else:
+            error = error.__context__
 
 
 def validation_error(error: BaseException | None) -> ValidationError | None:
-    """Find an authored validation refusal in an exception chain (:func:`_chain`)."""
-
-    return next((link for link in _chain(error) if isinstance(link, ValidationError)), None)
+    """Return the nearest Django validation refusal visible in the chain."""
+    for cause in _causes(error):
+        if isinstance(cause, ValidationError):
+            return cause
+    return None
 
 
 def classify_error(error: BaseException | None) -> ErrorClassification:
-    """Share domain, authentication, permission and validation wire policy."""
-
+    """Classify an exception for the public API while keeping internal detail private."""
     if isinstance(error, DomainError):
         return ErrorClassification(error.code, error.code)
     if isinstance(error, MissingActorError):
@@ -53,61 +80,28 @@ def classify_error(error: BaseException | None) -> ErrorClassification:
     validation = validation_error(error)
     if validation is not None:
         return ErrorClassification("VALIDATION", " ".join(validation.messages))
-    if isinstance(error, TransitionNotAllowed | ObjectDoesNotExist):
+    if isinstance(error, (TransitionNotAllowed, ObjectDoesNotExist)):
         return ErrorClassification("BAD_USER_INPUT", "The requested operation was refused.")
     if isinstance(error, BadRequest):
-        # Django's client-error type: its authored message names the argument the client fixes.
         return ErrorClassification("BAD_USER_INPUT", str(error))
     return ErrorClassification("INTERNAL", INTERNAL_ERROR_MESSAGE)
 
 
+def _message(error: BaseException) -> str:
+    if not isinstance(error, ValidationError):
+        return str(error)
+    error_dict = getattr(error, "error_dict", None)
+    if error_dict is None:
+        return "; ".join(error.messages)
+    messages = []
+    for field, issues in error.message_dict.items():
+        message = " ".join(issues)
+        messages.append(message if field == NON_FIELD_ERRORS else f"{field}: {message}")
+    return "; ".join(messages)
+
+
 def exception_text(error: BaseException, *, diagnostic: bool = False) -> str:
-    """Render resolved messages, optionally retaining exception types and causes (:func:`_chain`)."""
-    details: list[str] = []
-    for current in _chain(error):
-        if not isinstance(current, ValidationError):
-            message = str(current)
-        # Django ValidationError has error_dict only for field-keyed errors.
-        elif hasattr(current, "error_dict"):
-            message = "; ".join(
-                f"{field}: {' '.join(messages)}" if field != NON_FIELD_ERRORS else " ".join(messages)
-                for field, messages in current.message_dict.items()
-            )
-        else:
-            message = "; ".join(current.messages)
-        if not diagnostic:
-            return message
-        details.append(f"{type(current).__name__}: {message}")
-    return "; caused by ".join(details)
-
-
-class TransitionNotAllowed(Exception):
-    """A declared state transition or direct state assignment was refused."""
-
-
-class DomainError(Exception):
-    """A refusal with a stable wire code.
-
-    Raise concrete subclasses with a nonempty code, never this base directly.
-    Subclasses may carry detail for logs; detail is never projected to the wire.
-    """
-
-    code: str = ""
-
-    def __init_subclass__(cls) -> None:
-        super().__init_subclass__()
-        code = cls.code
-        if not isinstance(code, str) or not code.strip():
-            raise TypeError("DomainError subclasses require a non-empty string code.")
-
-    def __init__(self) -> None:
-        super().__init__(self.code)
-
-
-class RecordAccessSubjectRefused(DomainError, ValidationError):
-    """The record's invariant refuses a holder, without exposing subject details."""
-
-    code = "RECORD_ACCESS_SUBJECT_REFUSED"
-
-    def __init__(self) -> None:
-        ValidationError.__init__(self, self.code, code=self.code)
+    """Resolve a human message, with underlying types and causes for diagnostics."""
+    if not diagnostic:
+        return _message(error)
+    return "; caused by ".join(f"{type(cause).__name__}: {_message(cause)}" for cause in _causes(error))

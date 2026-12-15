@@ -1,10 +1,10 @@
-"""REBAC declarations and authorization boundaries shared by framework layers."""
+"""Angee declarations and row permission adapters for REBAC."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
 from typing import Any, NamedTuple, overload
@@ -12,7 +12,7 @@ from typing import Any, NamedTuple, overload
 from django.apps import AppConfig, apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured, ValidationError
-from django.db import models
+from django.db import models, router
 from django.db.models.query import EmptyQuerySet
 from rebac import (
     PermissionDenied,
@@ -23,105 +23,62 @@ from rebac import (
     evaluator_scope,
     proposed_forward_relationships,
     to_subject_ref,
+    user_subject_type,
 )
-from rebac import user_subject_type as _user_subject_type
 from rebac.backends import backend
 from rebac.managers import RebacQuerySet
 from rebac.relation_loading import relation_actor
-from rebac.resources import model_resource_type
-from rebac.schema import Definition, Schema, resolve_schema_path
-from rebac.schema.introspection import relation_dependencies
-from rebac.schema.parser import parse_zed
+from rebac.resources import model_resource_type, row_alias
+from rebac.schema import Definition, FieldBinding, Schema, parse_zed, relation_dependencies, resolve_schema_path
 
 
 class RecordGrant(NamedTuple):
-    """One relation on a record's share surface: the permission that manages it and the label people see.
-
-    A ``rebac_grantable`` value is a bare permission or this pair, its label a
-    message marked with ``gettext_noop``: ``{"reader": "share", "reviewer":
-    RecordGrant("share", gettext_noop("Reviewer"))}``. The label is the
-    source-language message. The composer renders it into the concrete model as a
-    literal and the resource metadata emits it as declared, never translated at
-    composition (:meth:`AngeeModel.record_access_label`); a lazy translation is
-    refused, since rendering it would fix whatever language composed the host. A
-    relation declared without a label is named after itself, as Django names a
-    field without a ``verbose_name``.
-    """
+    """A share permission and its optional source-language gettext_noop label."""
 
     permission: str
     label: str | None = None
 
 
+def declared_grants(model: type[models.Model]) -> dict[str, RecordGrant]:
+    """Normalize and validate the share surface declared directly on the model."""
+    declaration = vars(model).get("rebac_grantable", {})
+    name = f"{model._meta.label}.rebac_grantable"
+    if not isinstance(declaration, Mapping):
+        raise ImproperlyConfigured(f"{name} must be a mapping.")
+    grants = {}
+    for relation, value in declaration.items():
+        if not isinstance(relation, str) or not relation:
+            raise ImproperlyConfigured(f"{name} requires non-empty relation names.")
+        permission, label = value if isinstance(value, tuple) and len(value) == 2 else (value, None)
+        if not isinstance(permission, str) or not permission:
+            raise ImproperlyConfigured(f"{name}[{relation!r}] must name a permission.")
+        if label is not None and (type(label) is not str or not label):
+            raise ImproperlyConfigured(f"{name}[{relation!r}] requires a non-empty gettext_noop label.")
+        grants[relation] = RecordGrant(permission, label)
+    return grants
+
+
 @contextmanager
 def ensure_evaluator_scope() -> Iterator[None]:
-    """Give work that continues its caller's the evaluator scope its permission reads share.
-
-    A scope the caller holds is kept; without one a fresh scope lasts for the
-    block. A request opens one. A task, a receiver that runs after commit and
-    code re-entered through an empty ``contextvars.Context`` have none, and
-    REBAC then compiles each read from the whole policy. A scope keeps what it
-    decided until it ends, so it serves one unit of work: a unit that reads as
-    another actor than its caller, one item of a loop over records or readers
-    above all, opens REBAC's own fresh ``evaluator_scope()`` instead.
-    """
-
-    if current_evaluator() is not None:
-        yield
-        return
-    with evaluator_scope():
+    """Reuse the caller's REBAC evaluator or open one for this unit of work."""
+    if current_evaluator() is None:
+        with evaluator_scope():
+            yield
+    else:
         yield
 
 
-def declared_grants(model: type[models.Model]) -> dict[str, RecordGrant]:
-    """Validate the record-share relations declared on this model itself.
-
-    Each value is a permission name, or a ``(permission, label)`` pair such as a
-    :class:`RecordGrant` or the composer's rendering of one, its label a message or ``None``.
-    """
-
-    raw = model.__dict__.get("rebac_grantable", {})
-    if not isinstance(raw, Mapping):
-        raise ImproperlyConfigured(f"{model._meta.label}.rebac_grantable must be a mapping.")
-    declaration: dict[str, RecordGrant] = {}
-    for relation, value in raw.items():
-        if not isinstance(relation, str) or not relation:
-            raise ImproperlyConfigured(
-                f"{model._meta.label}.rebac_grantable relation names must be non-empty strings."
-            )
-        if isinstance(value, tuple) and len(value) == 2:
-            grant = RecordGrant(*value)
-        else:
-            grant = RecordGrant(value)
-        if not isinstance(grant.permission, str) or not grant.permission:
-            raise ImproperlyConfigured(f"{model._meta.label}.rebac_grantable[{relation!r}] must name a permission.")
-        if grant.label is not None and (type(grant.label) is not str or not grant.label):
-            raise ImproperlyConfigured(
-                f"{model._meta.label}.rebac_grantable[{relation!r}] label must be a non-empty message "
-                "marked with gettext_noop."
-            )
-        declaration[relation] = grant
-    return declaration
-
-
-_AMBIENT: Any = object()
-"""``require_rebac_queryset``'s default: no actor argument, so REBAC's ambient scope answers."""
+_AMBIENT = object()
 
 
 def require_rebac_queryset[M: models.Model](model: type[M], *, actor: Any = _AMBIENT) -> RebacQuerySet[M]:
-    """Preserve the default manager's filters and require its native REBAC query contract.
-
-    A given ``actor`` is pinned, and an explicit ``None`` fails closed: it reads
-    nothing, whatever the ambient actor or system context. Without the argument,
-    REBAC's ambient scope answers: system context reads unscoped and an actorless
-    read fails closed.
-    """
-
-    queryset = model._default_manager.get_queryset()
-    if not isinstance(queryset, RebacQuerySet):
+    """Keep the model's default filters. An explicit None produces an empty scope."""
+    rows = model._default_manager.get_queryset()
+    if not isinstance(rows, RebacQuerySet):
         raise ImproperlyConfigured(f"{model._meta.label} requires a RebacQuerySet default manager.")
     if actor is _AMBIENT:
-        return queryset
-    return queryset.with_actor(actor) if actor is not None else queryset.none()
+        return rows
+    return rows.none() if actor is None else rows.with_actor(actor)
 
 
 @overload
@@ -133,201 +90,156 @@ def reader_queryset[M: models.Model](source: type[M], actor: Any) -> RebacQueryS
 
 
 def reader_queryset(source: type[models.Model] | RebacQuerySet[Any], actor: Any) -> RebacQuerySet[Any]:
-    """Read as a pinned actor when given, otherwise through REBAC's ambient scope.
-
-    An existing queryset retains its subtype and filters. Unlike
-    ``require_rebac_queryset(..., actor=None)``, an absent reader permits ambient
-    system work; without an ambient actor or system scope, reads fail closed.
-    """
-
+    """Read with the supplied actor, or with the ambient actor or system scope."""
     rows = source if isinstance(source, RebacQuerySet) else require_rebac_queryset(source)
-    return (rows.with_actor(actor) if actor is not None else rows).with_action("read")
+    if actor is not None:
+        rows = rows.with_actor(actor)
+    return rows.with_action("read")
 
 
 def relation_read_queryset[M: models.Model](
     model: type[M] | RebacQuerySet[M], source: models.QuerySet[Any],
 ) -> RebacQuerySet[M]:
-    """``model``'s ``read`` queryset for the rows ``source`` relates to, read as ``source`` reads.
-
-    This is the one rule for an actorless relation read. The reader is REBAC's
-    ``relation_actor(source)``: the source's pinned actor, else the ambient one.
-    With neither, REBAC's ambient scope answers, as it does for ``source``
-    itself: system context reads unscoped and an actorless read fails closed.
-    An emptied ``source`` reads nothing, as it does itself. A read that names no
-    reader on purpose (``require_rebac_queryset(..., actor=None)``) is policy
-    only where its owner's docstring says so, as message pointers and permission
-    projections do.
-    """
-
+    """Read related rows with the source's reader and preserve an empty source."""
     if isinstance(source, EmptyQuerySet):
         rows = model if isinstance(model, RebacQuerySet) else require_rebac_queryset(model)
         return rows.none()
-    reader = source.actor() if isinstance(source, RebacQuerySet) else None
-    return reader_queryset(model, reader or relation_actor(source))
+    return reader_queryset(model, relation_actor(source))
 
 
 def scoped_relation_read[M: models.Model](
     model: type[M] | RebacQuerySet[M], source: models.QuerySet[Any],
 ) -> RebacQuerySet[M]:
-    """:func:`relation_read_queryset`, eagerly scoped for SQL subquery consumers.
-
-    An emptied ``source`` stays an empty, unscoped queryset: there is no reader to
-    resolve and no bypass to audit, so declaration-time expression probes compose
-    without a database.
-    """
-
-    related = relation_read_queryset(model, source)
-    return related if isinstance(source, EmptyQuerySet) else related.scoped()
+    """Apply related-row permissions before embedding the result in a subquery."""
+    rows = relation_read_queryset(model, source)
+    return rows if isinstance(source, EmptyQuerySet) else rows.scoped()
 
 
-@dataclass(frozen=True, slots=True)
-class _RebacSchemaBinding:
-    source: Path | None
-    declaration: str | PathLike[str] | None
+@dataclass(slots=True)
+class _SchemaBinding:
+    authored_path: Path | None
+    authored: str | PathLike[str] | None
     effective: str | PathLike[str] | None
-    signature: tuple[Path, int, int, int, int, int] | None = None
+    stamp: tuple[Path, int, int, int, int, int] | None = None
     schema: Schema | None = None
+
+    def load(self, path: Path | None) -> Schema | None:
+        if path is None:
+            self.stamp = None
+            self.schema = None
+            return None
+        stat = path.stat()
+        stamp = path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+        if stamp != self.stamp:
+            self.schema = parse_zed(path.read_text(encoding="utf-8"))
+            self.stamp = stamp
+        return self.schema
 
 
 SCHEMA_BINDING = "_angee_rebac_schema_binding"
-"""The ``AppConfig.__dict__`` key holding its schema binding; test fixtures restore it with ``rebac_schema``."""
+"""AppConfig attribute that retains and caches the authored schema binding."""
+
+
+def _schema_binding(config: AppConfig) -> _SchemaBinding:
+    native = getattr(config, "rebac_schema", None)
+    binding = vars(config).get(SCHEMA_BINDING)
+    if not isinstance(binding, _SchemaBinding) or binding.effective != native:
+        binding = _SchemaBinding(resolve_schema_path(config), native, native)
+        setattr(config, SCHEMA_BINDING, binding)
+    return binding
 
 
 def declared_schema_path(app_config: AppConfig) -> Path | None:
-    """Retain the native authored declaration before binding generated output."""
-
-    binding = app_config.__dict__.get(SCHEMA_BINDING)
-    declaration = getattr(app_config, "rebac_schema", None)
-    if not isinstance(binding, _RebacSchemaBinding) or declaration != binding.effective:
-        binding = _RebacSchemaBinding(resolve_schema_path(app_config), declaration, declaration)
-        app_config.__dict__[SCHEMA_BINDING] = binding
-    return binding.source
+    """Return the original source path, including after the compiler output is bound."""
+    binding = _schema_binding(app_config)
+    if binding.effective == binding.authored:
+        binding.authored_path = resolve_schema_path(app_config)
+    return binding.authored_path
 
 
 def bind_rebac_schema(app_config: AppConfig, path: Path | None) -> None:
-    """Bind generated input; ``None`` restores the original native declaration."""
-
-    source = declared_schema_path(app_config)
-    binding = app_config.__dict__[SCHEMA_BINDING]
-    assert isinstance(binding, _RebacSchemaBinding)
-    effective = path if path is not None else binding.declaration
-    setattr(app_config, "rebac_schema", effective)
-    app_config.__dict__[SCHEMA_BINDING] = _RebacSchemaBinding(source, binding.declaration, effective)
+    """Point native schema discovery at a composed file or restore the authored source."""
+    declared_schema_path(app_config)
+    binding = _schema_binding(app_config)
+    binding.effective = binding.authored if path is None else path
+    setattr(app_config, "rebac_schema", binding.effective)
 
 
 def merged_schema_relpath(package: str) -> Path:
-    """Return the permission artifact address relative to compiler output."""
-
-    return Path('permissions') / f'{package}.zed'
-
-
-def effective_rebac_definition(model: type[models.Model], *, schema: Schema | None = None) -> Definition | None:
-    """Read effective policy from an explicit schema or the synced, scope-pinned backend.
-
-    Declaration checks supply the complete composed schema to avoid database
-    access before sync. Request callers omit it to include stored overrides.
-    """
-
-    resource_type = model_resource_type(model)
-    if resource_type is None:
-        return None
-    return (schema if schema is not None else backend().schema()).get_definition(resource_type)
+    """Return a composed schema's path relative to the artifact root."""
+    return Path("permissions") / f"{package}.zed"
 
 
 def declared_rebac_schema(app_config: AppConfig) -> Schema | None:
-    """The declaration this AppConfig binds (a host's composed file, else the authored one), parsed once.
-
-    The parse is reused while its source identity is unchanged. State lives only
-    on this AppConfig's binding. Native path discovery still observes missing files
-    and declaration changes; nanosecond modification/change times and inode identity
-    invalidate same-path rewrites and atomic replacement. Request policy reads
-    ``effective_rebac_definition`` (the synced store with its overrides), never this
-    startup snapshot.
-    """
-
-    declared_schema_path(app_config)
-    binding = app_config.__dict__[SCHEMA_BINDING]
-    assert isinstance(binding, _RebacSchemaBinding)
-    schema_path = resolve_schema_path(app_config)
-    if schema_path is None:
-        if binding.signature is not None:
-            app_config.__dict__[SCHEMA_BINDING] = replace(binding, signature=None, schema=None)
-        return None
-    status = schema_path.stat()
-    signature = (
-        schema_path, status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns,
-    )
-    if signature != binding.signature:
-        binding = replace(
-            binding, signature=signature, schema=parse_zed(schema_path.read_text(encoding="utf-8")),
-        )
-        app_config.__dict__[SCHEMA_BINDING] = binding
-    return binding.schema
+    """Read this app's effective file without consulting runtime policy."""
+    return _schema_binding(app_config).load(resolve_schema_path(app_config))
 
 
 def composed_rebac_schema() -> Schema:
-    """Collect installed declarations for checks that must run before database sync."""
-    return Schema(definitions=[
-        definition for config in apps.get_app_configs()
+    """Collect installed declarations for startup checks before policy sync."""
+    schemas = [
+        schema for config in apps.get_app_configs()
         if (schema := declared_rebac_schema(config)) is not None
-        for definition in schema.definitions
-    ])
+    ]
+    return Schema(
+        definitions=[definition for schema in schemas for definition in schema.definitions],
+        caveats=[caveat for schema in schemas for caveat in schema.caveats],
+    )
 
 
 def declared_rebac_definition(model: type[models.Model]) -> Definition | None:
-    """Read one model declaration without consulting database-backed policy."""
-
+    """Find a model's definition in its app's bound declaration."""
     resource_type = model_resource_type(model)
-    if not resource_type:
+    if resource_type is None:
         return None
     try:
         config = apps.get_app_config(model._meta.app_label)
     except LookupError:
         return None
     schema = declared_rebac_schema(config)
-    return schema.get_definition(resource_type) if schema is not None else None
+    return None if schema is None else schema.get_definition(resource_type)
+
+
+def effective_rebac_definition(model: type[models.Model], *, schema: Schema | None = None) -> Definition | None:
+    """Find a runtime definition, or use the supplied schema for startup checks."""
+    resource_type = model_resource_type(model)
+    if resource_type is None:
+        return None
+    return (backend().schema() if schema is None else schema).get_definition(resource_type)
+
+
+def field_backed_target_types(definition: Definition | None, path: str) -> frozenset[str]:
+    """Collect declared subject types reached by the specified field path."""
+    if definition is None:
+        return frozenset()
+    return frozenset(
+        subject.type
+        for relation in definition.relations
+        if isinstance(relation.backing, FieldBinding) and relation.backing.path == path
+        for subject in relation.allowed_subjects
+    )
 
 
 def instance_actor(instance: models.Model) -> SubjectRef | None:
-    """Return the instance's pinned actor, falling back to the ambient actor.
-
-    Instance verbs and audit defaults share this resolution, including during
-    elevated writes. Plain Django models have only the ambient actor.
-    """
-
-    # Schema declarations also load before Django setup; the native mixin is model-defined.
+    """Resolve the attributed actor even when the instance writes in system scope."""
+    # The composer imports declarations before Django loads REBAC's models.
     from rebac import RebacMixin
 
-    actor = instance.actor() if isinstance(instance, RebacMixin) else None
-    return actor if actor is not None else current_actor()
+    return (instance.actor() if isinstance(instance, RebacMixin) else None) or current_actor()
 
 
 def user_subject_ref(*, user: models.Model | None = None, user_id: Any = None) -> SubjectRef:
-    """Return a user's canonical subject identity without loading a bare primary key.
-
-    A supplied row uses REBAC's native conversion. A bare key uses REBAC's user
-    subject type, the inverse of :func:`actor_user_id`. Callers requiring proof
-    that the user exists must read that row explicitly before constructing its ref.
-    """
-
+    """Use the native user subject identity, with no query for a bare key."""
     if user is not None:
         return to_subject_ref(user)
     if user_id is None:
-        raise ValueError("A user or user_id is required to build a subject reference.")
-    return SubjectRef.of(_user_subject_type(), str(user_id))
+        raise ValueError("A user or user_id is required.")
+    return SubjectRef.of(user_subject_type(), str(user_id))
 
 
-def actor_user_id(actor: Any) -> Any | None:
-    """Return ``actor``'s user primary key, or ``None`` when no user backs it.
-
-    Model-backed REBAC subjects use the database primary key, so the canonical
-    actor id is already the value required by user foreign-key columns.
-    Non-user subjects return ``None``.
-    """
-
-    if actor is None or not actor.subject_id:
-        return None
-    if actor.subject_type != _user_subject_type():
+def actor_user_id(actor: SubjectRef | None) -> Any | None:
+    """Convert a user subject's native identity to the user model's FK value."""
+    if actor is None or actor.subject_type != user_subject_type() or not actor.subject_id:
         return None
     pk = get_user_model()._meta.pk
     if pk is None:
@@ -339,33 +251,23 @@ def actor_user_id(actor: Any) -> Any | None:
 
 
 def subject_reaches_user(subject: models.Model | SubjectRef, user_id: Any) -> bool:
-    """Return whether ``subject`` resolves to, or contains, the user with ``user_id``.
-
-    A subject reaches a user when it is that user's own reference, a wildcard,
-    or a userset such as ``auth/group:7#member`` whose relation the user holds on
-    the referenced object. A record invariant that keeps one user out of its
-    holders composes this before a grant, an assignment, or an admission and
-    raises :class:`angee.base.exceptions.RecordAccessSubjectRefused` on ``True``.
-    ``user_id`` of ``None`` names nobody and is never reached.
-    """
-
+    """Check whether a direct subject, wildcard, or subject set reaches a user."""
     if user_id is None:
         return False
-    reference = to_subject_ref(subject)
-    if reference.subject_id == "*":
-        return True
+    ref = to_subject_ref(subject)
     user = user_subject_ref(user_id=user_id)
-    if reference == user:
+    if ref.subject_id == "*":
+        return ref.subject_type == user.subject_type and not ref.optional_relation
+    if ref == user:
         return True
-    if not reference.optional_relation:
-        return False
-
-    return backend().check_access(subject=user, action=reference.optional_relation, resource=reference.object).allowed
+    return bool(ref.optional_relation) and backend().check_access(
+        subject=user, action=ref.optional_relation, resource=ref.object,
+    ).allowed
 
 
 @dataclass(frozen=True, slots=True)
 class DirectRecordAccess:
-    """One direct declared-relation tuple on a shareable record."""
+    """One direct subject on a record's declared share surface."""
 
     relation: str
     subject: SubjectRef
@@ -373,13 +275,7 @@ class DirectRecordAccess:
 
 @dataclass(frozen=True, slots=True)
 class CandidateRelationships:
-    """The relations a row would carry for one action, as rebac's candidate preflight reads them.
-
-    This adapter composes rebac's public field-backed candidate projection.
-    A caller asks about a row that is not, or not yet, the stored one (an
-    unsaved task's assignee, a retained history snapshot) and checks a subject
-    against the relations its fields and ledger would give it.
-    """
+    """The field-backed proposal for an individual row, regardless of action."""
 
     resource_type: str
     definition: Definition
@@ -388,69 +284,50 @@ class CandidateRelationships:
     parents: tuple[CandidateRelationships, ...] = ()
 
     def allows(self, subject: Any, action: str, *, context: dict[str, Any] | None = None) -> bool:
-        """Whether ``subject`` may perform ``action`` on the candidate these relations describe."""
-
-        return all(parent.allows(subject, action, context=context) for parent in self.parents) and check_new(
-            subject=to_subject_ref(subject), action=action, resource_type=self.resource_type,
-            relationships=self.relationships, context=context,
+        """Evaluate an action against the proposed field-backed relationships."""
+        if not all(parent.allows(subject, action, context=context) for parent in self.parents):
+            return False
+        return check_new(
+            subject=to_subject_ref(subject),
+            action=action,
+            resource_type=self.resource_type,
+            relationships=self.relationships,
+            context=context,
         ).allowed
 
 
 def candidate_relationships(instance: models.Model, action: str) -> CandidateRelationships | None:
-    """Read the relations ``instance`` would carry for ``action``; ``None`` when its type has no definition."""
-
-    resource_type = model_resource_type(type(instance))
-    if resource_type is None:
+    """Project the proposed row through native REBAC, including tables a write spans."""
+    if model_resource_type(type(instance)) is None:
         return None
-
     schema = backend().schema()
-    definition = schema.get_definition(resource_type)
-    if definition is None:
-        return None
-    required = frozenset(relation_dependencies(schema, resource_type, action))
-    relationships = proposed_forward_relationships(instance, definition, required_relations=required)
-    parents = []
-    if action == "write":
-        # A Django MTI save writes inherited columns on their owning tables too.
-        # A child's root arrow otherwise reads the old persisted parent. Check
-        # the proposed parent values as well, retaining the child's own gates.
-        for parent in instance._meta.parents:
-            proposed = parent(**{
-                field.attname: getattr(instance, field.attname) for field in parent._meta.concrete_fields
-            })
-            proposed._state.db = instance._state.db
-            if candidate := candidate_relationships(proposed, action):
-                parents.append(candidate)
-    return CandidateRelationships(resource_type, definition, required, relationships, tuple(parents))
+    using = row_alias(instance, action) or router.db_for_write(type(instance), instance=instance)
+
+    def project(row: models.Model) -> CandidateRelationships | None:
+        resource = model_resource_type(type(row))
+        if resource is None or (definition := schema.get_definition(resource)) is None:
+            return None
+        required = relation_dependencies(schema, resource, action)
+        relationships = proposed_forward_relationships(row, definition, required_relations=required, using=using)
+        parents = []
+        if action == "write":
+            for owner in row._meta.parents:
+                values = {field.attname: getattr(row, field.attname) for field in owner._meta.concrete_fields}
+                parent = project(owner(**values))
+                if parent is not None:
+                    parents.append(parent)
+        return CandidateRelationships(resource, definition, required, relationships, tuple(parents))
+
+    return project(instance)
 
 
 def require_save_allowed(instance: models.Model, *, update_fields: Iterable[str] | None = None) -> None:
-    """Refuse a save its REBAC gates deny, before anything validates or writes it.
-
-    REBAC's ``check_save`` rehearses ``instance.save(update_fields=...)`` (the
-    model's own ``save()``, then its gates) in a transaction it rolls back; a
-    refused verdict raises ``PermissionDenied`` with the save's own denial text.
-    A verb calls this before it validates the row, so a caller the save would
-    refuse runs none of the row's field validators, ``clean()``, uniqueness or
-    constraint checks.
-
-    The rule's limit: validation a model performs in its own ``save()``,
-    before the save gate, runs before the decision and answers the caller as
-    it would from the save; a model that needs the guarantee moves that
-    validation to ``clean()``. An unscoped instance (sudo, a system context)
-    has no gate to ask, and a model without REBAC write gates no save to refuse.
-
-    The raising form is REBAC's to own: it moves there with REBAC deciding a
-    save before validating and writing it, which retires this rehearsal.
-    """
-
-    # This module loads before Django setup, and REBAC defines its mixins with its models.
+    """Raise a native save refusal before a caller validates the instance."""
     from rebac import RebacMixin, RebacTrackedMixin
 
-    if not isinstance(instance, RebacTrackedMixin):
-        return
-    if isinstance(instance, RebacMixin) and instance.effective_actor()[1]:
-        return
-    verdict = instance.check_save(update_fields=update_fields)
-    if not verdict.allowed:
-        raise PermissionDenied(verdict.reason)
+    if isinstance(instance, RebacTrackedMixin):
+        if isinstance(instance, RebacMixin) and instance.effective_actor()[1]:
+            return
+        result = instance.check_save(update_fields=update_fields)
+        if not result.allowed:
+            raise PermissionDenied(result.reason)

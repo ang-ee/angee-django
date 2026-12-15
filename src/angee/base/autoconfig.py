@@ -1,4 +1,4 @@
-"""Settings owned by the Angee model and permission foundation."""
+"""Default deployment and REBAC settings contributed by the foundation."""
 
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ _Settings = TypedDict(
         "MEDIA_URL": str,
         "ANGEE_REBAC_FORCE_OVERWRITE": bool,
         "ANGEE_MERGE_GUARDS": list[str],
-        "ANGEE_IMPL_KEY_REMEDIES": dict[str, dict[str, str]],
         "REBAC_LOCAL_BACKEND_STORAGE": str,
         "REBAC_STRICT_MODE": bool,
         "REBAC_LINT_BARE_PREFETCH": bool,
@@ -47,29 +46,16 @@ SETTINGS: _Settings = {
     "STATIC_URL": "/static/",
     "MEDIA_URL": "/media/",
     "ANGEE_REBAC_FORCE_OVERWRITE": False,
-    # Additive guards refuse removal before one record is folded into another; a guard's
-    # reason names the record by public id, never by name (``angee.base.models.merge``).
     "ANGEE_MERGE_GUARDS": [],
-    # What an operator does about stored rows whose implementation key nothing
-    # registers (`angee.E052`), by registry setting and key. The addon that
-    # stopped providing a key adds its line with a yamlconf dotted key, e.g.
-    # ``"ANGEE_IMPL_KEY_REMEDIES.<REGISTRY_SETTING>.<key>"``.
-    "ANGEE_IMPL_KEY_REMEDIES": {},
     "REBAC_LOCAL_BACKEND_STORAGE": "denormalized",
     "REBAC_STRICT_MODE": True,
     "REBAC_LINT_BARE_PREFETCH": False,
     "REBAC_FIELD_READ_MODE": "redact",
     "REBAC_DISPLAY_FIELDS": "fallback",
     "REBAC_ALLOW_SUDO": True,
-    # Administrator reach is expressed in schema relations, so every actor uses grants.
     "REBAC_SUPERUSER_BYPASS": False,
-    # The deployment's public browser origin (`https://host`, no path), fed by the
-    # ANGEE_PUBLIC_ORIGIN environment variable the stack sets. A valid one joins
-    # the CSRF trusted origins, and owners that build links without a request
-    # read it through `angee.base.origins.public_origin`.
     "ANGEE_PUBLIC_ORIGIN": "",
 }
-
 
 _DerivedSettings = TypedDict(
     "_DerivedSettings",
@@ -86,34 +72,28 @@ _DerivedSettings = TypedDict(
 
 
 def settings(namespace: Mapping[str, Any]) -> _DerivedSettings:
-    """Derive storage and permission defaults while preserving project settings.
+    """Derive file locations and defaults for the selected database and browser origin."""
 
-    The resolved ``ANGEE_PUBLIC_ORIGIN``, authored or from the environment,
-    joins ``CSRF_TRUSTED_ORIGINS`` when it is a valid public origin
-    (:func:`angee.base.origins.public_origin`); ``angee.E051`` reports one that
-    is not.
-    """
-
-    data = resolve_path(namespace.get("ANGEE_DATA_DIR", resolve_path(namespace["BASE_DIR"]) / ".angee" / "data"))
-    databases = namespace.get("DATABASES", {
+    data = resolve_path(namespace.get("ANGEE_DATA_DIR", Path(namespace["BASE_DIR"]) / ".angee" / "data"))
+    authored_databases = namespace.get("DATABASES")
+    databases = authored_databases if authored_databases is not None else {
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": data / "db.sqlite3",
             "OPTIONS": sqlite_connection_options(),
         },
-    })
-    engine = databases.get("default", {}).get("ENGINE")
-    derived: _DerivedSettings = {
-        "ALLOWED_HOSTS": namespace.get("ALLOWED_HOSTS", ["*"] if namespace.get("DEBUG", False) else []),
+    }
+    sqlite = databases.get("default", {}).get("ENGINE") == "django.db.backends.sqlite3"
+    debug = bool(namespace.get("DEBUG"))
+    defaults: _DerivedSettings = {
         "ANGEE_DATA_DIR": data,
         "STATIC_ROOT": resolve_path(namespace.get("STATIC_ROOT", data / "static")),
         "MEDIA_ROOT": resolve_path(namespace.get("MEDIA_ROOT", data / "media")),
         "DATABASES": databases,
-        "REBAC_DEPTH_LIMIT": int(namespace.get(
-            "REBAC_DEPTH_LIMIT", 8 if engine == "django.db.backends.sqlite3" else 16,
-        )),
+        "ALLOWED_HOSTS": namespace.get("ALLOWED_HOSTS", ["*"] if debug else []),
+        "REBAC_DEPTH_LIMIT": int(namespace.get("REBAC_DEPTH_LIMIT", 8 if sqlite else 16)),
     }
-    origin = public_origin(namespace.get("ANGEE_PUBLIC_ORIGIN"), debug=bool(namespace.get("DEBUG", False)))
-    if origin and origin not in namespace.get("CSRF_TRUSTED_ORIGINS", ()):
-        derived["CSRF_TRUSTED_ORIGINS:append"] = [origin]
-    return derived
+    origin = public_origin(namespace.get("ANGEE_PUBLIC_ORIGIN"), debug=debug)
+    if origin is not None and origin not in namespace.get("CSRF_TRUSTED_ORIGINS", ()):
+        defaults["CSRF_TRUSTED_ORIGINS:append"] = [origin]
+    return defaults

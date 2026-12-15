@@ -1,12 +1,12 @@
-"""Audit Django fixture loading at its native command boundary."""
+"""Load Django fixtures under an explicit REBAC system actor."""
 
-from django.core.management.commands.loaddata import Command as LoadDataCommand
+from typing import Any
+
+from django.core.management.commands.loaddata import Command as DjangoLoadData
 from rebac import system_context
 
 
-class Command(LoadDataCommand):
-    """Keep native fixture discovery and transactions inside an explicit loader scope."""
-
-    def handle(self, *fixture_labels, **options):
+class Command(DjangoLoadData):
+    def handle(self, *fixture_labels: str, **options: Any) -> None:
         with system_context(reason="fixtures.load"):
-            return super().handle(*fixture_labels, **options)
+            super().handle(*fixture_labels, **options)

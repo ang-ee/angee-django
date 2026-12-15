@@ -1,4 +1,4 @@
-"""Resolve declared Django-setting hooks without importing model implementations."""
+"""Resolve callable declarations owned by Django settings."""
 
 from __future__ import annotations
 
@@ -12,47 +12,40 @@ from django.core.exceptions import ImproperlyConfigured
 from django.utils.module_loading import import_string
 
 
-def _hook_paths(setting: str) -> tuple[str, ...]:
-    """Read an optional single or ordered multi-hook declaration without importing it."""
-
-    # Optional hooks may be declared by an addon that is not installed; absent means inactive.
-    configured = getattr(settings, setting, "")
-    if isinstance(configured, str):
-        paths = (configured,) if configured else ()
-    elif isinstance(configured, list | tuple) and all(isinstance(path, str) for path in configured):
-        paths = tuple(configured)
-    else:
-        raise ImproperlyConfigured(f"settings.{setting} must be a dotted path or a list of dotted paths.")
-    if not all(paths):
-        raise ImproperlyConfigured(f"settings.{setting} contains an empty hook path.")
-    return paths
+def _paths(name: str) -> tuple[str, ...]:
+    value = getattr(settings, name, "")
+    if isinstance(value, str):
+        return (value,) if value else ()
+    if not isinstance(value, (tuple, list)) or not all(isinstance(path, str) for path in value):
+        raise ImproperlyConfigured(f"settings.{name} must be a dotted path or a list of dotted paths.")
+    if "" in value:
+        raise ImproperlyConfigured(f"settings.{name} contains an empty hook path.")
+    return tuple(value)
 
 
-def _resolve_hook_path(setting: str, path: str) -> Callable[..., Any]:
-    """Import and validate one hook path from trusted settings."""
-
+def _load(name: str, path: str) -> Callable[..., Any]:
     try:
-        hook = import_string(path)
+        target = import_string(path)
     except ImportError as error:
-        raise ImproperlyConfigured(f"settings.{setting} hook {path!r} cannot be imported: {error}") from error
-    if not callable(hook):
-        raise ImproperlyConfigured(f"settings.{setting} hook {path!r} is not callable.")
-    return hook
+        raise ImproperlyConfigured(f"settings.{name} hook {path!r} cannot be imported: {error}") from error
+    if not callable(target):
+        raise ImproperlyConfigured(f"settings.{name} hook {path!r} is not callable.")
+    return target
 
 
 def resolve_hooks(setting: str) -> tuple[Callable[..., Any], ...]:
-    """Resolve one declared hook list in its configured order."""
+    """Load the declared hooks in settings order."""
 
-    return tuple(_resolve_hook_path(setting, path) for path in _hook_paths(setting))
+    return tuple(_load(setting, path) for path in _paths(setting))
 
 
 def resolve_hook(setting: str) -> Callable[..., Any] | None:
-    """Resolve one optional hook from a setting."""
+    """Load a single optional callback and reject multiple declarations."""
 
-    paths = _hook_paths(setting)
+    paths = _paths(setting)
     if len(paths) > 1:
         raise ImproperlyConfigured(f"settings.{setting} must name at most one hook.")
-    return _resolve_hook_path(setting, paths[0]) if paths else None
+    return _load(setting, paths[0]) if paths else None
 
 
 def check_hook(
@@ -60,9 +53,8 @@ def check_hook(
     app_configs: Sequence[AppConfig] | None = None,
     **kwargs: object,
 ) -> list[checks.CheckMessage]:
-    """Validate the same optional-single contract used by the actual caller."""
+    """Report an invalid optional single hook through Django checks."""
 
-    del app_configs, kwargs
     try:
         resolve_hook(name)
     except ImproperlyConfigured as error:
@@ -75,19 +67,18 @@ def check_hooks(
     app_configs: Sequence[AppConfig] | None = None,
     **kwargs: object,
 ) -> list[checks.CheckMessage]:
-    """Validate the callable settings explicitly owned by one installed capability."""
+    """Report all invalid paths across the capability's settings."""
 
-    del app_configs, kwargs
     errors: list[checks.CheckMessage] = []
     for name in names:
         try:
-            paths = _hook_paths(name)
+            paths = _paths(name)
         except ImproperlyConfigured as error:
             errors.append(checks.Error(str(error), id="angee.E033"))
             continue
         for path in paths:
             try:
-                _resolve_hook_path(name, path)
+                _load(name, path)
             except ImproperlyConfigured as error:
                 errors.append(checks.Error(str(error), id="angee.E033"))
     return errors

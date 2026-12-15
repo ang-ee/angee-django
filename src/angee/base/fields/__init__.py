@@ -1,4 +1,4 @@
-"""Foundation fields; concrete roles own coercion and serialized declarations."""
+"""Public field vocabulary for Angee models and historical migrations."""
 
 from angee.base.fields.encrypted import EncryptedField
 from angee.base.fields.identity import SqidField
@@ -8,7 +8,17 @@ from angee.base.fields.state import StateField, StatusDisplay, ToneField, enum_m
 from angee.base.fields.text import ColorField, DiagnosticTextField, ModelLabelField
 
 __all__ = [
-    "ColorField", "DiagnosticTextField", "EncryptedField", "FractionalRankExhausted", "FractionalRankField",
-    "ImplClassField", "ModelLabelField", "SqidField", "StateField", "StatusDisplay", "ToneField",
-    "create_only_selectors", "enum_member_for",
+    "ColorField",
+    "DiagnosticTextField",
+    "EncryptedField",
+    "FractionalRankExhausted",
+    "FractionalRankField",
+    "ImplClassField",
+    "ModelLabelField",
+    "SqidField",
+    "StateField",
+    "StatusDisplay",
+    "ToneField",
+    "create_only_selectors",
+    "enum_member_for",
 ]

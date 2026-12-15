@@ -1,6 +1,4 @@
-"""Native relation fields with foundation-owned collection behavior."""
-
-from __future__ import annotations
+"""Retention policy for reverse generic links."""
 
 from collections.abc import Sequence
 
@@ -9,9 +7,11 @@ from django.db import DEFAULT_DB_ALIAS, models
 
 
 class RetainedGenericRelation(GenericRelation):
-    """Query retained edges without collecting them on the target's deletion."""
+    """A reverse relation whose links survive deletion of the referenced row."""
 
     def bulk_related_objects(
         self, objs: Sequence[models.Model], using: str = DEFAULT_DB_ALIAS,
     ) -> models.QuerySet[models.Model]:
-        return models.QuerySet(model=self.related_model, using=using).none()
+        # The deletion collector asks private relation fields for this queryset.
+        del objs
+        return self.related_model._base_manager.using(using).none()

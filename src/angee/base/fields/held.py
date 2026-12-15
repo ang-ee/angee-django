@@ -1,6 +1,4 @@
-"""A column whose write rule refuses values a stored row may already hold, which an update keeps."""
-
-from __future__ import annotations
+"""Let an unchanged legacy value survive a tightened column rule."""
 
 from typing import Any, Protocol, runtime_checkable
 
@@ -9,63 +7,42 @@ from django.db import models
 
 @runtime_checkable
 class LoadedValues(Protocol):
-    """A row that remembers the values its held-value columns were loaded with (``ImplDefaultsMixin``)."""
+    """A row that remembers the values its held-value columns were loaded with."""
 
     def loaded_value(self, field: models.Field) -> Any:
-        """The value ``field`` held when the row was loaded, or ``None`` when it was not loaded."""
+        """Return a loaded value, or None when no value was loaded."""
         ...
 
 
 class HeldValueMixin(models.Field):
-    """Keep a value the column's write rule refuses, on the row that already stores it.
-
-    A rule that tightens (a registry that retires a key, a credential format that
-    narrows) leaves stored rows holding values it now refuses. Such a row still
-    saves its other fields: ``full_clean`` and a save that leave the column as it
-    is do not judge it again (:meth:`holds`), and the update writes the column as
-    itself (:meth:`pre_save`), so a stale read never writes the value back over
-    one changed since. Writing a refused value the row does not hold, an insert,
-    ``QuerySet.update`` and ``bulk_update`` are judged as any write is. The field
-    declares its rule in :meth:`refuses`.
-    """
+    """Apply an owner's current write rule without revalidating unchanged legacy data."""
 
     def refuses(self, value: Any) -> bool:
-        """Whether the column's write rule refuses ``value``; the field declares it."""
-
+        """Return whether the field's write rule refuses a value."""
         raise NotImplementedError(f"{type(self).__name__} declares the values its write rule refuses.")
 
     def holds(self, instance: models.Model, value: Any) -> bool:
-        """Whether ``instance``, a stored row, holds ``value``, one :meth:`refuses`, so an update keeps it.
-
-        A row that remembers the values it was loaded with (:class:`LoadedValues`)
-        answers from them, reading nothing: the value an update not changing it
-        keeps, even once another save has moved the stored row, as the update then
-        writes the column as itself. Any other row reads the column as it stands,
-        structurally (the model's ``_base_manager``, unscoped and unaudited). A new
-        row holds nothing.
-        """
-
+        """A refused value is held if a saved row was loaded with it or still stores it."""
         if instance._state.adding or instance.pk is None or not self.refuses(value):
             return False
-        if isinstance(instance, LoadedValues) and (loaded := instance.loaded_value(self)) is not None:
-            return bool(loaded == value)
-        stored = (
-            type(instance)._base_manager.using(instance._state.db).filter(pk=instance.pk)
-            .values_list(self.attname, flat=True).first()
-        )
+        if isinstance(instance, LoadedValues):
+            loaded = instance.loaded_value(self)
+            if loaded is not None:
+                return bool(value == loaded)
+        rows = type(instance)._base_manager.using(instance._state.db)
+        stored = rows.filter(pk=instance.pk).values_list(self.attname, flat=True).first()
         return stored is not None and stored == value
 
     def clean(self, value: Any, model_instance: models.Model | None) -> Any:
-        """Clean ``value`` as input, except one the rule refuses that the stored row holds (:meth:`holds`)."""
-
         if model_instance is not None and self.holds(model_instance, value):
             return value
         return super().clean(value, model_instance)
 
     def pre_save(self, model_instance: models.Model, add: bool) -> Any:
-        """Write a held value back as the column itself, on an update of the row holding it."""
-
         value = super().pre_save(model_instance, add)
-        if not add and not hasattr(value, "as_sql") and self.holds(model_instance, value):
+        if add or hasattr(value, "resolve_expression") or hasattr(value, "as_sql"):
+            return value
+        if self.holds(model_instance, value):
+            # A stale row may hold a formerly persisted value. Preserve the column as it stands.
             return models.F(self.attname)
         return value

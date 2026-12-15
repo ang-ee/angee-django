@@ -1,856 +1,334 @@
-"""Reusable abstract model mixins for Angee source models."""
+"""Materialized paths maintained by the tree's create and reparent operations."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from copy import copy
-from itertools import batched
-from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeVar, cast
+from graphlib import CycleError, TopologicalSorter
+from typing import Any, ClassVar, Self, cast
 
-from django.core import checks
 from django.core.exceptions import ImproperlyConfigured, ValidationError
-from django.db import NotSupportedError, connection, models, router, transaction
+from django.db import models, router, transaction
 from django.db.models import Case, F, Value, When
+from django.db.models.base import ModelBase
 from django.db.models.functions import Cast, Concat, Substr
-from rebac.managers import RebacQuerySet
+from rebac import system_context
 
-from angee.base.fields.ordering import FractionalRankField
 from angee.base.indexes import PatternOpsIndex
+from angee.base.managers import AngeeManager
+from angee.base.models.access import RecordAccessMixin
 from angee.base.models.persistence import PersistenceMixin
-from angee.base.models.rules import lock_binding_targets, retained_null, system_write_reason
 from angee.base.permissions import instance_actor
 from angee.base.prefetch import InstancePrefetch
-from angee.base.querysets import AngeeQuerySetMixin, query_batch_size
+from angee.base.querysets import AngeeQuerySet
+from angee.base.writes import copy_bound_row, locked_rows, system_write_reason
 
-if TYPE_CHECKING:
-    from django.db.models.fetch_modes import FetchMode
-
-_hierarchy_writers: ContextVar[frozenset[type[models.Model]]] = ContextVar("hierarchy_writers", default=frozenset())
-_body_imports: ContextVar[dict[int, models.Model]] = ContextVar("hierarchy_body_imports", default={})
-
-
-@contextmanager
-def _writing_hierarchy(model: type[models.Model]) -> Iterator[None]:
-    token = _hierarchy_writers.set(_hierarchy_writers.get() | {model})
-    try:
-        yield
-    finally:
-        _hierarchy_writers.reset(token)
-
-
-_ModelT = TypeVar("_ModelT", bound=models.Model)
-_HierarchyModelT = TypeVar("_HierarchyModelT", bound="HierarchyMixin")
+_tree_writer: ContextVar[tuple[models.QuerySet[Any], str] | None] = ContextVar("angee_tree_writer", default=None)
 
 
 class _Ancestors(InstancePrefetch):
-    """Each node's ancestors along its path, read once for the listed nodes.
-
-    A shared ancestor needs one model copy per source key, like rows repeated by
-    a native many-to-many join. Django assigns the resulting lists to the caller's
-    ``to_attr``; no request cache or model metadata is changed.
-    """
-
     single = False
 
     def related(
-        self, instances: list[Any], queryset: models.QuerySet[Any],
+        self, instances: list[HierarchyMixin], queryset: models.QuerySet[Any],
     ) -> tuple[list[HierarchyMixin], Callable[[HierarchyMixin], object], Callable[[HierarchyMixin], object]]:
-        rows = cast("HierarchyQuerySet[HierarchyMixin]", queryset).ancestors_of(instances).annotate(
-            _hierarchy_ancestor_path=F("path"),
-        )
-        ancestors = {row._hierarchy_ancestor_path: row for row in rows}
-        related: list[HierarchyMixin] = []
-        sources: dict[int, object] = {}
-        for instance in instances:
-            for path in instance.ancestor_paths():
-                if (ancestor := ancestors.get(path)) is not None:
-                    # An in-process copy must retain queryset-bound state.
-                    # copy(model) uses pickling hooks, which may strip authority.
-                    bound = object.__new__(type(ancestor))
-                    bound.__dict__ = ancestor.__dict__.copy()
-                    bound._state = copy(ancestor._state)
-                    bound._state.fields_cache = ancestor._state.fields_cache.copy()
-                    related.append(bound)
-                    sources[id(bound)] = instance.pk
-        return related, lambda row: sources[id(row)], lambda row: row.pk
+        rows = cast("HierarchyQuerySet[HierarchyMixin]", queryset)
+        ancestors = {
+            row.ancestor_match_path: row
+            for row in rows.ancestors_of(instances).annotate(ancestor_match_path=F("path"))
+        }
+        result = []
+        owners = {}
+        for node in instances:
+            for path in node.ancestor_paths():
+                if path in ancestors:
+                    row = copy_bound_row(ancestors[path])
+                    owners[id(row)] = node.pk
+                    result.append(row)
+        return result, lambda row: owners[id(row)], lambda row: row.pk
 
 
-class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
-    """Subtree read scopes for models composing :class:`HierarchyMixin`.
+@contextmanager
+def _creating(rows: Iterable[HierarchyMixin], using: str) -> Iterator[None]:
+    """Restore each new node's identity and parent link if its tree cannot be created."""
+    original = [(row, copy_bound_row(row)) for row in rows]
+    try:
+        with transaction.atomic(using=using):
+            yield
+    except Exception:
+        for row, snapshot in original:
+            row.__dict__ = vars(snapshot)
+        raise
 
-    Compose alongside the model's base queryset (e.g.
-    ``class LocationQuerySet(HierarchyQuerySet[Location], AngeeQuerySet[Location])``)
-    and put it FIRST: the owner's path rewrite skips only this class's write
-    guard through ``owner_update``, so any write-guarding
-    queryset composed before it would be skipped too. The subtree vocabulary
-    — :meth:`subtree_of` / :meth:`ancestors_of` — reads
-    as chainable predicates over the maintained ``path`` column, served by the
-    prefix index rather than a client-side ``parent`` walk.
-    """
+
+class HierarchyQuerySet[Node: HierarchyMixin](AngeeQuerySet[Node]):
+    """Scope a query to the tree paths visible through its own manager."""
 
     def subtree_of(self, node: HierarchyMixin) -> Self:
-        """Return ``node`` and every descendant (INCLUSIVE), by path prefix.
-
-        A node's own ``path`` is the prefix of every descendant's path and of
-        itself, so a single ``LIKE 'path%'`` covers the whole subtree. An
-        unmaterialized ``node`` (empty ``path``) matches nothing rather than the
-        whole table.
-        """
-
-        return cast(Self, self.filter(self.subtree_filter(node)))
+        return self.filter(self.subtree_filter(node))
 
     @staticmethod
     def subtree_filter(node: HierarchyMixin) -> models.Q:
-        """Inclusive path membership, also usable on structural base-manager rows."""
-        return models.Q(path__startswith=node.path) if node.path else models.Q(pk__in=[])
+        return models.Q(path__startswith=node.path) if node.path else models.Q(pk__in=())
 
     def ancestors_of(self, node: HierarchyMixin | Iterable[HierarchyMixin]) -> Self:
-        """Return proper ancestors of one node or a batch, in one query."""
-
         nodes = (node,) if isinstance(node, HierarchyMixin) else node
-        return cast(Self, self.filter(path__in={path for item in nodes for path in item.ancestor_paths()}))
+        return self.filter(path__in={path for item in nodes for path in item.ancestor_paths()})
 
-    def update(self, **kwargs: Any) -> int:
-        """Keep parent moves and derived paths on the saved-row owner."""
-
-        owned = {"path", "parent", "parent_id"}
-        for name in self.model.hierarchy_scope_fields:
-            field = self.model._hierarchy_column(name)
-            owned.update((field.name, field.attname))
-        if any(
-            not retained_null(self.model._meta.get_field(name), kwargs[name], system_write_reason(self))
-            for name in owned & kwargs.keys()
-        ):
-            raise ValidationError("The hierarchy parent, scope and path belong to the saved-row owner.")
-        return super().update(**kwargs)
-
-    def bulk_create(self, *args: Any, **kwargs: Any) -> list[_HierarchyModelT]:
-        """Require saves to derive paths from persisted row and parent identities."""
-
-        raise ValidationError(
-            "Create hierarchy rows through save() or create_forest(); paths belong to the saved-row owner."
-        )
-
-    def create_forest(self, rows: Sequence[_HierarchyModelT]) -> list[_HierarchyModelT]:
-        """Insert unsaved rows and derive every parent link and path; return them saved.
-
-        A row's ``parent`` is a saved row (with its path loaded) or another row of
-        ``rows``, in the same scope. Each row is inserted once, then parent-first
-        UPDATE batches set its parent and path, keeping every non-empty path valid
-        after each statement. Each row records one creation version, path included.
-        No row is saved one by one, so ``save()`` hooks do not run; the caller
-        sends what lifecycle signals it owes.
-        At the default ``max_length=255``, 19 levels of 12-digit segments fit;
-        a deeper forest raises ``ValidationError`` and rolls back, and deeper
-        trees require a wider column and a migration in each consumer.
-        """
-
-        model = self.model
-        field = model._hierarchy_parent_field()
-        rows = list(rows)
-        if any(row.path for row in rows):
-            raise ValidationError({"path": "The lineage path is persistence-owned."})
-        if any(row.pk is not None for row in rows):
-            raise ValidationError("A forest insert takes unsaved rows.")
-        if not connection.features.can_return_rows_from_bulk_insert:
-            raise NotSupportedError("A forest insert requires bulk-insert primary keys on this database.")
-        members = {id(row) for row in rows}
-        parents: dict[int, HierarchyMixin | None] = {}
-        for row in rows:
-            parent = field.get_cached_value(row, None)
-            if parent is not None and not isinstance(parent, HierarchyMixin):
-                raise ImproperlyConfigured("Hierarchy parents must compose HierarchyMixin.")
-            parents[id(row)] = parent
-        order: list[_HierarchyModelT] = []
-        placed: set[int] = set()
-        pending = rows
-        while pending:
-            ready = [row for row in pending if (parent := parents[id(row)]) is None
-                     or id(parent) in placed or (id(parent) not in members and parent.pk is not None)]
-            if not ready:
-                raise ValidationError("Forest parents must form a tree of these rows and saved rows.")
-            order.extend(ready)
-            placed.update(id(row) for row in ready)
-            pending = [row for row in pending if id(row) not in placed]
-        scope = [model._hierarchy_column(name).attname for name in model.hierarchy_scope_fields]
-        saved_parents = [parent for parent in parents.values() if parent is not None and id(parent) not in members]
-        with transaction.atomic(using=self.db), _writing_hierarchy(model), lock_binding_targets(
-            saved_parents, using=self.db,
-        ) as locked:
-            committed = {parent.pk: parent for parent in locked}
-            for row in rows:
-                parent = parents[id(row)]
-                if parent is not None and id(parent) not in members:
-                    parent = parents[id(row)] = committed[parent.pk]
-                if parent is not None and any(getattr(row, name) != getattr(parent, name) for name in scope):
-                    raise ValidationError({"parent": "Parent must belong to the same scope."})
-            rank_fields = tuple(
-                column for column in model._meta.concrete_fields if isinstance(column, FractionalRankField)
-            )
-            for column in rank_fields:
-                column.allocate_missing_ranks(rows)
-            final_ranks = {
-                column: tuple(getattr(row, column.attname) for row in rows)
-                for column in rank_fields if field in column._unique_context_fields(model)
-            }
-            # Django refuses an unsaved parent. Stage parent-context ranks too:
-            # every insert temporarily occupies the persisted NULL-parent scope.
-            for row in rows:
-                row.parent = None
-            for column, values in final_ranks.items():
-                temporary = column.get_temporary_ranks(rows, values)
-                for row, rank in zip(rows, temporary, strict=True):
-                    setattr(row, column.attname, rank)
-            with model.initialize_rows(rows):
-                # Below the hierarchy guard and deferred observers: the creation version
-                # below records each row with its parent and path.
-                super(AngeeQuerySetMixin, cast(AngeeQuerySetMixin, self)).bulk_create(rows)
-                for row in order:
-                    parent = parents[id(row)]
+    def create_forest(self, rows: Sequence[Node]) -> list[Node]:
+        """Save each new row once, with parents before descendants."""
+        if any(not row._state.adding for row in rows):
+            raise ValidationError("A forest can contain only new rows.")
+        nodes = {id(row): row for row in rows}
+        if len(nodes) != len(rows):
+            raise ValidationError("A forest cannot contain the same object twice.")
+        relation = self.model._meta.get_field("parent")
+        parents = {key: relation.get_cached_value(row, None) for key, row in nodes.items()}
+        graph = {
+            key: (id(parent),) if id(parent) in nodes else ()
+            for key, parent in parents.items()
+        }
+        try:
+            order = tuple(TopologicalSorter(graph).static_order())
+        except CycleError as error:
+            raise ValidationError({"parent": "Forest parents contain a cycle."}) from error
+        self._for_write = True
+        with _creating(rows, self.db):
+            for key in order:
+                row = nodes[key]
+                parent = parents[key]
+                if id(parent) in nodes:
                     row.parent = parent
-                    row.path = row._hierarchy_path(parent)
-                for column, values in final_ranks.items():
-                    for row, rank in zip(rows, values, strict=True):
-                        setattr(row, column.attname, rank)
-                # One filter key plus one key/value CASE pair per initialized column.
-                width = 5 + 2 * len(final_ranks)
-                for chunk in batched(order, query_batch_size(self, width=width)):
-                    # The caller's queryset carries its authority (a sudo) to this write.
-                    batch = cast(AngeeQuerySetMixin, self.filter(pk__in=[row.pk for row in chunk]))
-                    super(AngeeQuerySetMixin, batch).update(
-                        parent_id=Cast(
-                            models.Case(
-                                *(models.When(pk=row.pk, then=models.Value(row.parent_id)) for row in chunk),
-                                output_field=field.target_field,
-                            ),
-                            field.target_field,
-                        ),
-                        path=models.Case(
-                            *(models.When(pk=row.pk, then=models.Value(row.path)) for row in chunk),
-                            output_field=model._hierarchy_column("path"),
-                        ),
-                        **{
-                            column.name: models.Case(
-                                *(models.When(pk=row.pk, then=models.Value(getattr(row, column.attname)))
-                                  for row in chunk),
-                                output_field=column,
-                            )
-                            for column in final_ranks
-                        },
-                    )
-        return rows
-
-    def owner_update(self, **kwargs: Any) -> int:
-        """Protected API: apply an owner-validated write through downstream guards.
-
-        HierarchyMixin owns the selected rows and derived path value; bypass
-        only this class's external-write guard after validating the move.
-        """
-
-        return super().update(**kwargs)
+                self.insert(row)
+        return list(rows)
 
 
 class HierarchyMixin(PersistenceMixin):
-    """Materialized-path tree membership for a self-parented model.
-
-    Adds a ``parent`` self-FK and a maintained ``path`` column of zero-padded,
-    delimiter-terminated primary-key segments (``/0000000012/0000000045/``), so
-    subtree membership is a prefix test the database serves from an index rather
-    than a fact each addon re-derives by walking ``parent`` in the client. The
-    terminal delimiter is the correctness guarantee — a ``path`` is a string
-    prefix of another exactly when the first node is an ancestor-or-self of the
-    second — and the zero-padding (see :attr:`path_segment_width`) keeps segments
-    lexically ordered.
-
-    Compose it on a self-parented model, pair it with :class:`HierarchyQuerySet`
-    for the ``subtree_of`` / ``ancestors_of`` read scopes, and **inherit its
-    ``Meta``** so the concrete table carries the prefix index::
-
-        class Location(HierarchyMixin, AngeeDataModel):
-            ...
-
-            class Meta(HierarchyMixin.Meta):
-                abstract = False
-                app_label = "inventory"
-                rebac_resource_type = "inventory/location"
-
-    (Django propagates ``Meta.indexes`` only through ``Meta``-class inheritance,
-    not across sibling abstract bases, so a consumer that needs other indexes
-    lists ``*HierarchyMixin.Meta.indexes`` alongside its own.)
-
-    :meth:`save` maintains the path: derived from the parent on create, and on
-    reparent it rejects a cycle (a new parent inside the node's own subtree) and a
-    parent in a different scope (any field the model names in
-    :attr:`hierarchy_scope_fields`), then writes the moved parent and the whole
-    subtree's paths in the same ``UPDATE``. It owns no REBAC of its own; path maintenance runs unscoped so
-    a reparent reaches descendants the acting user cannot read.
-    """
-
-    _hierarchy_saved_parent_id: Any = models.DEFERRED
-    _hierarchy_move: tuple[models.QuerySet[Any], Any, models.Model] | None = None
-
-    if TYPE_CHECKING:
-        # The abstract self-FK has no PK type until its concrete model exists.
-        parent_id: object
-
-    _hierarchy_ancestors = _Ancestors()
-
-    @classmethod
-    def ancestors_prefetch(cls, queryset: HierarchyQuerySet[Self], *, to_attr: str) -> models.Prefetch:
-        """Batch proper ancestors through the supplied scope into a native list.
-
-        Select ``path`` on the requesting nodes. The supplied queryset owns
-        authorization, filtering and nested prefetches; related paths remain
-        available for matching even when its model fields are deferred.
-        """
-
-        return models.Prefetch("_hierarchy_ancestors", queryset=queryset, to_attr=to_attr)
+    """A protected self-parent relation with a prefix-indexed path."""
 
     hierarchy_scope_fields: ClassVar[tuple[str, ...]] = ()
-    """Field names a child must share with its parent (e.g. ``("scope",)``).
-
-    A reparent (and a create under a parent) rejects a parent that differs on any
-    of these fields, so a subtree never straddles a scope boundary. It is a
-    declared contract — generic and iam-free — owned by the consuming model rather
-    than probed by column name: a scoped tree declares
-    ``hierarchy_scope_fields = ("scope",)``, an unscoped tree leaves it empty. An
-    FK is compared by its stored id (the field's ``attname``); a parent must agree
-    on every listed field.
-    """
-
-    parent = models.ForeignKey(
-        "self",
-        on_delete=models.PROTECT,
-        null=True,
-        blank=True,
-        related_name="children",
-    )
-    """The parent node, or ``NULL`` for a root; PROTECT keeps a subtree whole."""
-
-    path = models.CharField(max_length=255, default="", editable=False)
-    """Maintained root-to-self path of padded pk segments; server-owned.
-
-    ``editable=False`` keeps it out of forms and the auto-CRUD write surface —
-    the mixin is its only writer. The column width bounds tree depth: at
-    :attr:`path_segment_width` = 12 each segment costs 13 characters, so
-    ``max_length=255`` holds ~19 levels — deeper than any ERP location/category
-    tree, but a consumer expecting deeper nesting must widen the column. Creation
-    and reparenting (including descendant paths) reject overflow with
-    ``ValidationError`` before an overlong path reaches the database. Widening
-    a concrete column requires a migration in every affected consumer.
-    Maintenance writes go through the shared queryset capture path. History
-    includes these writes. History replay currently refuses a changed retained
-    path, including a reparent revert or restoration of a deleted tree row;
-    those operations need replay through the hierarchy owner.
-    """
-
     path_segment_width: ClassVar[int] = 12
-    """Zero-pad width for one pk segment.
-
-    Governs lexical ordering only; correctness rests on the terminal delimiter,
-    so a primary key wider than this stays correct (it just sorts by raw digits
-    within its level). Twelve digits order rows up to a trillion per table.
-    """
-
     PATH_DELIMITER: ClassVar[str] = "/"
-    """Segment delimiter; safe because a padded pk segment is digits only."""
+
+    parent = models.ForeignKey("self", on_delete=models.PROTECT, null=True, blank=True, related_name="children")
+    path = models.CharField(max_length=255, default="", editable=False)
+    objects = AngeeManager.from_queryset(HierarchyQuerySet)()
+    _hierarchy_ancestors = _Ancestors()
 
     class Meta:
-        """Abstract options carrying the prefix-serving ``path`` index."""
-
         abstract = True
         indexes = (PatternOpsIndex(fields=["path"], opclasses=["varchar_pattern_ops"]),)
 
     @classmethod
-    def check(cls, **kwargs: Any) -> list[checks.CheckMessage]:
-        """Keep path rewrites behind every manager's write guards."""
-
-        errors = super().check(**kwargs)
-        if cls._meta.abstract:
-            return errors
-        model = cls
-        for manager in model._meta.managers:
-            queryset_type = type(manager.get_queryset())
-            if not issubclass(queryset_type, HierarchyQuerySet):
-                continue
-            preceding = queryset_type.__mro__[: queryset_type.__mro__.index(HierarchyQuerySet)]
-            if any(not issubclass(owner, HierarchyQuerySet) or "update" in owner.__dict__ for owner in preceding):
-                errors.append(
-                    checks.Error(
-                        f"{model._meta.label}.{manager.name} must compose HierarchyQuerySet "
-                        "before every other queryset guard.",
-                        hint="Put HierarchyQuerySet first and define update guards in a following queryset base.",
-                        obj=model,
-                        id="angee.E021",
-                    )
-                )
-        return errors
-
-    @classmethod
-    def _hierarchy_column(cls, name: str) -> models.Field:
-        field = cls._meta.get_field(name)
-        if not isinstance(field, models.Field):
-            raise ImproperlyConfigured(f"Hierarchy column {cls._meta.label}.{name} must be a forward field.")
-        return field
-
-    @classmethod
-    def _hierarchy_parent_field(cls) -> models.ForeignKey:
-        field = cls._hierarchy_column("parent")
-        if not isinstance(field, models.ForeignKey):
-            raise ImproperlyConfigured(f"{cls._meta.label}.parent must be a ForeignKey.")
-        return field
-
-    @classmethod
-    def from_db(
-        cls, db: Any, field_names: Collection[str], values: Collection[Any], *, fetch_mode: FetchMode | None = None,
-    ) -> Self:
-        """Record the loaded ``parent`` so :meth:`save` can detect a reparent.
-
-        Only when ``parent`` was actually loaded: seeding the baseline off a
-        deferred field (``.only(...)``/``.defer(...)`` excluding ``parent``)
-        would trigger one extra query per row. :meth:`_hierarchy_needs_repath`
-        falls back to the live ``parent_id`` when the baseline is absent, so a
-        deferred load simply stays lazy.
-        """
-
-        instance = super().from_db(db, field_names, values, fetch_mode=fetch_mode)
-        if "parent_id" in field_names:
-            instance._hierarchy_saved_parent_id = instance.parent_id
-        return instance
-
-    def refresh_from_db(
-        self,
-        using: str | None = None,
-        fields: Iterable[str] | None = None,
-        from_queryset: models.QuerySet[Any] | None = None,
-    ) -> None:
-        """Reload the row, re-syncing the reparent baseline to the loaded ``parent``.
-
-        Without the re-sync a refresh after an external ``parent`` change leaves
-        the baseline stale, and the next unrelated ``save()`` would be
-        misclassified as a reparent.
-        """
-
-        super().refresh_from_db(using=using, fields=fields, from_queryset=from_queryset)
-        if fields is None or "parent" in fields or "parent_id" in fields:
-            self._hierarchy_saved_parent_id = self.parent_id
+    def ancestors_prefetch(cls, queryset: HierarchyQuerySet[Self], *, to_attr: str) -> models.Prefetch:
+        return models.Prefetch("_hierarchy_ancestors", queryset=queryset, to_attr=to_attr)
 
     def ancestor_paths(self) -> list[str]:
-        """Return the paths of this node's proper ancestors, root-first.
-
-        Decomposes this node's own ``path`` into the cumulative prefixes at each
-        delimiter boundary, dropping the last (the node itself) — so a root node
-        yields an empty list.
-        """
-
-        delimiter = self.PATH_DELIMITER
-        segments = [segment for segment in self.path.split(delimiter) if segment]
-        prefix = delimiter
-        paths: list[str] = []
-        for segment in segments[:-1]:
-            prefix += segment + delimiter
-            paths.append(prefix)
-        return paths
+        return [
+            self.path[: index + 1]
+            for index, character in enumerate(self.path)
+            if character == self.PATH_DELIMITER and 0 < index < len(self.path) - 1
+        ]
 
     def is_within(self, other: HierarchyMixin) -> bool:
-        """Return whether this node is ``other`` or a descendant of ``other``.
-
-        The test is intentionally inclusive and query-free: the maintained,
-        delimiter-terminated ``path`` column is a prefix of exactly its own
-        subtree. Empty/unmaterialized paths match nothing so they cannot become
-        an accidental whole-tree prefix.
-        """
-
-        return bool(self.path and other.path and self.path.startswith(other.path))
-
-    def validate_hierarchy_parent(self) -> None:
-        """Validate this row's parent against its scope and cycle rules before a write."""
-
-        parent = self._hierarchy_parent()
-        self._reject_cross_scope_parent(parent)
-        self._reject_cycle(parent)
-
-    def validate_hierarchy_move(self) -> None:
-        """Validate the rewritten subtree inside the move's transaction.
-
-        Capabilities extend this hook for invariants that depend on final paths;
-        a refusal rolls back the whole move and restores this row's path.
-        """
-
-    def reparent(self, parent: Self | None) -> Self:
-        """Move within this scope with share on the source and write on the destination.
-
-        Models admitting this verb declare ``hierarchy.reparent`` as a binding
-        move reason and expose ``share``. Scope changes remain unsupported.
-        """
-
-        actor = instance_actor(self)
-        with transaction.atomic(), lock_binding_targets([self, *([] if parent is None else [parent])]) as rows:
-            locked = next(row for row in rows if row.pk == self.pk)
-            locked.require_access("share", actor)
-            if parent is not None:
-                parent = next(row for row in rows if row.pk == parent.pk)
-                parent.require_access("write", actor)
-            else:
-                locked.require_access("write", actor)
-            locked.parent = parent
-            locked.sudo(reason="hierarchy.reparent").save(update_fields=("parent",))
-            self.refresh_from_db()
-        return self
-
-    def validate_persistence(self, previous, *, fields, reason):
-        """Only this owner derives tree columns, including through the base manager."""
-
-        # create_forest initializes its freshly inserted rows in the same
-        # transaction. Their empty path distinguishes them from committed trees.
-        initializing = previous is not None and not previous.path and type(self) in _hierarchy_writers.get()
-        super().validate_persistence(previous, fields=fields - {"parent_id"} if initializing else fields, reason=reason)
-        owned = {"path", "parent_id", *(self._hierarchy_column(name).attname for name in self.hierarchy_scope_fields)}
-        if type(self) not in _hierarchy_writers.get() and any(
-            not retained_null(self._meta.get_field(name), getattr(self, name), reason)
-            for name in owned & fields
-        ):
-            raise ValidationError("The hierarchy parent, scope and path belong to the saved-row owner.")
-
-    def save_base(
-        self, raw=False, force_insert=False, force_update=False, using=None, update_fields=None,
-    ) -> None:
-        """Derive the path under the same locks on ordinary, direct and raw saves."""
-
-        if raw:
-            self.validate_raw_persistence(system_write_reason(self))
-            if (stored := _body_imports.get().get(id(self))) is not None:
-                self._validate_imported_body(stored)
-                with _writing_hierarchy(type(self)):
-                    super().save_base(raw, force_insert, force_update, using, update_fields)
-                return
-        using = using or router.db_for_write(type(self), instance=self)
-        kwargs = dict(raw=raw, force_insert=force_insert, force_update=force_update,
-                      using=using, update_fields=update_fields)
-        owner = self._hierarchy_column("path").model
-        targets = []
-        with transaction.atomic(using=using, savepoint=not raw):
-            if self.pk is not None and owner.system_queryset().using(using).filter(pk=self.pk).exists():
-                targets.append(owner(pk=self.pk))
-            if self.parent_id is not None:
-                targets.append(owner(pk=self.parent_id))
-            with lock_binding_targets(targets, using=using) as locked:
-                stored = next((row for row in locked if row.pk == self.pk), None)
-                # A caller may carry the committed path, never supply a new one.
-                # Check before reparenting replaces the in-memory path.
-                if "path" in self.__dict__ and self.path != (stored.path if stored else ""):
-                    raise ValidationError({"path": "The lineage path is persistence-owned."})
-                parent = next((row for row in locked if row.pk == self.parent_id), None)
-                if parent is not None:
-                    self._hierarchy_parent_field().set_cached_value(self, parent)
-                if stored is not None:
-                    self._hierarchy_saved_parent_id = stored.parent_id
-                with _writing_hierarchy(type(self)):
-                    if raw and stored is not None and owner is not type(self):
-                        # A loader may add an MTI body to an existing tree row.
-                        # Django's raw save writes only the child table; it may
-                        # not claim a different parent or scope for that body.
-                        self._validate_imported_body(stored)
-                        super().save_base(**kwargs)
-                    elif stored is None:
-                        self._save_created(**kwargs)
-                    else:
-                        self._validate_hierarchy_scope(update_fields)
-                        if self._hierarchy_needs_repath():
-                            path = self.path
-                            try:
-                                self._save_reparented(stored, **kwargs)
-                                self.validate_hierarchy_move()
-                            except Exception:
-                                self.path = path
-                                raise
-                        else:
-                            self._reject_cross_scope_parent(parent)
-                            super().save_base(**kwargs)
-        if "parent_id" in self.__dict__:
-            self._hierarchy_saved_parent_id = self.parent_id
-
-    def _validate_imported_body(self, stored: models.Model) -> None:
-        inherited = (
-            "path", "parent_id", *(self._hierarchy_column(name).attname for name in self.hierarchy_scope_fields),
-        )
-        if any(getattr(self, name) != getattr(stored, name) for name in inherited):
-            raise ValidationError("An imported body must retain its tree row's path, parent and scope.")
+        return bool(other.path and self.path.startswith(other.path))
 
     @classmethod
-    @contextmanager
-    def import_bodies(cls, bodies: Sequence[Self], *, using: str) -> Iterator[None]:
-        """Hold one batch of existing tree rows while importing only their MTI bodies.
+    def _path_owner(cls) -> type[HierarchyMixin]:
+        owner = cls._meta.get_field("path").model
+        if not issubclass(owner, HierarchyMixin):
+            raise ImproperlyConfigured("The concrete path table must own hierarchy persistence.")
+        return owner
 
-        Each raw save still checks its scope, its inherited values and the model's
-        persistence rules. Sharing these locked rows avoids a lock/read per body;
-        Django retains ownership of child insertion, signals and history.
-        """
+    @classmethod
+    def _scope_columns(cls) -> frozenset[str]:
+        return frozenset(cls._meta.get_field(name).attname for name in cls.hierarchy_scope_fields)
 
-        owner = cls._hierarchy_column("path").model
-        if owner is cls:
-            raise ValueError("Body imports require a multi-table child of a hierarchy row.")
-        for body in bodies:
-            body.validate_raw_persistence(system_write_reason(body))
-        with lock_binding_targets([owner(pk=body.pk) for body in bodies], using=using) as locked:
-            by_pk = {row.pk: row for row in locked}
-            token = _body_imports.set({**_body_imports.get(), **{id(body): by_pk[body.pk] for body in bodies}})
-            try:
-                yield
-            finally:
-                _body_imports.reset(token)
-
-    def _validate_hierarchy_scope(self, update_fields: Iterable[str] | None) -> None:
-        """A scope edit must keep the parent and existing children in one scope.
-
-        Moving an entire tree between owners requires its own admitted verb;
-        changing one row must never silently move or strand its descendants.
-        """
-
-        fields = [self._hierarchy_column(name) for name in self.hierarchy_scope_fields]
-        touched = [field for field in fields if field.attname in self.__dict__ and (
-            update_fields is None or field.name in update_fields or field.attname in update_fields
-        )]
-        if not touched:
-            return
-        rows = type(self).system_queryset(lock=("self",))
-        stored = rows.filter(pk=self.pk).values(*(field.attname for field in touched)).get()
-        changed = {field.attname: getattr(self, field.attname) for field in touched
-                   if stored[field.attname] != getattr(self, field.attname)}
-        if not changed:
-            return
-        self._reject_cross_scope_parent(self._hierarchy_parent())
-        if rows.filter(parent_id=self.pk).exclude(**changed).exists():
-            raise ValidationError("Move or detach this node's children before changing its scope.")
-
-    def _save_created(self, *args: Any, **kwargs: Any) -> None:
-        """Insert the row in :meth:`save`'s transaction, then derive its ``path`` from the parent's committed path."""
-
-        with type(self).initialize_rows([self]) as deferred:
-            super().save_base(*args, **kwargs)
-            parent = self._hierarchy_parent()
-            if parent is not None:
-                # Re-read the parent's committed path under lock before deriving the
-                # child prefix: a create racing a reparent of that parent would
-                # otherwise bake in a stale prefix that the reparent's cascade never
-                # reaches (the new row is not yet under the old prefix it rewrites).
-                fresh = self._locked_paths([parent.pk])
-                if parent.pk in fresh:
-                    parent.path = fresh[parent.pk]
-            self._reject_cross_scope_parent(parent)
-            new_path = self._hierarchy_path(parent)
-            if new_path != self.path:
-                rows = type(self).system_queryset().filter(pk=self.pk)
-                if deferred:
-                    # Below the hierarchy guard and deferred observers: the
-                    # creation version records the path with the row.
-                    super(AngeeQuerySetMixin, cast(AngeeQuerySetMixin, rows)).update(path=new_path)
-                else:
-                    self._write_hierarchy_path(rows, new_path)
-                self.path = new_path
-
-    def _save_reparented(self, stored: models.Model, **kwargs: Any) -> None:
-        """Prepare one parent-and-subtree write, retaining Django's save lifecycle."""
-
-        # A reparent is defined by the moved ``parent``, so persist it (and the
-        # derived ``path``) even under a partial ``update_fields`` that named
-        # neither — otherwise the FK and the cascaded paths would diverge.
-        update_fields = kwargs.get("update_fields")
-        if update_fields is not None:
-            kwargs["update_fields"] = set(update_fields) | {"parent", "path"}
-        old_path = self._lock_moved_paths()
-        owner = self._hierarchy_column("path").model
-        subtree = owner.system_queryset(lock=("self",)).using(kwargs["using"]).filter(**{
-            self._hierarchy_column(name).attname: getattr(stored, self._hierarchy_column(name).attname)
-            for name in self.hierarchy_scope_fields
-        })
-        if isinstance(subtree, RebacQuerySet) and (reason := system_write_reason(self)) is not None:
-            subtree = subtree.sudo(reason=reason)
-        if not old_path and owner.system_queryset().using(kwargs["using"]).filter(parent_id=self.pk).exists():
-            raise ValidationError({"path": "Cannot materialize an unmaterialized node with existing children."})
-        # Empty paths hold only their own row, never the whole table via LIKE '%'.
-        subtree = subtree.filter(path__startswith=old_path) if old_path else subtree.filter(pk=self.pk)
-        descendant_paths = list(subtree.order_by("pk").values_list("path", flat=True))
-        parent = self._hierarchy_parent()
-        self._reject_cycle(parent)
-        self._reject_cross_scope_parent(parent)
-        new_path = self._hierarchy_path(parent)
-        if descendant_paths:
-            self._validate_hierarchy_path_length(
-                len(new_path) + max(len(path) - len(old_path) for path in descendant_paths)
-            )
-        self.path = new_path
-        replacement = Concat(Value(new_path), Substr("path", len(old_path) + 1)) if old_path else Value(new_path)
-        self._hierarchy_move = (subtree, replacement, stored)
-        try:
-            super().save_base(**kwargs)
-        finally:
-            self._hierarchy_move = None
-
-    def _do_update(
-        self, base_qs: models.QuerySet[Any], using: str, pk_val: Any,
-        values: Sequence[tuple[models.Field, Any, Any]], update_fields: Collection[str] | None,
-        forced_update: Any, returning_fields: Sequence[models.Field],
-    ) -> list[tuple[Any, ...]]:
-        """Combine Django's prepared row values and every subtree path in one statement.
-
-        Django still owns field pre_save, signals, save guards and returned values.
-        Only the path-owning table expands to the subtree; CASE keeps all other
-        columns (including timestamps and audit stamps) local to the moved row.
-        """
-
-        if self._hierarchy_move is None or base_qs.model is not self._hierarchy_column("path").model:
-            return super()._do_update(base_qs, using, pk_val, values, update_fields, forced_update, returning_fields)
-        subtree, replacement, stored = self._hierarchy_move
-        # A full save prepares unchanged columns too. Do not turn those into
-        # collection edits of fields whose owning verb closes bulk writes.
-        updates = {
-            field.attname: Case(
-                When(
-                    pk=pk_val,
-                    then=value if hasattr(value, "resolve_expression") else Value(value, output_field=field),
-                ),
-                default=F(field.attname), output_field=field,
-            )
-            for field, _model, value in values
-            if field.name != "path" and (
-                hasattr(value, "resolve_expression") or value != getattr(stored, field.attname)
-            )
-        }
-        try:
-            count = self.save_update(lambda: self._write_hierarchy_path(subtree, replacement, **updates))
-        finally:
-            # The next save from a receiver must use its own committed state.
-            self._hierarchy_move = None
-        if not count:
-            return []
-        if returning_fields:
-            return list(base_qs.filter(pk=pk_val).values_list(*(field.attname for field in returning_fields)))
-        return [()]
-
-    def _write_hierarchy_path(
-        self,
-        queryset: models.QuerySet[Any],
-        path_value: Any,
-        **values: Any,
-    ) -> int:
-        """Rewrite the caller's system-scoped queryset inside its atomic block.
-
-        Skip only the hierarchy's external-write guard; the remaining queryset
-        chain, including REBAC, still owns authorization and persistence.
-        """
-
-        if isinstance(queryset, HierarchyQuerySet):
-            with _writing_hierarchy(queryset.model):
-                return queryset.owner_update(path=path_value, **values)
-        return queryset.update(path=path_value, **values)
-
-    def _lock_moved_paths(self) -> str:
-        """Row-lock this node and its new parent, refreshing committed paths.
-
-        Two overlapping reparents interleaving on stale in-memory paths is the
-        classic materialized-path hazard, so the moved node and its new parent are
-        read under the queryset's row-lock owner and their committed paths replace
-        the in-memory ones before validation and the cascade prefix derive from
-        them. Returns this row's committed (old) path.
-        """
-
-        pks = [self.pk] if self.parent_id is None else [self.pk, self.parent_id]
-        fresh = self._locked_paths(pks)
-        self.path = fresh.get(self.pk, self.path)
-        if self.parent_id is not None and self.parent_id in fresh:
-            parent = self._hierarchy_parent()
-            if parent is not None:
-                parent.path = fresh[self.parent_id]
-        return self.path
-
-    def _locked_paths(self, pks: list[Any]) -> dict[Any, str]:
-        """Return committed paths, serializing overlapping moves when supported."""
-
-        reader = type(self).system_queryset(lock=("self",))
-        return dict(reader.filter(pk__in=pks).values_list("pk", "path"))
-
-    def _hierarchy_needs_repath(self) -> bool:
-        """Return whether an existing row's ``parent`` moved (or its path is unset)."""
-
-        # An unrelated deferred save must not load tree columns into its UPDATE.
-        if "path" in self.__dict__ and not self.path:
-            return True
-        if "parent_id" not in self.__dict__:
-            return False
-        if self._hierarchy_saved_parent_id is not models.DEFERRED:
-            return self._hierarchy_saved_parent_id != self.parent_id
-        # A deferred load (``.only(...)`` excluding ``parent``) carries no baseline,
-        # so a reparent would be invisible if we compared ``parent_id`` to itself.
-        # Fetch the committed ``parent_id`` from the row to compare against the
-        # in-memory FK the caller may have moved.
-        return self._hierarchy_committed_parent_id() != self.parent_id
-
-    def _hierarchy_committed_parent_id(self) -> Any:
-        """Return this row's committed ``parent_id`` from the database."""
-
-        return (
-            type(self).system_queryset()
-            .filter(pk=self.pk)
-            .values_list("parent_id", flat=True)
-            .first()
-        )
-
-    def _hierarchy_parent(self) -> HierarchyMixin | None:
-        """Return the persisted parent, preserving Django's relation cache."""
-
-        if self.parent_id is None:
-            return None
-        field = self._hierarchy_parent_field()
-        if field.is_cached(self):
-            parent = field.get_cached_value(self)
-            if parent is not None and not parent._state.adding:
-                return cast("HierarchyMixin", parent)
-        parent_model = field.related_model
-        if parent_model is None or not issubclass(parent_model, HierarchyMixin):
-            raise ImproperlyConfigured("Hierarchy parents must compose HierarchyMixin.")
-        parent = parent_model.system_queryset().get(pk=self.parent_id)
-        field.set_cached_value(self, parent)
-        return cast("HierarchyMixin", parent)
-
-    def _hierarchy_path(self, parent: HierarchyMixin | None) -> str:
-        """Return this node's derived path under ``parent`` (a root when ``None``)."""
-
-        prefix = (parent.path or self.PATH_DELIMITER) if parent is not None else self.PATH_DELIMITER
-        path = prefix + f"{self.pk:0{self.path_segment_width}d}{self.PATH_DELIMITER}"
-        self._validate_hierarchy_path_length(len(path))
+    def _path_from(self, parent: HierarchyMixin | None) -> str:
+        if type(self.pk) is not int or self.pk < 0 or len(str(self.pk)) > self.path_segment_width:
+            raise ValidationError({"path": "Hierarchy keys must fit a nonnegative decimal path segment."})
+        prefix = self.PATH_DELIMITER if parent is None else parent.path
+        segment = f"{self.pk:0{self.path_segment_width}d}"
+        path = prefix + segment + self.PATH_DELIMITER
+        self._check_path_length(len(path))
         return path
 
-    def _validate_hierarchy_path_length(self, length: int) -> None:
-        """Reject paths that the concrete model's column cannot persist."""
-
-        limit = self._hierarchy_column("path").max_length
+    def _check_path_length(self, length: int) -> None:
+        limit = self._meta.get_field("path").max_length
         if limit is not None and length > limit:
             raise ValidationError({"parent": "Hierarchy depth exceeds the path column's maximum length."})
 
-    def _reject_cycle(self, parent: HierarchyMixin | None) -> None:
-        """Reject a reparent whose new parent is this node or one of its descendants."""
-
-        if parent is None or not self.path:
-            return
-        if parent.path.startswith(self.path):
-            raise ValidationError({"parent": "A node cannot be moved under itself or a descendant."})
-
-    def _reject_cross_scope_parent(self, parent: HierarchyMixin | None) -> None:
-        """Reject a parent that differs on any declared :attr:`hierarchy_scope_fields`."""
-
+    def _validate_parent(self, parent: HierarchyMixin | None) -> None:
         if parent is None:
             return
-        if not self.hierarchy_scope_fields:
+        if not parent.path:
+            raise ValidationError({"parent": "The parent must have a persisted hierarchy path."})
+        if parent.is_within(self):
+            raise ValidationError({"parent": "A node cannot contain its own parent."})
+        if any(getattr(self, name) != getattr(parent, name) for name in self._scope_columns()):
+            raise ValidationError({"parent": "The parent must belong to the same scope."})
+
+    def validate_hierarchy_parent(self) -> None:
+        """Validate a proposed parent against the saved tree and its scope."""
+        alias = self._state.db or router.db_for_write(type(self), instance=self)
+        owner = self._path_owner()
+        parent = owner._base_manager.using(alias).get(pk=self.parent_id) if self.parent_id is not None else None
+        self._validate_parent(parent)
+
+    def validate_hierarchy_move(self) -> None:
+        """Let model owners validate the resulting subtree before the move commits."""
+
+    @classmethod
+    def _nodes_under_root_locks(cls, keys: set[Any], *, using: str) -> dict[Any, HierarchyMixin]:
+        """Hold the current root of every affected node until the transaction ends."""
+        if not keys:
+            return {}
+        table = cls._path_owner()._base_manager.using(using)
+        nodes = table.in_bulk(keys)
+        if nodes.keys() != keys or any(not row.path for row in nodes.values()):
+            raise ValidationError({"parent": "Every hierarchy target must already be materialized."})
+        root_paths = {
+            row.PATH_DELIMITER + row.path.split(row.PATH_DELIMITER, 2)[1] + row.PATH_DELIMITER
+            for row in nodes.values()
+        }
+        roots = locked_rows(table.filter(path__in=root_paths))
+        nodes = table.in_bulk(keys)
+        if {row.path for row in roots} != root_paths or nodes.keys() != keys or any(
+            not any(row.is_within(root) for root in roots) for row in nodes.values()
+        ):
+            raise ValidationError({"parent": "The tree changed while it was being locked. Reload and retry."})
+        return nodes
+
+    @classmethod
+    def _has_locked_update_scope(cls, rows: models.QuerySet[Any], *, fields: frozenset[str]) -> bool:
+        scope = _tree_writer.get()
+        return bool(
+            scope is not None and "path" in fields and scope[0].model is cls
+            and scope[0].db == rows.db and scope[0].query.where == rows.query.where
+        ) or super()._has_locked_update_scope(rows, fields=fields)
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        scope = _tree_writer.get()
+        owner_write = scope is not None and scope[0].model is type(self) and scope[1] == reason
+        if owner_write:
             return
-        fields = [self._hierarchy_column(name) for name in self.hierarchy_scope_fields]
-        # The parent is a row of the hierarchy's own model; a multi-table child
-        # of it may not have a row in this model's table.
-        committed = type(parent).system_queryset().filter(pk=parent.pk).values(
-            *(field.attname for field in fields),
-        ).get()
-        for field in fields:
-            if getattr(self, field.attname) != committed[field.attname]:
-                raise ValidationError({"parent": f"Parent must belong to the same {field.name}."})
+        if previous is None:
+            if self.path:
+                raise ValidationError({"path": "The hierarchy path is assigned on creation."})
+            if not self._state.adding or self.parent_id is not None:
+                self.validate_hierarchy_parent()
+            return
+        columns = {"path", "parent_id"} | self._scope_columns()
+        if any(getattr(self, name) != getattr(previous, name) for name in fields & columns):
+            raise ValidationError("Change hierarchy membership through its owning reparent operation.")
+
+    @classmethod
+    def validate_bulk_insert(
+        cls, candidates: list[Any], *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        raise ValidationError("Create hierarchy rows with save() or create_forest().")
+
+    def validate_raw_persistence(self, reason: str | None) -> None:
+        raise ValidationError("Create hierarchy rows with save() or create_forest().")
+
+    @staticmethod
+    def _rewrite(rows: models.QuerySet[Any], *, reason: str, **fields: Any) -> int:
+        with system_context(reason=reason), _tree_writer.set((rows, reason)):
+            return rows.update(**fields)
+
+    def save_base(
+        self, raw: bool = False, force_insert: bool | tuple[ModelBase, ...] = False, force_update: bool = False,
+        using: str | None = None, update_fields: Iterable[str] | None = None,
+    ) -> None:
+        if raw:
+            self.validate_raw_persistence(system_write_reason(self))
+        alias = using or router.db_for_write(type(self), instance=self)
+        if not self._state.adding:
+            if force_insert:
+                raise ValidationError("Create a new instance to insert a hierarchy row.")
+            with _tree_writer.set(None):
+                super().save_base(raw, False, True, alias, update_fields)
+            return
+        owner = self._path_owner()
+        table = owner._base_manager.using(alias)
+        if force_update or update_fields is not None:
+            raise ValueError("A new hierarchy node requires a full insert.")
+        with _creating((self,), alias):
+            parent_key = self.parent_id
+            nodes = self._nodes_under_root_locks({parent_key} if parent_key is not None else set(), using=alias)
+            parent = nodes.get(parent_key)
+            self._validate_parent(parent)
+            prefix = parent.path if parent is not None else self.PATH_DELIMITER
+            self._check_path_length(len(prefix) + self.path_segment_width + len(self.PATH_DELIMITER))
+            with type(self).initialize_rows([self]):
+                super().save_base(using=alias, force_insert=(models.Model,))
+                path = self._path_from(parent)
+                if self._rewrite(table.filter(pk=self.pk), reason="hierarchy.initialize", path=path) != 1:
+                    raise ValidationError({"path": "The new hierarchy row could not be materialized."})
+                self.path = path
+
+    def reparent(self, parent: Self | None) -> Self:
+        """Authorize the move and rewrite the forward parent and entire path prefix together."""
+        if not isinstance(self, RecordAccessMixin):
+            raise ImproperlyConfigured("Reparenting requires the record-access owner.")
+        owner = self._path_owner()
+        alias = self._state.db or router.db_for_write(type(self), instance=self)
+        parent_key = None
+        if parent is not None:
+            if not isinstance(parent, owner) or parent._state.db != alias or parent._state.adding:
+                raise ValidationError({"parent": "The destination must be a persisted node in this tree."})
+            parent_key = parent.pk
+        if self._state.adding or self._state.db != alias:
+            raise ValidationError({"parent": "The source must be a persisted hierarchy node."})
+        actor = instance_actor(self)
+        reason = system_write_reason(self)
+        if actor is None and reason is None:
+            raise ValidationError({"parent": "Reparenting requires an actor or an audited system scope."})
+        table = owner._base_manager.using(alias)
+        with transaction.atomic(using=alias):
+            keys = {self.pk} if parent is None else {self.pk, parent_key}
+            nodes = self._nodes_under_root_locks(keys, using=alias)
+            stored = nodes[self.pk]
+            destination = nodes.get(parent_key)
+            source = type(self)._base_manager.using(alias).get(pk=self.pk)
+            target = source if destination is None else destination
+            if not isinstance(target, RecordAccessMixin):
+                raise ImproperlyConfigured("A hierarchy destination must support record access.")
+            scope = system_context(reason=reason) if actor is None and reason is not None else nullcontext()
+            with scope:
+                source.require_access("share", actor)
+                target.require_access("write", actor)
+            stored._validate_parent(destination)
+            if stored.parent_id == parent_key:
+                self.parent_id = parent_key
+                self.path = stored.path
+                return self
+            previous_path = stored.path
+            subtree = table.filter(HierarchyQuerySet.subtree_filter(stored))
+            entries = locked_rows(subtree)
+            next_path = stored._path_from(destination)
+            longest = max(len(row.path) for row in entries)
+            stored._check_path_length(longest - len(previous_path) + len(next_path))
+            relation = owner._meta.get_field("parent")
+            target_field = relation.target_field
+            assigned = Case(
+                When(pk=stored.pk, then=Value(parent_key, output_field=target_field)),
+                default=F(relation.attname), output_field=target_field,
+            )
+            changes = {
+                relation.attname: Cast(assigned, output_field=target_field),
+                "path": Concat(Value(next_path), Substr("path", len(previous_path) + 1)),
+            }
+            written = self._rewrite(subtree, reason="hierarchy.reparent", **changes)
+            if written != len(entries):
+                raise ValidationError({"parent": "The subtree changed during the move. Reload and retry."})
+            source.parent_id = parent_key
+            source.path = next_path
+            source.validate_hierarchy_move()
+        self.parent_id = parent_key
+        self.path = next_path
+        return self

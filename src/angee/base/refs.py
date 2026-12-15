@@ -1,207 +1,143 @@
-"""Generic record references backed by Django contenttypes.
+"""Identity and display values for references to Django records."""
 
-A polymorphic edge and a REBAC grant see a multi-table-inheritance row from
-different sides. An edge stores :func:`rebac.generic_target`, which owns the
-canonical write identity: a row is named by its topmost REBAC-typed MTI
-ancestor, and a row without a REBAC type cannot be named at all. The two edges
-that also name rows outside REBAC — a chatter thread on an ungated host, an
-import record link to a plain sink — store :func:`generic_pointer_target`, which falls
-back to Django's own generic-pointer identity for such a row.
-:func:`ancestor_object_refs` owns the read/grant fan-out.
-Model-owned edge contracts live in :mod:`angee.base.models.refs`.
-"""
-
-from __future__ import annotations
-
+from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
+from itertools import batched
 from typing import Any, Self
 
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import ImproperlyConfigured
-from django.db import models
-from rebac import ObjectRef, RebacMixin, to_object_ref
+from django.db import models, router
+from rebac import ActorLike, ObjectRef, anonymous_actor, generic_target, to_object_ref, to_subject_ref
+from rebac.display import deliver, is_display_row
 from rebac.field_backing import canonical_model
-from rebac.field_visibility import mark_denied_fields
+from rebac.field_visibility import mark_denied_fields, redacted_fields
 from rebac.resources import model_resource_type
 
+from angee.base.batching import query_batch_size
+from angee.base.identity import public_id_for
 from angee.base.lineage import concrete_child_models
-from angee.base.models.identity import public_id_for
 
 
 @dataclass(frozen=True, slots=True)
 class RecordRef:
-    """Frozen public identity for a model row reached through a generic pointer."""
+    """A structural identity. The reader decides whether it may be disclosed."""
 
     model_label: str
-    object_id: Any | None
+    object_id: Any
     public_id: str
     resource_type: str
 
     @classmethod
     def from_instance(cls, instance: models.Model) -> Self:
-        """Project an instance through this value's canonical model/primary-key constructor."""
-
         return cls.from_model(type(instance), instance.pk)
 
     @classmethod
     def from_model(cls, model: type[models.Model], object_id: Any) -> Self:
-        """Build a public reference from an already resolved model and primary key."""
-
-        return cls(
-            model_label=model._meta.label,
-            object_id=object_id,
-            public_id=public_id_for(model, object_id),
-            resource_type=model_resource_type(model) or "",
-        )
+        return cls(model._meta.label, object_id, public_id_for(model, object_id), model_resource_type(model) or "")
 
 
-def render_reference(
-    model_label: str, record_id: str, *, readable_label: str | None = None,
-) -> str:
-    """Render a permitted label, or only type and id for an unreadable reference.
+def render_reference(model_label: str, record_id: str, *, readable_label: str | None = None) -> str:
+    """Use the caller's readable label or fall back to the public identity."""
+    return readable_label if readable_label is not None else f"{model_label} {record_id}"
 
-    The caller owns its read decision and supplies the model's public identity.
-    """
 
-    if readable_label is not None:
-        return readable_label
-    return f"{model_label} {record_id}"
+def record_display_label(record: models.Model) -> str:
+    """Use Django's string representation only for a readable record."""
+    if is_display_row(record):
+        reference = RecordRef.from_instance(record)
+        return render_reference(reference.model_label, reference.public_id)
+    return str(record)
 
 
 def redacted_reference(
-    model: type[models.Model], pk: Any, *, actor: Any = None, using: str | None = None,
+    model: type[models.Model], pk: Any, *, actor: ActorLike | None = None, using: str | None = None,
 ) -> models.Model:
-    """An identity-only projection for a typed relation, with the native redaction ledger.
-
-    Construct from identity alone: no secret column is fetched, defaulted or
-    left deferred for a later resolver to load. Ordinary target detail fields
-    remain null; its Node identity and display label can still be rendered.
-    """
-
-    values = {field.attname: pk if field.primary_key else None for field in model._meta.concrete_fields}
-    row = model(**values)
-    hidden = {field.name for field in model._meta.concrete_fields if not field.primary_key}
-    mark_denied_fields(row, hidden, mode="redact")
-    row._state.adding = False
-    row._state.db = using
-    setattr(row, "_rebac_display_only", True)
-    if isinstance(row, RebacMixin) and actor is not None:
-        row.with_actor(actor)
+    """Create a display row from its key with every other column already redacted."""
+    shared_keys = {owner._meta.pk for owner in _pk_lineage(model)}
+    fields = model._meta.concrete_fields
+    row = model.from_db(
+        using,
+        [field.attname for field in fields],
+        [pk if field in shared_keys else None for field in fields],
+    )
+    reader = to_subject_ref(actor) if actor is not None else anonymous_actor()
+    deliver((row,), model=model, actor=reader, field_mode="redact")
+    hidden = {field.name for field in fields if field not in shared_keys}
+    mark_denied_fields(row, hidden - redacted_fields(row), mode="redact")
     return row
 
 
-def record_view_refs(*records: RecordRef) -> tuple[RecordRef, ...]:
-    """Include existing inherited views of canonical records, querying ids in batches."""
-
-    result = list(dict.fromkeys(records))
-    grouped: dict[type[models.Model], set[Any]] = {}
-
-    def children(parent: type[models.Model], ids: set[Any]) -> None:
-        for child in concrete_child_models(parent):
-            grouped.setdefault(child, set()).update(ids)
-            children(child, ids)
-
+def record_view_refs(*records: RecordRef, using: str | None = None) -> tuple[RecordRef, ...]:
+    """Include existing concrete specializations of the given record identities."""
+    result = dict.fromkeys(records)
+    selections: dict[type[models.Model], set[Any]] = defaultdict(set)
     for record in result:
-        children(apps.get_model(record.model_label), {record.object_id})
-    for child, ids in grouped.items():
-        present = child._base_manager.filter(pk__in=ids).values_list("pk", flat=True)
-        result.extend(RecordRef.from_model(child, pk) for pk in present)
-    return tuple(dict.fromkeys(result))
-
-
-def ancestor_object_refs(obj: models.Model) -> tuple[ObjectRef, ...]:
-    """Return every REBAC identity ``obj`` IS-A, nearest identity first.
-
-    The **read/grant fan-out** dual of :func:`rebac.generic_target`: ``obj``'s own
-    identity first (raises :class:`TypeError` if its model declares no
-    ``rebac_resource_type``), then each REBAC-registered concrete MTI ancestor it shares
-    a primary key with (``parties.Person`` IS-A ``parties.Party``). Every identity shares
-    ``obj``'s REBAC id, so a grant or read on any ancestor type reaches the same row —
-    the reason a foreign key typed to a parent still scopes the child in. Returned
-    eagerly as a tuple, so the fail-fast fires at the call rather than on first iteration.
-    """
-
-    own = to_object_ref(obj)
-    refs = [own]
-    seen = {own.resource_type}
-    for ancestor in _pk_ancestor_chain(type(obj)._meta.concrete_model or type(obj)):
-        resource_type = model_resource_type(ancestor)
-        if resource_type is not None and resource_type not in seen:
-            seen.add(resource_type)
-            refs.append(ObjectRef(resource_type, own.resource_id))
-    return tuple(refs)
+        if not record.model_label or record.object_id is None:
+            continue
+        try:
+            model = apps.get_model(record.model_label)
+        except (LookupError, ValueError):
+            continue
+        pending = list(concrete_child_models(model))
+        while pending:
+            child = pending.pop()
+            selections[child].add(record.object_id)
+            pending.extend(concrete_child_models(child))
+    for model in sorted(selections, key=lambda child: child._meta.label_lower):
+        rows = model._base_manager.db_manager(using).order_by("pk").values_list("pk", flat=True)
+        for keys in batched(selections[model], query_batch_size(rows)):
+            result.update(dict.fromkeys(RecordRef.from_model(model, pk) for pk in rows.filter(pk__in=keys)))
+    return tuple(result)
 
 
 def generic_pointer_model(model: type[models.Model]) -> type[models.Model]:
-    """Return the model a generic pointer stores for rows of ``model``.
-
-    A gated row is named by its canonical REBAC model
-    (:func:`rebac.field_backing.canonical_model`), so a multi-table child shares
-    its typed parent's edges and the schema's target relations reach it. An
-    ungated row, which no schema relation can name, keeps its own concrete
-    model: Django's generic-pointer default. Only an edge that admits ungated
-    rows (a chatter thread, an import record link) uses this; an edge whose
-    schema authorizes its target stores :func:`rebac.generic_target` directly.
-    """
-
-    return canonical_model(model) or model._meta.concrete_model or model
+    """Use REBAC's canonical table for typed rows and Django's table for other rows."""
+    return canonical_model(model) or model._meta.concrete_model
 
 
 def generic_pointer_target(record: models.Model) -> tuple[ContentType, Any]:
-    """Return the content type and id a generic pointer stores for ``record``.
+    """Return the values a canonical generic pointer stores for this record."""
+    if canonical_model(type(record)) is not None:
+        target = generic_target(record)
+        return target.content_type, target.object_id
+    if record.pk is None:
+        raise ValueError(f"An unsaved {record._meta.label} has no primary key to reference.")
+    alias = record._state.db or router.db_for_read(type(record), instance=record)
+    return ContentType.objects.db_manager(alias).get_for_model(record), record.pk
 
-    :func:`rebac.generic_target`'s identity for a gated row, Django's own for an
-    ungated one; see :func:`generic_pointer_model`.
-    """
 
-    return ContentType.objects.get_for_model(generic_pointer_model(type(record))), record.pk
-
-
-def _pk_ancestor_chain(model: type[models.Model]) -> Iterator[type[models.Model]]:
-    """Yield ``model`` then each concrete MTI ancestor it shares its primary key with.
-
-    Follows only the single primary-key ``parent_link`` at each level. A secondary MTI
-    parent keeps its own primary key, so ``model``'s pk does not address that row and
-    fanning an edge or grant onto its content type would corrupt; more than one concrete
-    parent path is that ambiguous multiple-MTI shape and fails fast.
-    """
-
-    current: type[models.Model] | None = model
-    while current is not None:
-        yield current
-        parents = current._meta.parents
-        if len(parents) > 1:
-            raise ValueError(
-                f"{current._meta.label} has more than one concrete parent; a canonical "
-                "record target is defined only along a single primary-key MTI chain."
-            )
-        current = next(iter(parents), None)
+def _pk_lineage(model: type[models.Model]) -> Iterator[type[models.Model]]:
+    """Follow only Django parent links that share the row's primary key."""
+    owner = model._meta.concrete_model
+    while True:
+        yield owner
+        link = owner._meta.pk
+        if not isinstance(link, models.OneToOneField) or not link.remote_field.parent_link:
+            return
+        owner = link.related_model
 
 
 def canonical_link_path(model: type[models.Model]) -> tuple[str, ...]:
-    """Return the primary-key parent links from ``model`` up to its canonical REBAC model.
-
-    A relation declared on the canonical model, such as the ``GenericRelation`` a
-    polymorphic edge keys on through :func:`rebac.generic_target`, is reached from a
-    multi-table child through these links: Django's generic relation would key the
-    child's rows on the child's own content type, which no edge stores. Empty for a
-    canonical model, a proxy of one, or an ungated model.
-    """
-
-    target = canonical_model(model)
-    if target is None:
+    """Return the Django relation path from this model to its canonical table."""
+    canonical = canonical_model(model)
+    if canonical is None:
         return ()
-    chain = list(_pk_ancestor_chain(model._meta.concrete_model or model))
-    if target not in chain:
-        raise ValueError(f"{model._meta.label} does not share its primary key with {target._meta.label}.")
-    links = []
-    for step, parent in zip(chain, chain[1:], strict=False):
-        if step is target:
-            break
-        link = step._meta.parents[parent]
-        if link is None:
-            raise ImproperlyConfigured(f"{step._meta.label} has no concrete parent link to {parent._meta.label}.")
-        links.append(link.name)
-    return tuple(links)
+    path = []
+    for owner in _pk_lineage(model):
+        if owner is canonical:
+            return tuple(path)
+        path.append(owner._meta.pk.name)
+    raise ValueError(f"{model._meta.label} does not share the key of {canonical._meta.label}.")
+
+
+def ancestor_object_refs(record: models.Model) -> tuple[ObjectRef, ...]:
+    """Return the record and its shared-key REBAC ancestor identities."""
+    ref = to_object_ref(record)
+    ancestors = {ref.resource_type: ref}
+    for model in _pk_lineage(type(record)):
+        resource_type = model_resource_type(model)
+        if resource_type:
+            ancestors.setdefault(resource_type, ObjectRef(resource_type, ref.resource_id))
+    return tuple(ancestors.values())

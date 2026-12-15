@@ -1,78 +1,22 @@
-"""Guarded transition methods for ``StateField`` columns.
+"""Declare and execute model-owned state transitions.
 
-API contract:
-
-``StateTransitions(field, graph, policy_setting=None)`` opts one ``StateField``
-on a ``StateTransitionsMixin`` host into guarding and binds it to the declared
-source-to-target graph. Graph keys are source values or source lists; graph
-values are target values or target lists.
-Values are normalized through the field, so callers may use enum members, stored
-values, or the enum member names the field accepts.
-
-``policy_setting`` names a composed Django settings key holding a policy overlay
-``{"allow": [[source, target], ...], "deny": [[source, target], ...]}`` whose edge
-values are enum values (strings). The overlay is merged over the declared graph
-when a transition runs — ``allow`` adds edges, ``deny`` removes them, deny winning
-over allow — so a deployment enables or disables specific edges through composed
-settings (autoconfig defaults overridden by the project ``settings.yaml``) with no
-code change. Reading the overlay at call time is what lets composed settings and
-test overrides take effect.
-
-``@transition(field, source=..., target=..., conditions=[...], on_success=...,
-policy=...)`` decorates the model's own transition methods. ``source`` is a single
-value or a list of values. Conditions are pure ``condition(instance)`` callables;
-a false condition raises ``TransitionNotAllowed`` and the method body does not run.
-``on_success`` is an explicit ``hook(instance, source, target)`` callback; there is
-no signal dispatch. ``policy`` marks a transition whose edge is governed by the
-declaration's ``policy_setting``: such an edge need not appear in the declared
-graph (it may be default-disabled), so class construction does not require it, and
-calling the method while the policy leaves the edge disabled raises
-``TransitionNotAllowed``. A policy-enabled edge still runs the declared guards and
-conditions. Model methods and their callers own the exposed actions.
-
-The decorated method body runs after the source/graph/condition checks and before
-the target write. The primitive owns the state write and then calls
-``on_success``. Persistence is explicit: ``save_state`` writes the state together
-with ``StateTransitionsMixin.transition_fields`` supplied by the method body.
-Illegal transitions raise ``TransitionNotAllowed`` with the field, source, and
-target in the message.
-The body, target write and success hook share one ``transaction.atomic``, so a
-hook failure rolls back the body's database writes too. Existing outer
-transactions compose through Django savepoints; commit callbacks wait for the
-outermost transaction.
-
-``get_transition_save_field(instance)`` exposes the active save context's field
-attname, or ``None``, for model save guards without inspecting private markers.
-
-``StateTransitions.get_field_names(model)`` returns the names of fields guarded
-by declarations on the model or its ancestors, including multi-table parents.
-
-``StateTransitions.copy_persisted_state(instance, source, fields)`` copies named
-fields, including guarded state, from an owner's persisted copy of the same row.
-It asserts the same concrete model and primary key and a persisted source
-(``not source._state.adding``). All requested values must already be loaded on
-``source``; a deferred value raises ``KeyError`` before any copy. It uses normal
-field descriptors and invalidates relation caches without querying or saving.
-Use ``refresh_from_db`` for native database reloads; its authorization is private.
-
-Direct Python assignment to a guarded field is rejected at descriptor level after
-initial model construction, including on composed and inherited concrete models.
-The descriptor still permits initial loading,
-idempotent field normalization, and the primitive's own target write, so existing
-``StateField`` users are untouched unless they declare ``StateTransitions``.
+A model declares one graph per guarded StateField. A decorated method executes
+under that graph and any settings overlay. Its body, target assignment and
+success hook share one transaction. The hook owns persistence, with save_state
+provided for ordinary Django writes.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import wraps
 from typing import Any, NoReturn, cast
 
 from django.conf import settings
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
-from django.db import models, transaction
+from django.db import models, router, transaction
 from django.db.models.fields.mixins import FieldCacheMixin
 from django.db.models.signals import class_prepared
 from django.dispatch import receiver
@@ -84,71 +28,48 @@ from angee.base.models.persistence import PersistenceMixin
 Condition = Callable[[models.Model], bool]
 SuccessHook = Callable[..., None]
 TransitionMethod = Callable[..., Any]
+type _Edge = tuple[str | None, str | None]
+
+
+@dataclass(frozen=True)
+class _PendingState:
+    key: Any
+    using: str | None
+    edge: _Edge
 
 
 @dataclass
-class _TransitionSpec:
-    """Model-method transition declaration captured by ``transition``."""
-
+class _Transition:
     field: StateField
     source: Any
     target: Any
     conditions: tuple[Condition, ...]
     on_success: SuccessHook | None
-    policy: str | None = None
-    name: str = ""
+    policy: str | None
+    name: str
     declaration: StateTransitions | None = None
 
 
-def _transition_spec(value: Any) -> _TransitionSpec | None:
-    """Read decorator metadata preserved by functools.wraps on transition methods."""
-
-    # Ordinary Python methods have no transition declaration.
-    spec = getattr(value, "_angee_transition_spec", None)
-    return spec if isinstance(spec, _TransitionSpec) else None
+def _spec(method: Any) -> _Transition | None:
+    spec = getattr(method, "_angee_transition_spec", None)
+    return spec if isinstance(spec, _Transition) else None
 
 
 def transition(
-    field: StateField,
-    *,
-    source: Any,
-    target: Any,
+    field: StateField, *, source: Any, target: Any,
     conditions: list[Condition] | tuple[Condition, ...] | None = None,
-    on_success: SuccessHook | None = None,
-    policy: str | None = None,
+    on_success: SuccessHook | None = None, policy: str | None = None,
 ) -> Callable[[TransitionMethod], TransitionMethod]:
-    """Decorate a model method as a guarded transition for ``field``.
-
-    The matching ``StateTransitions`` declaration validates the source and target
-    against its declared graph when the model class is built. At call time the
-    wrapper checks the current source against the policy-merged graph, evaluates
-    pure conditions, runs the method body, writes the target state, and invokes the
-    explicit success hook. The ``save_state`` is the common ``on_success`` hook for
-    ordinary models that persist the transitioned state plus fields touched by the
-    method body. ``policy`` marks a policy-governed edge (see the module docstring):
-    it is validated against the declaration's ``policy_setting`` overlay at call
-    time rather than required in the declared graph at class-build time.
-    """
-
-    spec = _TransitionSpec(
-        field=field,
-        source=source,
-        target=target,
-        conditions=tuple(conditions or ()),
-        on_success=on_success,
-        policy=policy,
-    )
+    """Declare a method that may move a guarded state from source to target."""
 
     def decorate(method: TransitionMethod) -> TransitionMethod:
+        spec = _Transition(field, source, target, tuple(conditions or ()), on_success, policy, method.__qualname__)
+
         @wraps(method)
         def wrapped(instance: models.Model, *args: Any, **kwargs: Any) -> Any:
-            declaration = spec.declaration
-            if declaration is None:
-                raise ImproperlyConfigured(
-                    f"{method.__qualname__} is decorated as a transition but no "
-                    "StateTransitions declaration guards its field."
-                )
-            return declaration.run(instance, spec, method, args, kwargs)
+            if spec.declaration is None:
+                raise ImproperlyConfigured(f"{spec.name} has no StateTransitions declaration for its field.")
+            return spec.declaration.run(instance, spec, method, args, kwargs)
 
         setattr(wrapped, "_angee_transition_spec", spec)
         return wrapped
@@ -156,573 +77,416 @@ def transition(
     return decorate
 
 
-class StateTransitionsMixin(PersistenceMixin):
-    """Own guarded hydration, declarations and companion fields for state saves.
+def _values(value: Any) -> Iterable[Any]:
+    return value if isinstance(value, (list, tuple, set, frozenset)) else (value,)
 
-    Assign ``transition_fields`` to the names of extra fields the next
-    ``save_state`` must write with the guarded state. It defaults to an immutable
-    empty set. The save hook consumes these names and resets the attribute to an
-    empty ``frozenset`` even when its concurrency check or save fails. Readers
-    may inspect it during the save; callers replace it, never delete it.
-    ``force_state`` uses the same contract for saved rows and clears it after
-    an unsaved in-memory write. Other saves do not consume it.
-    """
+
+def _state_key(field: StateField, value: Any) -> str | None:
+    member = field.to_python(value)
+    return str(member) if member is not None else None
+
+
+def _refused(field: StateField, source: Any, target: Any, reason: str) -> NoReturn:
+    before, after = _state_key(field, source), _state_key(field, target)
+    raise TransitionNotAllowed(f"{field.name} transition from {before} to {after} is not allowed: {reason}.")
+
+
+class StateTransitionsMixin(PersistenceMixin):
+    """Hydrate guarded columns and admit writes through persistence-aware managers."""
 
     transition_fields: set[str] | frozenset[str] = frozenset()
-    _angee_transition_write_fields: set[str] | None = None
-    _angee_transition_save: str | None = None
+    _state_writes: frozenset[str] = frozenset()
+    _transition_save_field: str | None = None
+    _pending_state: Mapping[str, _PendingState] = {}
 
     class Meta:
         abstract = True
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        for declaration in StateTransitions._iter_declarations(cls):
-            # Django fields acquire model only when contribute_to_class binds them.
-            if getattr(declaration.field, "model", None) is not None:
-                field_name = declaration.field.name
-                # Django removes inherited abstract fields with a None class declaration.
-                # Options still belongs to the parent while __init_subclass__ runs.
-                if cls.__dict__.get(field_name, declaration.field) is None:
-                    raise ImproperlyConfigured(
-                        f"{cls.__module__}.{cls.__qualname__}.{declaration.name} "
-                        f"cannot remove guarded StateField {field_name!r}."
-                    )
-                declaration.revalidate_for(cls)
+        for declaration in StateTransitions._declarations(cls):
+            # ModelBase installs field contributions after __init_subclass__.
+            if cls.__dict__.get(declaration.field.name, declaration.field) is None:
+                raise ImproperlyConfigured(f"{cls.__name__} cannot remove guarded StateField {declaration.field.name!r}.")
+            declaration.revalidate_for(cls)
+
+    @contextmanager
+    def _allow_state_writes(self, fields: Iterable[str]) -> Iterator[None]:
+        previous = self._state_writes
+        self._state_writes = previous.union(fields)
+        try:
+            yield
+        finally:
+            self._state_writes = previous
+
+    @contextmanager
+    def _save_transition(self, field: str) -> Iterator[None]:
+        previous = self._transition_save_field
+        self._transition_save_field = field
+        try:
+            yield
+        finally:
+            self._transition_save_field = previous
 
     def refresh_from_db(
-        self,
-        using: str | None = None,
-        fields: Iterable[str] | None = None,
+        self, using: str | None = None, fields: Iterable[str] | None = None,
         from_queryset: models.QuerySet[Any] | None = None,
     ) -> None:
-        """Reload native stored state without treating hydration as a transition."""
+        guarded = StateTransitions.get_field_names(type(self))
+        selected = None if fields is None else tuple(fields)
+        self._forget_pending(guarded if selected is None else selected)
+        with self._allow_state_writes(guarded):
+            super().refresh_from_db(using=using, fields=selected, from_queryset=from_queryset)
 
-        with StateTransitions._reload_state(self):
-            super().refresh_from_db(using=using, fields=fields, from_queryset=from_queryset)
+    def _forget_pending(self, fields: Iterable[str]) -> None:
+        if self._pending_state:
+            discarded = set(fields)
+            self._pending_state = {name: plan for name, plan in self._pending_state.items() if name not in discarded}
+
+    @classmethod
+    def persistence_fields(cls, declaration: str) -> frozenset[str]:
+        columns = super().persistence_fields(declaration)
+        if declaration == "immutable_fields":
+            return columns | StateTransitions.get_field_names(cls)
+        return columns
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        """Authorize only the staged edge against the shared persistence lock."""
+        allowed = self._allowed_immutable_fields
+        try:
+            for name in fields & StateTransitions.get_field_names(type(self)):
+                field = cast(StateField, self._meta.get_field(name))
+                plan = self._pending_state.get(name)
+                proposed = getattr(self, name)
+                if previous is None:
+                    if not self._state.adding:
+                        _refused(field, None, proposed, "the persisted row disappeared")
+                    continue
+                committed = getattr(previous, name)
+                actual = (_state_key(field, committed), _state_key(field, proposed))
+                if plan is None:
+                    if actual[0] != actual[1]:
+                        _refused(field, committed, proposed, "a guarded write requires a model transition")
+                elif (plan.key, plan.using) != (previous.pk, previous._state.db):
+                    _refused(field, committed, proposed, "the transition belongs to another row")
+                elif plan.edge != actual:
+                    _refused(field, committed, proposed, "state changed under a concurrent transition")
+                else:
+                    self._allowed_immutable_fields |= {name}
+            super().validate_persistence(previous, fields=fields, reason=reason)
+        finally:
+            self._allowed_immutable_fields = allowed
+
+    def _validate_persistence_save(
+        self, *, using: str, reason: str | None, force_insert: bool, update_fields: frozenset[str] | None,
+    ) -> None:
+        try:
+            super()._validate_persistence_save(
+                using=using, reason=reason, force_insert=force_insert, update_fields=update_fields,
+            )
+        finally:
+            self._pending_state = {}
 
 
 class StateTransitions:
-    """Declaration that guards one ``StateField`` and its model methods.
+    """One guarded field, its declared edges, and an optional live settings overlay."""
 
-    Declare this in the model body after the field it guards:
-
-    ``status_transitions = StateTransitions(status, {Status.DRAFT: [Status.READY]})``
-
-    Then decorate the model's own methods with ``@transition(status, ...)``.
-    An abstract donor may reference another abstract source's field. Django's
-    ``class_prepared`` binds that guard only to concrete hosts composing the donor;
-    the source field and hosts without the donor remain unchanged.
-    The field's native descriptor guards assignment; the declaration and
-    ``StateTransitionsMixin`` validate decorated methods against the
-    source-to-target graph during class construction. An optional ``policy_setting``
-    names a composed settings key whose overlay enables or disables edges over
-    that graph at call time (see the module docstring). It
-    is intentionally local to the model class: no global registry, no off-model
-    flow object, and no hidden success dispatch.
-    """
-
-    def __init__(
-        self,
-        field: StateField,
-        graph: Mapping[Any, Any],
-        policy_setting: str | None = None,
-    ) -> None:
-        """Store the field, declared graph, and optional policy-overlay setting."""
-
+    def __init__(self, field: StateField, graph: Mapping[Any, Any], policy_setting: str | None = None) -> None:
         if not isinstance(field, StateField):
             raise TypeError("StateTransitions can guard only a StateField.")
         self.field = field
         self.graph = graph
         self.policy_setting = policy_setting
         self.name = ""
-        self._declared: dict[str, set[str]] = {}
 
     def contribute_to_class(self, cls: type[models.Model], name: str) -> None:
-        """Attach the declaration and validate the declaring class's methods."""
-
-        self.name = name
-        self.owner = cls
-        setattr(cls, name, self)
-        # Django fields acquire model only when contribute_to_class binds them.
         field_owner = getattr(self.field, "model", None)
-        if field_owner is None or field_owner is not cls and not (cls._meta.abstract and field_owner._meta.abstract):
+        if field_owner is None or (field_owner is not cls and not (cls._meta.abstract and field_owner._meta.abstract)):
             raise ImproperlyConfigured(f"{cls.__name__}.{name} must follow a local or abstract source StateField.")
-
-        self._declared = self._normalize_graph()
-        if field_owner is cls:
-            self.field.transition_guard = self
         if not issubclass(cls, StateTransitionsMixin):
-            raise ImproperlyConfigured(
-                f"{cls._meta.label} must inherit StateTransitionsMixin to host StateTransitions."
-            )
+            raise ImproperlyConfigured(f"{cls._meta.label} must inherit StateTransitionsMixin to host StateTransitions.")
 
-        for method_name, value in cls.__dict__.items():
-            spec = _transition_spec(value)
-            if spec is None or not self._matches_field(spec.field):
-                continue
-            spec.name = method_name
-            spec.declaration = self
-            self._validate_declared_transition(spec)
+        self.owner = cls
+        self.name = name
+        self._edges = self._declared_edges()
+        if field_owner is cls:
+            if self.field.transition_guard is not None:
+                raise ImproperlyConfigured(f"{cls._meta.label}.{self.field.name} has competing transition guards.")
+            self.field.transition_guard = self
+        setattr(cls, name, self)
+        for method in vars(cls).values():
+            spec = _spec(method)
+            if spec is not None and spec.field.name == self.field.name:
+                self._validate(spec)
+                spec.declaration = self
+
+    @staticmethod
+    def _declarations(model: type[models.Model]) -> Iterator[StateTransitions]:
+        seen: set[StateTransitions] = set()
+        for owner in model.__mro__:
+            for value in vars(owner).values():
+                if isinstance(value, StateTransitions) and value not in seen:
+                    seen.add(value)
+                    yield value
 
     @classmethod
     def get_field_names(cls, model: type[models.Model]) -> frozenset[str]:
-        """Return guarded state field names, including inherited declarations."""
-
-        return frozenset(value.field.name or value.field.attname for value in cls._iter_declarations(model))
-
-    @classmethod
-    def _iter_declarations(cls, model: type[models.Model]) -> Iterator[StateTransitions]:
-        """Yield each reachable declaration once, in model MRO order."""
-
-        seen: set[int] = set()
-        for owner in model.__mro__:
-            for value in vars(owner).values():
-                if isinstance(value, cls) and id(value) not in seen:
-                    seen.add(id(value))
-                    yield value
+        """Return guarded columns contributed to this model by its MRO."""
+        return frozenset(declaration.field.name for declaration in cls._declarations(model))
 
     def revalidate_for(self, cls: type[models.Model]) -> None:
-        """Re-run this declaration's class-build validation against ``cls``'s MRO.
-
-        ``contribute_to_class`` validates only the *declaring* class's own methods.
-        The native model capability validates each final class at subclass
-        creation; field cloning carries its descriptor and declaration. The complete
-        MRO must satisfy the same class-build checks —
-        every reachable ``@transition`` method still guards a declared or policy
-        edge. It validates without mutating ``cls`` (no descriptor install).
-
-        Deliberately stricter than runtime dispatch: at call time a decorated
-        method runs under its *own* bound declaration (``spec.declaration``), but
-        here every reachable spec that matches this declaration's field is checked
-        against *this* declaration's graph — including one bound to another
-        declaration for the same field. This over-approximation is what gives the
-        composition check teeth: it rejects a reorder that brings a transition method and
-        a narrower same-field declaration together, at build time, rather than
-        trusting the emitted MRO to dispatch it to a graph that happens to allow
-        it. With the usual single declaration per field the two are equivalent (a
-        field's specs are all bound to the one declaration that guards it).
-        """
-
-        self._declared = self._normalize_graph()
+        """Validate inherited transition methods against this declaration's graph."""
         seen: set[str] = set()
-        for klass in cls.__mro__:
-            for method_name, value in vars(klass).items():
-                if method_name in seen:
+        for owner in cls.__mro__:
+            for name, method in vars(owner).items():
+                if name in seen:
                     continue
-                spec = _transition_spec(value)
-                if spec is None or not self._matches_field(spec.field):
-                    continue
-                seen.add(method_name)
-                self._validate_declared_transition(spec)
+                spec = _spec(method)
+                if spec is not None and spec.field.name == self.field.name:
+                    self._validate(spec)
+                    seen.add(name)
 
-    def run(
-        self,
-        instance: models.Model,
-        spec: _TransitionSpec,
-        method: TransitionMethod,
-        args: tuple[Any, ...],
-        kwargs: dict[str, Any],
-    ) -> Any:
-        """Execute the body, target write and success hook atomically."""
+    def _declared_edges(self) -> set[_Edge]:
+        return {
+            (_state_key(self.field, source), _state_key(self.field, target))
+            for starts, ends in self.graph.items()
+            for source in _values(starts)
+            for target in _values(ends)
+        }
 
-        source, target = self._allowed_values(instance, spec)
+    def _validate(self, spec: _Transition) -> None:
+        if spec.policy is not None:
+            if not self.policy_setting:
+                raise ImproperlyConfigured(f"{spec.name} requires a policy_setting on {self.name}.")
+            return
+        end = _state_key(self.field, spec.target)
+        for source in _values(spec.source):
+            start = _state_key(self.field, source)
+            if (start, end) not in self._edges:
+                raise ImproperlyConfigured(
+                    f"{spec.name} declares {self.field.name} from {start} to {end}, "
+                    f"but that pair is not in {self.name}."
+                )
 
-        with transaction.atomic():
-            result = method(instance, *args, **kwargs)
-            self._write_target(instance, target)
-            if spec.on_success is not None:
-                with _transition_save_context(instance, self.field.attname):
-                    spec.on_success(instance, source, target)
-        return result
+    def _overlay(self, overlay: Mapping[str, Any], verb: str) -> set[_Edge]:
+        label = f"settings.{self.policy_setting}[{verb!r}]"
+        raw_edges = overlay.get(verb, ())
+        if not isinstance(raw_edges, Sequence) or isinstance(raw_edges, str):
+            raise ImproperlyConfigured(f"{label} must be a list of [source, target] pairs.")
+        edges: set[_Edge] = set()
+        for edge in raw_edges:
+            if not isinstance(edge, Sequence) or isinstance(edge, str) or len(edge) != 2:
+                raise ImproperlyConfigured(f"{label} edge {edge!r} must be a [source, target] pair.")
+            for value in edge:
+                if enum_member_for(self.field.choices_enum, value) is None:
+                    raise ImproperlyConfigured(
+                        f"{label} edge {edge!r} names unknown state {value!r} for {self.field.name}."
+                    )
+            edges.add((_state_key(self.field, edge[0]), _state_key(self.field, edge[1])))
+        return edges
+
+    def _effective_edges(self) -> set[_Edge]:
+        overlay = getattr(settings, self.policy_setting, None) if self.policy_setting else None
+        if overlay is None:
+            return self._edges
+        if not isinstance(overlay, Mapping):
+            raise ImproperlyConfigured(f"settings.{self.policy_setting} must be a mapping with allow and deny edges.")
+        return (self._edges | self._overlay(overlay, "allow")) - self._overlay(overlay, "deny")
+
+    def _admit(self, instance: models.Model, spec: _Transition) -> tuple[Any, Any]:
+        source = self.field.to_python(getattr(instance, self.field.attname))
+        target = self.field.to_python(spec.target)
+        start, end = _state_key(self.field, source), _state_key(self.field, target)
+        edges = self._effective_edges()
+        sources = {_state_key(self.field, value) for value in _values(spec.source)}
+        if start not in sources or (start, end) not in edges:
+            self.not_allowed(source, target)
+        if not all(condition(instance) for condition in spec.conditions):
+            _refused(self.field, source, target, "condition returned false")
+        return source, target
 
     def can_run(self, instance: models.Model, method_name: str) -> bool:
-        """Project a declared method's source, effective graph and pure conditions.
-
-        Does not invoke the method, mutate state, save or grant permission.
-        Permission and any method-body admissions remain with the model owner.
-        """
-
-        method = getattr(type(instance), method_name)
-        spec = _transition_spec(method)
+        """Evaluate the graph and pure conditions of a declared method."""
+        spec = _spec(getattr(type(instance), method_name))
         if spec is None or spec.declaration is not self:
             raise ImproperlyConfigured(f"{method_name!r} is not a transition guarded by {self.name}.")
         try:
-            self._allowed_values(instance, spec)
+            self._admit(instance, spec)
         except TransitionNotAllowed:
             return False
         return True
 
-    def _allowed_values(self, instance: models.Model, spec: _TransitionSpec) -> tuple[Any, Any]:
-        """Validate the single admission rule used by execution and projection."""
-
-        source = self.field.to_python(getattr(instance, self.field.attname))
-        target = self.field.to_python(spec.target)
-        source_key = self._state_key(source)
-        target_key = self._state_key(target)
-
-        effective = self._effective_allowed()
-        if not self._source_matches(spec.source, source_key) or target_key not in effective.get(source_key, set()):
-            self._raise_not_allowed(source, target, "source-to-target pair is not allowed")
-        for condition in spec.conditions:
-            if not condition(instance):
-                self._raise_not_allowed(source, target, "condition returned false")
-
-        return source, target
-
-    def force_state(self, instance: models.Model, target: Any, *, reason: str) -> None:
-        """Force this field to ``target`` while bypassing the declared graph.
-
-        This is the explicit escape hatch for state targets that are data-dependent
-        rather than graph-derived: recovery code may need to reconcile a lifecycle
-        from persisted external resource names, and unsaved instances may need an
-        initial target before the row exists. It still uses the same guarded field
-        write and, for saved rows, the same ``save_state`` concurrency check as a
-        declared transition. Callers must pass a concrete ``reason`` so every graph
-        bypass is greppable and intentional.
-        """
-
-        if not str(reason).strip():
-            raise ValueError("StateTransitions.force_state() requires a reason.")
-        source = self.field.to_python(getattr(instance, self.field.attname))
-        target_value = self.field.to_python(target)
-        self._write_target(instance, target_value)
-        if instance.pk is None:
-            # Unsaved row: the in-memory write is the whole operation, so a
-            # caller-set transition_fields must not leak into a later
-            # save_state on the same instance (saved-row-only contract).
-            cast(StateTransitionsMixin, instance).transition_fields = frozenset()
-            return
+    def run(
+        self, instance: models.Model, spec: _Transition, method: TransitionMethod,
+        args: tuple[Any, ...], kwargs: dict[str, Any],
+    ) -> Any:
+        """Execute a transition body, guarded target write and success hook atomically."""
+        row = cast(StateTransitionsMixin, instance)
+        source, target = self._admit(row, spec)
+        name = self.field.attname
+        alias = router.db_for_write(type(row), instance=row)
         try:
-            with _transition_save_context(instance, self.field.attname):
-                save_state(instance, source, target_value)
-        except Exception:
-            self._write_target(instance, source)
+            with transaction.atomic(using=alias):
+                result = method(row, *args, **kwargs)
+                self._stage_state(row, _state_key(self.field, source), target)
+                if spec.on_success is not None:
+                    with row._save_transition(name):
+                        spec.on_success(row, source, target)
+        except BaseException:
+            row._forget_pending((name,))
+            self._set_state(row, source)
             raise
+        return result
 
     def not_allowed(self, source: Any, target: Any) -> NoReturn:
-        """Raise the primitive's standard ``TransitionNotAllowed`` for this field."""
-
-        self._raise_not_allowed(source, target, "source-to-target pair is not allowed")
-
-    def _normalize_graph(self) -> dict[str, set[str]]:
-        declared: dict[str, set[str]] = {}
-        for source_spec, target_spec in self.graph.items():
-            target_keys = {self._state_key(target) for target in _as_values(target_spec)}
-            for source_key in self._source_keys(source_spec):
-                declared.setdefault(source_key, set()).update(target_keys)
-        return declared
-
-    def _validate_declared_transition(self, spec: _TransitionSpec) -> None:
-        if spec.policy is not None:
-            if not self.policy_setting:
-                raise ImproperlyConfigured(
-                    f"{spec.name} marks {self.field.name} as a policy edge, but {self.name} "
-                    "declares no policy_setting to resolve it."
-                )
-            return
-        target_key = self._state_key(spec.target)
-        for source_key in self._source_keys(spec.source):
-            if target_key not in self._declared.get(source_key, set()):
-                raise ImproperlyConfigured(
-                    f"{spec.name} declares {self.field.name} from {source_key} "
-                    f"to {target_key}, but that pair is not in {self.name}."
-                )
-
-    def _effective_allowed(self) -> dict[str, set[str]]:
-        """Return the declared graph merged with the policy overlay.
-
-        ``allow`` edges are added and ``deny`` edges removed (deny winning), read
-        from composed settings on each call so ``settings.yaml`` overrides and test
-        overrides take effect without rebuilding the declaration.
-        """
-
-        effective = {source_key: set(targets) for source_key, targets in self._declared.items()}
-        overlay = self._policy_overlay()
-        for source, target in overlay.get("allow", ()):
-            effective.setdefault(self._state_key(source), set()).add(self._state_key(target))
-        for source, target in overlay.get("deny", ()):
-            targets = effective.get(self._state_key(source))
-            if targets is not None:
-                targets.discard(self._state_key(target))
-        return effective
-
-    def _policy_overlay(self) -> Mapping[str, Any]:
-        """Return the composed ``{allow, deny}`` overlay, validated, or empty when unset.
-
-        The overlay is settings-supplied, so its shape is validated here — before
-        ``_effective_allowed`` unpacks it mid-transition — and every edge value is
-        checked against the guarded field's enum, so a malformed pair or an unknown
-        state fails fast with an ``ImproperlyConfigured`` that names the setting
-        rather than raising an opaque error while a transition is running.
-        """
-
-        if not self.policy_setting:
-            return {}
-        overlay = getattr(settings, self.policy_setting)
-        if overlay is None:
-            return {}
-        if not isinstance(overlay, Mapping):
-            raise ImproperlyConfigured(
-                f"settings.{self.policy_setting} must be a mapping with 'allow'/'deny' "
-                "edge lists, one [source, target] pair each."
-            )
-        for verb in ("allow", "deny"):
-            self._validate_overlay_edges(verb, overlay.get(verb, ()))
-        return overlay
-
-    def _validate_overlay_edges(self, verb: str, edges: Any) -> None:
-        """Validate one overlay edge list: a sequence of ``[source, target]`` enum pairs."""
-
-        if isinstance(edges, str) or not isinstance(edges, Sequence):
-            raise ImproperlyConfigured(
-                f"settings.{self.policy_setting}[{verb!r}] must be a list of [source, target] pairs."
-            )
-        choices_enum = self.field.choices_enum
-        for edge in edges:
-            if isinstance(edge, str) or not isinstance(edge, Sequence) or len(edge) != 2:
-                raise ImproperlyConfigured(
-                    f"settings.{self.policy_setting}[{verb!r}] edge {edge!r} must be a [source, target] pair."
-                )
-            for value in edge:
-                if enum_member_for(choices_enum, value) is None:
-                    raise ImproperlyConfigured(
-                        f"settings.{self.policy_setting}[{verb!r}] edge {edge!r} names unknown state "
-                        f"{value!r} for {self.field.name}."
-                    )
-
-    def _matches_field(self, field: StateField) -> bool:
-        return field is self.field or (field.name == self.field.name and field.attname == self.field.attname)
-
-    def _source_matches(self, source_spec: Any, source_key: str) -> bool:
-        source_keys = self._source_keys(source_spec)
-        return source_key in source_keys
-
-    def _source_keys(self, source_spec: Any) -> tuple[str, ...]:
-        return tuple(self._state_key(source) for source in _as_values(source_spec))
-
-    def _state_key(self, value: Any) -> str:
-        return _state_key(self.field, value)
-
-    def write_state(self, instance: models.Model, target: Any, *, reason: str) -> None:
-        """Write ``target`` in memory, bypassing the declared graph; the caller owns the save.
-
-        The in-memory half of :meth:`force_state`, for an owner that already
-        persists the row itself in one write with the other facts it applies: an
-        aspect apply mirroring a system of record's state. ``reason`` keeps every
-        graph bypass greppable and intentional.
-        """
-
-        if not str(reason).strip():
-            raise ValueError("StateTransitions.write_state() requires a reason.")
-        self._write_target(instance, self.field.to_python(target))
+        """Raise the standard refusal for a source-to-target pair."""
+        _refused(self.field, source, target, "source-to-target pair is not allowed")
 
     def assign(
-        self,
-        instance: models.Model,
-        field: StateField,
-        value: Any,
-        load: Callable[[], Any],
+        self, instance: models.Model, field: StateField, value: Any, load: Callable[[], Any],
     ) -> None:
-        """Guard this declaration's model and its native descendants."""
-
+        """Admit native hydration, idempotent normalization and explicit owner writes."""
+        stored = instance.__dict__
+        column = field.attname
         if not isinstance(instance, self.owner):
-            # A scalar field copy does not opt its new model into domain policy.
-            instance.__dict__[field.attname] = value
+            stored[column] = value
             return
+        row = cast(StateTransitionsMixin, instance)
         target = field.to_python(value)
-        active = cast(StateTransitionsMixin, instance)._angee_transition_write_fields
-        authorized = active is not None and field.attname in active
-        if field.attname not in instance.__dict__:
-            if instance._state.adding or authorized:
-                instance.__dict__[field.attname] = target
-                return
-            load()
-
-        source = instance.__dict__[field.attname]
-        if authorized or _state_key(field, source) == _state_key(field, target):
-            instance.__dict__[field.attname] = target
+        if column in row._state_writes or (row._state.adding and column not in stored):
+            stored[column] = target
             return
+        source = stored[column] if column in stored else load()
+        if _state_key(field, source) != _state_key(field, target):
+            _refused(field, source, target, "direct assignment is not allowed")
+        stored[column] = target
 
-        raise TransitionNotAllowed(_message(field, source, target, "direct assignment is not allowed"))
-
-    def _write_target(self, instance: models.Model, target: Any) -> None:
-        with self._allow_write(instance, {self.field.attname}):
-            setattr(instance, self.field.attname, target)
-
-    @classmethod
     @contextmanager
-    def _reload_state(cls, instance: models.Model) -> Iterator[None]:
-        """Authorize guarded hydration inside the transition model capability."""
-
-        fields = {declaration.field.attname for declaration in cls._iter_declarations(type(instance))}
-        with cls._allow_write(instance, fields):
+    def hydrate(self, instances: Sequence[models.Model], field: StateField) -> Iterator[None]:
+        """Authorize Django's native batch hydration on its peer instances."""
+        with ExitStack() as stack:
+            for instance in instances:
+                if isinstance(instance, StateTransitionsMixin):
+                    if field.attname not in vars(instance):
+                        instance._forget_pending((field.attname,))
+                    stack.enter_context(instance._allow_state_writes((field.attname,)))
             yield
 
+    def _set_state(self, row: StateTransitionsMixin, target: Any) -> None:
+        with row._allow_state_writes((self.field.attname,)):
+            setattr(row, self.field.attname, target)
+
+    def _stage_state(self, row: StateTransitionsMixin, source: str | None, target: Any) -> None:
+        self._set_state(row, target)
+        if not row._state.adding:
+            edge = (source, _state_key(self.field, target))
+            plan = _PendingState(row.pk, row._state.db, edge)
+            row._pending_state = {**row._pending_state, self.field.attname: plan}
+
+    def write_state(self, instance: models.Model, target: Any, *, reason: str) -> None:
+        """Change the state in memory for an owning verb that performs its own save."""
+        if not str(reason).strip():
+            raise ValueError("StateTransitions.write_state() requires a reason.")
+        row = cast(StateTransitionsMixin, instance)
+        name = self.field.attname
+        source = _state_key(self.field, getattr(row, name))
+        projected = row._pending_state.get(name)
+        if projected is not None and source == projected.edge[1]:
+            # A subsequent projection keeps the original committed source.
+            source = projected.edge[0]
+        self._stage_state(row, source, target)
+
+    def force_state(self, instance: models.Model, target: Any, *, reason: str) -> None:
+        """Reconcile a state outside the transition graph and save a persisted row."""
+        if not str(reason).strip():
+            raise ValueError("StateTransitions.force_state() requires a reason.")
+        row = cast(StateTransitionsMixin, instance)
+        source = self.field.to_python(getattr(row, self.field.attname))
+        value = self.field.to_python(target)
+        self._stage_state(row, _state_key(self.field, source), value)
+        if row._state.adding:
+            row.transition_fields = frozenset()
+            return
+        try:
+            with row._save_transition(self.field.attname):
+                save_state(row, source, value)
+        except BaseException:
+            row._forget_pending((self.field.attname,))
+            self._set_state(row, source)
+            raise
+
     @classmethod
-    def copy_persisted_state(
-        cls,
-        instance: models.Model,
-        source: models.Model,
-        fields: Iterable[str],
-    ) -> None:
-        """Copy loaded field values from the owner's persisted copy of the same row.
-
-        Both instances must have the same concrete model and primary key, and
-        ``source`` must be a row loaded by a queryset. Every named field must
-        already be loaded; copying never queries or saves. Relation caches are
-        invalidated through Django's field API. Transition and recovery writes
-        remain separate.
-        """
-
+    def copy_persisted_state(cls, instance: models.Model, source: models.Model, fields: Iterable[str]) -> None:
+        """Copy loaded columns from the same persisted row through their descriptors."""
         if instance._meta.concrete_model is not source._meta.concrete_model:
             raise TypeError("Copy requires the same concrete model.")
         if instance.pk != source.pk:
             raise ValueError("Copy requires the same primary key.")
         if source._state.adding:
             raise ValueError("Copy requires a persisted source row.")
-        model_fields = []
+
+        values = []
         for name in fields:
             field = source._meta.get_field(name)
-            if not isinstance(field, models.Field):
+            if not isinstance(field, models.Field) or not field.concrete:
                 raise TypeError(f"{source._meta.label}.{name} is not a forward field.")
-            model_fields.append(field)
-        values = [(field, source.__dict__[field.attname]) for field in model_fields]
-        guarded = cls.get_field_names(type(instance))
-        with cls._allow_write(instance, {field.attname for field, _ in values if field.name in guarded}):
-            for field, value in values:
-                setattr(instance, field.attname, value)
-                if isinstance(field, FieldCacheMixin) and field.is_cached(instance):
-                    field.delete_cached_value(instance)
+            values.append((field, source.__dict__[field.attname]))
+        if isinstance(instance, StateTransitionsMixin):
+            instance._forget_pending(field.attname for field, _ in values)
+            with instance._allow_state_writes(cls.get_field_names(type(instance))):
+                _copy_columns(instance, values)
+        else:
+            _copy_columns(instance, values)
 
-    @staticmethod
-    @contextmanager
-    def _allow_write(instance: models.Model, fields: set[str]) -> Iterator[None]:
-        """Authorize an owner write while preserving any enclosing context."""
 
-        if not fields:
-            yield
-            return
-        guarded = cast(StateTransitionsMixin, instance)
-        previous = guarded._angee_transition_write_fields
-        guarded._angee_transition_write_fields = (previous or set()) | fields
-        try:
-            yield
-        finally:
-            guarded._angee_transition_write_fields = previous
-
-    def _raise_not_allowed(self, source: Any, target: Any, reason: str) -> NoReturn:
-        raise TransitionNotAllowed(_message(self.field, source, target, reason))
+def _copy_columns(instance: models.Model, values: list[tuple[models.Field, Any]]) -> None:
+    for field, value in values:
+        setattr(instance, field.attname, value)
+        if isinstance(field, FieldCacheMixin) and field.is_cached(instance):
+            field.delete_cached_value(instance)
 
 
 @receiver(class_prepared, dispatch_uid="angee.state_transitions.donors")
-def _bind_donor_state_guards(sender: type[models.Model], **kwargs: Any) -> None:
-    """Bind abstract donor declarations to the final host's own field copies."""
-
+def _bind_state_guards(sender: type[models.Model], **kwargs: Any) -> None:
+    """Attach each declaration to its finalized Django field, including donor copies."""
     if not issubclass(sender, StateTransitionsMixin):
         return
-    for declaration in StateTransitions._iter_declarations(sender):
-        if declaration.field.model is declaration.owner:
-            continue
+    for declaration in StateTransitions._declarations(sender):
+        name = declaration.field.name
         try:
-            field = sender._meta.get_field(declaration.field.name)
+            field = sender._meta.get_field(name)
         except FieldDoesNotExist as error:
-            raise ImproperlyConfigured(
-                f"{sender._meta.label}.{declaration.name} requires StateField {declaration.field.name!r}."
-            ) from error
-        if isinstance(field, StateField) and field.transition_guard is declaration:
+            raise ImproperlyConfigured(f"{sender._meta.label}.{declaration.name} requires StateField {name!r}.") from error
+        if not isinstance(field, StateField):
+            raise ImproperlyConfigured(f"{sender._meta.label}.{declaration.name} requires StateField {name!r}.")
+        if field.transition_guard is declaration:
             continue
-        if not isinstance(field, StateField) or field.model is not sender:
-            raise ImproperlyConfigured(
-                f"{sender._meta.label}.{declaration.name} requires a local StateField {declaration.field.name!r}."
-            )
-        if field.transition_guard is not None and field.transition_guard is not declaration:
-            raise ImproperlyConfigured(f"{sender._meta.label}.{field.name} has competing transition guards.")
+        if field.transition_guard is not None or (
+            field.model is not sender and declaration.field.model is not declaration.owner
+        ):
+            raise ImproperlyConfigured(f"{sender._meta.label}.{name} has competing transition guards.")
         field.transition_guard = declaration
 
 
-def _as_values(value: Any) -> tuple[Any, ...]:
-    if isinstance(value, list | tuple | set | frozenset):
-        return tuple(value)
-    return (value,)
-
-
-@contextmanager
-def _transition_save_context(instance: models.Model, field_name: str) -> Iterator[None]:
-    """Expose this save's field and restore any enclosing transition context."""
-
-    guarded = cast(StateTransitionsMixin, instance)
-    previous = guarded._angee_transition_save
-    guarded._angee_transition_save = field_name
-    try:
-        yield
-    finally:
-        guarded._angee_transition_save = previous
-
-
 def get_transition_save_field(instance: models.Model) -> str | None:
-    """Return the active transition-save field's attname, or ``None``.
-
-    The context spans the success hook (including ``save_state``) or a saved-row
-    ``force_state`` save, not the transition body. A nested transition on the same
-    instance retains the outer context until its own hook begins, then restores
-    it when that hook exits, including on failure.
-    """
-
-    return instance._angee_transition_save if isinstance(instance, StateTransitionsMixin) else None
+    """Return the active success hook's field attname, if any."""
+    return instance._transition_save_field if isinstance(instance, StateTransitionsMixin) else None
 
 
-def save_state(
-    instance: models.Model,
-    source: Any,
-    target: Any,
-) -> None:
-    """Persist a transition-owned state change plus method-touched fields.
-
-    An optimistic concurrency guard brackets the write: the row is locked and its
-    committed state re-read, and a divergence from ``source`` (a concurrent
-    transition already advanced the row) raises :class:`TransitionNotAllowed` rather
-    than silently double-applying the transition — the document-row race that would
-    post a ledger entry twice. The guard and the ``save`` share one transaction, and
-    the guard only *verifies*; ``instance.save`` still performs the ``source ->
-    target`` column write, so ``post_save`` receivers, audit stamping, ``changes``
-    publishers, and pre-save change trackers observe the real old->new transition.
-    ``StateTransitionsMixin.transition_fields`` supplies companion field names
-    and is reset after the attempt, whether the guard and save succeed or fail.
-    """
-
-    field_name = get_transition_save_field(instance)
-    if field_name is None:
+def save_state(instance: models.Model, source: Any, target: Any) -> None:
+    """Write the guarded state and companion fields after verifying the locked source."""
+    name = get_transition_save_field(instance)
+    if name is None or not isinstance(instance, StateTransitionsMixin):
         raise ImproperlyConfigured("save_state must run as a StateTransitions on_success hook.")
-    guarded = cast(StateTransitionsMixin, instance)
-    fields = {field_name, *guarded.transition_fields}
+    field = cast(StateField, instance._meta.get_field(name))
     try:
-        with transaction.atomic():
-            _verify_uncontended_source(instance, field_name, source, target)
-            instance.save(update_fields=fields)
+        edge = (_state_key(field, source), _state_key(field, target))
+        plan = instance._pending_state.get(name)
+        if plan is None or plan.edge != edge:
+            _refused(field, source, target, "no matching state change is pending")
+        # Persistence verifies the source on the committed row under the write lock.
+        instance.save(update_fields={name, *instance.transition_fields})
     finally:
-        guarded.transition_fields = frozenset()
-
-
-def _verify_uncontended_source(instance: models.Model, field_name: str, source: Any, target: Any) -> None:
-    """Lock the row and reject a committed state that already left ``source``."""
-
-    if not isinstance(instance, PersistenceMixin):
-        raise TypeError("Guarded state transitions require PersistenceMixin.")
-    reader = type(instance).system_queryset(lock=("self",))
-    committed = reader.filter(pk=instance.pk).values_list(field_name, flat=True).first()
-    field = cast(StateField, instance._meta.get_field(field_name))
-    if _state_key(field, committed) != _state_key(field, source):
-        raise TransitionNotAllowed(_message(field, source, target, "state changed under a concurrent transition"))
-
-
-def _state_key(field: StateField, value: Any) -> str:
-    return str(field.to_python(value))
-
-
-def _message(field: StateField, source: Any, target: Any, reason: str) -> str:
-    field_name = field.name or field.attname
-    return (
-        f"{field_name} transition from {_state_key(field, source)} "
-        f"to {_state_key(field, target)} is not allowed: {reason}."
-    )
+        instance.transition_fields = frozenset()

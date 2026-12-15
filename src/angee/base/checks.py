@@ -1,36 +1,17 @@
-"""Django system checks for Angee's runtime contracts."""
+"""Django checks for foundation persistence and permission declarations."""
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
-from inspect import getattr_static
+from collections.abc import Collection, Iterable, Mapping, Sequence
 
 from django.apps import AppConfig, apps
 from django.conf import settings
-from django.contrib.contenttypes.fields import GenericForeignKey
 from django.core import checks
-from django.core.exceptions import FieldDoesNotExist, ValidationError
+from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, ValidationError
 from django.db import connections, models
-from django.db.models.functions import Cast
-from rebac.resources import model_resource_type
-from rebac.schema import (
-    Definition,
-    FieldBinding,
-    PermArrow,
-    PermBinOp,
-    PermExpr,
-    Permission,
-    PermNil,
-    PermRef,
-    Relation,
-    Schema,
-)
-from rebac.schema.introspection import permission_sources
-from rebac.schema.parser import parse_zed
-from rebac.schema.rendering import render_zed
-from rebac.schema.walker import find_permission
+from rebac.schema import FieldBinding, PermExpr, Schema, parse_zed
 
-from angee.base.fields.implementation import ImplClassField
+from angee.base.hooks import check_hooks
 from angee.base.models.base import AngeeModel
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.parent_access import ParentAccessMixin
@@ -41,552 +22,156 @@ from angee.base.permissions import (
     declared_rebac_definition,
     declared_rebac_schema,
     declared_schema_path,
-    effective_rebac_definition,
 )
 from angee.base.refs import generic_pointer_model
 
-CLOSED_PERMISSIONS = frozenset({"read", "comment", "write", "manage", "create", "delete", "share"})
+
+def _configs(app_configs: Sequence[AppConfig] | None) -> Iterable[AppConfig]:
+    return apps.get_app_configs() if app_configs is None else app_configs
 
 
+@checks.register(checks.Tags.models)
+def check_settings(app_configs: Sequence[AppConfig] | None = None, **kwargs: object) -> list[checks.CheckMessage]:
+    return check_hooks(("ANGEE_MERGE_GUARDS",), app_configs, **kwargs)
+
+
+@checks.register(checks.Tags.models)
 def check_reference_permissions(
     app_configs: Sequence[AppConfig] | None = None,
     **kwargs: object,
 ) -> list[checks.CheckMessage]:
-    """E058: reference allow-lists name effective, non-write permissions only.
+    """Check each canonical record's reference allow-list against installed Zed."""
 
-    Use the complete composed declaration, including every installed donor.
-    Django also runs model checks before migration tables exist. Stored policy
-    overrides are validated by runtime admission, not this declaration check.
-    """
-    del kwargs
     schema = composed_rebac_schema()
-    findings: list[checks.CheckMessage] = []
-    for config in app_configs if app_configs is not None else apps.get_app_configs():
+    errors: list[checks.CheckMessage] = []
+    for config in _configs(app_configs):
         for model in config.get_models():
-            if not issubclass(model, AngeeModel) or generic_pointer_model(model) is not model:
-                continue
-            try:
-                model.validate_reference_permissions(schema=schema)
-            except ValidationError as error:
-                findings.append(checks.Error(str(error), obj=model, id="angee.E058"))
-    return findings
+            if issubclass(model, AngeeModel) and generic_pointer_model(model) is model:
+                try:
+                    model.validate_reference_permissions(schema=schema)
+                except ValidationError as error:
+                    errors.append(checks.Error(str(error), id="angee.E058", obj=model))
+    return errors
 
 
+@checks.register(checks.Tags.models)
 def check_parent_record_refs(
-    app_configs: Sequence[AppConfig] | None = None, **kwargs: object,
+    app_configs: Sequence[AppConfig] | None = None,
+    **kwargs: object,
 ) -> list[checks.CheckMessage]:
-    """Require a lifecycle owner for generic parents, or the owner of a bound copy."""
+    """Require a lifecycle declaration for a generic parent pointer."""
 
-    del kwargs
-    findings: list[checks.CheckMessage] = []
-    for config in app_configs if app_configs is not None else apps.get_app_configs():
+    errors: list[checks.CheckMessage] = []
+    for config in _configs(app_configs):
         for model in config.get_models():
             if not issubclass(model, ParentAccessMixin):
                 continue
-            try:
-                pointer = model._meta.get_field(model.parent_field)
-            except FieldDoesNotExist:
-                continue
-            if not isinstance(pointer, GenericForeignKey):
-                continue
             if model.parent_copy_source():
                 continue
-            if issubclass(model, RecordRefMixin) and model.record_ref_name == model.parent_field:
-                continue
-            findings.append(checks.Error(
-                f"{model._meta.label}.{model.parent_field} has no declared record-reference lifecycle.",
-                hint="Declare RecordRefMixin.record_ref_name on this pointer, or name its bound copy source.",
-                obj=model, id="angee.E057",
-            ))
-    return findings
-
-
-def closed_permission_name(name: str) -> bool:
-    """Closed verbs allow their qualified subpermissions and field gates."""
-
-    verb, separator, qualifier = name.partition("__")
-    return verb in CLOSED_PERMISSIONS and (not separator or bool(qualifier))
-
-
-def check_parent_permissions(
-    app_configs: Sequence[AppConfig] | None = None,
-    **kwargs: object,
-) -> list[checks.CheckMessage]:
-    """Wide polymorphic permissions require the shared parent-read owner."""
-
-    del kwargs
-    models_by_type = {
-        model_resource_type(model): model for model in apps.get_models() if model_resource_type(model)
-    }
-    errors: list[checks.CheckMessage] = []
-    for config in app_configs or apps.get_app_configs():
-        schema = declared_rebac_schema(config)
-        if schema is None:
-            continue
-        for definition in schema.definitions:
-            model = models_by_type.get(definition.resource_type)
-            registered = model is not None and issubclass(model, ParentAccessMixin)
-            for permission in definition.permissions:
-                arms = permission_sources(schema, definition.resource_type, permission.name).arrows
-                width = sum(via.startswith("parent__") for via, _target in arms)
-                if width > 6 and not registered:
-                    errors.append(
-                        checks.Error(
-                            f"{definition.resource_type}#{permission.name} expands to {width} parent arms.",
-                            hint="Compose ParentAccessMixin and route production reads through its parent owner.",
-                            obj=model or config,
-                            id="angee.E054",
-                        )
-                    )
-                if registered and not closed_permission_name(permission.name):
-                    errors.append(checks.Error(
-                        f"{definition.resource_type}#{permission.name} is not a closed permission name.",
-                        hint="Use a closed verb or <closed verb>__<qualifier>.",
-                        obj=model, id="angee.E055",
-                    ))
-    return errors
-
-
-def _expanded_permission(definition: Definition, expression: PermExpr, seen: frozenset[str] = frozenset()) -> PermExpr:
-    """Preserve operators that native permission_sources intentionally flattens.
-
-    Dependency reachability alone cannot prove union-arm equivalence: a relation
-    inside an intersection or on an exclusion's right side is not a granting arm.
-    """
-
-    if isinstance(expression, PermRef) and (permission := find_permission(definition, expression.name)) is not None:
-        if expression.name in seen:
-            raise ValueError(f"recursive permission {definition.resource_type}#{expression.name}")
-        return _expanded_permission(definition, permission.expression, seen | {expression.name})
-    if isinstance(expression, PermBinOp):
-        return PermBinOp(
-            expression.op,
-            _expanded_permission(definition, expression.left, seen),
-            _expanded_permission(definition, expression.right, seen),
-        )
-    return expression
-
-
-def _union_leaves(expression: PermExpr) -> frozenset[PermExpr]:
-    """Expand unions through exclusions without dropping their denying operand."""
-
-    if isinstance(expression, PermNil):
-        return frozenset()
-    if isinstance(expression, PermBinOp) and expression.op == "+":
-        return _union_leaves(expression.left) | _union_leaves(expression.right)
-    if isinstance(expression, PermBinOp) and expression.op == "-":
-        # (A + B) - C = (A - C) + (B - C); (A - C) - C = A - C.
-        return frozenset(
-            arm
-            if isinstance(arm, PermBinOp) and arm.op == "-" and arm.right == expression.right
-            else PermBinOp("-", arm, expression.right)
-            for arm in _union_leaves(expression.left)
-        )
-    return frozenset({expression})
-
-
-def _parent_covers_arrow(
-    parent_relations: Mapping[str, Relation],
-    schema: Schema,
-    expression: PermExpr,
-    permission: str | None,
-    *,
-    seen: frozenset[tuple[str, str, str]] = frozenset(),
-) -> bool:
-    """Prove the arrow implies the mapped parent permission, never the reverse."""
-
-    if not isinstance(expression, PermArrow) or permission is None:
-        return False
-    relation = parent_relations.get(expression.via)
-    if relation is None:
-        return False
-    if expression.target == permission:
-        return True
-    for subject in relation.allowed_subjects:
-        target = schema.get_definition(subject.type)
-        implication = (subject.type, expression.target, permission)
-        if target is None or implication in seen:
-            return False
-        target_relations = {relation.name: relation for relation in target.relations}
-        admitting = _union_leaves(_expanded_permission(target, PermRef(permission)))
-        if not all(
-            _parent_arm_covered(target_relations, schema, arm, admitting, seen=seen | {implication})
-            for arm in _union_leaves(_expanded_permission(target, PermRef(expression.target)))
-        ):
-            return False
-    return bool(relation.allowed_subjects)
-
-
-def _parent_arm_covered(
-    parent_relations: Mapping[str, Relation],
-    schema: Schema,
-    expression: PermExpr,
-    arms: Collection[PermExpr],
-    *,
-    seen: frozenset[tuple[str, str, str]] = frozenset(),
-) -> bool:
-    """Prove this union arm implies one of the other admission's arms."""
-
-    if expression in arms or isinstance(expression, PermNil):
-        return True
-    if isinstance(expression, PermArrow):
-        return any(
-            isinstance(arm, PermArrow)
-            and arm.via == expression.via
-            and _parent_covers_arrow(parent_relations, schema, expression, arm.target, seen=seen)
-            for arm in arms
-        )
-    if isinstance(expression, PermBinOp) and expression.op == "&":
-        return PermBinOp("&", expression.right, expression.left) in arms or any(
-            _parent_arm_covered(parent_relations, schema, operand, arms, seen=seen)
-            for operand in (expression.left, expression.right)
-        )
-    return False
-
-
-def check_parent_permission_drift(
-    app_configs: Sequence[AppConfig] | None = None,
-    **kwargs: object,
-) -> list[checks.CheckMessage]:
-    """E056: the composed policy must agree with parent + direct + conditional admission.
-
-    Every mapped verb must be declared. Expand local aliases and unions, ignoring
-    nil. Every policy arm must be covered by the runtime decomposition and every
-    direct, parent and conditional arm must be covered by the policy.
-    Parent arrows use target-permission inclusion;
-    intersections may be bounded by an admitting operand or match a conditional.
-    Compounds in the direct twin are evaluated natively. Filtered parent bindings
-    and unproved shapes fail closed.
-    Read the effective composed policy, including contributions from every installed app,
-    even for a selected model app.
-    No policy backend or database is consulted and no active schema is replaced.
-
-    Bounded-only models cannot map direct or conditional arms. Their parent-only
-    mappings are exempt from static coverage only with unchanged runtime guards:
-    uses_parent_permission and bounded_parent_permission_matches retain native
-    admission when the effective policy changes or parent equivalence is unproved.
-    """
-
-    del kwargs
-    schemas = [schema for config in apps.get_app_configs() if (schema := declared_rebac_schema(config)) is not None]
-    schema = Schema(definitions=[definition for schema in schemas for definition in schema.definitions])
-    selected = (
-        apps.get_models() if app_configs is None else [model for config in app_configs for model in config.get_models()]
-    )
-    errors: list[checks.CheckMessage] = []
-    for model in sorted(selected, key=lambda candidate: candidate._meta.label):
-        if model._meta.abstract or not issubclass(model, ParentAccessMixin):
-            continue
-        guarded_bounded = model.parent_bounded_only and all(
-            getattr_static(model, name) is getattr_static(ParentAccessMixin, name)
-            for name in ("uses_parent_permission", "bounded_parent_permission_matches")
-        )
-        definition = effective_rebac_definition(model, schema=schema)
-        parent_relations = {
-            relation.name: relation
-            for relation in (definition.relations if definition is not None else ())
-            if isinstance(relation.backing, FieldBinding) and relation.backing.path == model.parent_field
-        }
-        verbs = set(model.parent_permissions) | set(model.direct_permissions) | set(model.conditional_permissions)
-        for verb in sorted(verbs):
-            if definition is None or find_permission(definition, verb) is None:
-                errors.append(
-                    checks.Error(
-                        f"{model_resource_type(model)}#{verb}: "
-                        "mapped parent verb is not declared in the composed policy.",
-                        hint="Remove the mapping or declare the permission to match the intended policy.",
-                        obj=model,
-                        id="angee.E056",
-                    )
-                )
-                continue
-            if model.parent_bounded_only and (
-                verb in model.direct_permissions or verb in model.conditional_permissions
-            ):
-                errors.append(
-                    checks.Error(
-                        f"{definition.resource_type}#{verb}: bounded-only models cannot use direct_permissions "
-                        "or conditional_permissions mappings.",
-                        hint="Remove these mappings; the bounded runtime guard proves only the parent permission.",
-                        obj=model,
-                        id="angee.E056",
-                    )
-                )
-                continue
-            if guarded_bounded:
-                continue
-            direct_name = model.direct_permissions.get(verb)
             try:
-                parent_permission = model.parent_permissions.get(verb)
-                conditional = model.conditional_permissions.get(verb)
-                if parent_permission or conditional:
-                    for relation in parent_relations.values():
-                        if isinstance(relation.backing, FieldBinding) and relation.backing.filters:
-                            raise ValueError(f"filtered parent relation {relation.name} is checked without its filters")
-                full = _union_leaves(_expanded_permission(definition, PermRef(verb)))
-                direct = (
-                    _union_leaves(_expanded_permission(definition, PermRef(direct_name)))
-                    if direct_name
-                    else frozenset()
-                )
-                parent = (
-                    frozenset(PermArrow(via, parent_permission) for via in parent_relations)
-                    if parent_permission
-                    else frozenset()
-                )
-                conditional_arms = (
-                    frozenset(
-                        PermBinOp(
-                            "&",
-                            _expanded_permission(definition, PermRef(conditional[1])),
-                            PermArrow(via, conditional[0]),
-                        )
-                        for via in parent_relations
-                    )
-                    if conditional
-                    else frozenset()
-                )
-                decomposition = direct | parent | conditional_arms
-                missing = {arm for arm in full if not _parent_arm_covered(parent_relations, schema, arm, decomposition)}
-                extra = {arm for arm in decomposition if not _parent_arm_covered(parent_relations, schema, arm, full)}
-            except ValueError as error:
-                errors.append(
-                    checks.Error(
-                        f"{definition.resource_type}#{verb}: cannot prove parent decomposition: {error}.",
-                        obj=model,
-                        id="angee.E056",
-                    )
-                )
+                parent = model.parent_pointer()
+                if issubclass(model, RecordRefMixin) and model.record_ref_field() is parent:
+                    continue
+            except (FieldDoesNotExist, ImproperlyConfigured) as error:
+                errors.append(checks.Error(str(error), obj=model, id="angee.E057"))
                 continue
-            for arms, problem, hint in (
-                (
-                    {arm for arm in missing if not isinstance(arm, PermBinOp)},
-                    "is narrower than the policy; missing arms",
-                    f"extend `{direct_name or verb + '__direct'}` with the same arm and map it in direct_permissions.",
-                ),
-                (
-                    extra & direct,
-                    "could not prove direct admission is within the policy; extra direct arms",
-                    "Remove the extra direct arm or extend the full permission with the same arm.",
-                ),
-                (
-                    extra & parent,
-                    "could not prove parent admission is within the policy; extra parent arms",
-                    "Align parent_permissions with a granting arm for every parent relation.",
-                ),
-                (
-                    extra & conditional_arms,
-                    "could not prove conditional admission is within the policy; extra conditional arms",
-                    "Align conditional_permissions with a granting arm for every parent relation.",
-                ),
-                (
-                    {arm for arm in missing if isinstance(arm, PermBinOp)},
-                    "cannot cover these intersection/exclusion expressions",
-                    "Use a parent-bounded intersection, conditional_permissions, "
-                    "or the same compound in the direct permission.",
-                ),
-            ):
-                if arms:
-                    # Native Zed rendering keeps diagnostics unambiguous without a second expression printer.
-                    rendered = render_zed(
-                        Schema(
-                            definitions=[
-                                Definition(
-                                    definition.resource_type,
-                                    (),
-                                    tuple(Permission(verb, arm) for arm in sorted(arms, key=repr)),
-                                )
-                            ]
-                        )
-                    )
-                    errors.append(
-                        checks.Error(
-                            f"{definition.resource_type}#{verb}: parent decomposition {problem}:\n{rendered.strip()}",
-                            hint=hint,
-                            obj=model,
-                            id="angee.E056",
-                        )
-                    )
+            errors.append(checks.Error(
+                f"{model._meta.label}.{parent.name} has no declared record-reference lifecycle.",
+                hint="Declare RecordRefMixin.record_ref_name on this pointer, or name its bound copy source.",
+                obj=model,
+                id="angee.E057",
+            ))
     return errors
 
 
+@checks.register(checks.Tags.models)
 def check_database_routers(
     app_configs: Sequence[AppConfig] | None = None,
     **kwargs: object,
 ) -> list[checks.CheckMessage]:
-    """Refuse routers and aliases beyond ``default``: Angee runs on one database.
+    """Check that application transactions and permission reads share one database."""
 
-    Owners open bare transactions and commit hooks on ``default``; a router
-    would place rows outside them, or permission reads on a replica.
-    """
-
-    del app_configs, kwargs
-    if not settings.DATABASE_ROUTERS and set(settings.DATABASES) == {"default"}:
+    if set(settings.DATABASES) == {"default"} and not settings.DATABASE_ROUTERS:
         return []
-    return [
-        checks.Error(
-            "Angee requires only DATABASES['default'] and empty DATABASE_ROUTERS; "
-            f"found aliases {sorted(settings.DATABASES)!r} and routers {settings.DATABASE_ROUTERS!r}.",
-            hint="Remove additional database aliases and routers; Angee uses Django's default database.",
-            id="angee.E050",
-        )
-    ]
+    return [checks.Error(
+        "Angee requires only DATABASES['default'] and empty DATABASE_ROUTERS; "
+        f"found aliases {sorted(settings.DATABASES)!r} and routers {settings.DATABASE_ROUTERS!r}.",
+        hint="Remove additional database aliases and routers; Angee uses Django's default database.",
+        id="angee.E050",
+    )]
 
 
+@checks.register(checks.Tags.security)
 def check_public_origin(
     app_configs: Sequence[AppConfig] | None = None,
     **kwargs: object,
 ) -> list[checks.CheckMessage]:
-    """Report an ``ANGEE_PUBLIC_ORIGIN`` that is set but is not a valid public origin.
+    """Validate the deployment's optional origin for generated links and CSRF."""
 
-    Such a value is neither trusted for CSRF nor used to build links.
-    """
-
-    del app_configs, kwargs
-    value = getattr(settings, "ANGEE_PUBLIC_ORIGIN", "")
-    if not value or public_origin(value, debug=settings.DEBUG) is not None:
+    origin = getattr(settings, "ANGEE_PUBLIC_ORIGIN", "")
+    if not origin or public_origin(origin, debug=settings.DEBUG) is not None:
         return []
-    return [
-        checks.Error(
-            f"ANGEE_PUBLIC_ORIGIN {value!r} is not a valid public origin.",
-            hint="Use https://host[:port] (http only with DEBUG), without user info, a wildcard or a path.",
-            id="angee.E051",
-        )
-    ]
+    return [checks.Error(
+        f"ANGEE_PUBLIC_ORIGIN {origin!r} is not a valid public origin.",
+        hint="Use https://host[:port] (http only with DEBUG), without user info, a wildcard or a path.",
+        id="angee.E051",
+    )]
 
 
 def stored_rows_current(alias: str, *read: type[models.Model]) -> bool:
-    """Whether every table and column these models read is already in the database.
+    """Whether the database is ready for a check that reads these model rows."""
 
-    Database checks also run at the start of ``migrate``, while the database is
-    still the previous release's. A check that reads whole rows passes over a
-    model whose pending migrations have yet to create its table or add a column:
-    nothing is stored there under this release. ``check --database`` after the
-    migration reads them.
-    """
-
+    expected: dict[str, set[str]] = {}
+    for model in read:
+        for field in model._meta.concrete_fields:
+            expected.setdefault(field.model._meta.db_table, set()).add(field.column)
     connection = connections[alias]
-    tables = set(connection.introspection.table_names())
-    columns: dict[str, set[str]] = {}
+    introspection = connection.introspection
     with connection.cursor() as cursor:
-        for model in read:
-            for field in model._meta.concrete_fields:
-                table = field.model._meta.db_table
-                if table not in tables:
-                    return False
-                if table not in columns:
-                    described = connection.introspection.get_table_description(cursor, table)
-                    columns[table] = {column.name for column in described}
-                if field.column not in columns[table]:
-                    return False
-    return True
+        if expected.keys() - set(introspection.table_names(cursor)):
+            return False
+        return all(
+            required <= {column.name for column in introspection.get_table_description(cursor, table)}
+            for table, required in expected.items()
+        )
 
 
-def check_stored_impl_keys(
-    app_configs: Sequence[AppConfig] | None = None,
-    databases: Sequence[str] | None = None,
-    **kwargs: object,
-) -> list[checks.CheckMessage]:
-    """Name the stored rows whose implementation key nothing registers.
-
-    A row stores the key of the implementation it selected, and the class behind
-    a key comes from a setting that addons contribute to. When the addon that
-    contributed a key is no longer installed, or the key moved to an addon the
-    host has not installed, the rows that name it are stranded: nothing resolves
-    them, and the first use of one fails. This reads the ``ImplClassField``
-    columns of the selected apps' concrete models (every installed app's when
-    none is selected), so it is registered under ``Tags.database``: it runs with
-    ``check --database`` and at the start of ``migrate``, never in a plain
-    ``check``. At the start of ``migrate`` the database is still the previous
-    release's, so a table or a column the pending migrations have yet to add is
-    passed over: nothing is stored there. ``ANGEE_IMPL_KEY_REMEDIES`` maps a
-    registry setting and a key to what an operator does about it.
-    """
-
-    del kwargs
-    remedies: Mapping[str, Mapping[str, str]] = getattr(settings, "ANGEE_IMPL_KEY_REMEDIES", {})
-    selected = (
-        apps.get_models() if app_configs is None
-        else [model for config in app_configs for model in config.get_models()]
-    )
-    errors: list[checks.CheckMessage] = []
-    for alias in databases or ():
-        connection = connections[alias]
-        tables = set(connection.introspection.table_names())
-        for model in sorted(selected, key=lambda candidate: candidate._meta.label):
-            options = model._meta
-            if options.proxy or not options.managed or options.db_table not in tables:
-                continue
-            keyed = [
-                field for field in options.local_concrete_fields
-                if isinstance(field, ImplClassField) and field.base_class is not None
-            ]
-            if not keyed:
-                continue
-            with connection.cursor() as cursor:
-                described = connection.introspection.get_table_description(cursor, options.db_table)
-            columns = {column.name for column in described}
-            for field in keyed:
-                if field.column not in columns:
-                    continue
-                # Read the column as stored text: the field reads an empty key as none.
-                stranded = (
-                    model._base_manager.using(alias)
-                    .annotate(stored_key=Cast(field.attname, models.CharField()))
-                    .exclude(stored_key__isnull=True)
-                    .exclude(stored_key__in=("", *field.registered_keys()))
-                    .values_list("stored_key")
-                    .annotate(rows=models.Count("pk"))
-                    .order_by("stored_key")
-                )
-                for key, rows in stranded:
-                    errors.append(
-                        checks.Error(
-                            f"{options.label}.{field.name}: {rows} row(s) store the implementation key {key!r}, "
-                            f"which {field.registry_setting} does not register.",
-                            hint=remedies.get(field.registry_setting, {}).get(key)
-                            or "Install the addon that registers this key, or move these rows to a registered one.",
-                            obj=model,
-                            id="angee.E052",
-                        )
-                    )
-    return errors
-
-
+@checks.register(checks.Tags.models)
 def check_rebac_caveats(
     app_configs: Sequence[AppConfig] | None = None,
     **kwargs: object,
 ) -> list[checks.CheckMessage]:
-    """Keep framework read scopes independent of request caveat context."""
+    """Reject declarations that require request caveat context to scope rows."""
 
-    del kwargs
-    configs = apps.get_app_configs() if app_configs is None else app_configs
     errors: list[checks.CheckMessage] = []
-    for config in sorted(configs, key=lambda config: config.name):
+    for config in sorted(_configs(app_configs), key=lambda config: config.name):
         schema = declared_rebac_schema(config)
         if schema is None:
             continue
-        for definition in sorted(schema.definitions, key=lambda definition: definition.resource_type):
-            for relation in sorted(definition.relations, key=lambda relation: relation.name):
-                if any(subject.with_caveat for subject in relation.allowed_subjects):
-                    errors.append(
-                        checks.Error(
-                            f"{config.name}: {definition.resource_type}#{relation.name} declares a caveated subject.",
-                            hint="Use live field-backed relations; actor-scoped querysets have no caveat context.",
-                            obj=config,
-                            id="angee.E024",
-                        )
-                    )
+        caveated = sorted(
+            f"{definition.resource_type}#{relation.name}"
+            for definition in schema.definitions
+            for relation in definition.relations
+            if any(subject.with_caveat for subject in relation.allowed_subjects)
+        )
+        errors.extend(
+            checks.Error(
+                f"{config.name}: {name} declares a caveated subject.",
+                hint="Use live field-backed relations; actor-scoped querysets have no caveat context.",
+                obj=config,
+                id="angee.E024",
+            )
+            for name in caveated
+        )
     return errors
 
 
-def _sealed_expressions(schema: Schema, seals: Mapping[str, Collection[str]]) -> dict[str, PermExpr]:
+def _sealed(schema: Schema, seals: Mapping[str, Collection[str]]) -> dict[str, PermExpr]:
     return {
-        f"{resource_type}#{permission.name}": permission.expression
-        for resource_type, names in seals.items()
-        if (definition := schema.get_definition(resource_type)) is not None
+        f"{definition.resource_type}#{permission.name}": permission.expression
+        for definition in schema.definitions
         for permission in definition.permissions
-        if permission.name in names
+        if permission.name in seals.get(definition.resource_type, ())
     }
 
 
@@ -598,99 +183,70 @@ def check_sealed_permissions(
     app_configs: Sequence[AppConfig] | None = None,
     **kwargs: object,
 ) -> list[checks.CheckMessage]:
-    """Keep the permissions an owner seals exactly as its own declaration states them.
+    """Compare an addon's sealed permissions with its unextended Zed declaration."""
 
-    ``seals`` maps resource types of ``app_label``'s ``permissions.zed`` to the
-    permissions no fragment extends. A composed schema whose sealed expression
-    differs from the declaration's was changed by a fragment, which then reaches
-    that permission alone. ``hint`` is the seal's own remedy, which a refused
-    fragment's error carries: the extension points its owner offers instead. An
-    owner without its declaration, or a seal on a permission the declaration
-    does not state, is reported as well; the check reports and never raises.
-    Owners register it once, bound with ``functools.partial``, under the
-    security tag.
-    """
-
-    del kwargs
+    expected = {f"{resource}#{name}" for resource, names in seals.items() for name in names}
     try:
-        owner: AppConfig | None = apps.get_app_config(app_label)
+        owner = apps.get_app_config(app_label)
     except LookupError:
         owner = None
-    declaration = declared_schema_path(owner) if owner is not None else None
-    sealed = sorted(f"{resource_type}#{name}" for resource_type, names in seals.items() for name in names)
-    if owner is None or declaration is None:
+    path = declared_schema_path(owner) if owner is not None else None
+    if owner is None or path is None:
         return [checks.Error(
-            f"{app_label} declares no permissions schema, so {', '.join(sealed)} have no declaration to compare.",
+            f"{app_label} declares no permissions schema, so {', '.join(sorted(expected))} have no declaration to compare.",
             hint=f"Restore {app_label}'s permissions.zed.",
             obj=owner,
             id=check_id,
         )]
-    declared = _sealed_expressions(parse_zed(declaration.read_text(encoding="utf-8")), seals)
-    if undeclared := [name for name in sealed if name not in declared]:
+
+    declared = _sealed(parse_zed(path.read_text(encoding="utf-8")), seals)
+    if missing := sorted(expected - declared.keys()):
         return [checks.Error(
-            f"{owner.name} seals {', '.join(undeclared)}, which its permissions.zed does not declare.",
+            f"{owner.name} seals {', '.join(missing)}, which its permissions.zed does not declare.",
             hint="Seal only permissions the owner's own declaration states.",
             obj=owner,
             id=check_id,
         )]
-    configs = apps.get_app_configs() if app_configs is None else app_configs
+
     errors: list[checks.CheckMessage] = []
-    for config in sorted(configs, key=lambda config: config.name):
-        schema = declared_rebac_schema(config)
-        if schema is None:
+    for config in sorted(_configs(app_configs), key=lambda config: config.name):
+        effective = declared_rebac_schema(config)
+        if effective is None:
             continue
-        changed = sorted(
-            name for name, expression in _sealed_expressions(schema, seals).items() if expression != declared[name]
-        )
+        changed = sorted(name for name, expression in _sealed(effective, seals).items() if expression != declared[name])
         if changed:
-            extended_by = schema.headers.get("rebac_extended_by", "")
-            errors.append(
-                checks.Error(
-                    f"{config.name}: {', '.join(changed)} differ from {owner.name}'s declaration "
-                    f"(extended by {extended_by or 'no fragment'}).",
-                    hint=hint,
-                    obj=config,
-                    id=check_id,
-                )
-            )
+            donors = effective.headers.get("rebac_extended_by") or "no fragment"
+            errors.append(checks.Error(
+                f"{config.name}: {', '.join(changed)} differ from {owner.name}'s declaration (extended by {donors}).",
+                hint=hint,
+                obj=config,
+                id=check_id,
+            ))
     return errors
 
 
+@checks.register(checks.Tags.models)
 def check_ownership(
     app_configs: Sequence[AppConfig] | None = None,
     **kwargs: object,
 ) -> list[checks.CheckMessage]:
-    """Require OwnerMixin for a policy backed by the transferable owner column.
+    """Require the lifecycle owner when Zed binds the transferable owner column."""
 
-    A policy may also call a live account fact or a domain user relation its
-    owner. Native REBAC checks validate those attribute and field backings.
-    """
-
-    del kwargs
-    models = (
-        apps.get_models() if app_configs is None else (model for config in app_configs for model in config.get_models())
-    )
     errors: list[checks.CheckMessage] = []
-    for model in models:
-        definition = declared_rebac_definition(model)
-        owner_relation = (
-            next((relation for relation in definition.relations if relation.name == "owner"), None)
-            if definition is not None
-            else None
-        )
-        if (
-            owner_relation is not None
-            and owner_relation.backing == FieldBinding(path="owner")
-            and not issubclass(model, OwnerMixin)
-        ):
-            errors.append(
-                checks.Error(
-                    f"{model._meta.label}: definition {model_resource_type(model)!r} names a relation owner "
+    for config in _configs(app_configs):
+        for model in config.get_models():
+            if issubclass(model, OwnerMixin):
+                continue
+            definition = declared_rebac_definition(model)
+            if definition is not None and any(
+                relation.name == "owner" and relation.backing == FieldBinding(path="owner")
+                for relation in definition.relations
+            ):
+                errors.append(checks.Error(
+                    f"{model._meta.label}: definition {definition.resource_type!r} names a relation owner "
                     "that is not the OwnerMixin owner column.",
-                    hint="Compose OwnerMixin and back owner with rebac:field=owner. Name attribution used as "
-                    "access creator (rebac:field=created_by) and a domain role by its own word.",
+                    hint="Compose OwnerMixin for transferable ownership. For attribution use creator (created_by).",
                     obj=model,
                     id="angee.E045",
-                )
-            )
+                ))
     return errors

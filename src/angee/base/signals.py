@@ -1,15 +1,7 @@
-"""Model-lifecycle signals, per-model receiver binding and write observation.
-
-Write observation is transport-neutral: an owner's write becomes one
-:class:`ModelChange`, delivered robustly to local observers
-(:data:`change_published`) and then to adapters (:data:`change_observed`),
-such as GraphQL's change feeds, inside the writing transaction. An adapter's
-failure fails the write; its delivery is queued robustly on commit.
-"""
+"""Native model lifecycle bindings and transport-independent write observations."""
 
 from __future__ import annotations
 
-import logging
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -19,6 +11,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from functools import partial
+from itertools import batched
 from types import MappingProxyType
 from typing import Any
 from uuid import UUID, uuid4
@@ -26,90 +19,48 @@ from uuid import UUID, uuid4
 from django.apps import AppConfig, apps
 from django.db import connections, router, transaction
 from django.db.models import Model, QuerySet
-from django.db.models.signals import class_prepared, post_delete, post_save
+from django.db.models.signals import class_prepared, post_delete, post_save, pre_delete, pre_save
 from django.dispatch import Signal
 
-logger = logging.getLogger(__name__)
-
 pre_merge = Signal()
-"""Enter addon-owned contexts around one record fold (survivor, join, contexts).
+"""Open addon contexts around a fold (survivor, join, contexts)."""
 
-``contexts`` is the fold's ExitStack. Receivers may enter a context there;
-its cleanup runs after the fold, including when validation or a write fails.
-"""
+pre_grant_write = Signal()
+"""Open invariant contexts around admitted grants (grants, revocations, origin, contexts, using)."""
+
+record_access_granted = Signal()
+"""Observe a direct grant in its write transaction (instance, relation, subject, origin)."""
+
+record_access_revoked = Signal()
+"""Observe a direct revocation, including an absent tuple (instance, relation, subject, origin)."""
 
 bulk_updated = Signal()
-"""An owning bulk verb changed a batch of rows (instances, update_fields).
-
-Observers receive persisted rows without pretending they were individually saved:
-the queryset already owns history and authorization for the write.
-"""
+"""Observe persisted rows from one owning bulk write (instances, update_fields)."""
 
 
 def send_bulk_update(
     *, sender: type[Model], instances: Iterable[Model], update_fields: Iterable[str],
 ) -> None:
-    """Deliver one persisted batch to every observer, logging receiver failures."""
+    """Share one stable batch across the bulk observers."""
 
-    for receiver, response in bulk_updated.send_robust(
-        sender=sender, instances=tuple(instances), update_fields=frozenset(update_fields),
-    ):
-        if isinstance(response, Exception):
-            logger.error(
-                "bulk_updated receiver %r failed for %s.", receiver, sender._meta.label,
-                exc_info=(type(response), response, response.__traceback__),
-            )
-
-
-pre_grant_write = Signal()
-"""Enter invariant contexts around admitted changes (grants, revocations, origin, contexts, using).
-
-Like ``pre_merge``, ``contexts`` is the writer's ExitStack, inside its transaction.
-Receivers may lock before the write and validate the resulting reach before commit.
-"""
-
-
-record_access_granted = Signal()
-"""A direct record relation was granted (instance, relation, subject, origin).
-
-Receivers run inside the native relationship write transaction. The subject
-is the normalized SubjectRef.
-"""
-
-
-record_access_revoked = Signal()
-"""A direct record relation was revoked (instance, relation, subject, origin).
-
-The subject is the normalized native SubjectRef. Receivers run synchronously
-inside the relationship write transaction, including for an absent tuple.
-"""
+    bulk_updated.send_robust(sender, instances=tuple(instances), update_fields=frozenset(update_fields))
 
 
 def send_created_batch(
     *, sender: type[Model], instances: Iterable[Model], using: str, **kwargs: Any,
 ) -> None:
-    """Send every native creation event, carrying the immutable persisted batch.
+    """Send each Django creation event with its completed batch attached."""
 
-    Batch-aware observers act on its final send; all ordinary receivers still
-    receive each instance. Callers finish initialization and actor binding first.
-    """
-
-    rows = tuple(instances)
-    for instance in rows:
+    batch = tuple(instances)
+    for instance in batch:
         post_save.send(
-            sender=sender, instance=instance, created=True, raw=False, using=using,
-            update_fields=None, created_batch=rows, **kwargs,
+            sender, instance=instance, created=True, raw=False, using=using,
+            update_fields=None, created_batch=batch, **kwargs,
         )
 
 
 def migrated_model(*, app_config: AppConfig, using: str, app_label: str, model_name: str) -> type[Model] | None:
-    """Return the model a ``post_migrate`` receiver may work on now, or ``None``.
-
-    Django sends ``post_migrate`` for every app on every migrate, test databases
-    included, so a receiver acts once: on its own app's signal, for the connection
-    the router writes the model to, and only while migrations have created the
-    model's table (not after migrating back past it).
-    """
+    """Return a live, writable model once its own app's migrated table exists."""
 
     if app_config.label != app_label:
         return None
@@ -117,17 +68,43 @@ def migrated_model(*, app_config: AppConfig, using: str, app_label: str, model_n
         model = apps.get_model(app_label, model_name)
     except LookupError:
         return None
-    if using != router.db_for_write(model) or not router.allow_migrate_model(using, model):
-        return None
-    return model if has_table(using, model) else None
+    if router.db_for_write(model) == using and router.allow_migrate_model(using, model) and has_table(using, model):
+        return model
+    return None
 
 
 def has_table(using: str, model: type[Model]) -> bool:
-    """Return whether migrations have created ``model``'s table on the ``using`` connection."""
-
     connection = connections[using]
     with connection.cursor() as cursor:
         return model._meta.db_table in connection.introspection.table_names(cursor)
+
+
+def connect_model_signals() -> None:
+    """Bind guards once Django has populated all apps, keeping unrelated models eligible for fast deletes."""
+    from django.contrib.contenttypes.fields import GenericRelation
+    from rebac.field_backing import canonical_model
+
+    from angee.base.grants import check_grant_snapshot
+    from angee.base.models.append_only import AppendOnlyModel, refuse_retained_delete
+    from angee.base.models.locks import RowLockMixin, refuse_locked_row_delete
+    from angee.base.models.refs import delete_record_refs
+    from angee.base.writes import PersistenceRulesMixin, refuse_persistence_delete, refuse_raw_persistence
+
+    for label in ("rebac.Relationship", "rebac.RelationshipRegistry"):
+        pre_save.connect(check_grant_snapshot, sender=label)
+        pre_delete.connect(check_grant_snapshot, sender=label)
+
+    for model in apps.get_models():
+        if issubclass(model, AppendOnlyModel):
+            pre_delete.connect(refuse_retained_delete, sender=model)
+        if issubclass(model, PersistenceRulesMixin):
+            pre_save.connect(refuse_raw_persistence, sender=model)
+            if model.requires_system_write("delete"):
+                pre_delete.connect(refuse_persistence_delete, sender=model)
+        if issubclass(model, RowLockMixin):
+            pre_delete.connect(refuse_locked_row_delete, sender=model)
+        if canonical_model(model) or any(isinstance(field, GenericRelation) for field in model._meta.private_fields):
+            pre_delete.connect(delete_record_refs, sender=model)
 
 
 def connect_for_models(
@@ -138,229 +115,155 @@ def connect_for_models(
     dispatch_uid: str,
     prepare: Callable[[type[Model]], None] | None = None,
 ) -> None:
-    """Connect ``receiver`` to each concrete model ``applies`` admits, now and as models prepare.
+    """Bind current and future matching model senders in the live app registry."""
 
-    A model signal receiver connected without a sender listens to every model, and a
-    delete receiver of that kind stops Django from deleting any table's rows in bulk:
-    the collector loads each row to send it. Owners bind to the models they concern
-    instead. Proxies bind too, since a delete through a proxy queryset sends the proxy.
-    Historical migration models never bind.
-    """
-
-    def bind(model: type[Model]) -> None:
-        if model._meta.abstract or model._meta.apps is not apps or not applies(model):
+    def bind(sender: type[Model], **kwargs: Any) -> None:
+        meta = sender._meta
+        if meta.abstract or meta.apps is not apps or not applies(sender):
             return
         if prepare is not None:
-            prepare(model)
-        signal.connect(receiver, sender=model, dispatch_uid=f"{dispatch_uid}.{model._meta.label_lower}")
+            prepare(sender)
+        signal.connect(receiver, sender=sender, dispatch_uid=f"{dispatch_uid}.{meta.label_lower}")
 
     for model in apps.get_models():
         bind(model)
-    # Models prepared after app population (test-defined records, for one) bind as they finalize.
-    class_prepared.connect(
-        lambda sender, **_kwargs: bind(sender), dispatch_uid=f"{dispatch_uid}.class_prepared", weak=False,
-    )
+    class_prepared.connect(bind, dispatch_uid=f"{dispatch_uid}.class_prepared", weak=False)
 
 
 def starts_delete(instance: Model, origin: Model | QuerySet[Any] | None) -> bool:
-    """Return whether a delete starts at ``instance``, from the ``origin`` Django's collector names.
+    """Interpret the deletion root supplied by the Django collector.
 
-    Where a row sits in its delete, as ``AngeeModel.delete_blocker(cascaded=)``
-    takes it: a ``pre_delete`` receiver passes ``cascaded=not starts_delete(instance,
-    origin)``. An instance delete starts at its own row (the origin's concrete model
-    and key; its multi-table parents are cascaded). The collector does not say which
-    rows a queryset selected, so for a queryset origin every row of its model counts
-    as a start, one only a cascade reaches (a self-referencing key) included. A delete
-    without an origin (a hand-built ``Collector``) starts at every row.
+    A queryset names its model as the root, even for a same-model cascade.
+    A collector without an origin treats every visited row as a root.
     """
 
-    if origin is None:
-        return True
     if isinstance(origin, QuerySet):
         return isinstance(instance, origin.model)
-    return instance._meta.concrete_model is origin._meta.concrete_model and instance.pk == origin.pk
+    return origin is None or (
+        instance._meta.concrete_model is origin._meta.concrete_model and instance.pk == origin.pk
+    )
 
 
 @dataclass(frozen=True, slots=True)
 class ModelChange:
-    """One local write observation, independent of any transport.
-
-    The live instance stays available, including for deletes. Wire values,
-    read gates and related-record projection belong to each adapter.
-    """
+    """One observable write, shared by local receivers and publication adapters."""
 
     model: str
-    """Django model label of the written row."""
-
     id: str
-    """Public identifier of the written row."""
-
     action: str
-    """``create``, ``update`` or ``delete``."""
-
     occurrence_id: str
-    """Identity of this observable change, shared by every adapter projection."""
-
     changed_fields: tuple[str, ...] | None
-    """Saved fields of a partial update, sorted; ``None`` for a full write."""
-
     instance: Model
-    """The written row; never serialized."""
-
     changed_values: Mapping[str, Any] | None = None
-    """Concrete field values of ``changed_fields``, captured before any receiver runs."""
-
     broadcasts: bool = True
-    """Whether the owner requests transport; each adapter still applies its own policy."""
 
 
 change_published = Signal()
-"""Sent robustly when an owner writes a row, inside its transaction.
-
-Receivers get ``sender`` (the model class) and ``payload`` (:class:`ModelChange`).
-Receiver exceptions are logged and never reach the writer or starve later
-receivers. Observers queue external effects with ``transaction.on_commit``.
-"""
+"""Deliver a ModelChange to every local receiver, logging receiver failures."""
 
 change_observed = Signal()
-"""Sent after every :data:`change_published` receiver ran, with the same arguments.
-
-Transport adapters project and queue delivery here, so local observers' commit
-effects run before transport. It is a later lifecycle point, not a second write.
-A receiver's exception propagates to the writer: a projection that breaks its
-contract, or a failing query it makes, aborts the write. Adapters queue their
-delivery with ``transaction.on_commit(..., robust=True)``.
-"""
-
-_mute_depth: ContextVar[int] = ContextVar("angee_change_mute_depth", default=0)
+"""Deliver the same ModelChange to adapters after local observation. Failures propagate."""
 
 _PUBLISH_CHUNK = 500
-"""How many collected rows of one model :meth:`MutedChanges.publish` reads back at a time."""
+_IMMUTABLE_VALUE_TYPES = frozenset({date, datetime, time, timedelta, Decimal, UUID})
 
 
 class MutedChanges:
-    """The rows a collecting :func:`mute_changes` kept from observation, held as keys and observed once on request.
-
-    It holds ``(concrete model label, pk)`` keys per database, deduplicated, and
-    never an instance or a payload, so a large block keeps no rows in memory. A key
-    joins when its write's transaction commits (``transaction.on_commit``): a block,
-    or a savepoint inside it, that rolled back contributes nothing.
-    """
+    """Collect committed row identities to observe once when the caller requests publication."""
 
     def __init__(self) -> None:
         self._keys: defaultdict[str, set[tuple[str, Any]]] = defaultdict(set)
-        self._databases: set[str] = set()
 
     def _suppressed(self, instance: Model) -> None:
-        """Keep the key of one muted write, once its transaction commits."""
-
         using = instance._state.db or router.db_for_write(type(instance), instance=instance)
-        key = ((instance._meta.concrete_model or type(instance))._meta.label, instance.pk)
-        self._databases.add(using)
-        transaction.on_commit(partial(self._keys[using].add, key), using=using)
+        model = instance._meta.concrete_model or type(instance)
+        key = (model._meta.label, instance.pk)
+        self._keys.setdefault(using, set())
+        transaction.on_commit(partial(self._remember, using, key), using=using)
+
+    def _remember(self, using: str, key: tuple[str, Any]) -> None:
+        self._keys[using].add(key)
 
     def publish(self) -> None:
-        """Observe each collected row once, as a full update, after the outermost transaction commits.
+        """Read back committed rows and publish a full update for each surviving row."""
 
-        Registered through ``transaction.on_commit``: called inside a transaction it
-        waits for the outermost commit, and called outside one it runs at once,
-        after every write it collected has committed. Each database's rows are read
-        back by model, in ``(model label, pk)`` order and :data:`_PUBLISH_CHUNK` at a
-        time, and observed through :func:`publish_change`, so each passes every
-        adapter's own gate. A row deleted inside the block has no live row to gate
-        and is not observed.
-        """
-
-        for using in sorted(self._databases):
+        for using in sorted(self._keys):
             transaction.on_commit(partial(self._publish, using), using=using)
 
     def _publish(self, using: str) -> None:
-        pks: defaultdict[str, list[Any]] = defaultdict(list)
-        for label, pk in self._keys.pop(using, set()):
-            pks[label].append(pk)
-        for label in sorted(pks):
+        by_model: defaultdict[str, list[Any]] = defaultdict(list)
+        for label, key in self._keys.pop(using, ()):
+            by_model[label].append(key)
+        for label, keys in sorted(by_model.items()):
             manager = apps.get_model(label)._base_manager.db_manager(using)
-            ordered = sorted(pks[label])
-            for start in range(0, len(ordered), _PUBLISH_CHUNK):
-                for row in manager.filter(pk__in=ordered[start:start + _PUBLISH_CHUNK]).order_by("pk"):
+            for batch in batched(sorted(keys), _PUBLISH_CHUNK):
+                for row in manager.filter(pk__in=batch).order_by("pk"):
                     publish_change(row, action="update", update_fields=None)
 
 
-_collecting: ContextVar[MutedChanges | None] = ContextVar("angee_change_collecting", default=None)
-
-_IMMUTABLE_VALUE_TYPES = frozenset({date, datetime, time, timedelta, Decimal, UUID})
-"""Immutable field value types a deep copy would rebuild; builtin scalars it already returns as they are."""
+_mute: ContextVar[bool | MutedChanges] = ContextVar("angee_change_mute", default=False)
 
 
 def changes_muted() -> bool:
-    """Whether the current owner suppresses local observation and transport."""
+    """Return whether the current owner suppresses per-row observation."""
 
-    return _mute_depth.get() > 0
+    return bool(_mute.get())
 
 
 @contextmanager
 def mute_changes(*, collect: MutedChanges | None = None) -> Iterator[None]:
-    """Suppress per-row change observation for the duration of the block.
+    """Mute observations here. The innermost scope selects whether to collect keys."""
 
-    A bulk teardown deleting thousands of rows would otherwise observe each one,
-    and every adapter would probe and queue transport per row. Reentrant and
-    context-local: it never touches the shared signal registry, so it is safe
-    under concurrent requests. A coarse change the caller still wants observed
-    (the purged root's own row) runs outside the block.
-
-    With ``collect`` the block also keeps the key of every row it suppressed, as
-    its transaction commits, and the caller observes each once later with
-    :meth:`MutedChanges.publish`; a write that asked for no transport
-    (``broadcast=False``) stays muted. The innermost mute decides: an ordinary mute
-    nested inside a collecting one collects nothing, since its caller publishes
-    its own summary.
-    """
-
-    token = _mute_depth.set(_mute_depth.get() + 1)
-    collecting = _collecting.set(collect)
+    token = _mute.set(collect if collect is not None else True)
     try:
         yield
     finally:
-        _collecting.reset(collecting)
-        _mute_depth.reset(token)
+        _mute.reset(token)
 
 
 def publish_change(
     instance: Model, *, action: str, update_fields: Iterable[str] | None, broadcast: bool = True,
 ) -> None:
-    """Observe one owner write: local observers first, then transport adapters."""
+    """Capture one write, then dispatch locally before calling publication adapters."""
 
-    if changes_muted():
-        if broadcast and (collector := _collecting.get()) is not None:
-            collector._suppressed(instance)
+    muted = _mute.get()
+    if muted:
+        if broadcast and isinstance(muted, MutedChanges):
+            muted._suppressed(instance)
         return
-    # models.identity declares models, which need a ready app registry; this
-    # signals module stays importable before apps load.
+
+    # Model declarations require app population, unlike the signal bindings.
     from angee.base.models.identity import public_id_of
 
-    fields = tuple(sorted(str(name) for name in update_fields)) if update_fields is not None else None
+    fields = None
     values = None
-    if fields is not None:
-        columns = {name: field for field in instance._meta.concrete_fields for name in (field.name, field.attname)}
+    if update_fields is not None:
+        fields = tuple(sorted(map(str, update_fields)))
+        attnames = {
+            name: field.attname
+            for field in instance._meta.concrete_fields
+            for name in (field.name, field.attname)
+        }
         values = MappingProxyType({
-            name: _captured_value(getattr(instance, columns[name].attname)) for name in fields if name in columns
+            name: _captured_value(getattr(instance, attnames[name])) for name in fields if name in attnames
         })
+
     payload = ModelChange(
-        model=instance._meta.label, id=public_id_of(instance), action=action, occurrence_id=uuid4().hex,
-        changed_fields=fields, instance=instance, changed_values=values, broadcasts=broadcast,
+        model=instance._meta.label,
+        id=public_id_of(instance),
+        action=action,
+        occurrence_id=uuid4().hex,
+        changed_fields=fields,
+        instance=instance,
+        changed_values=values,
+        broadcasts=broadcast,
     )
-    for receiver, response in change_published.send_robust(sender=type(instance), payload=payload):
-        if isinstance(response, Exception):
-            logger.error(
-                "change_published receiver %r failed for %s %s.", receiver, payload.model, payload.id,
-                exc_info=(type(response), response, response.__traceback__),
-            )
-    change_observed.send(sender=type(instance), payload=payload)
+    sender = type(instance)
+    change_published.send_robust(sender, payload=payload)
+    change_observed.send(sender, payload=payload)
 
 
 def _captured_value(value: Any) -> Any:
-    """Return ``value`` as an observation captures it: a copy unless no receiver can mutate it."""
-
     return value if type(value) in _IMMUTABLE_VALUE_TYPES else deepcopy(value)
 
 
@@ -368,20 +271,12 @@ def publish_bulk_update(
     sender: type[Model], *, instances: Iterable[Model], update_fields: Iterable[str],
     broadcast: bool = True, **kwargs: Any,
 ) -> None:
-    """Observe an owner's bounded batch write (:data:`bulk_updated`) row by row.
+    """Publish per row, or observe the projected targets declared by the write model."""
 
-    An Angee model may coalesce the batch onto the rows its readers observe
-    through its declared ``AngeeModel.change_batch_targets``; those rows are
-    observed as full updates.
-    """
-
-    if changes_muted() and _collecting.get() is None:
+    muted = _mute.get()
+    if muted and (muted is True or not broadcast):
         return
-    # models.base declares models, which need a ready app registry; this
-    # signals module stays importable before apps load.
-    from angee.base.models.base import AngeeModel
-
-    coalesce = sender.change_batch_targets if issubclass(sender, AngeeModel) else None
+    coalesce = getattr(sender, "change_batch_targets", None)
     fields: Iterable[str] | None = update_fields
     if coalesce is not None:
         instances = coalesce(instances, update_fields=update_fields)
@@ -390,38 +285,33 @@ def publish_bulk_update(
         publish_change(instance, action="update", update_fields=fields, broadcast=broadcast)
 
 
-def connect_observers(model: type[Model], *, include_parents: bool = False) -> None:
-    """Observe ``model``'s native saves, deletes and bulk updates.
-
-    With ``include_parents``, a write through an MTI parent class is observed as
-    a write of ``model``'s row too. Connecting an already observed model is a
-    no-op: one dispatch uid per model.
-    """
-
+def _observer_bindings(
+    model: type[Model], *, include_parents: bool,
+) -> Iterator[tuple[Signal, type[Model], str, Callable[..., None]]]:
     uid = f"angee-changes-{model._meta.label}"
-    bulk_updated.connect(publish_bulk_update, sender=model, weak=False, dispatch_uid=f"{uid}-bulk")
-    receiver = partial(_on_save, observed_model=model)
-    for sender in (model, *model._meta.get_parent_list()) if include_parents else (model,):
-        # Django sends only the saved class's signal, including parent writes.
-        post_save.connect(
-            receiver, sender=sender, weak=False,
-            dispatch_uid=f"{uid}-save" if sender is model else f"{uid}-save-{sender._meta.label}",
-        )
-    post_delete.connect(_on_delete, sender=model, weak=False, dispatch_uid=f"{uid}-delete")
+    save = partial(_on_save, observed_model=model)
+    yield post_save, model, f"{uid}-save", save
+    yield post_delete, model, f"{uid}-delete", _on_delete
+    yield bulk_updated, model, f"{uid}-bulk", publish_bulk_update
+    if include_parents:
+        for parent in model._meta.get_parent_list():
+            yield post_save, parent, f"{uid}-save-{parent._meta.label}", save
+
+
+def connect_observers(model: type[Model], *, include_parents: bool = False) -> None:
+    """Bind native saves, deletes and bulk writes, optionally mirroring parent saves."""
+
+    for signal, sender, uid, receiver in _observer_bindings(model, include_parents=include_parents):
+        signal.connect(receiver, sender=sender, dispatch_uid=uid, weak=False)
 
 
 def disconnect_observers(model: type[Model]) -> bool:
-    """Disconnect ``model``'s observation, including parent mirrors; return whether any was wired."""
+    """Remove this model's observers and any parent mirrors."""
 
-    uid = f"angee-changes-{model._meta.label}"
-    disconnected = post_save.disconnect(sender=model, dispatch_uid=f"{uid}-save")
-    for parent in model._meta.get_parent_list():
-        disconnected = post_save.disconnect(
-            sender=parent, dispatch_uid=f"{uid}-save-{parent._meta.label}",
-        ) or disconnected
-    disconnected = post_delete.disconnect(sender=model, dispatch_uid=f"{uid}-delete") or disconnected
-    disconnected = bulk_updated.disconnect(sender=model, dispatch_uid=f"{uid}-bulk") or disconnected
-    return bool(disconnected)
+    removed = False
+    for signal, sender, uid, _receiver in _observer_bindings(model, include_parents=True):
+        removed = signal.disconnect(sender=sender, dispatch_uid=uid) or removed
+    return removed
 
 
 def _on_save(
@@ -429,26 +319,19 @@ def _on_save(
     update_fields: Iterable[str] | None = None, raw: bool = False, using: str | None = None,
     created_batch: tuple[Model, ...] | None = None, **kwargs: Any,
 ) -> None:
-    """Observe each row; an inherited view reads a creation batch once, on its final send.
-
-    The view is read on the database Django saved to.
-    """
-
-    if raw:
+    if raw or _mute.get() is True:
         return
-    instances: Iterable[Model] = (instance,)
-    if type(instance) is not observed_model:
-        sources = created_batch if created_batch is not None else (instance,)
-        if not sources or instance is not sources[-1]:
-            return
-        rows = observed_model._base_manager.db_manager(using).in_bulk(row.pk for row in sources)
-        instances = (rows[row.pk] for row in sources if row.pk in rows)
-        created = False
-    for row in instances:
-        publish_change(row, action="create" if created else "update", update_fields=update_fields)
+    if type(instance) is observed_model:
+        publish_change(instance, action="create" if created else "update", update_fields=update_fields)
+        return
+    sources = created_batch if created_batch is not None else (instance,)
+    if not sources or instance is not sources[-1]:
+        return
+    views = observed_model._base_manager.db_manager(using).in_bulk(row.pk for row in sources)
+    for source in sources:
+        if (view := views.get(source.pk)) is not None:
+            publish_change(view, action="update", update_fields=update_fields)
 
 
 def _on_delete(sender: type[Model], instance: Model, **kwargs: Any) -> None:
-    """Observe a delete while the row's identity is still available."""
-
     publish_change(instance, action="delete", update_fields=None)

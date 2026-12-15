@@ -1,9 +1,12 @@
-"""Angee's deployment overlays around the native django-compose settings owner."""
+"""Deployment inputs for Django's composed settings."""
+
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import MutableMapping
 from copy import deepcopy
+from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
@@ -11,105 +14,15 @@ import django_yamlconf
 import environ
 from django.core.exceptions import ImproperlyConfigured
 from django_compose.autoreload import report_inputs
+from django_compose.conf import configure as compose_configure
 from django_compose.conf import expand_attribute_refs, fail_on_yamlconf_errors
 
+from angee.base.addons import ADDON_ENTRY_POINT_GROUP, require_installed_addons
 from angee.base.paths import resolve_path
 
 if TYPE_CHECKING:
     from sentry_sdk.types import DataCollectionUserOptions
 
-
-def configure(namespace: MutableMapping[str, Any], *, settings_file: str | os.PathLike[str] | None = None) -> None:
-    """Load Angee deployment inputs, then delegate composition once.
-
-    The calling settings module owns the source directory. ANGEE_PROJECT_DIR
-    may select a deployment directory; no ancestor configuration is searched.
-    Candidates are reported before reads, including absent files. Python
-    declarations, source YAML, deployment YAML, the host's ``settings_file``,
-    explicit final YAML and YAMLCONF environment definitions keep
-    django-yamlconf's native precedence. ``settings_file`` is a YAML layer the
-    host's settings module declares, relative to the deployment directory, so
-    every entrypoint of the host loads it, a hand-run ``manage.py`` included.
-    Unlike the optional YAML files, a declared layer that is not a file is
-    refused: running without the settings the host declares is never silent.
-    """
-    source = resolve_path(namespace["__file__"]).parent
-    project = resolve_path(os.environ.get("ANGEE_PROJECT_DIR", source))
-    env_file = project / ".env"
-    env = environ.Env()
-    candidates = list(dict.fromkeys((source / "settings.yaml", project / "settings.yaml")))
-    declared = project / settings_file if settings_file else None
-    if declared is not None:
-        candidates.append(declared)
-    report_inputs(files=(*candidates, env_file))
-    if declared is not None and not declared.is_file():
-        raise ImproperlyConfigured(
-            f"The settings module declares settings_file {str(settings_file)!r}, but {declared} is not a file."
-        )
-    if env_file.is_file():
-        env.read_env(env_file)
-    target = ModuleType(str(namespace.get("__name__", "settings")))
-    target.__dict__.update({
-        name: deepcopy(value) if _is_setting_name(name) and isinstance(value, dict) else value
-        for name, value in namespace.items()
-    })
-    if final := os.environ.get("YAMLCONF_CONFFILE"):
-        candidates.append(resolve_path(final))
-    candidates = list(dict.fromkeys(path.resolve() for path in candidates))
-    report_inputs(files=candidates)
-    with fail_on_yamlconf_errors():
-        attributes = django_yamlconf.bootstrap_attributes(str(project))
-        django_yamlconf.add_attr_info(attributes, "SOURCE_DIR", str(source))
-        bootstrap = frozenset(attributes) - {"BASE_DIR"}
-        loader, kwargs = django_yamlconf.get_loader("yaml")
-        if loader is not None:
-            for path in candidates:
-                if os.access(path, os.R_OK):
-                    django_yamlconf.load_conffile(attributes, target, loader, kwargs, str(path))
-        django_yamlconf.load_envdefs(attributes, target)
-        expand_attribute_refs(attributes)
-        django_yamlconf.inject_attr(attributes, target)
-    namespace.update({
-        name: value for name, value in vars(target).items()
-        if name == "_YAMLCONF_ATTRIBUTES" or _is_setting_name(name) and name not in bootstrap
-    })
-    namespace.setdefault("BASE_DIR", project)
-    # Carry native yamlconf provenance into the compiler. Its protected-input
-    # owner validates direct environment values and environment-derived refs.
-    namespace["ANGEE_PROJECT_YAML_SETTINGS"] = frozenset(
-        name for name in django_yamlconf.defined_attributes(target)
-        if (info := django_yamlconf.get_attr_info(name, target)) is not None
-        and info.get("source") == str(project / "settings.yaml")
-    )
-    _deployment_urls(namespace, env)
-    # Base's autoconfig joins the resolved ANGEE_PUBLIC_ORIGIN to this list.
-    origins = namespace.get("CSRF_TRUSTED_ORIGINS", ())
-    namespace["CSRF_TRUSTED_ORIGINS"] = [origins] if isinstance(origins, str) else list(origins)
-    namespace["COMPOSE_COMPONENT_GROUP"] = "angee.addons"
-    namespace["COMPOSE_ENV_PREFIXES"] = ("ANGEE_",)
-    from django_compose.conf import configure as compose_configure
-
-    try:
-        compose_configure(namespace)
-        if (closure := namespace.get("COMPOSE_CLOSURE")) is not None:
-            from angee.base.addons import require_installed_addons
-
-            require_installed_addons(closure)
-    finally:
-        _start_error_reporting(namespace, env)
-
-
-def sqlite_connection_options(*, timeout: int = 20) -> dict[str, int | str]:
-    """Use WAL for concurrent readers and reserve the SQLite writer at transaction start."""
-    return {
-        "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
-        "transaction_mode": "IMMEDIATE",
-        "timeout": timeout,
-    }
-
-
-# The PostgreSQL engines django-environ's URL schemes select. Its `POSTGRES_FAMILY` is
-# undocumented, so the set is explicit, and a test pins it to django-environ's mapping.
 _POSTGRESQL_ENGINES = frozenset({
     "django.db.backends.postgresql",
     "django.contrib.gis.db.backends.postgis",
@@ -117,100 +30,9 @@ _POSTGRESQL_ENGINES = frozenset({
     "django_prometheus.db.backends.postgis",
 })
 
-
-def disable_jit(database: MutableMapping[str, Any]) -> None:
-    """Run a PostgreSQL database's Django sessions with JIT off.
-
-    On permission-scoped reads JIT compiles thousands of functions per
-    statement for no plan change. ``configure`` applies this to the database
-    ``DATABASE_URL`` selects; a hand-written ``DATABASES`` entry opts in by
-    calling it. ``-c jit=off`` goes before the libpq ``options`` the entry
-    already carries, so a ``jit`` set in them wins: PostgreSQL applies the
-    last setting. Only the four PostgreSQL engines django-environ selects are
-    recognised; any other engine, a custom backend path included, is left
-    unchanged.
-    """
-    if database.get("ENGINE") not in _POSTGRESQL_ENGINES:
-        return
-    options = database.setdefault("OPTIONS", {})
-    carried = options.get("options")
-    options["options"] = f"-c jit=off {carried}" if carried else "-c jit=off"
-
-
 PREPARE_THRESHOLD = 1
-"""Executions of a statement on a connection before psycopg prepares it under ``ANGEE_DB_PREPARED_STATEMENTS``.
+"""The number of executions psycopg allows before preparing a repeated statement."""
 
-At 1 a statement is prepared on its second execution, so one that runs once, such
-as a migration's DDL, is never prepared. Neither is one carrying several commands,
-such as Django's schema editor's ``ALTER TABLE …; SET CONSTRAINTS …``: psycopg sends
-it unprepared and drops its count, because it returned more than one result. At 0
-psycopg would prepare that statement on its first execution and PostgreSQL would
-refuse it. ``docs/stack.md`` (Prepared statements) owns the operating guidance.
-"""
-
-
-def enable_prepared_statements(options: MutableMapping[str, Any]) -> None:
-    """Set Django's native options that make a PostgreSQL connection prepare its repeated statements.
-
-    ``server_side_binding`` sends parameters apart from the statement text, without
-    which psycopg prepares nothing; ``prepare_threshold`` is :data:`PREPARE_THRESHOLD`.
-    PostgreSQL's ``plan_cache_mode`` is left at ``auto``. It must stay off behind a
-    PgBouncer that cannot route named prepared statements or ``DEALLOCATE ALL``.
-    ``docs/stack.md`` (Prepared statements) says when this pays, what it costs and
-    where else it must stay off.
-    """
-
-    options["server_side_binding"] = True
-    options["prepare_threshold"] = PREPARE_THRESHOLD
-
-
-def _deployment_urls(namespace: MutableMapping[str, Any], env: environ.Env) -> None:
-    """Project URL environment inputs through django-environ's native parsers.
-
-    ``ANGEE_DB_PREPARED_STATEMENTS`` applies to a PostgreSQL ``DATABASE_URL`` and
-    refuses a URL that names the options it sets.
-    """
-    if "DATABASE_URL" in os.environ:
-        database = env.db()
-        disable_jit(database)
-        if database.get("ENGINE") in _POSTGRESQL_ENGINES:
-            options = database.setdefault("OPTIONS", {})
-            if env.bool(
-                "ANGEE_DB_PREPARED_STATEMENTS",
-                default=environ.Env.parse_value(namespace.get("ANGEE_DB_PREPARED_STATEMENTS", False), bool),
-            ):
-                if named := [name for name in ("server_side_binding", "prepare_threshold") if name in options]:
-                    raise ImproperlyConfigured(
-                        f"ANGEE_DB_PREPARED_STATEMENTS cannot be used with DATABASE_URL {' or '.join(named)}"
-                    )
-                enable_prepared_statements(options)
-            if env.bool("ANGEE_DB_POOL", default=environ.Env.parse_value(namespace.get("ANGEE_DB_POOL", False), bool)):
-                if database.get("CONN_MAX_AGE"):
-                    raise ImproperlyConfigured("ANGEE_DB_POOL cannot be used with DATABASE_URL CONN_MAX_AGE")
-                options["pool"] = {
-                    "min_size": env.int(
-                        "ANGEE_DB_POOL_MIN_SIZE", default=int(namespace.get("ANGEE_DB_POOL_MIN_SIZE", 0)),
-                    ),
-                    "max_size": env.int(
-                        "ANGEE_DB_POOL_MAX_SIZE", default=int(namespace.get("ANGEE_DB_POOL_MAX_SIZE", 2)),
-                    ),
-                    "timeout": env.float(
-                        "ANGEE_DB_POOL_TIMEOUT", default=float(namespace.get("ANGEE_DB_POOL_TIMEOUT", 5)),
-                    ),
-                }
-        namespace.setdefault("DATABASES", {"default": database})
-    if "CACHE_URL" in os.environ:
-        namespace.setdefault("CACHES", {"default": env.cache()})
-    if "REDIS_URL" in os.environ:
-        namespace.setdefault("REDIS_URL", env.str("REDIS_URL"))
-    if "CELERY_BROKER_URL" in os.environ:
-        namespace.setdefault("CELERY_BROKER_URL", env.str("CELERY_BROKER_URL"))
-
-
-# What Sentry may collect (sentry-sdk 3 ``data_collection``): nothing about people, request
-# content or local state leaves the process. No user identity, cookies, request bodies, GraphQL
-# variables, generative-AI or MCP payloads, database query parameters, queue payloads or
-# stack-frame variables; headers and URL query parameters keep the SDK's sensitive-term denylist.
 _SENTRY_DATA_COLLECTION: DataCollectionUserOptions = {
     "user_info": False,
     "cookies": {"mode": "off"},
@@ -224,20 +46,148 @@ _SENTRY_DATA_COLLECTION: DataCollectionUserOptions = {
 }
 
 
-def _start_error_reporting(namespace: MutableMapping[str, Any], env: environ.Env) -> None:
-    """Start Sentry once after addon integration policy has been contributed.
+def configure(namespace: MutableMapping[str, Any], *, settings_file: str | os.PathLike[str] | None = None) -> None:
+    """Load source and deployment overlays before composing the application's settings."""
 
-    sentry-sdk 3 no longer turns error logs into events by default. Owners such as the GraphQL
-    schema report failures by logging them, so ``LoggingIntegration`` keeps the 2.x behaviour:
-    events at ERROR, breadcrumbs at INFO, and no log records sent as Sentry Logs. 3 also attaches
-    a stack, with source context, to every message event; 2.x did not, so it stays off.
-    """
-    import logging
+    source = resolve_path(namespace["__file__"]).parent
+    project = resolve_path(os.environ.get("ANGEE_PROJECT_DIR", source))
+    dotenv = project / ".env"
+    report_inputs(files=(dotenv,))
+    env = environ.Env()
+    if dotenv.is_file():
+        env.read_env(dotenv)
+
+    _load_yaml(namespace, source=source, project=project, settings_file=settings_file)
+    namespace.setdefault("BASE_DIR", project)
+    _apply_service_urls(namespace, env)
+    origins = namespace.get("CSRF_TRUSTED_ORIGINS", ())
+    namespace["CSRF_TRUSTED_ORIGINS"] = [origins] if isinstance(origins, str) else list(origins)
+    namespace["COMPOSE_COMPONENT_GROUP"] = ADDON_ENTRY_POINT_GROUP
+    namespace["COMPOSE_ENV_PREFIXES"] = ("ANGEE_",)
+
+    try:
+        compose_configure(namespace)
+        require_installed_addons(namespace["COMPOSE_CLOSURE"])
+    finally:
+        _report_errors(namespace, env)
+
+
+def _load_yaml(
+    namespace: MutableMapping[str, Any],
+    *,
+    source: Path,
+    project: Path,
+    settings_file: str | os.PathLike[str] | None,
+) -> None:
+    project_yaml = project / "settings.yaml"
+    paths = [source / "settings.yaml", project_yaml]
+    required = project / settings_file if settings_file else None
+    if required is not None:
+        paths.append(required)
+    if override := os.environ.get("YAMLCONF_CONFFILE"):
+        paths.append(resolve_path(override))
+    inputs = tuple(dict.fromkeys(path.resolve() for path in paths))
+    report_inputs(files=inputs)
+    if required is not None and not required.is_file():
+        raise ImproperlyConfigured(
+            f"The settings module declares settings_file {str(settings_file)!r}, but {required} is not a file."
+        )
+
+    module = ModuleType(str(namespace.get("__name__", "settings")))
+    vars(module).update({
+        key: deepcopy(value) if key.isupper() and not key.startswith("_") and isinstance(value, dict) else value
+        for key, value in namespace.items()
+    })
+    with fail_on_yamlconf_errors():
+        attributes = django_yamlconf.bootstrap_attributes(str(project))
+        django_yamlconf.add_attr_info(attributes, "SOURCE_DIR", str(source))
+        metadata = set(attributes) - {"BASE_DIR"}
+        loader, options = django_yamlconf.get_loader("yaml")
+        if loader is not None:
+            for path in inputs:
+                if os.access(path, os.R_OK):
+                    django_yamlconf.load_conffile(attributes, module, loader, options, str(path))
+        django_yamlconf.load_envdefs(attributes, module)
+        expand_attribute_refs(attributes)
+        django_yamlconf.inject_attr(attributes, module)
+
+    for key, value in vars(module).items():
+        if key == "_YAMLCONF_ATTRIBUTES" or key.isupper() and not key.startswith("_") and key not in metadata:
+            namespace[key] = value
+    namespace["ANGEE_PROJECT_YAML_SETTINGS"] = frozenset(
+        name for name in django_yamlconf.defined_attributes(module)
+        if (info := django_yamlconf.get_attr_info(name, module)) is not None
+        and info.get("source") == str(project_yaml.resolve())
+    )
+
+
+def sqlite_connection_options(*, timeout: int = 20) -> dict[str, int | str]:
+    """Use WAL and reserve the SQLite writer when a transaction starts."""
+
+    return {
+        "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
+        "transaction_mode": "IMMEDIATE",
+        "timeout": timeout,
+    }
+
+
+def disable_jit(database: MutableMapping[str, Any]) -> None:
+    """Set PostgreSQL's JIT default while letting explicit libpq options override it."""
+
+    if database.get("ENGINE") in _POSTGRESQL_ENGINES:
+        options = database.setdefault("OPTIONS", {})
+        carried = options.get("options")
+        options["options"] = f"-c jit=off {carried}" if carried else "-c jit=off"
+
+
+def enable_prepared_statements(options: MutableMapping[str, Any]) -> None:
+    """Use native PostgreSQL cursor options to prepare repeated statements."""
+
+    options.update(server_side_binding=True, prepare_threshold=PREPARE_THRESHOLD)
+
+
+def _url_database(env: environ.Env, namespace: MutableMapping[str, Any]) -> dict[str, Any]:
+    database = env.db()
+    if database["ENGINE"] not in _POSTGRESQL_ENGINES:
+        return database
+    disable_jit(database)
+    options = database["OPTIONS"]
+    prepared = "ANGEE_DB_PREPARED_STATEMENTS"
+    if env.bool(prepared, default=environ.Env.parse_value(namespace.get(prepared, False), bool)):
+        named = [name for name in ("server_side_binding", "prepare_threshold") if name in options]
+        if named:
+            raise ImproperlyConfigured(f"{prepared} cannot be used with DATABASE_URL {' or '.join(named)}")
+        enable_prepared_statements(options)
+    pool = "ANGEE_DB_POOL"
+    if env.bool(pool, default=environ.Env.parse_value(namespace.get(pool, False), bool)):
+        if database.get("CONN_MAX_AGE"):
+            raise ImproperlyConfigured(f"{pool} cannot be used with DATABASE_URL CONN_MAX_AGE")
+        options["pool"] = {
+            "min_size": env.int("ANGEE_DB_POOL_MIN_SIZE", default=int(namespace.get("ANGEE_DB_POOL_MIN_SIZE", 0))),
+            "max_size": env.int("ANGEE_DB_POOL_MAX_SIZE", default=int(namespace.get("ANGEE_DB_POOL_MAX_SIZE", 2))),
+            "timeout": env.float("ANGEE_DB_POOL_TIMEOUT", default=float(namespace.get("ANGEE_DB_POOL_TIMEOUT", 5))),
+        }
+    return database
+
+
+def _apply_service_urls(namespace: MutableMapping[str, Any], env: environ.Env) -> None:
+    if "DATABASES" not in namespace and "DATABASE_URL" in env.ENVIRON:
+        namespace["DATABASES"] = {"default": _url_database(env, namespace)}
+    if "CACHES" not in namespace and "CACHE_URL" in env.ENVIRON:
+        namespace["CACHES"] = {"default": env.cache()}
+    for key in ("REDIS_URL", "CELERY_BROKER_URL"):
+        if key not in namespace and key in env.ENVIRON:
+            namespace[key] = env.str(key)
+
+
+def _report_errors(namespace: MutableMapping[str, Any], env: environ.Env) -> None:
+    if not env.str("SENTRY_DSN", default=""):
+        return
 
     import sentry_sdk
     from sentry_sdk.integrations.logging import LoggingIntegration
 
-    if not env.str("SENTRY_DSN", default="") or sentry_sdk.is_initialized():
+    if sentry_sdk.is_initialized():
         return
     sentry_sdk.init(
         integrations=[LoggingIntegration(level=None, event_level=logging.ERROR, breadcrumb_level=logging.INFO)],
@@ -246,9 +196,3 @@ def _start_error_reporting(namespace: MutableMapping[str, Any], env: environ.Env
         data_collection=deepcopy(_SENTRY_DATA_COLLECTION),
         max_request_body_size="never",
     )
-
-
-def _is_setting_name(name: str) -> bool:
-    """Select public Django settings for the native composition handoff."""
-
-    return not name.startswith("_") and name.isupper()

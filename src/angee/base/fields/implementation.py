@@ -1,12 +1,11 @@
-"""Django field owning trusted implementation-key selection and row accessors."""
+"""A native choice column bound to one implementation setting."""
 
 from __future__ import annotations
 
-import copyreg
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from enum import Enum
-from functools import cache, partialmethod
-from typing import Any, cast
+from functools import cache
+from typing import Any, Self
 
 from django.core import checks
 from django.core.exceptions import ImproperlyConfigured, ValidationError
@@ -19,334 +18,162 @@ from angee.base.implementations import (
     RegistryBase,
     check_impl_registry,
     impl_registry,
+    iter_impl_classes,
     resolve_impl_class,
 )
 
 
+def implementation_fields(model: type[models.Model]) -> Iterator[ImplClassField[Any]]:
+    """Yield the implementation selectors Django installed on the model."""
+
+    return (field for field in model._meta.concrete_fields if isinstance(field, ImplClassField))
+
+
 def create_only_selectors(model: type[models.Model]) -> tuple[str, ...]:
-    """The names of ``model``'s implementation columns declared ``create_only``, in field order.
+    """Expose selectors whose value the model fixes at creation."""
 
-    The resource layer reads them once: it adds them to an update input and publishes them in the
-    resource's metadata, while the model's save decides when one may change (a repair).
-    """
+    return tuple(field.name for field in implementation_fields(model) if field.create_only)
 
-    return tuple(
-        field.name for field in model._meta.concrete_fields if isinstance(field, ImplClassField) and field.create_only
-    )
+
+def _selector_keys(setting: str) -> tuple[str, ...]:
+    return tuple(sorted(impl_registry(setting)))
 
 
 class ImplClassField[T: RegistryBase = RegistryBase](HeldValueMixin, TextChoicesField):
-    """A column naming a non-model implementation class by a short key.
+    """Store a registry key and contribute a typed implementation accessor.
 
-    The base names the Django setting that maps keys to dotted import paths.
-    Addons contribute impls into that setting through autoconfig, making
-    the key set closed at composition time. The field renders as a
-    ``TextChoices`` enum and resolves only configured, trusted paths.
-
-    A stored key its choices do not name (one a later release retired, or one
-    another process's registry holds) still loads, lists and filters, as its
-    text, and resolving it raises. Its GraphQL read is null, so the row's list
-    and record still answer. An update does not validate such a key it is not
-    changing (``HeldValueMixin.holds``): the row saves its other fields, a whole-row save
-    and ``full_clean`` included, and keeps the key, so a person, a sync job, a
-    lifecycle change or a rolling deploy's other release goes on with it.
-    Nothing writes such a key the row does not already hold: choosing another
-    is validated as any write is, and an insert, ``bulk_update`` or
-    ``QuerySet.update`` has no stored row to keep, so each refuses it. A
-    ``create_only`` selector holding such a key may move, once, to a registered
-    key (``ImplDefaultsMixin.save``): the config its implementations own is
-    carried over (``ImplBase.carried_config``), the new key is written only
-    while the row still holds the old one, and afterwards the selector is
-    create-only again. A repair's config is what the chosen implementation
-    carries over, valid by construction (a kept value it refuses takes its
-    default; a key it does not read is dropped), which the repair read shows
-    before the save; a config sent with the selector is validated as sent. A
-    repair saved with ``update_fields`` names the config too, or is refused. A stale row
-    (loaded before its stored key moved) that would write another config is
-    refused as stale. Every update input of an Angee resource carries its
-    model's create-only selectors (:func:`create_only_selectors`), and its
-    metadata publishes them, so only the model decides when one may change.
-    ``check --database`` (``angee.E052``) names such rows.
-
-    Reads forgive and writes do not: a lookup matches what a person or a URL
-    may spell (``" local "``, the member's name ``"LOCAL"``), while a write
-    stores only the registry's key as the registry spells it, so a typo in
-    code keeps failing loudly, except where a model or the GraphQL input
-    normalises the key first: an ``ImplDefaultsMixin`` insert
-    (``prepare_impl_defaults``) and a GraphQL input, which maps the enum's
-    name to its key, both store ``"STUB"`` as ``stub``.
+    Reads can load a key after its package is disabled. A row may retain that
+    exact value until its owner repairs it. New values use the current keys.
     """
-
-    def __init__(
-        self,
-        base_class: type[T] | None = None,
-        *,
-        registry_setting: str = "",
-        create_only: bool = False,
-        **kwargs: Any,
-    ) -> None:
-        """Bind the implementation base and build the enum from the registry keys."""
-
-        if base_class is not None and not isinstance(base_class, type):
-            raise ImproperlyConfigured("ImplClassField base_class must be a type.")
-        if base_class is not None and registry_setting:
-            raise ImproperlyConfigured("ImplClassField registry_setting is only for historical migration fields.")
-        self.base_class = base_class
-        self.registry_setting = base_class.registry_setting if base_class is not None else registry_setting
-        self.create_only = create_only
-        self._historical_default = kwargs.get("default")
-        kwargs.setdefault("max_length", 100)
-        super().__init__(choices_enum=self._build_enum(), **kwargs)
-
-    def deconstruct(self) -> tuple[str, str, Sequence[Any], dict[str, Any]]:
-        """Emit a plain varchar column and rebuild the enum from settings on reconstruct."""
-
-        name, path, args, kwargs = super().deconstruct()
-        kwargs.pop("choices", None)
-        kwargs["registry_setting"] = self.registry_setting
-        if self.create_only:
-            kwargs["create_only"] = True
-        return name, path, args, kwargs
-
-    def check(self, **kwargs: Any) -> list[checks.CheckMessage]:
-        """Validate this selector and every entry of its bound implementation mapping."""
-
-        errors = super().check(**kwargs)
-        if not isinstance(self.base_class, type):
-            errors.append(
-                checks.Error(
-                    "ImplClassField requires a base_class type.",
-                    hint="Pass the implementation base as the first argument.",
-                    obj=self,
-                    id="angee.E001",
-                )
-            )
-        if not self.registry_setting:
-            errors.append(
-                checks.Error(
-                    "ImplClassField requires registry_setting naming the key->path mapping.",
-                    obj=self,
-                    id="angee.E002",
-                )
-            )
-        elif isinstance(self.base_class, type):
-            errors.extend(check_impl_registry(self.base_class, obj=self))
-        return errors
-
-    def contribute_to_class(
-        self,
-        cls: type[models.Model],
-        name: str,
-        private_only: bool = False,
-    ) -> None:
-        """Bind a native get_<field>_impl accessor while Django builds the model."""
-        super().contribute_to_class(cls, name, private_only=private_only)
-        accessor = f"get_{self.name}_impl"
-        if accessor in cls.__dict__:
-            raise ImproperlyConfigured(f"{cls.__name__}.{accessor} collides with implementation field {name!r}.")
-        setattr(cls, accessor, partialmethod(_resolve_bound_implementation, field=self))
 
     refuses_unknown_keys = True
-    """Whether writing the column refuses a key outside this field's choices.
 
-    A history copy records the key its live row saved, so its owner turns this off.
-    """
+    def __init__(self, base_class: type[T], *, create_only: bool = False, **kwargs: Any) -> None:
+        if not isinstance(base_class, type) or not base_class.registry_setting:
+            raise ImproperlyConfigured("ImplClassField requires a base_class with a registry_setting.")
+        self.base_class = base_class
+        self.create_only = create_only
+        kwargs.setdefault("max_length", 100)
+        super().__init__(choices_enum=impl_choices_enum(base_class), **kwargs)
 
-    def has_key(self, value: Any) -> bool:
-        """Whether ``value`` names one of this field's choices."""
+    @property
+    def registry_setting(self) -> str:
+        return self.base_class.registry_setting
 
-        return self.key_for(value) in {member.value for member in self.choices_enum}
+    def deconstruct(self) -> tuple[str, str, Sequence[Any], dict[str, Any]]:
+        """Serialize the stored column without runtime implementation declarations."""
 
-    def refuses(self, value: Any) -> bool:
-        """Whether writing ``value`` is refused: a key the choices do not name (``HeldValueMixin``).
+        name, _, args, kwargs = super().deconstruct()
+        kwargs.pop("choices", None)
+        default = kwargs.get("default")
+        if isinstance(default, self.choices_enum):
+            kwargs["default"] = default.value
+        return name, "django.db.models.CharField", args, kwargs
 
-        A row that stores such a key keeps it through an update that leaves it
-        (``HeldValueMixin.holds``), answered from the key the row was loaded with
-        where the row remembers it (``ImplDefaultsMixin.loaded_value``).
-        """
+    def clone(self) -> Self:
+        """Preserve the live selector when Django clones a bound field."""
 
-        return value not in self.empty_values and not self.has_key(value)
+        _, _, args, kwargs = self.deconstruct()
+        return type(self)(self.base_class, *args, create_only=self.create_only, **kwargs)
 
-    def invalid_key(self, value: Any) -> ValidationError:
-        """The field's plain refusal of ``value``, naming the key and nothing internal."""
+    def check(self, **kwargs: Any) -> list[checks.CheckMessage]:
+        return [*super().check(**kwargs), *check_impl_registry(self.base_class, obj=self)]
 
-        return ValidationError(self.error_messages["invalid_choice"], code="invalid_choice", params={"value": value})
+    def contribute_to_class(self, cls: type[models.Model], name: str, private_only: bool = False) -> None:
+        super().contribute_to_class(cls, name, private_only=private_only)
+        accessor = f"get_{name}_impl"
+        if accessor in vars(cls):
+            raise ImproperlyConfigured(f"{cls.__name__}.{accessor} collides with implementation field {name!r}.")
 
-    def to_python(self, value: Any) -> Any:
-        """Convert an input value as the enum field does, refusing a key outside the choices with the plain message.
+        def implementation(instance: models.Model, *, default: str | None = None) -> type[T]:
+            return self.resolve_for(instance, default=default)
 
-        Input reaches the field here: ``full_clean``, a model form, a
-        deserialized fixture, a source statement's members. Loading and lookups
-        do not (:meth:`from_db_value`, :meth:`get_prep_value`).
-        """
-
-        if value not in self.empty_values and not self.has_key(value):
-            raise self.invalid_key(value)
-        return super().to_python(value)
-
-    def from_db_value(self, value: Any, expression: Any, connection: Any) -> Any:
-        """Load a stored key as its member, or as the stored text once the choices no longer name it."""
-
-        if value in self.empty_values:
-            return None
-        try:
-            return self.choices_enum(value)
-        except ValueError:
-            return value
-
-    def get_prep_value(self, value: Any) -> Any:
-        """Prepare a value as its canonical key (:meth:`key_for`): the member where the choices name it, else its text.
-
-        ``" base "`` and the member's name ``"BASE"`` both prepare as ``base``,
-        so a filter finds the rows that store a key whichever spelling it is
-        given, and one on a key the choices no longer name finds those rows too;
-        :meth:`get_db_prep_save` refuses to write either such a key or a
-        spelling other than the registry's. Input keeps :meth:`to_python`'s
-        stricter conversion.
-        """
-
-        if value in self.empty_values:
-            return super().get_prep_value(value)
-        key = self.key_for(models.Field.get_prep_value(self, value))
-        return self.choices_enum(key) if self.has_key(key) else key
-
-    def get_db_prep_save(self, value: Any, connection: Any) -> Any:
-        """Refuse writing anything but a key the choices name, spelled as the registry spells it.
-
-        That holds for every value the field prepares: a plain value in an
-        insert, an update, ``QuerySet.update`` or ``bulk_update``, and a
-        ``Value``'s literal, top-level or typed as this field. ``" local "`` and
-        the member's name ``"LOCAL"`` are refused as any unknown key is, though
-        a lookup reads them as ``local`` (:meth:`get_prep_value`). Any other
-        expression (``F``, ``Subquery``, ``Cast``, ``Case``, or a ``Value``
-        inside one) is not checked: it writes what it computes. The write runs
-        after the save's REBAC gates, so a caller who may not save the row gets
-        that refusal. A stored row saves a key its choices name, even once the
-        registry dropped it; a save that leaves the column out writes nothing
-        here, and an update writes back the key its row holds as the column itself
-        (``HeldValueMixin.pre_save``). A history copy and a historical migration field write a key
-        the choices no longer name (the one their row stored), but they refuse
-        another spelling of a key the choices name as every field does.
-        """
-
-        written = value.value if isinstance(value, models.Value) else value
-        spelled = written.value if isinstance(written, Enum) else written
-        if (
-            not hasattr(written, "as_sql")
-            and written not in self.empty_values
-            and spelled not in tuple(member.value for member in self.choices_enum)
-            and (self.has_key(spelled) or (self.refuses_unknown_keys and self.base_class is not None))
-        ):
-            raise ValidationError({self.name: self.invalid_key(written)})
-        return super().get_db_prep_save(value, connection)
-
-    def resolve_class(self, key: Any, *, default: str | None = None) -> type[T]:
-        """Return the impl class the configured mapping binds to ``key``.
-
-        A key the mapping does not bind raises ``ImproperlyConfigured`` naming
-        this field, the key and the registry's setting, where the class is
-        needed: never at load.
-        """
-
-        if self.base_class is None:
-            raise ImproperlyConfigured("Historical implementation fields do not resolve runtime classes.")
-        selected = self.key_for(key if key is not None else default)
-        if not selected and default is not None:
-            selected = self.key_for(default)
-        return resolve_impl_class(self.base_class, selected, owner=str(self))
-
-    def registered_keys(self) -> tuple[str, ...]:
-        """Return this field's configured implementation keys in deterministic order."""
-
-        return tuple(sorted(impl_registry(self.registry_setting)))
-
-    def resolve_for(self, instance: models.Model, *, default: str | None = None) -> type[T]:
-        """Return the impl class selected by this field on ``instance``."""
-
-        return self.resolve_class(getattr(instance, self.attname), default=default)
+        setattr(cls, accessor, implementation)
 
     def key_for(self, value: Any) -> str:
-        """Return the canonical registry key for a stored/input enum-ish value."""
+        """Normalize a choice value, member name or raw value to its stored key."""
 
-        if value in (None, ""):
+        if value is None:
             return ""
-        member = enum_member_for(cast(Any, self.choices_enum), value)
-        if member is not None:
-            return str(member.value)
-        return str(value.value if isinstance(value, Enum) else value).strip()
+        raw = value.value if isinstance(value, Enum) else value
+        key = str(raw).strip()
+        member = enum_member_for(self.choices_enum, key)
+        return str(member.value) if member is not None else key
 
-    def _build_enum(self) -> type[models.TextChoices]:
-        """Return a ``TextChoices`` enum over the registered keys, in deterministic order."""
+    def has_key(self, value: Any) -> bool:
+        return self.key_for(value) in self.choices_enum
 
-        if self.base_class is None:
-            # Migration-state fields retain their serialized setting, even after
-            # the active base and its setting have changed or been retired.
-            try:
-                keys = tuple(sorted(impl_registry(self.registry_setting)))
-            except AttributeError:
-                # Django's retained migration state outlives retired addon settings.
-                keys = ()
-            if not keys:
-                default = self._historical_default
-                keys = (default if isinstance(default, str) and default else "historical",)
-            return _impl_choices_enum(self.registry_setting, keys)
-        return impl_choices_enum(self.base_class)
+    def refuses(self, value: Any) -> bool:
+        raw = value.value if isinstance(value, Enum) else value
+        return value not in self.empty_values and raw not in self.choices_enum
 
+    def invalid_key(self, value: Any) -> ValidationError:
+        return ValidationError(self.error_messages["invalid_choice"], code="invalid_choice", params={"value": value})
 
-def _resolve_bound_implementation[T: RegistryBase](
-    instance: models.Model,
-    *,
-    field: ImplClassField[T],
-    default: str | None = None,
-) -> type[T]:
-    return field.resolve_for(instance, default=default)
+    def from_db_value(self, value: Any, expression: Any, connection: Any) -> Any:
+        if value in self.empty_values:
+            return None
+        return self.choices_enum(value) if value in self.choices_enum else value
+
+    def to_python(self, value: Any) -> Any:
+        raw = value.value if isinstance(value, Enum) else value
+        if self.refuses(raw):
+            raise self.invalid_key(value)
+        return super().to_python(raw)
+
+    def get_prep_value(self, value: Any) -> Any:
+        """Allow key and member-name lookups even when SQL stores raw strings."""
+
+        raw = models.Field.get_prep_value(self, value)
+        if raw in self.empty_values:
+            return None
+        key = self.key_for(raw)
+        return self.choices_enum(key) if key in self.choices_enum else key
+
+    def get_db_prep_save(self, value: Any, connection: Any) -> Any:
+        literal = value.value if isinstance(value, models.Value) else value
+        if not hasattr(literal, "as_sql") and self.refuses(literal):
+            if self.refuses_unknown_keys or self.has_key(literal):
+                raise ValidationError({self.name: self.invalid_key(literal)})
+        return super().get_db_prep_save(value, connection)
+
+    def registered_keys(self) -> tuple[str, ...]:
+        return _selector_keys(self.registry_setting)
+
+    def registered_classes(self) -> Iterator[tuple[str, type[T]]]:
+        return iter_impl_classes(self.base_class, owner=str(self))
+
+    def resolve_class(self, key: Any, *, default: str | None = None) -> type[T]:
+        selected = self.key_for(key) or self.key_for(default)
+        return resolve_impl_class(self.base_class, selected, owner=str(self))
+
+    def resolve_for(self, instance: models.Model, *, default: str | None = None) -> type[T]:
+        return self.resolve_class(getattr(instance, self.attname), default=default)
 
 
 def impl_choices_enum(base_class: type[RegistryBase]) -> type[models.TextChoices]:
-    """Return the shared native enum for the current non-empty registry key set."""
+    """Project registry keys as one native enum for the current setting value."""
 
-    registry_setting = base_class.registry_setting
-    keys = tuple(sorted(impl_registry(registry_setting)))
+    setting = base_class.registry_setting
+    keys = _selector_keys(setting)
     if not keys:
-        raise ImproperlyConfigured(
-            f"Implementation registry settings.{registry_setting} is empty; "
-            "at least one implementation is required to build its enum."
-        )
-    return _impl_choices_enum(registry_setting, keys)
+        raise ImproperlyConfigured(f"Implementation registry settings.{setting} needs at least one entry.")
+    return _impl_choices_enum(setting, keys)
 
 
 @cache
-def _impl_choices_enum(registry_setting: str, keys: tuple[str, ...]) -> type[models.TextChoices]:
-    """Share enum identity across projections while settings changes select new keys.
+def _impl_choices_enum(setting: str, keys: tuple[str, ...]) -> type[models.TextChoices]:
+    name = setting.removeprefix("ANGEE_").removesuffix("_CLASSES").title().replace("_", "") or "Impl"
+    enum = models.TextChoices(f"{name}Impl", [(key.upper(), (key, key)) for key in keys])
 
-    The enum is built at runtime, so no module holds it by name, as one holds a
-    ``TextChoices`` whose members pickle by reference. Each member pickles
-    instead, through :func:`copyreg.pickle`, as its registry, key set and value
-    (:func:`_impl_choice`), and unpickles without reading settings, as that very
-    member in any process with the same key set. A queryset, a loaded row, or a
-    compiled permission statement holding an implementation key then pickles too.
+    def reduce(member: models.TextChoices, protocol: int) -> tuple[Any, tuple[str, tuple[str, ...], str]]:
+        return _impl_choice, (setting, keys, member.value)
 
-    A process whose registry holds other keys unpickles a member of an enum over
-    the pickling process's keys: it equals and hashes as its key, and the field
-    takes it as that key's text. A key its choices name becomes the current
-    member; any other filters as its text and is refused as input or as a write.
-    A pickler with a private ``dispatch_table`` that leaves out copyreg's does
-    not see the reduction and refuses the member.
-    """
-
-    core = registry_setting.removeprefix("ANGEE_").removesuffix("_CLASSES")
-    camel = "".join(part.capitalize() for part in core.split("_") if part)
-    members = [(key.upper(), (key, key)) for key in keys]
-    enum = models.TextChoices(f"{camel or 'Impl'}Impl", members)
-    copyreg.pickle(enum, lambda member: (_impl_choice, (registry_setting, keys, member.value)))
+    setattr(enum, "__reduce_ex__", reduce)
     return enum
 
 
 def _impl_choice(registry_setting: str, keys: tuple[str, ...], value: str) -> models.TextChoices:
-    """Return the member ``value`` of the enum over ``keys``: how an implementation key unpickles.
-
-    Every stored pickle of a key names this function by its dotted path, and
-    cache entries outlive a deploy: keep the name, or leave an alias when it moves.
-    """
+    """Restore an enum member from a cached row or query without consulting settings."""
 
     return _impl_choices_enum(registry_setting, keys)(value)

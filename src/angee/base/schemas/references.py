@@ -1,4 +1,5 @@
-"""Root-local native JSON Schema references and bounded structural equality."""
+"""Root-local lookup and conservative structural proofs for JSON Schema."""
+
 from __future__ import annotations
 
 import re
@@ -10,257 +11,230 @@ from referencing import Registry
 from referencing.exceptions import Unresolvable
 from referencing.jsonschema import DRAFT202012
 
-from angee.base.serialization import canonical_json
+from angee.base.serialization import canonical_json, json_equal
 
 SCHEMA_ANNOTATIONS = frozenset({"title", "description", "default", "examples"})
+_SCOPE = frozenset({"$defs", "$schema", "$id", "$comment"})
+_MINIMUMS = frozenset({"minLength", "minItems", "minProperties", "minimum", "exclusiveMinimum"})
+_MAXIMUMS = frozenset({"maxLength", "maxItems", "maxProperties", "maximum", "exclusiveMaximum"})
+_SHAPES = frozenset({
+    "type", "anyOf", "properties", "patternProperties", "required", "additionalProperties", "items", "prefixItems",
+})
+_MAX_PROOF_DEPTH = 32
+
 
 class LocalSchemaReferences:
-    """Resolve root pointers and anchors; remote and nested resource scopes are unsupported."""
+    """Resolve pointers and anchors in one native Draft 2020-12 resource."""
 
     def __init__(self, root: Any) -> None:
         self.root = root
         self.resolver = Registry().resolver_with_root(DRAFT202012.create_resource(root))
 
     def resolve(self, reference: Any) -> Any:
-        """Return a root-local target, or None for unresolved/unsupported pointers.
-
-        Native pointer traversal can raise ValueError for a nonnumeric array
-        index and TypeError for traversal into a scalar, besides Unresolvable.
-        These are malformed declarations, not value-validation failures.
-        """
-        if isinstance(reference, str) and reference.startswith("#"):
-            try:
-                resolved = self.resolver.lookup(reference)
-                if resolved.resolver.lookup("#").contents is self.root:
-                    return resolved.contents
-            except (Unresolvable, ValueError, TypeError):
-                pass
+        """Return a root-local schema target, with None for unavailable references."""
+        if not isinstance(reference, str) or not reference.startswith("#"):
+            return None
+        try:
+            resolved = self.resolver.lookup(reference)
+            if resolved.resolver.lookup("#").contents is self.root:
+                return resolved.contents
+        except (Unresolvable, TypeError, ValueError):
+            pass
         return None
 
 
 def schema_nodes(schema: Any) -> Iterator[dict[str, Any]]:
-    """Visit native schema locations, leaving literal and extension data intact."""
-    if isinstance(schema, dict):
-        yield schema
-        children = DRAFT202012.create_resource(schema).subresources()
-        for resource in sorted(children, key=lambda child: canonical_json(child.contents)):
-            yield from schema_nodes(resource.contents)
+    """Walk the draft's schema positions without treating literal objects as schemas."""
+    if not isinstance(schema, dict):
+        return
+    yield schema
+    children = DRAFT202012.create_resource(schema).subresources()
+    for child in sorted(children, key=lambda resource: canonical_json(resource.contents)):
+        yield from schema_nodes(child.contents)
 
 
 def schema_intersection(parts: list[dict[str, Any]]) -> dict[str, Any]:
-    """Combine compatible keys, retaining conflicting assertions through allOf."""
-    combined: dict[str, Any] = {}
+    """Merge compatible assertions, keeping allOf when a keyword needs both forms."""
+    merged: dict[str, Any] = {}
     for part in parts:
-        for key, value in part.items():
-            if key in combined and key in SCHEMA_ANNOTATIONS:
+        for name, value in part.items():
+            if name not in merged:
+                merged[name] = value
+            elif name in SCHEMA_ANNOTATIONS or canonical_json(merged[name]) == canonical_json(value):
                 continue
-            if key in combined and canonical_json(combined[key]) != canonical_json(value):
-                if key == "properties" and schemas_match(
-                    {"properties": combined[key]}, {"properties": value},
-                ):
-                    continue
+            elif name != "properties" or not schemas_match({name: merged[name]}, {name: value}):
                 return {"allOf": parts}
-            combined[key] = value
-    return combined
+    return merged
+
+
+def _assertion_form(root: dict[str, Any]) -> Any:
+    nodes = list(schema_nodes(root))
+    if any("$dynamicRef" in node or "$dynamicAnchor" in node for node in nodes):
+        return None
+
+    identities = {id(node) for node in nodes}
+    resolver = LocalSchemaReferences(root)
+    targets = {}
+    for node in nodes:
+        if "$ref" not in node:
+            continue
+        reference = node["$ref"]
+        target = resolver.resolve(reference)
+        if isinstance(target, dict) and id(target) not in identities:
+            return None
+        targets[reference] = target
+
+    def visit(value: Any, active: frozenset[str]) -> Any:
+        if isinstance(value, list):
+            return [visit(item, active) for item in value]
+        if not isinstance(value, dict):
+            return value
+        is_schema = id(value) in identities
+        siblings = {
+            key: visit(item, active)
+            for key, item in value.items()
+            if not is_schema or key not in SCHEMA_ANNOTATIONS | {"$defs", "$ref"}
+        }
+        if not is_schema or "$ref" not in value:
+            return siblings
+        reference = value["$ref"]
+        target = targets[reference]
+        if target is None:
+            raise ValidationError(f"Unresolved or non-local JSON Schema reference {reference!r}.")
+        expanded = {"$ref": reference} if reference in active else visit(target, active | {reference})
+        return {"allOf": [expanded, siblings]} if siblings else expanded
+
+    return visit(root, frozenset())
 
 
 def schemas_match(source: dict[str, Any], target: dict[str, Any]) -> bool:
-    """Prove structural equality, ignoring presentation/default annotations.
-
-    Native schema locations distinguish annotations from literal object keys.
-    Assertion siblings of references remain constraints. Dynamic scope and
-    references into literal data are not proven by this bounded algebra, even
-    when two declarations look alike.
-    """
-    def normalize(root: dict[str, Any]) -> Any:
-        nodes = list(schema_nodes(root))
-        if any("$dynamicRef" in node or "$dynamicAnchor" in node for node in nodes):
-            return None
-        identities = {id(node) for node in nodes}
-        references = LocalSchemaReferences(root)
-        if any(
-            "$ref" in node and isinstance(resolved := references.resolve(node["$ref"]), dict)
-            and id(resolved) not in identities
-            for node in nodes
-        ):
-            return None
-
-        def visit(value: Any, active: frozenset[str]) -> Any:
-            if isinstance(value, list):
-                return [visit(item, active) for item in value]
-            if not isinstance(value, dict):
-                return value
-            is_schema = id(value) in identities
-            result = {
-                key: visit(item, active)
-                for key, item in value.items()
-                if not is_schema or key not in SCHEMA_ANNOTATIONS | {"$defs", "$ref"}
-            }
-            if is_schema and "$ref" in value:
-                reference = value["$ref"]
-                resolved = references.resolve(reference)
-                if resolved is None:
-                    raise ValidationError(f"Unresolved or non-local JSON Schema reference {reference!r}.")
-                target = {"$ref": reference} if reference in active else visit(resolved, active | {reference})
-                return {"allOf": [target, result]} if result else target
-            return result
-
-        return visit(root, frozenset())
-
-    left, right = normalize(source), normalize(target)
+    """Prove equality of assertions while ignoring ordinary presentation metadata."""
+    left, right = _assertion_form(source), _assertion_form(target)
     return left is not None and right is not None and canonical_json(left) == canonical_json(right)
 
 
-_STRUCTURE = frozenset({"$defs", "$schema", "$id", "$comment"})
-_LOWER_BOUNDS = frozenset({"minLength", "minItems", "minProperties", "minimum", "exclusiveMinimum"})
-_UPPER_BOUNDS = frozenset({"maxLength", "maxItems", "maxProperties", "maximum", "exclusiveMaximum"})
-_SHAPE = frozenset({
-    "type", "properties", "patternProperties", "required", "additionalProperties", "items", "prefixItems", "anyOf",
-})
+def _assertions(node: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in node.items() if key not in SCHEMA_ANNOTATIONS | _SCOPE}
+
+
+def _types(schema: dict[str, Any]) -> set[str]:
+    members = schema.get("type", [])
+    return {members} if isinstance(members, str) else set(members)
+
+
+def _resolve(node: Any, resolver: LocalSchemaReferences) -> Any:
+    seen: set[str] = set()
+    while isinstance(node, dict) and "$ref" in node:
+        reference = node["$ref"]
+        if set(_assertions(node)) != {"$ref"} or reference in seen:
+            return None
+        if len(seen) >= _MAX_PROOF_DEPTH:
+            return None
+        seen.add(reference)
+        node = resolver.resolve(reference)
+    return node
+
+
+def _covers_keyword(keyword: str, wanted: Any, given: dict[str, Any]) -> bool:
+    if keyword in _MINIMUMS | _MAXIMUMS:
+        bound = given.get(keyword)
+        if not isinstance(bound, (int, float)):
+            return False
+        return bound >= wanted if keyword in _MINIMUMS else bound <= wanted
+    if keyword == "enum":
+        choices = given.get("enum")
+        if choices is None and "const" in given:
+            choices = [given["const"]]
+        return choices is not None and all(any(json_equal(value, item) for item in wanted) for value in choices)
+    return keyword in given and canonical_json(given[keyword]) == canonical_json(wanted)
+
+
+def _array_position(schema: dict[str, Any], index: int) -> Any:
+    prefix = schema.get("prefixItems", ())
+    return prefix[index] if index < len(prefix) else schema.get("items", True)
 
 
 def schema_assignable(source: dict[str, Any], target: dict[str, Any]) -> bool:
-    """Prove that every value valid under ``source`` is valid under ``target``.
+    """Conservatively prove that every source value satisfies the target schema.
 
-    Binding checks use this "fits into" relation; merge, union and composition
-    keep ``schemas_match`` equality. The proof is bounded and conservative: an
-    unconstrained target accepts anything; types must narrow (``integer`` fits
-    ``number``); a source bound must be at least as tight as the target's;
-    objects need every required target field, compatible shared fields, and a
-    closed source when the target is closed; arrays compare each position, its
-    ``prefixItems`` entry or else ``items``; an ``anyOf`` target needs one
-    fitting branch and an ``anyOf`` source needs every branch to fit. A property
-    the source does not list meets its matching ``patternProperties`` (``re.search``,
-    as the validator matches them), else its ``additionalProperties``; a target
-    pattern needs every source value it can name to fit. Any other target keyword
-    must be equal in source, otherwise the relation is not proven.
+    Covers exact assertions, subtypes and tighter bounds, known object and
+    tuple shapes, and unions. An unsupported assertion must match exactly.
     """
     if schemas_match(source, target):
         return True
-    references = (LocalSchemaReferences(source), LocalSchemaReferences(target))
+    source_refs, target_refs = LocalSchemaReferences(source), LocalSchemaReferences(target)
 
-    def resolve(node: Any, side: int, depth: int) -> dict[str, Any] | None:
-        while isinstance(node, dict) and "$ref" in node and depth < 32:
-            siblings = {key for key in node if key not in SCHEMA_ANNOTATIONS | _STRUCTURE | {"$ref"}}
-            if siblings:
-                return None
-            node = references[side].resolve(node["$ref"])
-            depth += 1
-        return node if isinstance(node, dict) else None
-
-    def assertions(node: dict[str, Any]) -> dict[str, Any]:
-        return {key: value for key, value in node.items() if key not in SCHEMA_ANNOTATIONS | _STRUCTURE}
-
-    def types(node: dict[str, Any]) -> set[str] | None:
-        value = node.get("type")
-        return None if value is None else {value} if isinstance(value, str) else set(value)
-
-    def fits(source_node: Any, target_node: Any, depth: int) -> bool:
-        if depth > 32:
+    def fits(left: Any, right: Any, depth: int) -> bool:
+        if depth > _MAX_PROOF_DEPTH:
             return False
-        source_node, target_node = resolve(source_node, 0, depth), resolve(target_node, 1, depth)
-        if source_node is None or target_node is None:
+        left, right = _resolve(left, source_refs), _resolve(right, target_refs)
+        if left is None or right is None:
             return False
-        wanted, given = assertions(target_node), assertions(source_node)
+        if right is True or left is False:
+            return True
+        if right is False:
+            return False
+        given = {} if left is True else _assertions(left)
+        wanted = _assertions(right)
+        if any(key in given or key in wanted for key in ("$dynamicRef", "$dynamicAnchor")):
+            return False
         if not wanted:
             return True
-        if set(wanted) == {"anyOf"}:
-            return any(fits(source_node, branch, depth + 1) for branch in wanted["anyOf"])
         if set(given) == {"anyOf"}:
-            return all(fits(branch, target_node, depth + 1) for branch in given["anyOf"])
-        target_types, source_types = types(wanted), types(given)
-        if target_types is not None:
-            if source_types is None:
-                return False
-            widened = target_types | ({"integer"} if "number" in target_types else set())
-            if not source_types <= widened:
-                return False
-        for key, value in wanted.items():
-            if key in _SHAPE:
-                continue
-            if key in _LOWER_BOUNDS:
-                if not isinstance(given.get(key), int | float) or given[key] < value:
-                    return False
-            elif key in _UPPER_BOUNDS:
-                if not isinstance(given.get(key), int | float) or given[key] > value:
-                    return False
-            elif key == "enum":
-                choices = given.get("enum", [given["const"]] if "const" in given else None)
-                if choices is None or any(choice not in value for choice in choices):
-                    return False
-            elif canonical_json(given.get(key)) != canonical_json(value):
-                return False
+            return all(fits(branch, right, depth + 1) for branch in given["anyOf"])
+        if set(wanted) == {"anyOf"}:
+            return any(fits(left, branch, depth + 1) for branch in wanted["anyOf"])
         if "anyOf" in wanted:
             return False
-        return fits_object(given, wanted, depth) and fits_array(given, wanted, depth)
+        permitted = _types(wanted)
+        if "number" in permitted:
+            permitted.add("integer")
+        if permitted and (not (available := _types(given)) or not available <= permitted):
+            return False
+        if not all(_covers_keyword(key, value, given) for key, value in wanted.items() if key not in _SHAPES):
+            return False
+        return fits_object(given, wanted, depth + 1) and fits_array(given, wanted, depth + 1)
 
     def fits_object(given: dict[str, Any], wanted: dict[str, Any], depth: int) -> bool:
-        source_properties = given.get("properties", {})
-        source_patterns, target_patterns = given.get("patternProperties", {}), wanted.get("patternProperties", {})
-        if not all(map(_compiles, [*source_patterns, *target_patterns])):
-            return False
+        named = given.get("properties", {})
+        required = wanted.get("properties", {})
         extra = given.get("additionalProperties", True)
-        # What a value under a property the source does not list meets: no value (None) when it cannot appear.
-        unlisted = None if extra is False else {} if extra is True else extra
-
-        def unlisted_meets(name: str) -> list[Any]:
-            matched = [schema for pattern, schema in source_patterns.items() if re.search(pattern, name)]
-            return matched or ([] if unlisted is None else [unlisted])
-
-        if not set(wanted.get("required", [])) <= set(given.get("required", [])):
+        try:
+            patterns = {re.compile(key): field for key, field in given.get("patternProperties", {}).items()}
+            restrictions = {re.compile(key): field for key, field in wanted.get("patternProperties", {}).items()}
+        except (re.error, TypeError):
             return False
-        for name, target_field in wanted.get("properties", {}).items():
-            if name in source_properties:
-                if not fits(source_properties[name], target_field, depth + 1):
-                    return False
-            elif not all(fits(schema, target_field, depth + 1) for schema in unlisted_meets(name)):
+
+        if not set(wanted.get("required", ())) <= set(given.get("required", ())):
+            return False
+        for name, restriction in required.items():
+            candidates = [field for pattern, field in patterns.items() if pattern.search(name)]
+            if name in named:
+                candidates = [named[name]]
+            if not all(fits(candidate, restriction, depth) for candidate in candidates or [extra]):
                 return False
-        for pattern, target_field in target_patterns.items():
-            named = [field for name, field in source_properties.items() if re.search(pattern, name)]
-            others = [*source_patterns.values(), *([] if unlisted is None else [unlisted])]
-            if not all(fits(schema, target_field, depth + 1) for schema in [*named, *others]):
+        for pattern, restriction in restrictions.items():
+            candidates = [field for name, field in named.items() if pattern.search(name)]
+            if not all(fits(candidate, restriction, depth) for candidate in [*candidates, *patterns.values(), extra]):
                 return False
-        closed = wanted.get("additionalProperties")
-        if closed is False and (
-            unlisted is not None
-            or not set(source_patterns) <= set(target_patterns)
-            or any(
-                name not in wanted.get("properties", {})
-                and not any(re.search(pattern, name) for pattern in target_patterns)
-                for name in source_properties
+        target_extra = wanted.get("additionalProperties", True)
+        if target_extra is False:
+            return extra is False and patterns.keys() <= restrictions.keys() and all(
+                name in required or any(pattern.search(name) for pattern in restrictions) for name in named
             )
-        ):
-            return False
-        return not (isinstance(closed, dict) and assertions(closed))
+        return not isinstance(target_extra, dict) or not _assertions(target_extra)
 
     def fits_array(given: dict[str, Any], wanted: dict[str, Any], depth: int) -> bool:
-        if "items" not in wanted and "prefixItems" not in wanted:
+        if "prefixItems" not in wanted and "items" not in wanted:
             return True
-        width = max(len(given.get("prefixItems", [])), len(wanted.get("prefixItems", [])))
+        width = max(len(given.get("prefixItems", ())), len(wanted.get("prefixItems", ())))
         for index in range(width + 1):
-            source_item, target_item = _position(given, index), _position(wanted, index)
-            if source_item is False:
+            item = _array_position(given, index)
+            if item is False:
+                # Later tuple positions cannot exist after a forbidden position.
                 return True
-            if target_item is False or not fits(source_item, target_item, depth + 1):
+            if not fits(item, _array_position(wanted, index), depth):
                 return False
         return True
 
     return fits(source, target, 0)
-
-
-def _position(node: dict[str, Any], index: int) -> Any:
-    """The schema an array element at ``index`` meets: its ``prefixItems`` entry, else ``items``.
-
-    ``True`` (and an absent keyword) admits any value; ``False`` admits no element there or after.
-    """
-    prefix = node.get("prefixItems", [])
-    schema = prefix[index] if index < len(prefix) else node.get("items", True)
-    return {} if schema is True else schema
-
-
-def _compiles(pattern: Any) -> bool:
-    try:
-        re.compile(pattern)
-    except (re.error, TypeError):
-        return False
-    return True

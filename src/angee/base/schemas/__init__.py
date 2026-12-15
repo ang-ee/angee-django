@@ -1,1 +1,1 @@
-"""Bounded form contracts and local native schema references."""
+"""JSON Schema references and the canonical form contract."""

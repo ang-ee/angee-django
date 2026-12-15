@@ -1,4 +1,4 @@
-"""Reusable abstract model mixins for Angee source models."""
+"""Archive scopes and reversible trash transitions."""
 
 from __future__ import annotations
 
@@ -12,74 +12,44 @@ from django.core import checks
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import models, transaction
 from django.utils import timezone
-from rebac import (
-    RebacMixin,
-    current_actor,
-)
+from rebac import RebacMixin
 
+from angee.base.managers import AngeeManager
 from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.timestamps import auto_now_stamps, update_fields_with_auto_now
 from angee.base.permissions import actor_user_id, instance_actor
-from angee.base.querysets import CanonicalQuerySet, by_key
+from angee.base.querysets import AngeeQuerySet, by_key
 from angee.base.serialization import strip_null_bytes
 from angee.base.signals import bulk_updated, send_bulk_update
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
-_ArchiveModelT = TypeVar("_ArchiveModelT", bound=models.Model)
-_TrashModelT = TypeVar("_TrashModelT", bound=models.Model)
 
 ARCHIVE_FLAG_FIELD = "is_archived"
 TRASH_FLAG_FIELD = "is_trashed"
-
 TRASH_REASON_MAX_LENGTH = 1000
-"""Upper bound, in characters, of the optional reason recorded with a trash."""
-
 
 
 class ArchiveMixin(models.Model):
-    """Add a soft-archive flag to a model.
-
-    One vocabulary, everywhere: the column is ``is_archived`` (see
-    :data:`ARCHIVE_FLAG_FIELD`) and the read scopes are ``.archived()`` /
-    ``.unarchived()`` (compose :class:`ArchiveQuerySet` into the model's
-    queryset). Archived rows are soft-hidden from default surfaces but kept for
-    an explicit archived facet — a metadata fact the field classifier carries as
-    ``archivable``, not per-page logic. This is archival, distinct from a
-    soft-delete/trash flag or an enablement flag, which own different contracts.
-    """
+    """Keep rows available while hiding them from the ordinary picker scope."""
 
     is_archived = models.BooleanField(default=False, db_index=True)
-    """Whether the row is archived — soft-hidden from default pickers and lists."""
 
     class Meta:
-        """Django model options for archive-only abstract inheritance."""
-
         abstract = True
 
 
-class ArchiveQuerySet(models.QuerySet[_ArchiveModelT]):
-    """Composable read scopes for the :class:`ArchiveMixin` archive flag.
-
-    Mix into a model's queryset alongside its base queryset (e.g.
-    ``class DriveQuerySet(ArchiveQuerySet[Drive], AngeeQuerySet[Drive])``) so the
-    archive vocabulary — ``.archived()`` / ``.unarchived()`` — reads as chainable
-    predicates over the one ``is_archived`` column rather than repeated inline
-    filters.
-    """
+class ArchiveQuerySet(models.QuerySet[_ModelT]):
+    """Compose explicit reads of either archive state."""
 
     def archived(self) -> Self:
-        """Return rows flagged archived."""
-
-        return cast(Self, self.filter(**{ARCHIVE_FLAG_FIELD: True}))
+        return cast(Self, self.filter(is_archived=True))
 
     def unarchived(self) -> Self:
-        """Return rows not flagged archived — the default picker/list scope."""
-
-        return cast(Self, self.filter(**{ARCHIVE_FLAG_FIELD: False}))
+        return cast(Self, self.filter(is_archived=False))
 
 
 def clean_trash_reason(reason: Any) -> str:
-    """Return the stored form of an optional trash reason, refusing an oversized one."""
+    """Normalize the optional reason and enforce its stored length."""
 
     text = strip_null_bytes(str(reason or "")).strip()
     if len(text) > TRASH_REASON_MAX_LENGTH:
@@ -87,92 +57,123 @@ def clean_trash_reason(reason: Any) -> str:
     return text
 
 
-class TrashMixin(PersistenceMixin, models.Model):
-    """Soft-remove ("trash") a row while keeping it, with who, when and why.
+def _trash_values(reason: str, at: datetime, user_id: Any) -> dict[str, Any]:
+    return {
+        TRASH_FLAG_FIELD: True,
+        "trashed_at": at,
+        "trashed_by_id": user_id,
+        "trash_reason": reason,
+    }
 
-    Trash is removal, distinct from archival (:class:`ArchiveMixin`). The default
-    manager omits trashed rows. Point permission checks still answer from the
-    record's ladder; explicit trash and restore selections start through the
-    manager's ``including_trashed()`` scope and authorize ``delete``.
 
-    Both verbs refuse a no-op state change under a row lock and persist through
-    ``save(update_fields=...)``, so REBAC write gates and history tracking still
-    apply. Restoring clears the stamps (a history-tracked model keeps them in its
-    history) and re-grants nothing: the row is readable by whoever its
-    permissions admit today. Compose :class:`TrashQuerySet` into the model's
-    queryset for the ``.trashed()`` / ``.untrashed()`` scopes.
-    """
+class TrashQuerySet(AngeeQuerySet[_ModelT]):
+    """Trash-aware read scopes and bulk transitions for authorized owners."""
 
-    TRASH_FIELDS: ClassVar[tuple[str, ...]] = (TRASH_FLAG_FIELD, "trashed_at", "trashed_by", "trash_reason")
-    """Every column a trash or restore writes."""
+    def trashed(self) -> Self:
+        return cast(Self, self.filter(**{TRASH_FLAG_FIELD: True}))
 
-    UNTRASHED_VALUES: ClassVar[Mapping[str, Any]] = MappingProxyType(
-        {
-            TRASH_FLAG_FIELD: False,
-            "trashed_at": None,
-            "trashed_by": None,
-            "trash_reason": "",
-        }
-    )
-    """Column values of a row outside the trash, for owners restoring in a wider write."""
+    def untrashed(self) -> Self:
+        return cast(Self, self.filter(self.untrashed_q()))
+
+    @staticmethod
+    def untrashed_q(through: str = "") -> models.Q:
+        """Select untrashed rows, optionally through a relation prefix ending in ``__``."""
+
+        return models.Q(**{f"{through}{TRASH_FLAG_FIELD}": False})
+
+    def canonical(self) -> Self:
+        return super().canonical().untrashed()
+
+    def trash_targets(self) -> Self:
+        """Allow the model to narrow the shared trash and restore surface."""
+
+        return self
+
+    def trash(self, *, reason: str = "", at: datetime | None = None) -> int:
+        """Trash the untrashed rows selected by an authorizing owner."""
+
+        now = timezone.now()
+        values = _trash_values(clean_trash_reason(reason), at or now, actor_user_id(self.effective_actor(strict=True)[0]))
+        return self.trash_targets().untrashed()._update_trash(values, now=now)
+
+    def restore(self) -> int:
+        """Restore the trashed rows selected by an authorizing owner."""
+
+        return self.trash_targets().trashed()._update_trash(TrashMixin.UNTRASHED_VALUES, now=timezone.now())
+
+    def _update_trash(self, values: Mapping[str, Any], *, now: datetime) -> int:
+        changes = {**auto_now_stamps(self.model, now), **values}
+        with transaction.atomic(using=self.db):
+            locked = self.lock_if_supported().order_by("pk")
+            if values[TRASH_FLAG_FIELD] and self.model.validate_trash is not TrashMixin.validate_trash:
+                keys = []
+                for row in locked:
+                    row.validate_trash()
+                    keys.append(row.pk)
+            else:
+                keys = list(locked.values_list("pk", flat=True))
+            changed = sum(batch.update(**changes) for batch in by_key(self, keys))
+            if keys and bulk_updated.has_listeners(self.model):
+                for batch in by_key(self.model._base_manager.using(self.db), keys):
+                    send_bulk_update(sender=self.model, instances=batch, update_fields=changes)
+            return changed
+
+
+class TrashManager(AngeeManager.from_queryset(TrashQuerySet)):
+    """The default selection excludes trashed records."""
+
+    def get_queryset(self) -> TrashQuerySet:
+        return super().get_queryset().untrashed()
+
+
+class TrashMixin(PersistenceMixin):
+    """Keep removed rows and their attribution available for explicit restore."""
+
+    objects = TrashManager()
+    all_objects = AngeeManager.from_queryset(TrashQuerySet)()
+
+    UNTRASHED_VALUES: ClassVar[Mapping[str, Any]] = MappingProxyType({
+        TRASH_FLAG_FIELD: False,
+        "trashed_at": None,
+        "trashed_by": None,
+        "trash_reason": "",
+    })
+    TRASH_FIELDS: ClassVar[tuple[str, ...]] = tuple(UNTRASHED_VALUES)
 
     is_trashed = models.BooleanField(default=False, db_index=True, editable=False)
-    """Whether the row is in the trash and omitted from default listings."""
-
     trashed_at = models.DateTimeField(null=True, blank=True, editable=False)
-    """When the row was moved to the trash."""
-
     trashed_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name="+",
-        editable=False,
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="+", editable=False,
     )
-    """The user who moved the row to the trash, when a user acted."""
-
     trash_reason = models.TextField(blank=True, default="", editable=False)
-    """The optional reason recorded with the trash, at most ``TRASH_REASON_MAX_LENGTH`` characters."""
 
     class Meta:
-        """Django model options for trash-only abstract inheritance."""
-
         abstract = True
 
     @classmethod
     def check(cls, **kwargs: Any) -> list[checks.CheckMessage]:
-        """Require the default manager to carry the trash row scopes."""
-
         errors = super().check(**kwargs)
         if (
             not cls._meta.abstract
             and cls.stores_trash()
-            and not isinstance(cls._default_manager.get_queryset(), TrashQuerySet)
+            and not isinstance(cls._default_manager, TrashManager)
         ):
-            errors.append(
-                checks.Error(
-                    f"{cls._meta.label}'s default manager must compose TrashQuerySet.",
-                    hint="Declare a default manager whose queryset inherits TrashQuerySet.",
-                    obj=cls,
-                    id="angee.E036",
-                )
-            )
+            errors.append(checks.Error(
+                f"{cls._meta.label}'s default manager must exclude trashed rows.",
+                hint="Use TrashManager or a subclass built with TrashManager.from_queryset().",
+                obj=cls,
+                id="angee.E036",
+            ))
         return errors
 
     @classmethod
     def stores_trash(cls) -> bool:
-        """Return whether this concrete model stores its own trash flag.
-
-        A multi-table child inherits its parent's flag; the parent owns trash
-        for both, including shared verbs addressed with the child's type.
-        """
-
         return cls.trash_model() is cls
 
     @classmethod
     def trash_model(cls) -> type[TrashMixin]:
-        """Return the model storing the trash state shared by this model's row."""
+        """Return the concrete model that stores this row's trash state."""
 
         owner = cls._meta.get_field(TRASH_FLAG_FIELD).model
         if not issubclass(owner, TrashMixin):
@@ -180,149 +181,58 @@ class TrashMixin(PersistenceMixin, models.Model):
         return owner
 
     def trash(self, *, reason: str = "") -> None:
-        """Move this row to the trash, stamping the acting user, time and reason."""
+        """Move this row to the trash and stamp the current write attribution."""
 
         reason = clean_trash_reason(reason)
-        with transaction.atomic():
-            self._require_trash_state(trashed=False)
-            self.validate_trash()
-            self.is_trashed = True
-            self.trashed_at = timezone.now()
-            self.trashed_by_id = actor_user_id(instance_actor(self))
-            self.trash_reason = reason
-            self.save(update_fields=update_fields_with_auto_now(self, self.TRASH_FIELDS))
+        with transaction.atomic(using=self._state.db):
+            self._require_trash_state(trashed=False).validate_trash()
+            self._save_trash(_trash_values(reason, timezone.now(), actor_user_id(instance_actor(self))))
 
     def validate_trash(self) -> None:
-        """Refuse domain-invalid removal while the shared trash owner holds its row lock."""
+        """Allow the domain owner to refuse removal while the row is locked."""
 
     def restore(self) -> None:
-        """Take this row out of the trash, clearing its trash stamps."""
+        """Clear the trash state and stamps under the same row lock as removal."""
 
-        with transaction.atomic():
+        with transaction.atomic(using=self._state.db):
             self._require_trash_state(trashed=True)
-            for name, value in self.UNTRASHED_VALUES.items():
-                setattr(self, name, value)
-            self.save(update_fields=update_fields_with_auto_now(self, self.TRASH_FIELDS))
+            self._save_trash(self.UNTRASHED_VALUES)
 
     def revert_removal(self, previous: Any = None, *, reason: str = "") -> None:
-        """Replay removal through the trash owner shared by MTI descendants."""
+        """Replay a removal at the table that stores the trash flag."""
 
-        owner = self.trash_model()
-        target = owner._base_manager.get(pk=self.pk)
-        if (actor := instance_actor(self)) is not None:
+        target = self.trash_model()._base_manager.using(self._state.db).get(pk=self.pk)
+        actor = instance_actor(self)
+        if actor is not None:
             if not isinstance(target, RebacMixin):
                 raise ImproperlyConfigured("Actor-attributed trash replay requires RebacMixin.")
             target.with_actor(actor)
-        trashed = previous is None or previous.history_type == "-" or previous.is_trashed
-        if target.is_trashed != trashed:
-            if trashed:
-                target.trash(
-                    reason=previous.trash_reason if previous is not None and previous.history_type != "-" else reason,
-                )
-            else:
+        if previous is not None and previous.history_type != "-":
+            if previous.is_trashed == target.is_trashed:
+                return
+            if not previous.is_trashed:
                 target.restore()
+                return
+            reason = previous.trash_reason
+        if not target.is_trashed:
+            target.trash(reason=reason)
 
-    def _require_trash_state(self, *, trashed: bool) -> None:
-        """Lock the stored row and refuse a trash verb that would change nothing."""
+    def _save_trash(self, values: Mapping[str, Any]) -> None:
+        for name, value in values.items():
+            setattr(self, name, value)
+        self.save(update_fields=update_fields_with_auto_now(self, self.TRASH_FIELDS))
 
-        owner = self.trash_model()
-        stored = (
-            owner.system_queryset(lock=("self",))
-            .filter(pk=self.pk)
-            .values_list(TRASH_FLAG_FIELD, flat=True)
-            .first()
-        )
-        if stored is None:
-            raise ValidationError(f"This {self._meta.verbose_name} no longer exists.")
-        if bool(stored) is not trashed:
+    def _require_trash_state(self, *, trashed: bool) -> Self:
+        label = self._meta.verbose_name
+        if self._state.adding:
+            raise ValidationError(f"Save this {label} first.")
+        try:
+            stored = self.lock_subject()
+        except type(self).DoesNotExist as exc:
+            raise ValidationError(f"This {label} no longer exists.") from exc
+        if stored.is_trashed != trashed:
             state = "is not in" if trashed else "is already in"
-            raise ValidationError({TRASH_FLAG_FIELD: f"This {self._meta.verbose_name} {state} the trash."})
-
-
-class TrashQuerySet(CanonicalQuerySet[_TrashModelT]):
-    """Composable row scopes for the :class:`TrashMixin` trash flag.
-
-    Mix into the model's queryset beside its base queryset (e.g.
-    ``class PageQuerySet(TrashQuerySet[Page], AngeeQuerySet[Page])``).
-    """
-
-    def trashed(self) -> Self:
-        """Return rows in the trash — the removed-records list's scope."""
-
-        return cast(Self, self.filter(**{TRASH_FLAG_FIELD: True}))
-
-    def untrashed(self) -> Self:
-        """Return rows outside the trash — the default surface's scope."""
-
-        return cast(Self, self.filter(self.untrashed_q()))
-
-    @staticmethod
-    def untrashed_q(through: str = "") -> models.Q:
-        """Select rows outside the trash, or rows reaching one through the relation path ``through``.
-
-        ``through`` ends in ``__`` (``"message__"``): a child queryset filters on its
-        trashable parent's join without a separately scoped parent subquery.
-        """
-
-        return models.Q(**{f"{through}{TRASH_FLAG_FIELD}": False})
-
-    def canonical(self) -> Self:
-        """Operational rows are outside the trash; the merge scope composes on top.
-
-        The chain ends at the base queryset every model composes, so a trashable
-        mergeable model's ``canonical()`` reads the same on every model.
-        """
-
-        return super().canonical().untrashed()
-
-    def trash_targets(self) -> Self:
-        """Return the rows the shared trash verbs may address.
-
-        Override to keep rows whose removal another verb owns out of the shared
-        surface (record-chatter messages are moderated through their record).
-        """
-
-        return self
-
-    def trash(self, *, reason: str = "", at: datetime | None = None) -> int:
-        """Bulk-trash this set's untrashed rows; the caller has authorized every row.
-
-        Protected API for an owning verb (an external sync retiring vanished
-        rows, a folder taking its contents along): a queryset update emits no
-        instance-save signals; the composed queryset owns history capture.
-        ``at`` stamps rows trashed together.
-        """
-
-        now = timezone.now()
-        return self.untrashed()._update_trash({
-            **auto_now_stamps(self.model, now),
-            "is_trashed": True,
-            "trashed_at": at or now,
-            "trashed_by_id": actor_user_id(current_actor()),
-            "trash_reason": clean_trash_reason(reason),
-        })
-
-    def restore(self) -> int:
-        """Bulk-restore this set's trashed rows; the caller has authorized every row.
-
-        The protected counterpart of :meth:`trash`, with the same contract.
-        """
-
-        return self.trashed()._update_trash({
-            **auto_now_stamps(self.model, timezone.now()), **TrashMixin.UNTRASHED_VALUES,
-        })
-
-    def _update_trash(self, values: Mapping[str, Any]) -> int:
-        """Freeze authorized keys, update through history, then publish bounded batches."""
-
-        with transaction.atomic():
-            keys = list(self.select_for_update().values_list("pk", flat=True))
-            if not keys:
-                return 0
-            changed = sum(batch.update(**values) for batch in by_key(self, keys))
-            if bulk_updated.has_listeners(self.model):
-                for batch in by_key(self.model._base_manager.all(), keys):
-                    send_bulk_update(
-                        sender=self.model, instances=batch, update_fields=values,
-                    )
-            return changed
+            raise ValidationError({TRASH_FLAG_FIELD: f"This {label} {state} the trash."})
+        if isinstance(stored, RebacMixin) and (actor := instance_actor(self)) is not None:
+            stored.with_actor(actor)
+        return stored

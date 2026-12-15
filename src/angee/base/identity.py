@@ -1,6 +1,6 @@
-"""Public identity field metadata and REBAC transport subject adapters."""
+"""Convert transport identities at the boundary with REBAC."""
 
-from __future__ import annotations
+from typing import Any
 
 from django.core.exceptions import FieldDoesNotExist, ValidationError
 from django.db import models
@@ -11,8 +11,6 @@ from angee.base.fields.identity import SqidField
 
 
 def public_data_id_field(model: type[models.Model]) -> SqidField | None:
-    """Return the sqid field that makes ``model`` safe for public data surfaces."""
-
     try:
         field = model._meta.get_field("sqid")
     except FieldDoesNotExist:
@@ -20,45 +18,47 @@ def public_data_id_field(model: type[models.Model]) -> SqidField | None:
     return field if isinstance(field, SqidField) else None
 
 
-def canonical_subject_ref(value: str) -> SubjectRef:
-    """Decode a transport subject into its canonical REBAC identity."""
-
-    subject = SubjectRef.parse(value)
-    if subject.subject_id in {"", "*"}:
-        return subject
-    model = model_for_resource_type(subject.subject_type)
-    if model is None or not model._meta.managed:
-        return subject
+def public_id_for(model: type[models.Model], pk: Any) -> str:
+    if pk in (None, ""):
+        return ""
     field = public_data_id_field(model)
+    return field.public_id_from_value(pk) if field else str(pk)
+
+
+def primary_key(model: type[models.Model], value: str) -> Any:
+    """Resolve a public ID to its native key or return None for malformed input."""
+    if not value:
+        return None
+    if field := public_data_id_field(model):
+        return field.public_id_to_value(value)
+    try:
+        return model._meta.pk.to_python(value)
+    except (ValidationError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def _subject_field(subject: SubjectRef) -> SqidField | None:
+    if subject.subject_id in {"", "*"}:
+        return None
+    model = model_for_resource_type(subject.subject_type)
+    return public_data_id_field(model) if model and model._meta.managed else None
+
+
+def canonical_subject_ref(value: str) -> SubjectRef:
+    subject = SubjectRef.parse(value)
+    field = _subject_field(subject)
     if field is None:
         return subject
     pk = field.public_id_to_value(subject.subject_id)
     if pk is None:
-        if not field.prefix:
-            raise ValueError(f"Subject {value!r} has an invalid public id.")
-        model_pk = model._meta.pk
-        if model_pk is None:
-            raise ValueError(f"Subject {value!r} has no model identity.")
-        try:
-            pk = model_pk.to_python(subject.subject_id)
-        except (TypeError, ValueError, ValidationError) as error:
-            raise ValueError(f"Subject {value!r} has an invalid canonical id.") from error
+        raise ValueError("Invalid public subject identifier.")
     return SubjectRef.of(subject.subject_type, str(pk), subject.optional_relation)
 
 
 def public_subject_ref(subject: SubjectRef) -> SubjectRef:
-    """Encode a canonical model-backed subject for a transport boundary."""
-
-    if subject.subject_id in {"", "*"}:
-        return subject
-    model = model_for_resource_type(subject.subject_type)
-    if model is None or not model._meta.managed:
-        return subject
-    field = public_data_id_field(model)
+    field = _subject_field(subject)
     if field is None:
         return subject
     return SubjectRef.of(
-        subject.subject_type,
-        field.public_id_from_value(subject.subject_id),
-        subject.optional_relation,
+        subject.subject_type, field.public_id_from_value(subject.subject_id), subject.optional_relation,
     )
