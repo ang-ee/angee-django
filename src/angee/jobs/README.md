@@ -62,6 +62,17 @@ For a slower external or TLS endpoint, tune individual host settings such as
 
 ## Upgrading a stack
 
+Follow the [graceful restart procedure](../../../docs/howto/getstarted.md#graceful-celery-restarts)
+in both runtimes. Upgrade angee-operator to **v0.30.0 or later** before
+re-rendering. Quiesce fully for the first switch because the old shutdown
+rules still apply. Restart changed services through the operator. On
+rollback apply the previous template, restart and verify the live definitions
+before downgrading the operator. No database migration is required.
+On Linux, [replacement children after a crash](../../../docs/stack.md#celery-worker-shutdown)
+can die before the drain completes.
+
+### Moving from embedded beat to standalone beat
+
 Deploy only after #758 preserves beat's `expires` option and #759 supplies
 Celery revision `0e500e09c40a`. Celery 5.6.3 can over-reserve after reconnect
 with `--disable-prefetch` and run expired or revoked tasks waiting in the
@@ -73,19 +84,14 @@ Remove `control` from any extra queue list. Preview with
 diff for inputs and environment the stack set itself (for example worker
 concurrency): a re-render applies the template's answers, so pass `--input`
 for stack-specific values and restore environment the template does not own.
-Then apply it to render both services. Until then the worker layout and
-routing remain unchanged. Use the operator to stop the old worker running beat
+After quiescing, apply the update to render both services.
+Use the operator to stop the old worker running beat
 before starting the new scheduler. Restart all Python consumers together so
 producers and workers agree on queue names.
-See [stack lifecycle](../../../docs/howto/getstarted.md#restart-the-running-stack).
-No database migration is required.
 
-**Process-mode stacks.** A running process-compose supervisor (`angee dev`)
-loads only the services it started with; it refuses to start
-`celery-control` and `celery-beat` after the re-render. Restart the supervisor
-to load them. Between stopping the old worker and that restart no scheduler
-runs, so workflow ticks and recovery pause: keep the gap short, or apply the
-re-render while the stack is stopped and start it once.
+**Process-mode stacks.** Restart the process-compose supervisor to load
+newly added services such as `celery-control` and `celery-beat`. Keep the
+gap short because workflow ticks and recovery pause while beat is down.
 
 **Rollback.** An older render removes the only consumer of `control` and
 strands cancellation retries there. Stop new control publications and drain

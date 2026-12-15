@@ -426,18 +426,39 @@ These limit connection setup to 5 seconds and unacknowledged TCP sends to
 and approval resumptions. Let in-flight writes commit and keep ingress
 closed. Drain pending deliveries with consumers and control running until
 no `TurnStatus.PENDING` row remains. A queued or reserved delivery can still
-claim a pending turn even when there are no running turns. If draining is
-impossible, fence new claims on every consumer and wait for in-flight claim
-transactions to finish before inspecting the remaining work.
+claim a pending turn even when there are no running turns.
 
-By default, accept expiry recovery for interrupted claims. The supervisor
-can kill a busy prefork child after 10 seconds. For uninterrupted work,
-drain fully and wait for this single query to return false while sources
-remain paused.
+**Fully quiesce for the first [graceful restart](../../../docs/howto/getstarted.md#graceful-celery-restarts).**
+Upgrade angee-operator to v0.30.0 or later before re-rendering. The first
+stop still uses the old 10-second grace and, in process mode, group TERM.
+Pause new workflow dispatch as well. Wait for both checks below to return
+false and keep sources paused. Check each installed addon in the host
+shell. The first query includes PENDING, RUNNING and STOPPING. The
+[workflow executor](../workflows/execution.py) commits a RUNNING claim
+before IO, whereas database steps settle in the claim transaction.
 
 ```python
-AgentTurn._base_manager.filter(status__in=(TurnStatus.PENDING, *CLAIMED_TURN_STATUSES)).exists()
+from django.apps import apps
+from angee.agents.models import CLAIMED_TURN_STATUSES, TurnStatus
+
+AgentTurn = apps.get_model("agents", "AgentTurn")
+print(AgentTurn._base_manager.filter(status__in=(TurnStatus.PENDING, *CLAIMED_TURN_STATUSES)).exists())
 ```
+
+```python
+from django.apps import apps
+from angee.workflows.states import StepRunStatus
+
+StepRun = apps.get_model("workflows", "StepRun")
+print(StepRun._base_manager.filter(status=StepRunStatus.RUNNING).exists())
+```
+
+For later lease holds that allow interruption, if draining is impossible,
+fence new claims on every consumer and wait for in-flight claim transactions
+to finish. Allow for expiry recovery after a forced stop, including a
+[Linux replacement child lost after a crash](../../../docs/stack.md#celery-worker-shutdown).
+When reverting the shutdown template, restart with the previous definitions
+and verify them live before downgrading the operator.
 
 From the controlling stack root, with the target release in place,
 run the same [chained restart](../../../docs/howto/getstarted.md#restart-the-running-stack)
@@ -776,13 +797,10 @@ delivers the next head and ACP refreshes within 30 seconds.
    broker and database must move forward together. Confirm each service
    starts successfully with `angee --root "$ANGEE_ROOT" service list` before
    proceeding. In steps 7–9 use `start` only for a service whose definition
-   is unchanged. **When the stack was re-rendered and a service's image,
-   command or environment changed, substitute `restart` for `start` in place**,
-   for example `angee --root "$ANGEE_ROOT" restart celery-control`. This applies
-   in process mode as well as Docker:
-   - **Process mode:** `start` launches the definition the supervisor loaded
-     before the re-render.
-   - **Docker:** `start` reuses the old container.
+   is unchanged. **After a re-render use `restart` for each changed service**,
+   including changes to shutdown settings, for example
+   `angee --root "$ANGEE_ROOT" restart celery-control`. See the
+   [operator's start and restart behavior](../../../docs/howto/getstarted.md#restart-the-running-stack).
 
    After each restart, confirm that the running process sees the new values,
    for example that its `DATABASE_URL` carries `connect_timeout=5` after the

@@ -177,6 +177,23 @@ was evaluated and rejected: Django adds no dependency, escapes what filters buil
 from values, isolates includes and looks filters up at compile. Its missing render
 limits and strict undefined values are the addon's walker and per-pass work budget.
 
+### Celery worker shutdown
+
+The [shared stack template](../templates/stacks/_shared/stack-body.yaml.jinja)
+sets a stop grace per Celery role. In process mode angee-operator v0.30.0
+or later compiles `stop_parent_only: true` into an `exec` command and
+parent-only SIGTERM. In Docker, Tini forwards the signal to its direct
+child. This gives Celery time to drain its pool before forced shutdown.
+
+On Linux, a replacement prefork child created after a crash can still
+be killed during warm shutdown. Its parent-death signal follows the
+billiard supervisor thread that created it. That thread can exit before
+the replacement finishes. Increasing the grace cannot prevent this.
+
+Follow the [upgrade and rollback procedure](howto/getstarted.md#graceful-celery-restarts).
+Upgrade the operator before re-rendering and quiesce fully for the first
+restart. On rollback verify the reverted live definitions before downgrading.
+
 ### Stack serve mode
 
 Both stack templates take `serve_mode: development | production`. The framework
@@ -267,8 +284,7 @@ db_pool_max_size + Celery connections + management-job connections ≤ PostgreSQ
 max_connections`**, with headroom for administration. The actual worker count is CPU count when the
 input is zero. Include one extra [turn keeper connection](../src/angee/agents/README.md#turn-leases)
 per Celery process executing agent turns, shared by its task threads and
-closed when idle. Before either deployment hold, drain pending deliveries
-or fence new claims. Follow the [forward and rollback checks](../src/angee/agents/README.md#deploying-or-rolling-back-turn-leases)
+closed when idle. Follow the [forward and rollback checks](../src/angee/agents/README.md#deploying-or-rolling-back-turn-leases)
 for surviving attempts. Celery and one-shot management jobs have no pool
 and close connections after use. Development also has no pool. Django persistent
 connections remain disabled under ASGI. A `DATABASE_URL` that supplies

@@ -10,6 +10,14 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Celery services get role-specific shutdown grace in both runtimes.**
+  Local services signal only the parent. Upgrade angee-operator to
+  **v0.30.0 or later** before `angee stack update --template`. Quiesce fully
+  for the first switch, which still uses the old stop policy, then restart
+  changed services. On [rollback](docs/howto/getstarted.md#graceful-celery-restarts),
+  restore the previous template, restart and verify live definitions before
+  downgrading the operator. No database migration is required.
+
 - **In-memory subscriptions receive deferred worker updates on their own
   event loop.** This lets ACP clients see tool progress while a turn is
   running. Shared Redis delivery is unchanged. No migration or stack re-render.
