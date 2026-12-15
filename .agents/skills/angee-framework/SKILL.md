@@ -37,7 +37,7 @@ use the native compiler owner for generic Django composition.
    implement `django_compose.declarations` protocols and are selected by dotted
    `COMPOSE_INTEGRATIONS` entries. Their outputs share native publication and
    verification, rather than a private generated-file lifecycle.
-4. Use `angee.base.hooks` for callable settings and base's package-data reader
+4. Use `angee.base.conf` for callable settings and base's package-data reader
    for capability tables. Closure and identity come from the native installed
    addon index. Do not introduce a parallel discovery cache or loader.
 5. Change dependencies at the owning package's `pyproject.toml` or JS manifest,

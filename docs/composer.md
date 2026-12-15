@@ -156,12 +156,11 @@ process stops at settings load; it never refuses on an environment or deployment
 fact it cannot own. Each refusal is tested, beside a host that makes the edit and
 starts. Messaging's [mailers](../src/angee/messaging/README.md#mailers) are the case.
 
-An addon contributes its own implementation registry entries and hooks. It does
-not replace project roots or generated-output identity. Each capability owns
-its callable validation and invocation; [`angee.base.hooks`](../src/angee/base/hooks.py)
-owns the shared dotted-callable mechanics. Bare source-model tests use ordinary
-Django settings with explicit registry inputs; they do not run a private settings
-composer.
+An addon contributes its own implementation registry entries and callable
+settings. Project roots and generated-output identity stay with the host.
+Each capability registers its own checks and invokes its providers.
+[`angee.base.conf`](../src/angee/base/conf/__init__.py) resolves the dotted paths.
+Bare source-model tests use ordinary Django settings with explicit registry inputs.
 
 ## Runtime Build And Import
 

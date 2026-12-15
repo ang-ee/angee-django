@@ -144,9 +144,9 @@ Checks and choices project that same mapping, without a registry-of-registries. 
 policy and GraphQL adaptation compose through `angee.graphql.impl`. Python entry points were
 evaluated and rejected because composition facts belong to project settings,
 not package metadata.
-Declared function hooks belong to [`angee.base.hooks`](../src/angee/base/hooks.py): addons
-register Django checks for the settings they own, and callers use `resolve_hook`
-or `resolve_hooks`. Resource sources and trigger sources are implementation class registries,
+Callable settings belong to [`angee.base.conf`](../src/angee/base/conf/__init__.py).
+Addons own [validation and invocation](backend/guidelines.md#rules).
+Resource sources and trigger sources are implementation class registries,
 not caller-maintained loaders.
 
 **REBAC base managers.** Models declare their base manager through Django's

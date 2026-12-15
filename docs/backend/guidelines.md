@@ -613,14 +613,13 @@ Use these owners instead of maintaining another contract in an addon:
   capabilities. Module contribution readers compose
   [`addon_contribution`](../../src/angee/base/addons.py) instead of probing
   module attributes through runtime Protocols.
-- **Hooks are declared callable settings, separate from keyed registries.**
-  The owning addon registers native Django checks for its specific callable
-  settings. [`angee.base.hooks`](../../src/angee/base/hooks.py) supplies shared import and
-  validation with `check_hooks`, `resolve_hook` and ordered `resolve_hooks`.
-  An absent optional provider contributes no hook; this is resolved at the shared
-  hook owner, without inventing capability settings in callers. Checks import
-  declared providers without executing them. There is no second list of
-  hook-setting names; each capability owns its validation and invocation.
+- **Callable settings are separate from keyed registries.** The owning addon
+  uses [`angee.base.conf`](../../src/angee/base/conf/__init__.py) to resolve a single
+  dotted string with `get_callable` or an ordered list or tuple with `get_callables`.
+  An absent setting contributes no provider. An empty string disables a single
+  provider. Register `check_callable_settings` with Django for the addon's
+  `single` and `multiple` setting names. Checks import providers without calling
+  them. The addon owns invocation and decides how to use the results.
 - Cross-addon dependencies are one-way (e.g. `integrate → iam`, never the
   reverse); reject a bridge/diamond addon that would couple both ways.
 - GraphQL authoring is native Strawberry. Addons expose a `schemas` mapping in

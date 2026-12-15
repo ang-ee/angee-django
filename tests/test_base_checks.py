@@ -24,7 +24,6 @@ from angee.base.checks import (
 )
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
-from angee.base.hooks import check_hook, check_hooks
 from angee.base.implementations import check_impl_registry
 from angee.base.managers import AngeeManager
 from angee.base.models.append_only import AppendOnlyModel, AppendOnlyQuerySet
@@ -117,31 +116,6 @@ def test_rowless_resource_check_validates_unused_entries_and_registers_once() ->
     assert "MissingSource" in errors[0].msg
 
 
-def test_hook_check_imports_every_declared_path() -> None:
-    """A bad optional hook and each bad list entry fail at Django startup."""
-
-    with override_settings(
-        ANGEE_TEST_SINGLE_HOOK="builtins.MissingHook",
-        ANGEE_TEST_HOOKS=["builtins.len", "builtins.Ellipsis", "builtins.MissingHook"],
-    ):
-        errors = [*check_hook("ANGEE_TEST_SINGLE_HOOK"), *check_hooks(("ANGEE_TEST_HOOKS",))]
-    assert [error.id for error in errors] == ["angee.E033"] * 3
-    assert "MissingHook" in errors[0].msg
-    assert "not callable" in errors[1].msg
-    assert "MissingHook" in errors[2].msg
-
-
-def test_hook_check_accepts_unset_optional_hook_and_declared_list_order() -> None:
-    assert check_hook("ANGEE_TEST_UNSET_HOOK") == []
-    assert check_hooks(("ANGEE_TEST_UNSET_HOOK",)) == []
-    with override_settings(
-        ANGEE_TEST_SINGLE_HOOK="",
-        ANGEE_TEST_HOOKS=["builtins.sorted", "builtins.len"],
-    ):
-        assert check_hook("ANGEE_TEST_SINGLE_HOOK") == []
-        assert check_hooks(("ANGEE_TEST_HOOKS",)) == []
-
-
 def test_single_hook_owner_checks_reject_multiple_valid_callables() -> None:
     from angee.mcp.apps import check_settings as mcp_settings
     from angee.webforms.apps import check_settings as webforms_settings
@@ -153,7 +127,7 @@ def test_single_hook_owner_checks_reject_multiple_valid_callables() -> None:
         with override_settings(**{name: ["builtins.len", "builtins.sorted"]}):
             [error] = owner_check()
         assert error.id == "angee.E033"
-        assert "at most one" in error.msg
+        assert name in error.msg and "dotted path" in error.msg
 
 
 def test_installed_hook_owners_register_their_checks(monkeypatch) -> None:

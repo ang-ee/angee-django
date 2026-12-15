@@ -26,7 +26,6 @@ from pydantic import AliasChoices, AnyUrl, BaseModel, ConfigDict, Field, PlainSe
 from rebac import actor_context, system_context
 
 from angee.base.fields.implementation import ImplClassField, impl_choices_enum
-from angee.base.hooks import resolve_hook, resolve_hooks
 from angee.base.implementations import (
     ImplBase,
     ImplChoice,
@@ -117,32 +116,10 @@ def test_impl_owner_public_import_contract() -> None:
     assert ImplDefaultsMixin.__name__ == "ImplDefaultsMixin"
     assert callable(impl_registry)
     assert callable(resolve_all_impl_classes)
-    assert callable(resolve_hook)
-    assert callable(resolve_hooks)
     assert callable(resolve_impl_class)
     legacy_modules = ("impl_types", "registry")
     for legacy_module in legacy_modules:
         assert importlib.util.find_spec(f"angee.{legacy_module}") is None
-
-
-def test_hooks_resolve_optional_single_and_declared_list_order() -> None:
-    """Hook paths share callable validation without imposing registry keys."""
-
-    with override_settings(ANGEE_TEST_HOOK=""):
-        assert resolve_hook("ANGEE_TEST_HOOK") is None
-    with override_settings(ANGEE_TEST_HOOK="builtins.len"):
-        assert resolve_hook("ANGEE_TEST_HOOK") is len
-    with override_settings(ANGEE_TEST_HOOKS=["builtins.sorted", "builtins.len", "builtins.sorted"]):
-        assert resolve_hooks("ANGEE_TEST_HOOKS") == (sorted, len, sorted)
-
-
-@pytest.mark.parametrize("path", ["builtins.MissingHook", "builtins.Ellipsis"])
-def test_hooks_reject_unimportable_and_noncallable_paths(path: str) -> None:
-    with (
-        override_settings(ANGEE_TEST_HOOK=path),
-        pytest.raises(ImproperlyConfigured, match="settings.ANGEE_TEST_HOOK hook"),
-    ):
-        resolve_hook("ANGEE_TEST_HOOK")
 
 
 @override_settings(
@@ -1500,17 +1477,15 @@ def test_native_implementation_declared_key_must_match_the_registry() -> None:
 def test_optional_cross_addon_hooks_are_inactive_when_unset(settings, name):
     from django.conf import settings as django_settings
 
-    from angee.base.hooks import check_hook, check_hooks
+    from angee.base.conf import check_callable_settings, get_callable
     from angee.mcp.verifier import _verifier
     from angee.server.profiling import profiling_permitted
 
     if hasattr(django_settings, name):
         delattr(settings, name)
     assert not hasattr(django_settings, name)
-    assert resolve_hook(name) is None
-    assert resolve_hooks(name) == ()
-    assert check_hook(name) == []
-    assert check_hooks((name,)) == []
+    assert get_callable(name) is None
+    assert check_callable_settings(single=(name,)) == []
     if name == "ANGEE_MCP_ACTOR_VERIFIER":
         assert _verifier() is None
     elif name == "ANGEE_PROFILING_PERMISSION":

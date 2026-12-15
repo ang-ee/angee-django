@@ -57,7 +57,7 @@ from django.db.models.functions import Coalesce
 from rebac import PermissionDenied, actor_context, system_context
 from rebac.actors import is_sudo
 
-from angee.base.hooks import resolve_hooks
+from angee.base.conf import get_callables
 from angee.base.managers import AngeeUnscopedManager
 from angee.base.models.base import AngeeModel
 from angee.base.models.identity import instances_from_public_ids, public_id_of
@@ -453,7 +453,7 @@ class MergeableMixin(AngeeModel):
             for condition, message in type(self).merge_blockers():
                 if rows.filter(condition).exists():
                     raise ValidationError(message)
-            guards = resolve_hooks("ANGEE_MERGE_GUARDS")
+            guards = get_callables("ANGEE_MERGE_GUARDS")
             for record in merged:
                 if not retained and named_in_relationships(record):
                     raise ValidationError(

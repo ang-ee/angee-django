@@ -30,7 +30,7 @@ from rebac import (
 from rebac.actors import to_subject_ref
 from rebac.roles import grant as grant_role
 
-from angee.base.hooks import resolve_hooks
+from angee.base.conf import get_callables
 from angee.base.models import merge as merge_module
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.identity import public_id_of
@@ -706,7 +706,7 @@ def test_no_registered_merge_guard_names_the_record_in_its_reason(execution: Any
         WorkflowRun.objects.start(workflow, actor=actor, subject=record)
 
     triggers = {"seeded_record_merge_guard": seeded, "unfinished_run_merge_guard": working}
-    guards = resolve_hooks("ANGEE_MERGE_GUARDS")
+    guards = get_callables("ANGEE_MERGE_GUARDS")
     assert sorted(guard.__name__ for guard in guards) == sorted(triggers)
     for guard in guards:
         assert guard(record) is None

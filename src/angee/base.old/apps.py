@@ -9,12 +9,12 @@ from django import conf
 from django.apps import AppConfig, apps
 from django.core import checks
 
-from angee.base.hooks import check_hooks
+from angee.base.conf import check_callable_settings
 
 if TYPE_CHECKING:
     from django_compose.provision import ProvisionContext
 
-check_settings = partial(check_hooks, ("ANGEE_MERGE_GUARDS",))
+check_settings = partial(check_callable_settings, multiple=("ANGEE_MERGE_GUARDS",))
 
 
 class BaseConfig(AppConfig):
