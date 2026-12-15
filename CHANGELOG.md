@@ -29,8 +29,11 @@ live in code docstrings.
   including quotes and escapes. The only accepted `angee/outcome` value
   is `"unknown"`. A call without room for minimal evidence fails as
   `unsaved` before dispatch. Ordinary capacity flushes retry transient errors.
-  Admission requires a verified, committed opening. Custom sink wrappers
-  must forward `recover_result` for interrupted parallel tool calls.
+  Admission requires a verified, committed opening. Workers defer soft time
+  limits across journal writes and verify saved content before changing
+  status. A rejected tool payload leaves valid sibling results intact.
+  Custom sink wrappers must forward `recover_result(update, admission=admission)`
+  with the original invocation's handle for interrupted parallel tool calls.
   Existing journals stay readable in both
   directions. Follow the [turn lease restart procedure](src/angee/agents/README.md#deploying-or-rolling-back-turn-leases)
   for rollout and rollback. No migration or stack re-render is required.

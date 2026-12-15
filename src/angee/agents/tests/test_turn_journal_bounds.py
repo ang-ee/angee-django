@@ -4,14 +4,17 @@ import gc
 import json
 import logging
 import os
+import signal
 import sys
 import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic, perf_counter, process_time
 from unittest.mock import patch
 
 import pytest
+from billiard.pool import SIG_SOFT_TIMEOUT, soft_timeout_sighandler
 from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.db import DataError, OperationalError, connection, transaction
@@ -26,6 +29,7 @@ from angee.agents.testing import drivers
 from angee.agents.testing.drivers import dispatch_tool, emit_all, tool_call_updates, update_chunk
 from angee.agents.testing.drivers import runner as runner  # noqa: F401
 from angee.base import serialization
+from angee.graphql import publishing
 
 pytestmark = pytest.mark.django_db(transaction=True)
 AgentTurn = apps.get_model("agents", "AgentTurn")
@@ -574,52 +578,155 @@ def test_rollback_only_journal_savepoint_never_acknowledges_missing_evidence(ses
     assert settled.bytes == stored_size(turn)
 
 
-@pytest.mark.parametrize("stage", ["proposal", "result", "closing"])
+@pytest.mark.parametrize("overlap", [False, True], ids=["no-journal", "full-overlap"])
+@pytest.mark.parametrize("kind", ["completed", "failed"])
+def test_settlement_verifies_content_after_savepoint_rollback(session, runner, monkeypatch, overlap, kind):
+    writes = []
+    outcome = runner.outcome = TurnOutcome(
+        kind=kind, text="answer", output={"ok": True, "n": 1e16}, error="refused", usage={"requests": 2}
+    )
+
+    def rollback(execute, sql, params, many, context):
+        result = execute(sql, params, many, context)
+        if sql.startswith("UPDATE") and AgentTurn._meta.db_table in sql and '"usage"' in sql:
+            writes.append(sql)
+            if len(writes) == 1:
+                transaction.set_rollback(True)
+        return result
+
+    def stream(active, turn, emit):
+        if overlap:
+            monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 0)
+            with drivers.fail_once(AgentTurn, "append_journal", OperationalError, after=True):
+                emit(NUMBERS)
+
+    with connection.execute_wrapper(rollback):
+        turn = run_turn(session, runner, stream)
+    session.refresh_from_db()
+    assert turn.status == kind and runner.prompts == ["Execute"]
+    assert turn.updates == ([NUMBERS] if overlap else [])
+    assert turn.usage == session.usage == outcome.usage
+    if kind == "completed":
+        assert (turn.text, turn.output, turn.error) == (outcome.text, outcome.output, "")
+    else:
+        assert (turn.text, turn.output, turn.error) == ("", None, outcome.error)
+    assert len(writes) == 2
+
+
+@contextmanager
+def soft_limit_at(method, step):
+    """Send Billiard's real signal on a selected executed line, independent of source line numbers."""
+    if SIG_SOFT_TIMEOUT is None:
+        pytest.skip("Billiard soft limits require SIGUSR1")
+    target = method.__qualname__
+    steps = 0
+    delivered = []
+
+    def interrupt(frame, event, arg):
+        nonlocal steps
+        if not frame.f_code.co_qualname.startswith(target):
+            return None
+        if event == "line":
+            steps += 1
+            if steps == step:
+                signal.raise_signal(SIG_SOFT_TIMEOUT)
+                delivered.append(True)
+        return interrupt
+
+    handler = signal.signal(SIG_SOFT_TIMEOUT, soft_timeout_sighandler)
+    previous = sys.gettrace()
+    try:
+        sys.settrace(interrupt)
+        yield delivered
+    finally:
+        sys.settrace(previous)
+        signal.signal(SIG_SOFT_TIMEOUT, handler)
+
+
+@pytest.mark.parametrize("stage", ["proposal", "result", "closing", "prefix", "flush"])
 def test_soft_limit_at_each_append_step_consumes_reservation_once(execution, monkeypatch, stage):
     proposal, _, result = tool_call_updates("missing", "c", output="unknown tool", failed=True)
-    cap = serialization.jsonb_text_size([proposal]) + sessions._reserve("c")
+    flushing = stage in ("prefix", "flush")
+    prefix = [CHUNK, CHUNK] if flushing else []
+    cap = serialization.jsonb_text_size([*prefix, proposal]) + sessions._reserve("c")
     monkeypatch.setattr(sessions, "TURN_JOURNAL_MAX_BYTES", cap)
-    # Deliver a single Celery exception at each executed line, including between
-    # the state change and the record. No source line numbers are baked in.
-    target = sessions.TurnExecution._append_locked.__qualname__
+    sent = []
+
+    def append(claim, batch, *, opening):
+        sent.append(batch)
+        return models.JournalResult.RUNNING
+
+    monkeypatch.setattr(AgentTurn, "append_journal", append)
+    target = {"prefix": execution._prefix_locked, "flush": execution._flush}.get(stage, execution._append_locked)
     for stop_at in range(1, 100):
+        sent.clear()
         sink = sessions.TurnExecution(execution.claim, started=monotonic())
-        if stage != "proposal":
+        emit_all(sink, prefix)
+        if stage in ("result", "closing"):
             sink(proposal)
-        steps = 0
-
-        def interrupt(frame, event, arg):
-            nonlocal steps
-            if event == "line" and frame.f_code.co_qualname.startswith(target):
-                steps += 1
-                if steps == stop_at:
-                    raise SoftTimeLimitExceeded
-            return interrupt
-
-        previous = sys.gettrace()
         try:
-            sys.settrace(interrupt)
-            if stage == "closing":
-                sink.finish()
-            else:
-                sink(proposal if stage == "proposal" else result)
+            with soft_limit_at(target, stop_at) as delivered:
+                if stage == "closing":
+                    sink.finish()
+                else:
+                    sink(result if stage == "result" else proposal)
         except SoftTimeLimitExceeded:
-            pass
-        finally:
-            sys.settrace(previous)
-        assert sink._reserved_bytes == sum(call.reserve for call in sink._calls.values())
-        frozen = sink.finish().journal
-        if frozen:
-            items = [json.loads(item) for item in frozen.items]
-            assert items[0] == proposal and len(items) == 2, (stop_at, items)
-            assert items[1]["status"] == "failed"
-            assert batch_size(frozen) == sink._pending_bytes <= cap
+            assert delivered, (stage, stop_at)
         else:
-            assert stage == "proposal" and not sink._calls and sink._pending_bytes == 0
-        assert sink._reserved_bytes == 0
-        if steps < stop_at:
+            assert not delivered
             break
+        assert not sink._flushing and sink._waiting is None
+        assert sink._stored == len(prefix) and sink._stored_bytes == sum(map(batch_size, sent))
+        assert [json.loads(item) for batch in sent for item in batch.items] == prefix
+        assert sink._reserved_bytes == sum(call.reserve for call in sink._calls.values())
+        finish = sink._frozen if stage == "closing" else sink.finish()
+        frozen = finish.journal
+        assert frozen.start == len(prefix) and len(frozen.items) == 2
+        first, last = map(json.loads, frozen.items)
+        assert first == proposal and last["status"] == "failed"
+        assert last["rawOutput"] == ("unknown tool" if stage == "result" else protocol.TOOL_NOT_APPLIED)
+        assert batch_size(frozen) == sink._pending_bytes <= cap - sink._stored_bytes
+        assert sink._reserved_bytes == 0
     assert 1 < stop_at < 99
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+@pytest.mark.parametrize(
+    ("method", "step"),
+    [(sessions.TurnExecution._end_locked, 3), (sessions.TurnExecution._finalize_locked, 2)],
+)
+def test_soft_limit_during_finalization_settles_confirmed_write(session, runner, stopped, method, step):
+    confirmed = tool_call_updates("write", "a", output="saved")
+    proposal = tool_call_updates("later", "b")[0]
+
+    def stream(active, turn, emit):
+        emit_all(emit, [*confirmed, proposal])
+        if stopped:
+            with pytest.raises(TurnStopped, match="invalid"):
+                emit({"toolCallId": "unknown"})
+
+    # The runner fences once on return. The second fence belongs to finish().
+    with soft_limit_at(method, step) as delivered:
+        turn = run_turn(session, runner, stream)
+    assert delivered and turn.status == TurnStatus.FAILED
+    expected = protocol.TURN_RUNTIME_FAILURE_MESSAGE if stopped else "The agent turn exceeded its time limit."
+    assert turn.error == expected
+    assert turn.updates[:-1] == [*confirmed, proposal] and turn.updates[-1]["rawOutput"] == protocol.TOOL_NOT_APPLIED
+    assert turn.usage == runner.outcome.usage
+
+
+def test_flush_delivers_changes_after_ownership_release(execution, monkeypatch):
+    seen = []
+
+    def send(group, message):
+        if message["model"] == AgentTurn._meta.label:
+            seen.append((execution._flushing, execution._stored))
+
+    publishing.connect_change_publishers()
+    monkeypatch.setattr(publishing, "broadcast_group", send)
+    monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 0)
+    execution(CHUNK)
+    assert seen == [(False, 1)]
 
 
 @pytest.mark.parametrize("depth", [475, 550])
@@ -672,6 +779,39 @@ def test_permanently_rejected_record_cannot_erase_confirmed_result(session, runn
     assert (turn.status, turn.error) == (TurnStatus.FAILED, protocol.TURN_PROGRESS_UNSAVED_MESSAGE)
     assert turn.updates[: len(prior)] == prior
     assert turn.tool_calls()[0].status == "completed" and rejected not in turn.updates
+
+
+@pytest.mark.parametrize("overlap", [0, 2])
+def test_first_rejected_payload_keeps_ten_results_and_verified_overlap(session, runner, monkeypatch, overlap):
+    calls = [tool_call_updates("write", str(i), output=f"confirmed {i}") for i in range(10 + overlap)]
+    results = [call[-1] for call in calls]
+    rejected = results[overlap]
+    save = AgentTurn.save
+
+    def reject(turn, *args, **kwargs):
+        if "updates" in (kwargs.get("update_fields") or ()) and rejected in turn.updates:
+            raise DataError("unstorable result")
+        return save(turn, *args, **kwargs)
+
+    def stream(active, turn, emit):
+        for call in calls:
+            emit_all(emit, call[:2])
+        if overlap:
+            emit_all(emit, results[: overlap - 1])
+            with (
+                patch.object(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 0),
+                drivers.fail_once(AgentTurn, "append_journal", OperationalError, after=True),
+            ):
+                emit(results[overlap - 1])
+        emit_all(emit, results[overlap:])
+
+    monkeypatch.setattr(AgentTurn, "save", reject)
+    turn = run_turn(session, runner, stream)
+    assert (turn.status, turn.error) == (TurnStatus.FAILED, protocol.TURN_PROGRESS_UNSAVED_MESSAGE)
+    results[overlap] = {**rejected, "rawOutput": protocol.TOOL_PAYLOAD_OMITTED}
+    assert turn.updates == [item for call in calls for item in call[:2]] + results
+    assert turn.effective_updates() == turn.updates
+    assert stored_size(turn) <= sessions.TURN_JOURNAL_MAX_BYTES
 
 
 def test_settlement_measurement_runs_after_commit_and_cannot_change_the_answer(session, runner, monkeypatch):

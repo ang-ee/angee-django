@@ -539,11 +539,12 @@ def test_real_turn_executes_parallel_tools_once(session, monkeypatch, bounded, f
 
 
 @pytest.mark.parametrize("after", [False, True], ids=["before-commit", "lost-ack"])
-@pytest.mark.parametrize("strict", [False, True], ids=["capacity", "admission"])
+@pytest.mark.parametrize("phase", ["capacity", "admission", "reused-id"])
 @pytest.mark.parametrize("bounded", [False, True])
-def test_parallel_sdk_results_survive_failed_flush(session, monkeypatch, after, strict, bounded):
+def test_parallel_sdk_results_survive_failed_flush(session, monkeypatch, after, phase, bounded):
     # Hold the failing write until the parallel tasks have returned to the SDK.
     # A third admission must not dispatch if its strict commit is unconfirmed.
+    strict = phase != "capacity"
     started = asyncio.Event()
     in_flight = Event()
     returned = Event()
@@ -605,16 +606,41 @@ def test_parallel_sdk_results_survive_failed_flush(session, monkeypatch, after, 
     monkeypatch.setattr(sessions, "TURN_BATCH_MAX_BYTES", 2500)
     monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 3600)
     monkeypatch.setattr(runner, "toolsets_for_session", lambda *args: [FunctionToolset([first, second, third])])
-    configure_runtime(
-        monkeypatch, bounded, TestModel(call_tools=["first", "second", "third"], custom_output_text="done")
-    )
-    turn = session.post("Parallel returns")
+    names = ["first", "second", "third"]
+    schema = None
+    if phase == "reused-id":
+        schema = {"type": "object", "properties": {"reply": {"type": "string"}}, "required": ["reply"]}
+
+        def respond(messages, info):
+            if len(messages) == 1:
+                return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"reply": 17}, tool_call_id="0")])
+            (retry,) = messages[-1].parts
+            assert isinstance(retry, ToolReturnPart) and retry.tool_call_id == "0" and retry.outcome == "retried"
+            return ModelResponse(parts=[ToolCallPart(name, {}, tool_call_id=str(i)) for i, name in enumerate(names)])
+
+        async def stream(messages, info):
+            for index, call in enumerate(respond(messages, info).parts):
+                yield {
+                    index: DeltaToolCall(
+                        name=call.tool_name, json_args=call.args_as_json_str(), tool_call_id=call.tool_call_id
+                    )
+                }
+
+        provider = FunctionModel(respond, stream_function=stream)
+    else:
+        provider = TestModel(call_tools=names, custom_output_text="done")
+    configure_runtime(monkeypatch, bounded, provider)
+    turn = session.post("Parallel returns", output_schema=schema)
     sessions.run_next_turn(session.pk)
     turn.refresh_from_db()
     assert len(failed) == 1 and sorted(effects) == (["first", "second"] if strict else ["first", "second", "third"])
     assert turn.status == ("failed" if strict else "completed")
     if strict:
         assert turn.error == protocol.TURN_PROGRESS_UNSAVED_MESSAGE
+    if phase == "reused-id":
+        assert [(c.title, c.status, c.raw_output) for c in turn.tool_calls() if c.tool_call_id == "0"] == [
+            ("first", "completed", payload + "first")
+        ]
     assert sorted(item["rawOutput"] for item in turn.updates if item.get("status") == "completed") == sorted(
         payload + name for name in effects
     )

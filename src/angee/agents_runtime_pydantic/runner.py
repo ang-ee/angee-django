@@ -217,7 +217,7 @@ class _PreparedTurn:
             emit.record_usage(usage)
 
         try:
-            with checkpoint.capture_results():
+            with checkpoint.capture_results(project):
                 if not self.bounded:
                     result: AgentRunResult[SessionOutput] | None = None
                     async with agent.run_stream_events(self.prompt, **options) as events:

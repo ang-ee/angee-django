@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Iterator
 from contextlib import AbstractAsyncContextManager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from asgiref.sync import sync_to_async
@@ -61,7 +61,7 @@ from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import ToolDefinition
 
 from angee.agents.protocol import PUBLIC_SOURCES_META, TOOL_NOT_APPLIED, TOOL_OUTCOME_META, TOOL_OUTCOME_UNKNOWN
-from angee.agents.runners import SessionUpdateSink, TurnStopped
+from angee.agents.runners import SessionUpdateSink, ToolAdmission, TurnStopped
 from angee.agents_runtime_pydantic.toolsets import ToolRefused, current_admission, unknown_result
 
 
@@ -178,22 +178,25 @@ class TurnCheckpoint(AbstractCapability[None]):
     """Recheck after deployment validation and admit the final validated tool arguments."""
 
     execution: SessionUpdateSink
-    run_id: str | None = None
+    _admissions: dict[tuple[str | None, int, str, str], ToolAdmission] = field(default_factory=dict, init=False)
 
     @contextmanager
-    def capture_results(self) -> Iterator[None]:
+    def capture_results(self, project: ToolEvents) -> Iterator[None]:
         """Drain the SDK's confirmed returns if delivery stops before the last sibling event."""
         with capture_run_messages() as messages:
             try:
                 yield
             except BaseException:
-                # The SDK retains even partial tool requests on interruption. A historical
-                # call can have the very same model-supplied ID, so require the SDK run ID.
-                for message in messages:
-                    if isinstance(message, ModelRequest) and self.run_id and message.run_id == self.run_id:
-                        for part in message.parts:
-                            if isinstance(part, ToolReturnPart):
-                                self.execution.recover_result(_tool_result(part))
+                for position, message in enumerate(messages):
+                    if not isinstance(message, ModelRequest):
+                        continue
+                    for part in message.parts:
+                        if not isinstance(part, ToolReturnPart):
+                            continue
+                        key = (message.run_id, position, part.tool_name, part.tool_call_id)
+                        if admission := self._admissions.get(key):
+                            for update in project(FunctionToolResultEvent(part)):
+                                self.execution.recover_result(update, admission=admission)
                 raise
 
     def get_ordering(self) -> CapabilityOrdering:
@@ -215,13 +218,15 @@ class TurnCheckpoint(AbstractCapability[None]):
         tool_def: ToolDefinition,
         args: dict[str, Any],
     ) -> dict[str, Any]:
-        self.run_id = ctx.run_id
         admission = await sync_to_async(self.execution.open_call, thread_sensitive=True)(
             call.tool_call_id,
             title=call.tool_name,
             raw_input=args,
             internal=isinstance(call, ToolSearchCallPart),
         )
+        # The SDK appends this step's returns as the next request, even on interruption.
+        # The position includes supplied history and distinguishes retries in this run.
+        self._admissions[ctx.run_id, len(ctx.messages), call.tool_name, call.tool_call_id] = admission
         current_admission.set(admission)
         return args
 
@@ -231,19 +236,20 @@ class ToolEvents:
 
     def __init__(self, deferred: DeferredToolResults | None) -> None:
         self._supplied = set(deferred.to_tool_call_results()) if deferred is not None else set()
-        self._skipped: set[str] = set()
+        self._skipped: set[tuple[str, str]] = set()
 
     def __call__(self, event: AgentStreamEvent) -> Iterable[dict[str, Any]]:
         if isinstance(event, FunctionToolCallEvent):
             call_id = event.tool_call_id
             if event.args_valid is None and call_id not in self._supplied:
-                self._skipped.add(call_id)
+                self._skipped.add((event.part.tool_name, call_id))
                 return
             self._supplied.discard(call_id)
             yield _tool_call(event.part)
         elif isinstance(event, FunctionToolResultEvent):
-            if event.tool_call_id in self._skipped:
-                self._skipped.remove(event.tool_call_id)
+            key = event.part.tool_name, event.tool_call_id
+            if key in self._skipped:
+                self._skipped.remove(key)
                 return
             yield _tool_result(event.part)
         elif isinstance(event, PartStartEvent):

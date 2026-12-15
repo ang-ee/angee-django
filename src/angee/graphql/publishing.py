@@ -16,7 +16,9 @@ import json
 import logging
 import os
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any
 
@@ -227,6 +229,28 @@ def _on_change_observed(sender: type[models.Model], *, payload: ModelChange, **k
     )
 
 
+_deferred: ContextVar[list[Callable[[], None]] | None] = ContextVar("deferred_broadcasts", default=None)
+
+
+@contextmanager
+def defer_broadcasts() -> Iterator[None]:
+    """Send committed changes on the transport loop after the outer worker section.
+
+    The calling async task can be cancelled during the write. Its event loop
+    may already be shutting down when the worker delivers these changes.
+    """
+    if _deferred.get() is not None:
+        yield
+        return
+    pending: list[Callable[[], None]] = []
+    with _deferred.set(pending):
+        try:
+            yield
+        finally:
+            for broadcast in pending:
+                transaction.on_commit(broadcast, robust=True)
+
+
 def _queue_transport(model: type[models.Model], payload: ChangePayload) -> None:
     if payload.broadcasts:
         message = payload.as_message()
@@ -238,7 +262,13 @@ def _queue_transport(model: type[models.Model], payload: ChangePayload) -> None:
             else:
                 _broadcast(model, message, deadline=deadline)
 
-        transaction.on_commit(broadcast, robust=True)
+        def committed() -> None:
+            if (pending := _deferred.get()) is not None:
+                pending.append(broadcast)
+            else:
+                broadcast()
+
+        transaction.on_commit(committed, robust=True)
 
 
 def _broadcast(
@@ -267,9 +297,9 @@ def broadcast_group(group: str, payload: dict[str, Any], *, deadline: EffectDead
     A shared layer is sent on this process's transport loop (:class:`_TransportLoop`),
     so every send from sync code reuses that loop's connections. A send waits at
     most the layer's socket timeout (``CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS``): one
-    that outlasts it is cancelled and raises ``TimeoutError``. The in-memory layer
-    wakes its subscribers on their own loop, which ``async_to_sync`` reaches from a
-    ``sync_to_async`` thread.
+    that outlasts it is cancelled and raises ``TimeoutError``. Outside deferred
+    worker sends the in-memory layer wakes its subscribers on their own loop,
+    which ``async_to_sync`` reaches from a ``sync_to_async`` thread.
     """
 
     timeout = CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS
@@ -282,7 +312,7 @@ def broadcast_group(group: str, payload: dict[str, Any], *, deadline: EffectDead
     if layer is None:
         return
     message = {"type": "angee.change", "payload": payload}
-    if _in_process(layer):
+    if _in_process(layer) and _deferred.get() is None:
         async_to_sync(layer.group_send)(group, message)
         return
     sent = asyncio.run_coroutine_threadsafe(layer.group_send(group, message), _transport.get())

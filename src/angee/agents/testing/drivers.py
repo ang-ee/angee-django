@@ -232,11 +232,14 @@ class RecordingSink(list[dict[str, Any]]):
     def __init__(self) -> None:
         super().__init__()
         self.usage: dict[str, int] = {}
+        self.admissions: dict[str, ToolAdmission] = {}
 
     def __call__(self, update: dict[str, Any]) -> None:
         self.append(update)
 
-    def recover_result(self, update: dict[str, Any]) -> None:
+    def recover_result(self, update: dict[str, Any], *, admission: ToolAdmission) -> None:
+        if self.admissions.get(update["toolCallId"]) is not admission:
+            return
         latest = next((item for item in reversed(self) if item.get("toolCallId") == update["toolCallId"]), None)
         if latest and latest["status"] == "in_progress":
             self(update)
@@ -260,7 +263,8 @@ class RecordingSink(list[dict[str, Any]]):
                 "rawInput": raw_input,
             }
         )
-        return ToolAdmission(call_id)
+        self.admissions[call_id] = ToolAdmission(call_id)
+        return self.admissions[call_id]
 
     def checkpoint(self) -> None:
         pass

@@ -16,7 +16,7 @@ from typing import Any, cast
 import pytest
 import strawberry
 import strawberry_django
-from asgiref.sync import sync_to_async
+from asgiref.sync import async_to_sync, sync_to_async
 from channels.layers import InMemoryChannelLayer
 from channels.testing import WebsocketCommunicator
 from channels_redis.core import RedisChannelLayer
@@ -814,6 +814,60 @@ def test_broadcast_deadline_limits_only_opted_in_effects(monkeypatch):
         layer.cancelled.clear()
         publishing.broadcast_group("skipped", {}, deadline=deadline)
         assert not layer.cancelled.is_set()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_deferred_broadcasts_do_not_wait_on_the_exiting_runner_loop(monkeypatch):
+    sent = []
+
+    class LocalLayer(InMemoryChannelLayer):
+        async def group_send(self, group, message):
+            sent.append((message["payload"]["id"], asyncio.get_running_loop()))
+
+    layer = LocalLayer()
+    monkeypatch.setattr(publishing, "change_channel_layer", lambda: layer)
+
+    def write():
+        publish_change(Group(id=1), action="create", update_fields=None)
+        with publishing.defer_broadcasts():
+            publish_change(Group(id=2), action="create", update_fields=None)
+
+    async def run():
+        await sync_to_async(write)()
+        return asyncio.get_running_loop()
+
+    publishing.connect_publishers(Group)
+    try:
+        runner = async_to_sync(run)()
+        assert sent == [("1", runner), ("2", publishing._transport.get())]
+    finally:
+        publishing.disconnect_publishers(Group)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_deferred_broadcasts_only_send_committed_changes_after_exit(monkeypatch):
+    sent = []
+
+    def send(group, message):
+        sent.append(message["id"])
+        if len(sent) == 1:
+            raise OSError("unavailable")
+
+    monkeypatch.setattr(publishing, "broadcast_group", send)
+    publishing.connect_publishers(Group)
+    try:
+        with pytest.raises(InterruptedError), publishing.defer_broadcasts():
+            with transaction.atomic(), publishing.defer_broadcasts():
+                for index in (1, 2, 3):
+                    with transaction.atomic():
+                        publish_change(Group(id=index), action="create", update_fields=None)
+                        if index == 2:
+                            transaction.set_rollback(True)
+            assert sent == []
+            raise InterruptedError
+        assert sent == ["1", "3"]
+    finally:
+        publishing.disconnect_publishers(Group)
 
 
 @pytest.mark.django_db(transaction=True)

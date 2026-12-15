@@ -107,6 +107,7 @@ from angee.agents.protocol import (
     TURN_REVOKED_MESSAGE,
     TURN_RUNTIME_FAILURE_MESSAGE,
     message_id,
+    minimal_tool_update,
 )
 from angee.agents.reader_role import sync_resource_reader_role
 from angee.agents.resources import AgentResource
@@ -646,17 +647,13 @@ class JournalBatch:
     start: int
     items: tuple[str, ...]
 
-    def evidence_prefix(self, *, shorter: bool) -> Self | None:
-        """Keep the original offsets through the last result on a content-free retry.
 
-        If storage rejected that prefix too, retreat to the preceding result.
-        Removing an item in the middle would invalidate lost-acknowledgement overlap.
-        """
-        for end in range(len(self.items) - int(shorter), 0, -1):
-            item = json.loads(self.items[end - 1])
-            if item.get("sessionUpdate") == "tool_call_update" and item.get("status") in ("completed", "failed"):
-                return type(self)(self.start, self.items[:end])
-        return None
+@dataclass(frozen=True, slots=True)
+class JournalRecovery:
+    """Limits for isolating rejected payloads on a failed turn's settlement retry."""
+
+    until: float
+    max_bytes: int
 
 
 def is_fresh_opening(merged: list[Any], position: int, opening: str) -> bool:
@@ -3830,6 +3827,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         stopped: TurnStopped | None = None,
         journal: JournalBatch | None = None,
         usage: Mapping[str, int] | None = None,
+        recovery: JournalRecovery | None = None,
     ) -> SettleResult:
         """Commit the final batch and outcome together while the claim still owns its turn."""
 
@@ -3852,6 +3850,8 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
                 usage = outcome.usage if outcome else {}
             authorized = _executor_may_write(current, claim)
             merged = current.merge_journal(claim, journal) if journal is not None and authorized else None
+            if recovery is not None and merged is not None:
+                merged = current._recover_journal(merged, recovery)
             if current.status == TurnStatus.STOPPING:
                 locked._finish_turn(current, TurnStatus.CANCELED, usage=usage, updates=merged)
                 disposition = SettleResult.ACKNOWLEDGED
@@ -3898,6 +3898,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         in one transaction and owns dispatch.
         """
 
+        settling = usage is not None
         usage = dict(usage or {})
         fields: list[str] = []
         if result == TurnStatus.COMPLETED:
@@ -3911,13 +3912,11 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         if usage or result != TurnStatus.CANCELED:
             current.usage = usage
             fields.append("usage")
-        if updates is not None:
-            current._save_journal(updates, *fields)
-        elif result == TurnStatus.FAILED and not usage:
+        if result == TurnStatus.FAILED and not settling:
             # Expiry has no runner payload to isolate from the status notification.
             current.transition_fields = set(fields)
-        elif fields:
-            current.save(update_fields=[*fields, "updated_at"])
+        elif updates is not None or fields:
+            current._save_content(updates, *fields)
         {
             TurnStatus.COMPLETED: current.mark_completed,
             TurnStatus.FAILED: current.mark_failed,
@@ -4363,18 +4362,70 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             return None
         return [*stored, *values[len(overlap) :]]
 
-    def _save_journal(self, updates: list[Any], *fields: str) -> None:
-        """Prove the new suffix under the turn lock before acknowledging it or changing status.
+    def _recover_journal(self, updates: list[Any], recovery: JournalRecovery) -> list[Any] | None:
+        """Bisect rejected writes past the verified overlap. Only the final save may commit."""
+        start = len(self.updates)
+        if not any("toolCallId" in item for item in updates[start:]):
+            return None
+
+        def accepts(end: int) -> bool:
+            # Exercise the same save path, discarding its callbacks and the probe instance.
+            try:
+                with transaction.atomic():
+                    probe = copy(self)
+                    probe.updates = updates[:end]
+                    probe.save(update_fields=["updates", "updated_at"])
+                    transaction.set_rollback(True)
+            except PERMANENT_DATA_ERRORS:
+                return False
+            return True
+
+        good = start
+        while good < len(updates) and monotonic() < recovery.until:
+            if accepts(len(updates)):
+                return updates
+            bad = len(updates)
+            while good + 1 < bad and monotonic() < recovery.until:
+                middle = (good + bad) // 2
+                if accepts(middle):
+                    good = middle
+                else:
+                    bad = middle
+            if good + 1 != bad:
+                break
+            item = updates[good]
+            if "toolCallId" not in item:
+                del updates[good]
+                continue
+            minimal = minimal_tool_update(item)
+            # A short rejected value can be smaller than the omission marker.
+            growth = jsonb_text_size(minimal) - jsonb_text_size(item)
+            if growth > 0 and jsonb_text_size(updates) + growth > recovery.max_bytes:
+                minimal.pop("rawInput" if "title" in item else "rawOutput")
+            if minimal == item:
+                break
+            updates[good] = minimal
+        return updates[:good] if good > start else None
+
+    def _save_content(self, updates: list[Any] | None, *fields: str) -> None:
+        """Prove all written content under the turn lock before acknowledging or changing status.
 
         A nested savepoint inside save() can roll back while its caller's
         transaction commits. The in-memory field would still hold the attempted write.
         """
+        expected = {name: getattr(self, name) for name in fields}
         start = len(self.updates)
-        self.updates = updates
-        self.save(update_fields=["updates", *fields, "updated_at"])
-        stored = type(self)._base_manager.values_list("updates", flat=True).get(pk=self.pk)
-        if len(stored) != len(updates) or not json_equal(stored[start:], updates[start:]):
-            raise OperationalError("Agent turn journal suffix was not confirmed.")
+        if updates is not None:
+            self.updates = updates
+            fields = ("updates", *fields)
+        self.save(update_fields=[*fields, "updated_at"])
+        stored = type(self)._base_manager.values(*fields).get(pk=self.pk)
+        if updates is not None:
+            journal = stored.pop("updates")
+            if len(journal) != len(updates) or not json_equal(journal[start:], updates[start:]):
+                raise OperationalError("Agent turn journal suffix was not confirmed.")
+        if expected and not json_equal(stored, expected):
+            raise OperationalError("Agent turn settlement content was not confirmed.")
 
     @classmethod
     def append_journal(
@@ -4418,7 +4469,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
                     if opening is not None and not is_fresh_opening(merged, position, opening):
                         return JournalResult.INVALID
                     if len(merged) != len(locked.updates or []):
-                        locked.sudo(reason="agents.turn.runtime")._save_journal(merged)
+                        locked.sudo(reason="agents.turn.runtime")._save_content(merged)
                     result = JournalResult.RUNNING if locked.status == TurnStatus.RUNNING else JournalResult.STOPPED
             if owns and not committed:
                 if strict:

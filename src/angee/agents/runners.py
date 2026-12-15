@@ -63,8 +63,8 @@ class SessionUpdateSink(Protocol):
         Overlong call IDs and titles are refused by their encoded JSON text size.
         """
 
-    def recover_result(self, update: dict[str, Any]) -> None:
-        """On interrupted delivery, consume an outstanding result reservation once, without I/O."""
+    def recover_result(self, update: dict[str, Any], *, admission: ToolAdmission) -> None:
+        """On interrupted delivery, consume only this admission's outstanding reservation, without I/O."""
 
     def runner(self, deadline: float) -> AbstractAsyncContextManager[AbstractAsyncContextManager[None]]:
         """Enter first inside the runner task. Put setup and work inside the yielded deadline scope.

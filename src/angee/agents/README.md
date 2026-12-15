@@ -67,6 +67,9 @@ the attempt number, private token and current service user's write access.
 The [worker](sessions.py) freezes each update when the runtime emits it.
 After saving it reads the new suffix back under the turn lock. Dispatch
 requires both the stored opening and confirmation that it committed.
+Before changing status, settlement also verifies the saved answer text,
+structured output, error and usage under that lock, even when the journal
+is unchanged. A mismatch rolls back the settlement for retry.
 If a database acknowledgement is lost, the worker checks any saved overlap
 before appending the remaining updates. It can retry saving the result
 within the task's time reserve without repeating inference or tool calls.
@@ -98,6 +101,12 @@ updates queued for retry. A failed admission flush, including a flush
 needed to make room for the opening, blocks dispatch. Settlement commits
 the remaining records together within the journal limit.
 
+The prefork worker [defers Celery's soft limit](../jobs/timeouts.py)
+while recording a result and consuming its reservation, while a writer
+owns a flush through acknowledgement, and while freezing settlement.
+It delivers a pending limit as soon as the outer section ends. Runner
+exit waits and channel delivery take place outside these sections.
+
 If an update cannot be frozen, the worker keeps earlier pending updates and
 fails the turn. A runtime cannot turn a rejected write into a successful
 reply by catching the error. Returning while a flush is still in progress
@@ -105,10 +114,12 @@ also fails the turn, leaving the in-flight write to its original writer.
 
 The last updates, answer, usage and session state commit together. A separate
 status notification lets ACP clients read the result even if the channel
-cannot encode a progress event. If the database rejects the content, the
-worker retries the failure with valid integer usage counters and the
-prefix through the last storable tool result. It releases the session
-for the next turn.
+cannot encode a progress event. If the database rejects content, the
+worker retries the failure with valid integer usage counters. Within
+the settlement reserve it verifies committed overlap, then uses rolled-back
+savepoints to isolate rejected payloads in the remaining tool evidence.
+It replaces each rejected payload in place, preserving the identity,
+status, outcome and valid siblings. It releases the session for the next turn.
 
 ### Tool effects
 
