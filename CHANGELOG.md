@@ -10,6 +10,23 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Breaking change to agent tools and MCP writes (4d).** Runtimes enter
+  `SessionUpdateSink.runner(deadline)`, call `checkpoint()` before model
+  requests, obtain a `ToolAdmission` from `open_call`, then `dispatch` once.
+  Native writers use `guard_mutation` before commit. Ordinary emissions
+  refuse openings. Import `TurnStopped` from `angee.agents.runners` and
+  pass execution to `toolsets_for_session(session, execution)`.
+  `acp_projection` returns inspection, updates, failure and notice.
+  Built-in writers must be compiled GraphQL mutations. Each commits or
+  rolls back as a unit with fresh, closed attribution that retains workflow
+  origin and task correlation. Registration checks include hidden writers.
+  Runtime hooks and workflow output validation preserve commit evidence.
+  A saved but unreadable result and an unconfirmed effect carry different advice. ACP, GraphQL,
+  specialist results, workflows and chat use effective outcomes, including
+  **Result unknown** for interrupted calls. Existing hosts need the
+  [coordinated stop](src/angee/agents/README.md#coordinated-upgrade-4d)
+  and regenerated schemas and web assets. No migration or stack re-render.
+
 - **Workflow turn release.** Close and Stop reuse the single ordered session
   lock through `StateTransitions.lock_rows`. Stop locks turn batches by primary
   key and applies changes in queue order. This fix requires no additional

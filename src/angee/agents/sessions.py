@@ -10,14 +10,19 @@ import asyncio
 import logging
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import dataclass
 from datetime import timedelta
+from enum import Enum, auto
 from time import monotonic
-from typing import Any, Literal
+from typing import Any
 
 from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.db import InterfaceError, OperationalError, close_old_connections, connection, transaction
+from django.db.models import BooleanField, ExpressionWrapper
+from fastmcp.exceptions import ToolError
 from rebac import actor_context, system_context
 
 from angee.agents.models import (
@@ -25,16 +30,28 @@ from angee.agents.models import (
     AgentSession,
     JournalBatch,
     JournalResult,
+    OpeningCommitUnconfirmed,
     SettleResult,
     TurnClaim,
+    TurnStatus,
     _log_settle,
     journal_logger,
 )
-from angee.agents.protocol import TURN_INTERRUPTED_MESSAGE, TURN_PROGRESS_UNSAVED_MESSAGE, TURN_RUNTIME_FAILURE_MESSAGE
-from angee.agents.runners import TurnOutcome
-from angee.base.serialization import canonical_json, storable_json
-from angee.base.transactions import database_timeout
+from angee.agents.protocol import (
+    PUBLIC_SOURCES_META,
+    TOOL_BUSY,
+    TOOL_NOT_APPLIED,
+    TOOL_OUTCOME_META,
+    TURN_INTERRUPTED_MESSAGE,
+    TURN_PROGRESS_UNSAVED_MESSAGE,
+    TURN_RUNTIME_FAILURE_MESSAGE,
+)
+from angee.agents.runners import StopReason, ToolAdmission, TurnOutcome, TurnStopped, bounded_runner
+from angee.base.querysets import row_lock_paths
+from angee.base.serialization import canonical_json, json_safe, storable_json
+from angee.base.transactions import database_timeout, is_lock_timeout
 from angee.jobs.timeouts import TASK_SETTLEMENT_RESERVE_SECONDS, task_time_budget
+from angee.mcp.graphql import independent_mutations
 
 logger = logging.getLogger(__name__)
 
@@ -44,22 +61,12 @@ SESSION_UPDATE_FLUSH_SECONDS = 0.25
 SETTLE_FIRST_PROBE_SECONDS = 1.0
 """Give settlement a bounded first attempt even after the local deadline."""
 
-type StopReason = Literal["stop", "lost", "denied", "conflict", "unsaved"]
-
-
-class TurnStopped(Exception):
-    """This attempt must end for the given reason."""
-
-    def __init__(self, reason: StopReason) -> None:
-        super().__init__(reason)
-        self.reason = reason
-
-
 _REJECTED: dict[JournalResult, StopReason] = {
     JournalResult.LOST: "lost",
     JournalResult.DENIED: "denied",
     JournalResult.CONFLICT: "conflict",
     JournalResult.UNSAVED: "unsaved",
+    JournalResult.INVALID: "invalid",
 }
 
 
@@ -78,8 +85,51 @@ def _log_flush(claim: TurnClaim, items: tuple[str, ...], duration: float, result
         )
 
 
+class _State(Enum):
+    PROPOSED = auto()
+    ADMITTED = auto()
+    DISPATCHED = auto()
+    WITHDRAWN = auto()
+    SETTLED = auto()
+
+
+@dataclass
+class _Invocation:
+    title: str
+    state: _State = _State.PROPOSED
+    key: str | None = None
+    handle: ToolAdmission | None = None
+    internal: bool = False
+
+
+@dataclass(frozen=True)
+class Liveness:
+    cause: TurnStopped | None
+    first: bool
+
+
+@dataclass(frozen=True)
+class Finish:
+    journal: JournalBatch | None
+    stopped: TurnStopped | None
+    usage: dict[str, int]
+
+
+_PROPOSAL_FIELDS = {"sessionUpdate", "toolCallId", "title", "status", "rawInput"}
+_RESULT_FIELDS = {"sessionUpdate", "toolCallId", "status", "rawOutput", "_meta"}
+_TOOL_FIELDS = _PROPOSAL_FIELDS | _RESULT_FIELDS
+
+
+def _identifier(value: Any) -> bool:
+    return isinstance(value, str) and bool(value) and storable_json(value) == value
+
+
+def _freeze(update: dict[str, Any]) -> str:
+    return canonical_json(storable_json(update))
+
+
 class TurnExecution:
-    """Single journal writer for one claim. Only the flush owner performs I/O, outside the lock."""
+    """Single writer and admission authority for one claim. Never hold the local lock across I/O."""
 
     def __init__(self, claim: TurnClaim) -> None:
         self.claim = claim
@@ -89,33 +139,132 @@ class TurnExecution:
         self._stored = claim.journal_start
         self._flushing = False
         self._closed = False
+        self._attached = False
+        self._ended = False
+        self._calls: dict[str, _Invocation] = {}
         self._stopped: TurnStopped | None = None
         self._last_flush = monotonic()
 
-    def record_usage(self, usage: Mapping[str, int]) -> None:
-        """Keep the latest confirmed counters even if the runtime is interrupted on exit."""
-        with self._lock:
-            self._usage = dict(usage)
+    def _liveness_locked(self) -> Liveness:
+        return Liveness(TurnStopped("lost") if self._ended else self._stopped, False)
 
-    @property
-    def usage(self) -> dict[str, int]:
-        """Take a snapshot independent of the provider and the settling thread."""
+    def require_live(self) -> None:
         with self._lock:
-            return self._usage.copy()
+            live = self._liveness_locked()
+        if live.cause:
+            raise live.cause
+
+    def _lose_locked(self, reason: StopReason) -> bool:
+        if self._stopped is not None:
+            return False
+        self._stopped = TurnStopped(reason)
+        return True
+
+    def _refuse_locked(self, reason: StopReason, *, withdraw: _Invocation | None = None) -> TurnStopped:
+        if withdraw is not None:
+            withdraw.state = _State.WITHDRAWN
+        if cause := self._liveness_locked().cause:
+            return cause
+        self._lose_locked(reason)
+        assert self._stopped is not None
+        return self._stopped
+
+    def _lose(self, reason: StopReason, *, withdraw: _Invocation | None = None) -> TurnStopped:
+        with self._lock:
+            return self._refuse_locked(reason, withdraw=withdraw)
+
+    @asynccontextmanager
+    async def runner(self, deadline: float) -> AsyncIterator[AbstractAsyncContextManager[None]]:
+        """Tie work to this execution so an interrupted sync bridge cannot settle ahead of it."""
+        with self._lock:
+            if cause := self._liveness_locked().cause:
+                raise cause
+            if self._attached:
+                raise self._refuse_locked("invalid")
+            self._attached = True
+        try:
+            async with bounded_runner(deadline) as work:
+                yield work
+        finally:
+            with self._lock:
+                self._attached = False
+
+    def record_usage(self, usage: Mapping[str, int]) -> None:
+        """Keep confirmed counters independently of the provider until settlement."""
+        with self._lock:
+            if not self._ended:
+                self._usage = dict(usage)
 
     def __call__(self, update: dict[str, Any]) -> None:
+        self.require_live()
+        kind = update.get("sessionUpdate")
+        ident = update.get("toolCallId")
+        title = update.get("title")
+        status = update.get("status")
+        meta = update.get("_meta", {})
         try:
-            item = canonical_json(storable_json(update))
+            if kind == "tool_call":
+                if not (
+                    _identifier(ident)
+                    and _identifier(title)
+                    and status == "pending"
+                    and update.keys() <= _PROPOSAL_FIELDS
+                ):
+                    raise self._lose("invalid")
+            elif kind == "tool_call_update":
+                if not (
+                    _identifier(ident)
+                    and status in ("failed", "completed")
+                    and update.keys() <= _RESULT_FIELDS
+                    and isinstance(meta, dict)
+                    and meta.keys() <= {PUBLIC_SOURCES_META, TOOL_OUTCOME_META}
+                ):
+                    raise self._lose("invalid")
+            elif "toolCallId" in update:
+                raise self._lose("invalid")
+            stored = storable_json(update)
+            # Generic progress payloads can normalize freely. An event's keys
+            # and discriminators must describe exactly what we classified.
+            if (
+                not all(isinstance(key, str) for key in update)
+                or (stored.keys() != update.keys() and not _TOOL_FIELDS.isdisjoint(stored))
+                or stored.get("sessionUpdate") != kind
+                or stored.get("status") != status
+                or stored.get("toolCallId") != ident
+                or (kind == "tool_call" and stored.get("title") != title)
+                or (
+                    kind == "tool_call_update"
+                    and stored.get("_meta", {}).get(TOOL_OUTCOME_META) != meta.get(TOOL_OUTCOME_META)
+                )
+            ):
+                raise self._lose("invalid")
+            item = canonical_json(stored)
         except PERMANENT_DATA_ERRORS:
             logger.exception("Agent turn %s emitted an unstorable update.", self.claim.turn_id)
-            with self._lock:
-                self._stopped = self._stopped or TurnStopped("unsaved")
-                raise self._stopped
+            raise self._lose("unsaved") from None
         with self._lock:
-            if self._stopped is not None:
-                raise self._stopped
-            if self._closed:
-                raise RuntimeError("The turn's journal is closed for settlement.")
+            if cause := self._liveness_locked().cause:
+                raise cause
+            if kind in ("tool_call", "tool_call_update"):
+                assert isinstance(ident, str)
+                call = self._calls.get(ident)
+                if call and call.state in (_State.SETTLED, _State.WITHDRAWN):
+                    raise self._refuse_locked("invalid")
+                if kind == "tool_call":
+                    assert isinstance(title, str)
+                    if call:
+                        if call.title != title:
+                            raise self._refuse_locked("invalid")
+                        return
+                    self._calls[ident] = _Invocation(title)
+                else:
+                    if call is None or (
+                        status == "completed"
+                        and call.state is not _State.DISPATCHED
+                        and not (call.state is _State.ADMITTED and call.internal)
+                    ):
+                        raise self._refuse_locked("invalid")
+                    call.state = _State.SETTLED
             self._pending.append(item)
             if self._flushing or monotonic() - self._last_flush < SESSION_UPDATE_FLUSH_SECONDS:
                 return
@@ -123,11 +272,162 @@ class TurnExecution:
             start, items = self._stored, tuple(self._pending)
         self._flush(start, items)
 
-    def _flush(self, start: int, items: tuple[str, ...]) -> None:
+    def open_call(self, call_id: str, *, title: str, raw_input: Any, internal: bool = False) -> ToolAdmission:
+        """Bind a verified, newly committed position to the validated invocation."""
+        try:
+            if not _identifier(call_id) or not _identifier(title):
+                raise self._lose("invalid")
+            key = canonical_json(json_safe(raw_input))
+            fields = {"toolCallId": call_id, "title": title, "rawInput": raw_input}
+            proposal = _freeze({**fields, "sessionUpdate": "tool_call", "status": "pending"})
+            opening = _freeze({**fields, "sessionUpdate": "tool_call_update", "status": "in_progress"})
+        except PERMANENT_DATA_ERRORS:
+            raise self._lose("unsaved") from None
+        # get_autocommit can establish a connection, so read it before taking the local lock.
+        try:
+            owns = not connection.in_atomic_block and connection.get_autocommit()
+        except OperationalError, InterfaceError:
+            close_old_connections()
+            raise self._lose("uncertain") from None
+        with self._lock:
+            if cause := self._liveness_locked().cause:
+                raise cause
+            if self._closed or self._flushing:
+                raise RuntimeError("Cannot open a call on a closed or flushing journal.")
+            if not owns:
+                raise self._refuse_locked("invalid")
+            call = self._calls.get(call_id)
+            if call is None:
+                self._calls[call_id] = call = _Invocation(title)
+                self._pending.append(proposal)
+            elif call.state is not _State.PROPOSED or call.title != title:
+                raise self._refuse_locked("invalid")
+            self._pending.append(opening)
+            start, items = self._stored, tuple(self._pending)
+            self._flushing = True
+        if self._flush(start, items, opening=call_id) is None:
+            raise self._lose("uncertain")
+        reason = self._decide_fresh()
+        with self._lock:
+            if cause := self._liveness_locked().cause:
+                raise cause
+            if reason:
+                raise self._refuse_locked(reason)
+            if call.state is not _State.PROPOSED:
+                raise self._refuse_locked("invalid")
+            call.state = _State.ADMITTED
+            call.key = key
+            call.internal = internal
+            call.handle = ToolAdmission(call_id)
+            return call.handle
+
+    def _decide_fresh(self) -> StopReason | None:
+        """The governor can block. Read the exact claim last, including its database deadline."""
+        claim = self.claim
+        if claim.turn.governed:
+            try:
+                if claim.turn.governor_admits(lock=False) is not True:
+                    return "revoked"
+            except Exception:  # noqa: BLE001 - no decision is evidence of neither consent nor revocation
+                logger.exception("Could not verify the governor for agent turn %s.", claim.turn_id)
+                close_old_connections()
+                return "uncertain"
+        model = type(claim.turn)
+        try:
+            row = (
+                model._base_manager.filter(claim.identity())
+                .annotate(live=ExpressionWrapper(model.live_q(), output_field=BooleanField()))
+                .values_list("status", "live")
+                .first()
+            )
+        except OperationalError, InterfaceError:
+            close_old_connections()
+            return "uncertain"
+        if row == (TurnStatus.RUNNING, True):
+            return None
+        return "stop" if row and row[0] == TurnStatus.STOPPING else "lost"
+
+    def checkpoint(self) -> None:
+        self.require_live()
+        reason = self._decide_fresh()
+        with self._lock:
+            if cause := self._liveness_locked().cause:
+                raise cause
+            if reason:
+                raise self._refuse_locked(reason)
+
+    def dispatch(self, admission: ToolAdmission | None, *, call_id: str, tool: str, args: Mapping[str, Any]) -> None:
+        try:
+            if not _identifier(call_id) or not _identifier(tool):
+                raise self._lose("invalid")
+            key = canonical_json(json_safe(args))
+        except PERMANENT_DATA_ERRORS:
+            raise self._lose("invalid") from None
+        with self._lock:
+            call = self._calls.get(call_id)
+            if cause := self._liveness_locked().cause:
+                if call and call.state is _State.ADMITTED and admission is call.handle:
+                    call.state = _State.PROPOSED
+                raise cause
+            if (
+                admission is None
+                or call is None
+                or call.state is not _State.ADMITTED
+                or call.handle is not admission
+                or admission.call_id != call_id
+                or call.title != tool
+                or call.key != key
+            ):
+                raise self._refuse_locked("invalid")
+        reason = self._decide_fresh()
+        with self._lock:
+            cause = self._liveness_locked().cause
+            if call.state is not _State.ADMITTED:
+                raise self._refuse_locked("invalid")
+            if cause or reason:
+                call.state = _State.PROPOSED
+                raise cause or self._refuse_locked(reason or "lost")
+            call.state = _State.DISPATCHED
+            admission.dispatched = True
+
+    def guard_mutation(self, *, admission: ToolAdmission) -> None:
+        """Take only the turn lock, without waiting, until the caller commits the mutation."""
+        with self._lock:
+            call = self._calls.get(admission.call_id)
+            cause = self._liveness_locked().cause
+            if call is None or call.handle is not admission or call.state is not _State.DISPATCHED:
+                raise cause or self._refuse_locked("invalid")
+            if cause:
+                call.state = _State.WITHDRAWN
+                raise cause
+        model = type(self.claim.turn)
+        try:
+            status = (
+                model._base_manager.select_for_update(of=row_lock_paths(model), no_key=True, nowait=True)
+                .filter(self.claim.identity())
+                .values_list("status", flat=True)
+                .first()
+            )
+        except OperationalError as error:
+            if is_lock_timeout(error):
+                raise ToolError(TOOL_BUSY) from error
+            raise
+        live = model.claim_is_live(self.claim)
+        with self._lock:
+            cause = self._liveness_locked().cause
+            if call.state is not _State.DISPATCHED:
+                raise self._refuse_locked("invalid")
+            if cause or status != TurnStatus.RUNNING or not live:
+                raise self._refuse_locked("stop" if status == TurnStatus.STOPPING else "lost", withdraw=call)
+
+    def _flush(self, start: int, items: tuple[str, ...], *, opening: str | None = None) -> JournalResult | None:
         began = monotonic()
         result = None
         try:
-            result = type(self.claim.turn).append_journal(self.claim, JournalBatch(start, items))
+            result = type(self.claim.turn).append_journal(self.claim, JournalBatch(start, items), opening=opening)
+        except OpeningCommitUnconfirmed:
+            logger.warning("Agent turn %s opening commit was not confirmed.", self.claim.turn_id)
+            raise self._lose("uncertain") from None
         except OperationalError, InterfaceError:
             close_old_connections()
         finally:
@@ -135,36 +435,61 @@ class TurnExecution:
                 self._flushing = False
                 self._last_flush = monotonic()
                 if result in (JournalResult.RUNNING, JournalResult.STOPPED):
-                    # Other emitters may already have appended a new suffix.
                     del self._pending[: len(items)]
                     self._stored += len(items)
                 if result is JournalResult.STOPPED:
-                    self._stopped = self._stopped or TurnStopped("stop")
+                    self._lose_locked("stop")
                 elif result is not None and result in _REJECTED:
                     self._pending.clear()
-                    self._stopped = self._stopped or TurnStopped(_REJECTED[result])
-                stopped = self._stopped
+                    self._calls.clear()
+                    self._lose_locked(_REJECTED[result])
+                stopped = self._liveness_locked().cause
         _log_flush(self.claim, items, monotonic() - began, result)
         if stopped is not None:
             raise stopped
+        return result
 
-    @property
-    def stopped(self) -> TurnStopped | None:
-        """Return the first stop even if the runtime caught it."""
+    def _finalize_locked(self) -> JournalBatch | None:
+        self._closed = True
+        if self._flushing:
+            return None
+        for ident, call in self._calls.items():
+            if call.state in (_State.PROPOSED, _State.WITHDRAWN):
+                self._pending.append(
+                    canonical_json(
+                        {
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": ident,
+                            "status": "failed",
+                            "rawOutput": TOOL_NOT_APPLIED,
+                        }
+                    )
+                )
+                call.state = _State.SETTLED
+        return JournalBatch(self._stored, tuple(self._pending)) if self._pending else None
 
+    def _end_locked(self) -> TurnStopped | None:
+        self._ended = True
+        return self._stopped
+
+    def end(self) -> None:
+        """Fence runner work immediately, keeping the first stop cause for settlement."""
         with self._lock:
-            return self._stopped
+            self._end_locked()
 
-    def final_batch(self) -> JournalBatch | None:
-        """Close the journal and return the valid, unacknowledged updates."""
-
+    def finish(self) -> Finish | None:
+        """Freeze the final evidence once. Leave an attached runner's claim for expiry."""
         with self._lock:
-            self._closed = True
+            stopped = self._end_locked()
+            if self._attached:
+                return None
+            journal = self._finalize_locked()
             if self._flushing:
-                raise RuntimeError("Settlement must follow the runner, not race a flush.")
-            return JournalBatch(self._stored, tuple(self._pending)) if self._pending else None
+                stopped = stopped or TurnStopped("unsaved")
+            return Finish(journal, stopped, self._usage.copy())
 
 
+@independent_mutations()
 def run_next_turn(session_id: int, turn_id: int | None = None) -> None:
     """Claim and execute one turn outside a transaction under its execution actor."""
 
@@ -190,13 +515,16 @@ def run_next_turn(session_id: int, turn_id: int | None = None) -> None:
             agent = session.agent
             approval_bound = agent.runtime_backend.inference_approval_role is not None
         with actor_context(claim.principal):
-            outcome = agent.runtime_backend.session_runner().run_turn(
-                session,
-                claim.turn,
-                deferred_results=[],
-                emit=execution,
-                deadline=deadline,
-            )
+            try:
+                outcome = agent.runtime_backend.session_runner().run_turn(
+                    session,
+                    claim.turn,
+                    deferred_results=[],
+                    emit=execution,
+                    deadline=deadline,
+                )
+            finally:
+                execution.end()
     except TurnStopped as error:
         stopped = error
     except TimeoutError, SoftTimeLimitExceeded:
@@ -213,13 +541,11 @@ def run_next_turn(session_id: int, turn_id: int | None = None) -> None:
         outcome = TurnOutcome(kind="failed", error=TURN_RUNTIME_FAILURE_MESSAGE)
 
     close_old_connections()
-    try:
-        journal = execution.final_batch()
-    except RuntimeError:
-        logger.exception("Agent turn %s returned during a journal flush.", claim.turn_id)
-        journal = None
-        stopped = stopped or TurnStopped("unsaved")
-    stopped = stopped or execution.stopped
+    finish = execution.finish()
+    if finish is None:
+        logger.warning("Agent turn %s returned with its runner still attached. Leaving it for expiry.", claim.turn_id)
+        return
+    stopped = finish.stopped or stopped
     if stopped is not None and stopped.reason == "lost":
         logger.info("Agent turn %s attempt %s lost its claim.", claim.turn_id, claim.attempt)
         return
@@ -228,8 +554,8 @@ def run_next_turn(session_id: int, turn_id: int | None = None) -> None:
         claim,
         outcome=outcome,
         stopped=stopped,
-        journal=journal,
-        usage=outcome.usage if outcome is not None and outcome.usage else execution.usage,
+        journal=finish.journal,
+        usage=outcome.usage if outcome is not None and outcome.usage else finish.usage,
         until=deadline + TASK_SETTLEMENT_RESERVE_SECONDS,
     )
 

@@ -42,7 +42,7 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
 - `integrate.Credential` and `integrate_vcs.Source`/`Template` for secrets, skill sources and workspace templates.
 - `workflows_agents` step `start_conversation` (`src/angee/workflows_agents/steps.py`) when a workflow needs a turn (its run closes the conversation when it finishes);
   its `grounding` config (`GroundingPolicy`) when the answer must follow completed search or fetch calls.
-- `AgentTurn.tool_calls(*names)` to read a turn's saved tool calls as ACP `ToolCall`s by tool name, rather than re-folding `updates`.
+- `AgentTurn.tool_calls(*names)` to read effective ACP `ToolCall`s by tool name. It includes unknown outcomes. Reserve the raw journal for forensic inspection.
 - Upstream: pydantic-ai (`Model`, toolsets, `UsageLimits`), `agent-client-protocol` SDK, FastMCP — [Stack](../../../../../docs/stack.md#backend): the pydantic-ai-slim, agent-client-protocol and FastMCP rows.
 
 ## Steps
@@ -142,23 +142,31 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
 
 8. **Converse over ACP.** `AgentSession`/`AgentTurn` persist the chat; `run_session` (`tasks.py`) calls `run_next_turn`, which
    runs one claimed turn outside the transaction under the agent principal through the runtime's
-   `SessionRunner.run_turn`. Send ACP `session/update` payloads through the supplied `SessionUpdateSink`.
+   `SessionRunner.run_turn`. Enter `async with emit.runner(deadline) as work, work` in the runner task.
+   Use the supplied [SessionUpdateSink](../../runners.py) for progress, pending proposals and results.
+   Call `emit.checkpoint()` just before each model request. After argument validation call
+   `admission = emit.open_call(call_id, title=tool, raw_input=args)`. Only this method records
+   `in_progress`. Finish blocking preparation, then call
+   `emit.dispatch(admission, call_id=call_id, tool=tool, args=args)` once before the effect.
+   Only an identified SDK-internal read such as tool search can use `internal=True`
+   and finish without dispatch. A skipped application function cannot report completion.
+   Keep the admission and effect evidence on the invocation across hooks and child tasks.
+   Use the original identifiers and validated arguments throughout. Native writers supply
+   `emit.guard_mutation(admission=admission)` as the mutation's pre-commit guard.
+   Report unconfirmed calls as `failed` with `_meta["angee/outcome"] = "unknown"`.
    Call `emit.record_usage` as soon as the provider confirms counters, inside the native
    result iterator before any await or cleanup can interrupt the run.
-   Let `TurnStopped` propagate and finish every emission before returning the outcome.
-   [TurnExecution](../../sessions.py) batches updates. [AgentTurn.append_journal](../../models.py)
-   checks the claim and offset on each flush. `run_next_turn` handles settlement retries.
-   Stop a group through `session.stop_turns`. A running turn stays `STOPPING`
-   until acknowledged or expired by `agents.sweep_turns`. Keep unresolved tool
-   calls visible and check their effects before retrying. See
-   [turn recovery and delivery](../../README.md#turn-execution-and-recovery).
+   Let `angee.agents.runners.TurnStopped` propagate and finish emissions before returning.
+   [TurnExecution](../../sessions.py) owns the journal and admission. `run_next_turn` owns settlement retries.
+   Stop a group through `session.stop_turns`. A running turn stays `STOPPING` until acknowledged or expired
+   by `agents.sweep_turns`. See [tool effects and recovery](../../README.md#tool-effects).
    The WebSocket route is `ACP_PATH` (`acp_server.py`).
    Sessions grant reader, contributor and inspector access independently of agent Call.
    The contributor can post and stop work. The creator manages sharing and closure.
    Committed direct grant and group membership changes refresh attached sessions.
    Earlier prompts stay with the conversation after a participant loses access.
-   Both ACP versions use `AgentTurn.acp_projection` for live updates and
-   replay. Readers receive settled replies, safe tool status, expressly
+   Both ACP versions consume inspection, updates, failure and notice from
+   `AgentTurn.acp_projection` for live updates and replay. Readers receive settled replies, safe tool status, expressly
    published sources and a generic failure message. Inspect grants access to
    reasoning, tool details and saved failure diagnostics. A native
    `GraphQLTool` can opt into source

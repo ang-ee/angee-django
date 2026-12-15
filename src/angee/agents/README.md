@@ -84,6 +84,39 @@ cannot encode a progress event. If the database rejects the content, the
 worker records the failure with valid integer usage counters and releases
 the session for the next turn.
 
+### Tool effects
+
+A proposal announces a tool. Before sending it, the runtime commits a new
+opening against the live claim and consumes that invocation's admission
+once, after checking access. The worker checks the governor and claim again
+at dispatch and before each model request. This includes tools contributed
+by runtime capabilities. A skipped application function cannot count as a
+completed call. Native MCP mutations resolve deferred references before
+locking the claimed turn without waiting and checking its deadline.
+A busy turn refuses the change. A committed change survives a later Stop
+or a failure to read its result.
+
+Check the records before repeating a call marked **Result unknown**.
+An error from a remote tool can follow a successful write, even with a
+read-only hint. Remote tools remain available. An unconfirmed result carries
+`angee/outcome: unknown` and never invites an automatic retry. A proven
+refusal can be retried. Stop cannot recall a call already sent. The runtime
+keeps the dispatch and commit evidence across child tasks and result hooks.
+
+Use [AgentTurn.effective_updates()](models.py) for outcomes. The stored
+`updates` journal is forensic. An interrupted call with a last status of
+`in_progress` reads as unknown on any ended turn, including older calls
+that began without a proposal. A remaining `pending`
+proposal reads as unapplied on completion and unknown on failure or
+cancellation, since older workers could send it before persisting an
+opening. These derived results follow the journal in first-seen order.
+The final answer follows them. Clients should refetch GraphQL `updates`
+on progress and status changes. The change feed omits journal values.
+
+ACP and specialist results carry advice separately from a completed or
+canceled answer. Failure messages include it. Workflow notes show the
+warning first, including on retry. Only completed calls count for grounding.
+
 ### Stop and acknowledgement
 
 Stop cancels a pending or parked turn immediately. A running turn becomes
@@ -93,7 +126,8 @@ the current claim to the earlier of its existing deadline and 60 seconds from
 the request. Repeating Stop for the same turn cannot extend that deadline.
 A delayed session-only Stop can still select a successor.
 
-The worker observes Stop at its next progress flush. A live acknowledgement
+The worker observes Stop at a progress flush, admission, dispatch, model
+checkpoint or native commit guard. A live acknowledgement
 settles the turn as canceled with verified updates and confirmed usage, leaving
 the answer and replay history alone. An already committed result stands.
 Each claim starts with a database deadline set from the worker limits and the
@@ -102,9 +136,10 @@ check database time again after locking. Late writes are refused.
 
 The deadline limits claim validity. The slot is released when acknowledgement
 or expiry commits. An unresponsive runner can continue until it reaches a
-checkpoint or a worker limit. A tool may already have made changes. Expiry
-and upgrade can leave open calls without a result. Check their effects before
-retrying. Wait for active turns to end before deleting a turn, session or agent.
+checkpoint or a worker limit. If a worker loses its connection to a still
+running coroutine, it closes admission and leaves the claim for expiry.
+Allow the full claim interval plus sweep time. Check [tool effects](#tool-effects)
+before retrying. Wait for active turns to end before deleting a turn, session or agent.
 
 Deleting the creator clears their attribution and keeps the session and its
 turns. If a claim holds the session lock, deletion waits for it to commit.
@@ -189,6 +224,43 @@ timeouts apply per operation. The guard cannot interrupt a slow connection,
 a settings query before the limit takes effect, native commit or rollback,
 or the task lock outside the phases. Measure actual durations. Overlapping
 ticks skip a held task lock.
+
+## Coordinated upgrade (4d)
+
+Upgrade all 4c processes together in a brief maintenance window. This
+release needs **no migration or stack re-render**. For earlier versions
+complete the [4c upgrade](#turn-admission-upgrade-4c) first. Use the operator
+at the controlling `ANGEE_ROOT`. Keep the operator, database, broker and
+supervisor running. Use the rendered service and job names on each host.
+
+1. Block submissions and drain active turns and workflow IO. Stop beat,
+   web/ASGI, any frontend server and **every** consumer on every replica,
+   including control and custom queues. Use the [maintenance window](#maintenance-window)
+   inventory and stop commands. Leave queued messages in the broker.
+2. Verify in `angee --root "$ANGEE_ROOT" service list` that no old process
+   remains. Keep ingress closed. A worker interrupted during shutdown may
+   leave a claim for the sweep. Do not replay its tools.
+3. Deploy the same release and client assets everywhere. Use individual
+   operator jobs without a chained restart. Run
+   `angee --root "$ANGEE_ROOT" job run compose` to regenerate
+   `schemas/*.graphql` and `schemas/publishers.json`, then
+   `angee --root "$ANGEE_ROOT" job run provision`. Refresh the operator
+   schema and run the frontend build where rendered.
+4. While still stopped, verify the provision receipt with the host's
+   `manage.py provision --check`, the completed jobs and the new bundle.
+   Confirm `agents.agentturn` publishes no concrete `updates` value.
+   Keep services stopped if any check fails.
+5. Start control, beat, every worker, web and the frontend on 4d. Check
+   `/health/ready`, service health and the control sweep. Reconnect ACP
+   sockets and reload clients. Verify a known interrupted call through
+   replay, GraphQL and the UI before reopening ingress.
+
+A cached 4c browser tab shows an unknown result as a plain failure without
+advice until reload. Older false completions, ordinary failures and duplicate
+effects cannot be reconstructed. For rollback repeat the full stop, restore
+the previous release and assets as a unit, compose, provision and verify
+again before resuming. Old readers lose the warnings. Committed effects
+remain. Never run old readers beside new writers.
 
 ## Turn admission upgrade (4c)
 

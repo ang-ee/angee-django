@@ -17,17 +17,22 @@ from channels.db import database_sync_to_async
 from django.apps import apps
 from django.core.management import ManagementUtility
 from django.core.management.base import BaseCommand
-from django.db import close_old_connections, connections
+from django.db import close_old_connections, connections, transaction
 from django.http import HttpResponse
 from django.test import RequestFactory
+from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from rebac import actor_context, system_context, to_subject_ref
 from rebac.middleware import ActorMiddleware
 
-from angee.graphql.schema import AngeeSchema
+from angee.graphql.actions import ActionResult
+from angee.graphql.schema import AngeeSchema, GraphQLSchemas
+from angee.graphql.testing.schemas import schema_addon
 from angee.iam.testing import create_user
 from angee.jobs.celery import app as celery_app
+from angee.mcp import graphql as mcp_graphql
 from angee.mcp.graphql import _execute_sync
+from angee.mcp.testing.tools import mounted_client
 from angee.provenance.context import (
     ChangesetRequired,
     changeset,
@@ -345,7 +350,14 @@ def test_request_captures_actor_in_either_boundary_order(boundary_outer, asynchr
     assert (context.state, context.outcome) == ("closed", "success")
 
 
-def test_direct_mcp_graphql_keeps_partial_writes_and_failed_attribution():
+def create_claimed(title):
+    with changeset(fresh=True), transaction.atomic():
+        claims = apps.get_model(changeset_model_label()).objects
+        assert claims.claim("tests.mcp", "request", fingerprint="a") is None
+        require_changeset().record_created(write(title))
+
+
+def test_direct_mcp_graphql_rolls_back_a_mutation_with_errors():
     @strawberry.type
     class Query:
         ready: bool = True
@@ -354,7 +366,7 @@ def test_direct_mcp_graphql_keeps_partial_writes_and_failed_attribution():
     class Mutation:
         @strawberry.mutation
         def create(self) -> bool:
-            write("partial MCP success")
+            create_claimed("partial MCP success")
             return True
 
         @strawberry.mutation
@@ -364,6 +376,134 @@ def test_direct_mcp_graphql_keeps_partial_writes_and_failed_attribution():
     schema = AngeeSchema(query=Query, mutation=Mutation)
     with pytest.raises(ToolError):
         _execute_sync(lambda: schema, "mutation {create fail}", None)
-    record = OwnedRow.system_queryset().get(title="partial MCP success")
-    context = changeset_of(record)
-    assert (context.state, context.outcome) == ("closed", "failure")
+    assert not OwnedRow.system_queryset().exists()
+    assert not OwnedRow.history.exists()
+    assert not changesets()
+
+
+@pytest.fixture
+def attributed_mutation(monkeypatch):
+    @strawberry.type
+    class Query:
+        ready: bool = True
+
+    @strawberry.type
+    class Mutation:
+        @strawberry.mutation
+        def save(self, title: str) -> ActionResult:
+            if title in ("callback", "receipt"):
+
+                def fail():
+                    raise ValueError("callback failed")
+
+                transaction.on_commit(fail)
+                with transaction.atomic():
+                    write("discarded")
+                    transaction.set_rollback(True)
+            if title == "replacement":
+                try:
+                    with transaction.atomic(), changeset():
+                        write("discarded")
+                        raise ValueError("recoverable")
+                except ValueError:
+                    pass
+            if title == "receipt":
+                create_claimed(title)
+            else:
+                write(title)
+            if title == "B":
+                raise ValueError("declined")
+            return ActionResult(ok=True, message=title)
+
+    schemas = GraphQLSchemas([schema_addon({"public": {"query": (Query,), "mutation": (Mutation,)}})])
+    monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(lambda cls: schemas))
+    return mcp_graphql._compile(
+        mcp_graphql.GraphQLTool(
+            name="save",
+            operation="save",
+            description="Save.",
+            fields=mcp_graphql.ACTION_RESULT,
+            args=("title",),
+        )
+    )
+
+
+def assert_revertible(titles):
+    rows = list(OwnedRow.system_queryset().order_by("pk"))
+    assert [row.title for row in rows] == titles
+    contexts = [changeset_of(row) for row in rows]
+    assert len({context.pk for context in contexts}) == len(titles) == len(changesets())
+    assert OwnedRow.history.count() == len(titles)
+    with system_context(reason="tests.revert"):
+        for context in contexts:
+            assert (context.state, context.outcome) == ("closed", "success")
+            context.revert()
+    assert not OwnedRow.system_queryset().exists()
+
+
+@pytest.mark.parametrize("entrypoint", ["task", "http"])
+def test_failed_attempt_never_flags_committed_attribution(entrypoint, attributed_mutation):
+    tool = attributed_mutation
+    if entrypoint == "task":
+
+        @celery_app.task(name="tests.tool_attempts", lazy=False, shared=False)
+        def attempt():
+            for title in ("A", "B", "C"):
+                with pytest.raises(ToolError) if title == "B" else nullcontext():
+                    async_to_sync(tool.run)({"title": title})
+
+        try:
+            attempt.apply(task_id="dispatch-123", throw=True)
+            for row in changesets():
+                assert (row.activity, row.change_reason, row.correlation_id) == (
+                    "system",
+                    "task.tests.tool_attempts",
+                    "dispatch-123",
+                )
+        finally:
+            celery_app.tasks.pop(attempt.name, None)
+    else:
+        registry = FastMCP("attribution")
+        registry.add_tool(tool)
+
+        async def invoke():
+            async with mounted_client(registry) as client:
+                for title in ("A", "B", "C"):
+                    result = await client.call_tool("save", {"title": title}, raise_on_error=False)
+                    assert result.is_error == (title == "B")
+
+        with changeset(fresh=True):
+            async_to_sync(invoke)()
+    assert_revertible(["A", "C"])
+
+
+def test_closure_survives_a_failing_callback(attributed_mutation):
+    with pytest.raises(ToolError) as caught:
+        async_to_sync(attributed_mutation.run)({"title": "callback"})
+    assert str(caught.value) == mcp_graphql.MUTATION_SAVED_UNREADABLE
+    assert changesets()[0].counts[OwnedRow._meta.label_lower] == 1
+    assert_revertible(["callback"])
+
+
+def test_nested_creation_receipt_is_closed_before_callbacks(attributed_mutation):
+    with pytest.raises(ToolError) as caught:
+        async_to_sync(attributed_mutation.run)({"title": "receipt"})
+    assert str(caught.value) == mcp_graphql.MUTATION_SAVED_UNREADABLE
+    (receipt,) = changesets()
+    assert (receipt.state, receipt.outcome) == ("closed", "success")
+    assert receipt.created_row.title == "receipt"
+    assert receipt.counts[OwnedRow._meta.label_lower] == 1
+
+
+def test_caught_savepoint_failure_leaves_replacement_revertible(attributed_mutation):
+    async_to_sync(attributed_mutation.run)({"title": "replacement"})
+    assert changesets()[0].counts[OwnedRow._meta.label_lower] == 1
+    assert_revertible(["replacement"])
+
+
+def test_fresh_mutation_keeps_transactional_defaults(attributed_mutation):
+    with changeset(fresh=True, activity="run", correlation_id="run-1", change_reason="workflow"):
+        async_to_sync(attributed_mutation.run)({"title": "ordinary"})
+    (row,) = changesets()
+    assert (row.activity, row.correlation_id, row.change_reason) == ("run", "run-1", "workflow")
+    assert_revertible(["ordinary"])

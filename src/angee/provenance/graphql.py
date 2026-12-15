@@ -18,6 +18,7 @@ from angee.base.permissions import require_rebac_queryset
 from angee.base.signals import bulk_updated, connect_for_models, publish_bulk_update
 from angee.graphql.data.hasura import AngeeHasuraWriteBackend, CreationClaim
 from angee.provenance.context import (
+    ChangesetContext,
     changeset,
     changeset_model,
     changeset_model_label,
@@ -126,6 +127,10 @@ def write_backend(model: type[models.Model], backend: WriteBackend) -> tuple[Wri
 class _ChangesetExtension(SchemaExtension):
     """Mark native handled errors on the operation's attribution boundary."""
 
+    def _boundary(self) -> ChangesetContext:
+        separate = bool(getattr(self.execution_context.context, "separate_write", False))
+        return changeset(fresh=separate, transactional=separate)
+
     def _mark_failed(self, mark_failed: Callable[[], None]) -> None:
         result = self.execution_context.result
         if self.execution_context.pre_execution_errors or result is not None and result.errors:
@@ -136,7 +141,7 @@ class ChangesetExtension(_ChangesetExtension):
     """Join transport attribution, or own a boundary for direct sync execution."""
 
     def on_operation(self) -> Iterator[None]:
-        with changeset() as mark_failed:
+        with self._boundary() as mark_failed:
             yield
             self._mark_failed(mark_failed)
 
@@ -145,7 +150,7 @@ class AsyncChangesetExtension(_ChangesetExtension):
     """Close direct async execution in the attribution owner's worker thread."""
 
     async def on_operation(self) -> AsyncIterator[None]:
-        async with changeset() as mark_failed:
+        async with self._boundary() as mark_failed:
             yield
             self._mark_failed(mark_failed)
 

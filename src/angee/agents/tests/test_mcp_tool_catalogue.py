@@ -9,6 +9,7 @@ from mcp.types import ToolAnnotations
 from rebac import system_context
 
 from angee.agents import models as agent_models
+from angee.agents.testing.drivers import compiled_writer
 from angee.agents.testing.schemas import console_schema
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.iam.testing import create_platform_admin, create_user
@@ -40,12 +41,17 @@ def test_native_read_eligible_filter_keeps_only_selectable_catalogue_rows(
             ("disabled_probe", True, False, False, False),
             ("approval_probe", True, False, True, True),
         ):
-            registry.add_tool(Tool.from_function(
-                probe,
-                name=name,
-                annotations=ToolAnnotations(readOnlyHint=read_only, openWorldHint=open_world),
-                meta=ACTOR_EXECUTION_META,
-            ))
+            tool = (
+                compiled_writer(name)
+                if not read_only
+                else Tool.from_function(
+                    probe,
+                    name=name,
+                    annotations=ToolAnnotations(readOnlyHint=read_only, openWorldHint=open_world),
+                    meta=ACTOR_EXECUTION_META,
+                )
+            )
+            registry.add_tool(tool)
             MCPTool.objects.create(server=builtin, name=name, enabled=enabled, requires_approval=approval)
         MCPTool.objects.create(server=builtin, name="unregistered_probe")
         MCPTool.objects.create(server=external, name="read_probe")

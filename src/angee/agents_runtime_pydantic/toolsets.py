@@ -9,9 +9,12 @@ pydantic-ai's toolset contract. Remote servers keep pydantic-ai's MCP transport.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import defaultdict
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Any
 
 from asgiref.sync import sync_to_async
@@ -22,7 +25,7 @@ from fastmcp.exceptions import ToolError, ValidationError
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent
 from pydantic_ai import RunContext
-from pydantic_ai.exceptions import ModelRetry
+from pydantic_ai.exceptions import ModelRetry, RunCancelled, ToolFailed
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import ToolReturn
 from pydantic_ai.tools import ToolDefinition
@@ -34,9 +37,19 @@ from rebac import PermissionDenied, SubjectRef, actor_context
 from angee.agents.constants import BUILTIN_MCP_ANGEE
 from angee.agents.grants import accessible_tool_grant_ids, allowed_tools
 from angee.agents.models import SessionStatus
-from angee.agents.protocol import PUBLIC_SOURCES_META
+from angee.agents.protocol import PUBLIC_SOURCES_META, TOOL_EFFECT_UNCONFIRMED, TOOL_OUTCOME_META, TOOL_OUTCOME_UNKNOWN
+from angee.agents.runners import SessionUpdateSink, ToolAdmission, TurnStopped
 from angee.base.serialization import canonical_json, json_safe
+from angee.mcp.graphql import (
+    MUTATION_SAVED_UNREADABLE,
+    MUTATION_UNCONFIRMED,
+    MutationBoundary,
+    MutationOutcome,
+    mutation_boundary,
+)
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
+
+logger = logging.getLogger(__name__)
 
 MAX_TOOL_RESULT_CHARS = 32_000
 """Maximum inline characters returned from one in-process tool call."""
@@ -44,9 +57,78 @@ MAX_TOOL_RESULT_CHARS = 32_000
 TOOL_RESULT_TRUNCATED = "\n[Tool result truncated. Narrow your query and try again.]"
 """Marker appended when an in-process tool result exceeds the inline ceiling."""
 
+_WRITE_TRUNCATED = "\n[Tool result truncated. The change was saved; do not repeat it.]"
+
 _TOOL_ARGS_VALIDATOR = SchemaValidator(
     schema=core_schema.dict_schema(core_schema.str_schema(), core_schema.any_schema())
 )
+
+
+class ToolRefused(ModelRetry):
+    """A tool proved that it did not apply an effect, so a retry is safe."""
+
+
+@dataclass
+class ToolInvocation:
+    """One lifecycle's evidence, shared even when a hook runs its handler in a child task."""
+
+    admission: ToolAdmission | None = None
+    mutation: MutationBoundary | None = None
+    result_failed: bool = False
+
+    @property
+    def dispatched(self) -> bool:
+        return bool(self.admission and self.admission.dispatched)
+
+    @property
+    def committed(self) -> bool:
+        return self.mutation is not None and self.mutation.outcome is MutationOutcome.COMMITTED
+
+    def failed_result(self) -> str | ToolReturn[str]:
+        """Rebuild from the witness. Hooks can replace or mutate the SDK return value."""
+        self.result_failed = True
+        if self.committed:
+            return MUTATION_SAVED_UNREADABLE
+        message = MUTATION_UNCONFIRMED if self.mutation is not None else TOOL_EFFECT_UNCONFIRMED
+        return ToolReturn(message, metadata={TOOL_OUTCOME_META: TOOL_OUTCOME_UNKNOWN})
+
+
+current_invocation: ContextVar[ToolInvocation] = ContextVar("tool_invocation")
+
+
+async def _dispatch(
+    execution: SessionUpdateSink, ctx: RunContext[Any], name: str, args: dict[str, Any],
+) -> ToolAdmission:
+    invocation = current_invocation.get(None)
+    admission = invocation.admission if invocation else None
+    await sync_to_async(execution.dispatch, thread_sensitive=True)(
+        admission, call_id=ctx.tool_call_id or "", tool=name, args=args,
+    )
+    assert admission is not None
+    return admission
+
+
+@dataclass
+class DispatchedToolset(WrapperToolset[Any]):
+    """Consume the execution hook's handle before delegating to otherwise unguarded toolsets."""
+
+    execution: SessionUpdateSink
+
+    async def call_tool(
+        self, name: str, tool_args: dict[str, Any], ctx: RunContext[Any], tool: ToolsetTool[Any],
+    ) -> Any:
+        if type(tool.toolset) not in (AngeeToolset, ToolGrantToolset):
+            await _dispatch(self.execution, ctx, name, tool_args)
+        try:
+            return await self.wrapped.call_tool(name, tool_args, ctx, tool)
+        except ToolRefused, TurnStopped:
+            raise
+        except ModelRetry, ToolFailed, RunCancelled:
+            # The SDK can convert these to retry events before the outer capability sees them.
+            invocation = current_invocation.get()
+            if invocation.dispatched:
+                return invocation.failed_result()
+            raise
 
 
 @dataclass
@@ -54,6 +136,7 @@ class ToolGrantAccess:
     """Share one advertisement lookup and fresh per-call checks across toolsets."""
 
     agent: SubjectRef
+    execution: SessionUpdateSink
     selected_only: bool = False
     session: Any = None
     _granted_task: asyncio.Task[frozenset[str]] | None = field(default=None, init=False, repr=False)
@@ -163,33 +246,41 @@ class AngeeToolset(AbstractToolset[Any]):
             if registered is None:
                 raise PermissionDenied("The native tool is unavailable.")
         except (DjangoPermissionDenied, PermissionDenied) as error:
-            raise ModelRetry("You no longer have permission to use this tool.") from error
+            raise ToolRefused("You no longer have permission to use this tool.") from error
 
-        call_error: ModelRetry | None = None
-        result: ToolResult | None = None
-        try:
-            with actor_context(self.access.agent):
-                result = await registered.run(tool_args)
-        except ValidationError as error:
-            call_error = ModelRetry("Invalid tool arguments. Check the tool schema and try again.")
-            call_error.__cause__ = error
-        except ToolError as error:
-            call_error = ModelRetry(str(error))
-            call_error.__cause__ = error
-        except Exception as error:
-            call_error = ModelRetry("The tool could not be completed.")
-            call_error.__cause__ = error
-        if call_error is not None:
-            raise call_error
-        assert result is not None
-        value = _bounded_tool_result(_tool_result_value(result))
-        if restricted and isinstance(value, str) and value.endswith(TOOL_RESULT_TRUNCATED):
-            raise ModelRetry("The tool result was too large. Narrow the query and try again.")
+        handle = await _dispatch(self.access.execution, ctx, name, tool_args)
+        assert registered.annotations is not None  # validated by registered_native_tool
+        writer = registered.annotations.readOnlyHint is False
+        guard = partial(self.access.execution.guard_mutation, admission=handle) if writer else None
+        with mutation_boundary(guard) as boundary:
+            invocation = current_invocation.get()
+            if writer:
+                invocation.mutation = boundary
+            try:
+                with actor_context(self.access.agent):
+                    result = await registered.run(tool_args)
+                    return self._convert(result, restricted=restricted, writer=writer)
+            except TurnStopped:
+                raise
+            except Exception as error:
+                if boundary.may_have_written(error):
+                    return invocation.failed_result()
+                if isinstance(error, ValidationError):
+                    raise ToolRefused("Invalid tool arguments. Check the tool schema and try again.") from error
+                if isinstance(error, ToolError | ToolRefused):
+                    raise ToolRefused(str(error)) from error
+                raise ToolRefused("The tool could not be completed.") from error
+
+    @staticmethod
+    def _convert(result: ToolResult, *, restricted: bool, writer: bool) -> Any:
+        value = _bounded_tool_result(_tool_result_value(result), writer=writer)
+        if restricted and not writer and isinstance(value, str) and value.endswith(TOOL_RESULT_TRUNCATED):
+            raise ToolRefused("The tool result was too large. Narrow the query and try again.")
         sources = (result.meta or {}).get(PUBLIC_SOURCES_META)
         if isinstance(sources, dict):
             if len(canonical_json(json_safe(sources))) > MAX_TOOL_RESULT_CHARS:
-                if restricted:
-                    raise ModelRetry("The tool source metadata was too large. Narrow the query and try again.")
+                if restricted and not writer:
+                    raise ToolRefused("The tool source metadata was too large. Narrow the query and try again.")
                 return ToolReturn(value, content="Source metadata was omitted because it exceeded the size limit.")
             return ToolReturn(value, metadata={PUBLIC_SOURCES_META: sources})
         return value
@@ -213,7 +304,7 @@ class ToolGrantToolset(WrapperToolset[Any]):
                 continue
             if advertised[name]:
                 tool = replace(tool, tool_def=replace(tool.tool_def, kind="unapproved"))
-            allowed[name] = tool
+            allowed[name] = replace(tool, toolset=self)
         return allowed
 
     async def call_tool(
@@ -227,17 +318,24 @@ class ToolGrantToolset(WrapperToolset[Any]):
 
         try:
             await self.access.check(self.server_sqid, name, approved=ctx.tool_call_approved)
-        except PermissionDenied as error:
-            raise ModelRetry("You no longer have permission to use this tool.") from error
-        return await self.wrapped.call_tool(name, tool_args, ctx, tool)
+        except (DjangoPermissionDenied, PermissionDenied) as error:
+            raise ToolRefused("You no longer have permission to use this tool.") from error
+        await _dispatch(self.access.execution, ctx, name, tool_args)
+        try:
+            return await self.wrapped.call_tool(name, tool_args, ctx, tool)
+        except TurnStopped, asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Remote MCP tool %s failed after dispatch.", name, exc_info=True)
+            return current_invocation.get().failed_result()
 
 
-def toolsets_for_session(session: Any) -> list[Any]:
+def toolsets_for_session(session: Any, execution: SessionUpdateSink) -> list[Any]:
     """Return native plus remote toolsets authorized for ``session``."""
 
     agent = session.agent
     restricted = agent.runtime_backend.native_read_tools_only
-    access = ToolGrantAccess(agent.principal_subject(), selected_only=restricted, session=session)
+    access = ToolGrantAccess(agent.principal_subject(), execution=execution, selected_only=restricted, session=session)
     builtin = apps.get_model("agents", "MCPServer").objects.builtin()
     native = AngeeToolset(access, str(builtin.sqid))
     if restricted:
@@ -260,7 +358,9 @@ def toolsets_for_session(session: Any) -> list[Any]:
         if not names:
             continue
         transport = _transport_for(server, agent)
-        toolset: AbstractToolset[Any] = MCPToolset(transport, id=str(server.sqid)).defer_loading()
+        toolset: AbstractToolset[Any] = MCPToolset(
+            transport, id=str(server.sqid), tool_error_behavior="error",
+        ).defer_loading()
         filtered = FilteredToolset(toolset, filter_func=_tool_filter(frozenset(names)))
         toolsets.append(ToolGrantToolset(filtered, access, str(server.sqid)))
     return toolsets
@@ -284,14 +384,14 @@ def _tool_result_value(result: ToolResult) -> Any:
     return [part.model_dump(mode="json", by_alias=True, exclude_none=True) for part in result.content]
 
 
-def _bounded_tool_result(value: Any) -> Any:
+def _bounded_tool_result(value: Any, *, writer: bool) -> Any:
     """Return ``value`` inline when bounded, otherwise a truncated JSON preview."""
 
     serialized = canonical_json(json_safe(value))
     if len(serialized) <= MAX_TOOL_RESULT_CHARS:
         return value
-    preview_length = MAX_TOOL_RESULT_CHARS - len(TOOL_RESULT_TRUNCATED)
-    return f"{serialized[:preview_length]}{TOOL_RESULT_TRUNCATED}"
+    marker = _WRITE_TRUNCATED if writer else TOOL_RESULT_TRUNCATED
+    return serialized[:MAX_TOOL_RESULT_CHARS - len(marker)] + marker
 
 
 def _transport_for(server: Any, agent: Any) -> Any:

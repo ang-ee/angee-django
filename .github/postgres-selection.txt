@@ -99,6 +99,8 @@ src/angee/agents/tests/test_agent_sessions.py
 src/angee/agents/tests/test_agent_sessions_concurrency.py
 src/angee/agents/tests/test_agent_tools.py
 src/angee/agents/tests/test_turn_fence.py
+src/angee/agents/tests/test_turn_effects.py
+src/angee/agents/tests/test_turn_effects_concurrency.py
 src/angee/agents/tests/test_turn_stopping.py
 src/angee/agents/tests/test_turn_admission.py
 src/angee/integrate/tests/test_integrate_discovery_concurrency.py

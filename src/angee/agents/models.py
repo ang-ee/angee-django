@@ -90,16 +90,22 @@ from angee.agents.context import admitted_view_context
 from angee.agents.grants import session_tool_catalogue, sync_resource_reader_grants
 from angee.agents.protocol import (
     PUBLIC_SOURCES_META,
+    TOOL_NOT_APPLIED,
+    TOOL_OUTCOME_META,
+    TOOL_OUTCOME_UNKNOWN,
+    TOOL_RESULT_UNKNOWN,
     TURN_ACCESS_LOST_MESSAGE,
+    TURN_EFFECT_UNKNOWN_NOTE,
     TURN_FAILURE_MESSAGE,
     TURN_LOST_MESSAGE,
     TURN_PROGRESS_UNSAVED_MESSAGE,
+    TURN_REVOKED_MESSAGE,
     TURN_RUNTIME_FAILURE_MESSAGE,
     message_id,
 )
 from angee.agents.reader_role import sync_resource_reader_role
 from angee.agents.resources import AgentResource
-from angee.agents.runners import TurnOutcome
+from angee.agents.runners import TurnOutcome, TurnStopped
 from angee.agents.runtimes import AgentRuntime, operator_secret_ref
 from angee.base.deadlines import bounded_effects, effect_deadline
 from angee.base.fields.implementation import ImplClassField
@@ -153,7 +159,6 @@ from angee.resources.widgets import resolve_ledger_xref
 if TYPE_CHECKING:
     from typesafe_sdk import Content, Question, SystemOneResponse
 
-    from angee.agents.sessions import TurnStopped
     from angee.integrate.models import Credential
 
 
@@ -456,6 +461,7 @@ class TurnStatus(models.TextChoices):
     CANCELED = "canceled", "Canceled"
 
 
+ENDED_TURN_STATUSES = (TurnStatus.COMPLETED, TurnStatus.FAILED, TurnStatus.CANCELED)
 CLAIMED_TURN_STATUSES = (TurnStatus.RUNNING, TurnStatus.STOPPING)
 ACTIVE_TURN_STATUSES = (TurnStatus.RUNNING, TurnStatus.AWAITING_APPROVAL, TurnStatus.STOPPING)
 """Turn states that occupy the session's single execution slot."""
@@ -478,6 +484,10 @@ logger = logging.getLogger(__name__)
 journal_logger = logging.getLogger("angee.agents.journal")
 
 
+class OpeningCommitUnconfirmed(Exception):
+    """The durable opening exited without running its first commit callback."""
+
+
 class JournalResult(StrEnum):
     """Disposition of a progress batch under the turn lock."""
 
@@ -488,6 +498,7 @@ class JournalResult(StrEnum):
     DENIED = "denied"
     CONFLICT = "conflict"
     UNSAVED = "unsaved"
+    INVALID = "invalid"
 
 
 class SettleResult(StrEnum):
@@ -545,6 +556,10 @@ class TurnClaim:
         if self.attempt < 1 or not isinstance(self.token, UUID):
             raise ValueError("A turn claim needs a positive attempt and a token.")
 
+    def identity(self) -> models.Q:
+        """Select only this execution, even if a turn id is reused."""
+        return models.Q(pk=self.turn_id, attempt=self.attempt, claim_token=self.token)
+
     def owns(self, turn: AgentTurn) -> bool:
         """Match a locked row by primary key, attempt and token."""
 
@@ -557,6 +572,32 @@ class JournalBatch:
 
     start: int
     items: tuple[str, ...]
+
+
+def is_fresh_opening(merged: list[Any], position: int, opening: str) -> bool:
+    """Require a canonical opening preceded by this invocation's pending proposal alone."""
+    item = merged[position]
+    if (
+        not isinstance(item, dict)
+        or item.keys() != {"sessionUpdate", "toolCallId", "title", "status", "rawInput"}
+        or item["sessionUpdate"] != "tool_call_update"
+        or item["status"] != "in_progress"
+        or item["toolCallId"] != opening
+        or not isinstance(item["title"], str)
+        or not item["title"]
+    ):
+        return False
+    proposed = False
+    for prior in islice(merged, position):
+        if not isinstance(prior, dict) or prior.get("toolCallId") != opening:
+            continue
+        if prior.get("status") in ("in_progress", "completed", "failed"):
+            return False
+        if prior.get("sessionUpdate") == "tool_call" and prior.get("status") == "pending":
+            if prior.get("title") != item["title"]:
+                return False
+            proposed = True
+    return proposed
 
 
 def _executor_may_write(turn: AgentTurn, claim: TurnClaim) -> bool:
@@ -597,8 +638,10 @@ def _decide(
     reason = stopped.reason if stopped else None
     if not authorized or reason == "denied":
         return TurnStatus.FAILED, TURN_ACCESS_LOST_MESSAGE
-    if conflict or reason in ("conflict", "unsaved"):
+    if conflict or reason in ("conflict", "unsaved", "uncertain"):
         return TurnStatus.FAILED, TURN_PROGRESS_UNSAVED_MESSAGE
+    if reason == "revoked":
+        return TurnStatus.FAILED, TURN_REVOKED_MESSAGE
     if reason == "stop":
         logger.error("A stopped agent turn is still running at settlement.")
     if reason is not None or outcome is None:
@@ -634,6 +677,7 @@ class AgentResultPage:
     next_offset: int | None
     references: list[AgentResultReference]
     next_reference_offset: int | None = None
+    notice: str | None = None
 
 
 class InferenceProvider(ImplDefaultsMixin, Composable, metaclass=RebacModelBase, inherits="integrate.Integration"):
@@ -4014,6 +4058,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
     )
     """Why admission canceled this turn. Blank for every other cancellation."""
     updates = models.JSONField(default=list, blank=True)
+    """Raw forensic journal. Operational readers use effective_updates()."""
     text = models.TextField(blank=True)
     output_schema = models.JSONField(null=True, blank=True, editable=False)
     """An object JSON schema the turn's answer must match; ``None`` asks for text."""
@@ -4079,15 +4124,16 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             return None
         return super().lock_for_delete(queryset=queryset)
 
+    @staticmethod
+    def live_q(now: models.Expression = Now()) -> models.Q:
+        """The shared database-time deadline predicate for a live claim."""
+        return models.Q(deadline_at__gt=now)
+
     @classmethod
     def claim_is_live(cls, claim: TurnClaim) -> bool:
         """Check database time in a fresh statement after acquiring the identity locks."""
         return cls._base_manager.filter(
-            pk=claim.turn_id,
-            attempt=claim.attempt,
-            claim_token=claim.token,
-            status__in=CLAIMED_TURN_STATUSES,
-            deadline_at__gt=Now(),
+            claim.identity(), cls.live_q(), status__in=CLAIMED_TURN_STATUSES,
         ).exists()
 
     @property
@@ -4161,14 +4207,26 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         return [*stored, *values[len(overlap) :]]
 
     @classmethod
-    def append_journal(cls, claim: TurnClaim, batch: JournalBatch) -> JournalResult:
-        """Persist one progress batch for the claim under its executor's authority."""
+    def append_journal(
+        cls, claim: TurnClaim, batch: JournalBatch, *, opening: str | None = None,
+    ) -> JournalResult:
+        """Persist progress. Admission additionally proves a new opening and an owned commit."""
+        strict = opening is not None
+        if strict and (connection.in_atomic_block or not connection.get_autocommit()):
+            raise transaction.TransactionManagementError("Opening a tool call requires an owned transaction.")
+        committed = False
+
+        def mark_committed() -> None:
+            nonlocal committed
+            committed = True
 
         actor = current_actor()
         if actor is None or to_subject_ref(actor) != claim.principal:
             raise PermissionDenied("Only the claim's executor may append runtime updates.")
         try:
-            with transaction.atomic():
+            with transaction.atomic(durable=strict):
+                if strict:
+                    transaction.on_commit(mark_committed)
                 probe = cls._base_manager.only("pk").get(pk=claim.turn_id)
                 with lock_binding_targets([probe]) as rows:
                     locked = cast(Self, rows[0])
@@ -4180,46 +4238,93 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
                         return JournalResult.LOST
                     if not _executor_may_write(locked, claim):
                         return JournalResult.DENIED
+                    position = batch.start + len(batch.items) - 1
+                    if strict and (not batch.items or position < len(locked.updates or [])):
+                        return JournalResult.INVALID
                     merged = locked.merge_journal(claim, batch)
                     if merged is None:
                         return JournalResult.CONFLICT
+                    if opening is not None and not is_fresh_opening(merged, position, opening):
+                        return JournalResult.INVALID
                     if len(merged) != len(locked.updates or []):
                         locked.updates = merged
                         locked.sudo(reason="agents.turn.runtime").save(update_fields=["updates", "updated_at"])
-                    return JournalResult.RUNNING if locked.status == TurnStatus.RUNNING else JournalResult.STOPPED
+                    result = JournalResult.RUNNING if locked.status == TurnStatus.RUNNING else JournalResult.STOPPED
+            if strict and not committed:
+                raise OpeningCommitUnconfirmed("The tool opening commit was not confirmed.")
+            return result
         except cls.DoesNotExist:
             return JournalResult.LOST
         except PERMANENT_DATA_ERRORS:
             logger.exception("Agent turn %s attempt %s could not store a journal batch.", claim.turn_id, claim.attempt)
             return JournalResult.UNSAVED
 
+    @staticmethod
+    def _opens_call(update: dict[str, Any]) -> bool:
+        """Legacy streams can start with an in-progress patch and no proposal."""
+        return update.get("sessionUpdate") == "tool_call" or (
+            update.get("sessionUpdate") == "tool_call_update" and update.get("status") == "in_progress"
+        )
+
+    @classmethod
+    def _last_tool_updates(cls, updates: list[dict[str, Any]]) -> dict[str, tuple[str, bool]]:
+        """Last non-null status and its outcome, ignoring unsolicited terminal results."""
+        calls: dict[str, tuple[str, bool]] = {}
+        for update in updates:
+            if (tool := cls._tool_update(update)) and (tool[0] in calls or cls._opens_call(update)):
+                calls[tool[0]] = tool[1], tool[3]
+        return calls
+
+    def effective_updates(self, updates: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        """Append stable read-time outcomes to the supplied or actor-visible journal."""
+        if updates is None and "updates" in self.get_deferred_fields():
+            return []
+        journal = (self.updates or []) if updates is None else updates
+        if self.status not in ENDED_TURN_STATUSES:
+            return journal
+        effective = journal.copy()
+        for call, (status, _) in self._last_tool_updates(journal).items():
+            if status in ("pending", "in_progress"):
+                unknown = status == "in_progress" or self.status != TurnStatus.COMPLETED
+                effective.append({
+                    "sessionUpdate": "tool_call_update", "toolCallId": call, "status": "failed",
+                    "rawOutput": TOOL_RESULT_UNKNOWN if unknown else TOOL_NOT_APPLIED,
+                    **({"_meta": {TOOL_OUTCOME_META: TOOL_OUTCOME_UNKNOWN}} if unknown else {}),
+                })
+        return effective
+
+    def has_unknown_effects(self, effective: list[dict[str, Any]]) -> bool:
+        """Whether a call's effective last result is unconfirmed."""
+        return any(unknown for _, unknown in self._last_tool_updates(effective).values())
+
     def public_updates(self, actor: Any, *, after: int = 0) -> Iterator[tuple[int, dict[str, Any]]]:
-        """Yield visible updates with zero-based offsets from the original journal.
-
-        Final text is published at the position after the raw journal once settled.
-        Progress uses opaque call IDs and omits tool names, arguments and results.
-        """
-
+        """Publish opaque tool progress and outcomes at effective offsets, then settled answer text."""
         self.require_access("read", actor)
-        for _, position, update in self._project_updates(actor, after=after, inspection=False):
+        effective = self.effective_updates(self._retained_updates())
+        projected = self._project_updates(actor, effective, after=after, inspection=False)
+        for _, position, update in projected:
             yield position, update
 
     def acp_projection(
         self, actor: Any, *, after: int = 0,
-    ) -> tuple[bool, list[tuple[int, int, dict[str, Any]]], str | None]:
-        """Return the audience, visible journal with raw offsets, and authorized failure text."""
-
+    ) -> tuple[bool, list[tuple[int, int, dict[str, Any]]], str | None, str | None]:
+        """Return inspection, visible updates, authorized failure and any separate effect notice."""
         actor = self.require_access("read", actor)
         inspection = self.has_access("read__updates")
-        failure = None
+        effective = self.effective_updates(self._retained_updates())
+        failure = notice = None
         if self.status == TurnStatus.FAILED:
             failure = (self.error or TURN_FAILURE_MESSAGE) if self.has_access("read__error") else TURN_FAILURE_MESSAGE
-        return inspection, list(self._project_updates(actor, after=after, inspection=inspection)), failure
+            if self.has_unknown_effects(effective):
+                failure = f"{failure} {TURN_EFFECT_UNKNOWN_NOTE}"
+        elif self.status in ENDED_TURN_STATUSES and self.has_unknown_effects(effective):
+            notice = TURN_EFFECT_UNKNOWN_NOTE
+        projected = self._project_updates(actor, effective, after=after, inspection=inspection)
+        return inspection, list(projected), failure, notice
 
     def _project_updates(
-        self, actor: Any, *, after: int, inspection: bool,
+        self, actor: Any, updates: list[dict[str, Any]], *, after: int, inspection: bool,
     ) -> Iterator[tuple[int, int, dict[str, Any]]]:
-        updates = self._retained_updates()
         calls: dict[str, str] = {}
         for thinking, group in groupby(
             enumerate(updates), key=lambda item: item[1].get("sessionUpdate") == "agent_thought_chunk",
@@ -4232,8 +4337,10 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
                 tool = self._tool_update(raw)
                 if tool is None:
                     continue
-                call, status, published = tool
+                call, status, published, unknown = tool
                 opening = call not in calls
+                if opening and not self._opens_call(raw):
+                    continue
                 safe_id = calls.setdefault(call, message_id(self.sqid, f"tool:{position}"))
                 if position < after:
                     continue
@@ -4247,7 +4354,9 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
                     update.update({key: raw[key] for key in tool_fields if key in raw})
                 if opening and not isinstance(update.get("title"), str):
                     update["title"] = "Tool"
-                if sources := self._public_sources(published, actor):
+                if unknown:
+                    update["_meta"] = {TOOL_OUTCOME_META: TOOL_OUTCOME_UNKNOWN}
+                elif sources := self._public_sources(published, actor):
                     update["_meta"] = {PUBLIC_SOURCES_META: sources}
                 yield position, position, update
 
@@ -4281,12 +4390,12 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             }
 
     def _retained_updates(self) -> list[dict[str, Any]]:
-        """Read the field-redacted journal after the public method has checked row access."""
+        """Read the unredacted forensic journal for an already authorized projection."""
 
         return type(self)._base_manager.using(self._state.db).values_list("updates", flat=True).get(pk=self.pk)
 
     @staticmethod
-    def _tool_update(update: dict[str, Any]) -> tuple[str, str, Any] | None:
+    def _tool_update(update: dict[str, Any]) -> tuple[str, str, Any, bool] | None:
         """Parse tool progress and source metadata explicitly published by a completed call."""
 
         kind = update.get("sessionUpdate")
@@ -4298,7 +4407,8 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             return None
         metadata = update.get("_meta")
         sources = metadata.get(PUBLIC_SOURCES_META) if status == "completed" and isinstance(metadata, dict) else None
-        return call, status, sources
+        unknown = isinstance(metadata, dict) and metadata.get(TOOL_OUTCOME_META) == TOOL_OUTCOME_UNKNOWN
+        return call, status, sources, unknown
 
     @staticmethod
     def _source_references(references: Any) -> list[tuple[EvidenceReference, str]]:
@@ -4370,13 +4480,15 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         reference = AgentResultReference(
             model=session.model_label, id=session.public_id, label="Specialist conversation",
         )
+        effective = self.effective_updates(self._retained_updates()) if self.status in ENDED_TURN_STATUSES else []
+        notice = TURN_EFFECT_UNKNOWN_NOTE if self.has_unknown_effects(effective) else None
         if self.status != TurnStatus.COMPLETED:
-            return AgentResultPage(str(self.status), None, None, None, [reference])
+            return AgentResultPage(str(self.status), None, None, None, [reference], notice=notice)
 
         end = offset + AGENT_RESULT_TEXT_CHARS
         source_end = reference_offset + AGENT_RESULT_REFERENCE_LIMIT
         sources = list(islice(
-            self._public_result_references(actor, reference),
+            self._public_result_references(actor, reference, effective),
             reference_offset,
             source_end + 1,
         ))
@@ -4385,18 +4497,19 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             text=self.text[offset:end],
             text_total_chars=len(self.text),
             next_offset=end if end < len(self.text) else None,
+            notice=notice,
             references=[reference, *sources[:AGENT_RESULT_REFERENCE_LIMIT]],
             next_reference_offset=source_end if len(sources) > AGENT_RESULT_REFERENCE_LIMIT else None,
         )
 
     def _public_result_references(
-        self, actor: Any, session: AgentResultReference,
+        self, actor: Any, session: AgentResultReference, effective: list[dict[str, Any]],
     ) -> Iterator[AgentResultReference]:
         """Carry only record links, whose model and id preserve their read proof."""
 
         session_key = EvidenceReference(model=session["model"], id=session["id"]).named_record
         candidates: dict[tuple[str, str], tuple[EvidenceReference, str]] = {}
-        for update in self._retained_updates():
+        for update in effective:
             tool = self._tool_update(update)
             if tool is not None and isinstance(sources := tool[2], dict):
                 for ref, label in self._source_references(sources.get("references")):
@@ -4416,13 +4529,17 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         """Return only the tool names and states to the person or workflow that posted."""
 
         self.require_author(actor)
-        saved = type(self)._base_manager.using(self._state.db).only("updates").get(pk=self.pk)
-        return tuple((call.title, call.status) for call in saved.tool_calls())
+        saved = type(self)._base_manager.using(self._state.db).only("status", "updates").get(pk=self.pk)
+        return tuple(
+            (call.title, TOOL_OUTCOME_UNKNOWN if (call.field_meta or {}).get(TOOL_OUTCOME_META) == TOOL_OUTCOME_UNKNOWN
+             else call.status)
+            for call in saved.tool_calls()
+        )
 
     def tool_calls(self, *names: str) -> tuple[ToolCall, ...]:
-        """Fold the saved tool updates into one ACP call per ``toolCallId``, in call order.
+        """Fold effective tool updates into one ACP call per ``toolCallId``, in call order.
 
-        ``tool_call`` opens a call and ``tool_call_update`` amends an opened one,
+        A proposal or historical standalone opening starts a call. Updates amend it,
         each non-null field replacing the earlier value: ACP reads a null or
         omitted field as unchanged. A call's ``title`` is its tool key
         (``SessionRunner``); ``names`` keeps only the calls to those tools, and
@@ -4430,11 +4547,13 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         """
 
         calls: dict[str, dict[str, Any]] = {}
-        for update in self.updates:
-            kind = update["sessionUpdate"]
-            if kind == "tool_call" or (kind == "tool_call_update" and update["toolCallId"] in calls):
+        for update in self.effective_updates():
+            ident = update.get("toolCallId")
+            if not isinstance(ident, str):
+                continue
+            if self._opens_call(update) or (update.get("sessionUpdate") == "tool_call_update" and ident in calls):
                 provided = {key: value for key, value in update.items() if value is not None}
-                calls.setdefault(update["toolCallId"], {}).update(provided)
+                calls.setdefault(ident, {}).update(provided)
         return tuple(
             ToolCall.model_validate(call) for call in calls.values() if not names or call.get("title") in names
         )

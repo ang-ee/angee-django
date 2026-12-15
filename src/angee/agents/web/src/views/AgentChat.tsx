@@ -650,16 +650,17 @@ const AssistantText: TextMessagePartComponent = ({ text }) => (
 const AssistantReasoning: ReasoningMessagePartComponent = ({ text }) =>
   text.trim() ? <MessageReasoningFrame>{text}</MessageReasoningFrame> : null;
 
-const ToolPart: ToolCallMessagePartComponent<{ status: string; input: unknown; sources: unknown }, unknown> = ({ toolName, args, result, isError }) => {
+const ToolPart: ToolCallMessagePartComponent<{ status: string; outcome: "unknown" | null; input: unknown; sources: unknown }, unknown> = ({ toolName, args, result, isError }) => {
   const t = useAgentsT();
   const layout = React.useContext(TranscriptLayout);
-  const { status: toolStatus, input, sources } = args;
+  const { status: toolStatus, outcome, input, sources } = args;
   const settled = useAuiState(({ message: { status } }) =>
     status?.type === "incomplete" || (status?.type === "complete" && status.reason === "stop"));
   const interrupted = settled && (toolStatus === "pending" || toolStatus === "in_progress");
+  const label = outcome === "unknown" ? t("chat.toolUnknown") : interrupted ? t("chat.toolInterrupted") : titleCase(toolStatus);
   return (
     <>
-      <ToolFallback density={layout === "conversation" ? "quiet" : "card"} toolName={toolName || t("chat.tool")} status={interrupted ? t("chat.toolInterrupted") : titleCase(toolStatus)} input={input} result={result} isError={isError} />
+      <ToolFallback density={layout === "conversation" ? "quiet" : "card"} toolName={toolName || t("chat.tool")} status={label} input={input} result={result} isError={isError} />
       {toolStatus === "completed" ? <ToolResultLinks sources={sources} /> : null}
     </>
   );

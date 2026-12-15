@@ -44,9 +44,28 @@ through the same ambient actor.
 - Hand-written FastMCP tools (`server.add_tool(Tool.from_function(...))`) are reserved for data no GraphQL
   operation owns (the catalogue reader `list_resources`, `src/angee/mcp/resource_tools.py`); they read
   through model verbs and the actor-scoped querysets `ActorMiddleware` pins, set
-  `ToolAnnotations(readOnlyHint=..., openWorldHint=...)` explicitly and declare native
+  `ToolAnnotations(readOnlyHint=True, openWorldHint=...)` explicitly and declare native
   `meta=ACTOR_EXECUTION_META` instead of using request-scoped FastMCP context (`ToolRegistrar`
   in `src/angee/mcp/server.py`, validated by `require_actor_tool` in `src/angee/mcp/graphql.py`).
+
+## Mutation ownership
+
+Every built-in writer must be a compiled GraphQL mutation. Hand-written tools may only read.
+Startup and system checks inspect provider registrations before request visibility filters.
+The HTTP server and in-process callers check the resolved tool. Register writers through
+`register_graphql_tools` and keep the compiler's execution method intact.
+Use the mutation's existing schema gates and the [MCP execution boundary](../../graphql.py).
+Each mutation owns an outer transaction, both over HTTP and inside agents and workflows.
+GraphQL errors or a guard refusal roll back the entire operation. The `separate_write` context
+asks provenance for fresh attribution closed in that transaction. The caller's workflow
+or task facts supply defaults. Each invocation has its own guard and commit evidence,
+including a mutation started by a commit callback.
+
+The first commit callback confirms success. An error after commit means the change was saved
+even when its result cannot be read. This includes a workflow's output schema or size
+check. If commit was attempted without confirmation, check
+the records before repeating the call. A remote error or read-only hint cannot establish
+that nothing happened. FastMCP can still fail during serialization after the tool returns.
 
 ## Steps
 
@@ -167,8 +186,8 @@ against console-schema drift (`check_resource_tool_specs` in `src/angee/mcp/reso
 - The MCP path has no request lifecycle; `_execute_sync` recycles connections itself, so do not add signals or middleware for it (`src/angee/mcp/graphql.py`).
 - `readOnlyHint` is derived from the root `op_type`; `GraphQLTool.open_world`
   defaults compiled operations to closed-world. A hand-written tool must
-  explicitly declare both hints plus `meta=ACTOR_EXECUTION_META`, or registry
-  listing fails (`require_actor_tool` in `src/angee/mcp/graphql.py`); the MCP
+  declare a read, its open-world posture and `meta=ACTOR_EXECUTION_META`, or registry
+  construction fails (`require_actor_tool` in `src/angee/mcp/graphql.py`); the MCP
   system check reports the tool before a turn reaches that path.
 - Both `GraphQLTool` and hand-written FastMCP tools accept `tags`. `RESOURCE_READER_TOOL_TAG` drives generated-reader grant sync (`sync_resource_reader_grants` in `src/angee/agents/grants.py`).
 - Use `ALWAYS_LOADED_TOOL_TAG` for a small set of built-in shortcuts that granted agents see before Pydantic tool discovery. Both tag constants live in `src/angee/mcp/tool_tags.py`.

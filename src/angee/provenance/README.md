@@ -86,7 +86,8 @@ Strict mode refuses a captured write without an open boundary
 | Celery task | one per task run, `task.<name>` | [`angee.provenance.tasks.Task`](tasks.py) |
 | Management command | one per command, `manage.<command>`; `serve`, `runserver` and `test` hand it to their requests, connections, tasks and tests | the server launcher's `ANGEE_SERVER_COMMAND_CONTEXT`, contributed by [provenance](contrib/angee/context.py) |
 | Bridge live session | one per session run, in the task or the spawned child | [`run_bridge_session_job`](../integrate/session_runner.py) |
-| Separate logical writes | `fresh=True` for merge, revert, seed and MCP tool calls | their owners |
+| Separate logical writes | `fresh=True` for merge, revert and seed | their owners |
+| MCP GraphQL mutation | `separate_write` requests fresh attribution closed in the business transaction, including nested creation claims | [operation extension](graphql.py) and [changeset context](context.py) |
 | Test | one per test, `pytest` | the `captured_changeset` fixture of the [`angee.provenance.testing.fixtures`](testing/fixtures.py) plugin provenance test hosts load explicitly |
 
 `current_changeset()` is optional; `required=True` refuses unavailable storage.
@@ -171,8 +172,13 @@ seam; no sink, pruning, routing or sealing job ships here. User-facing history e
 touched subject; direct changeset access does not grant those records' reads.
 
 GraphQL attribution composes Strawberry's native operation extension through
-`ANGEE_GRAPHQL_EXTENSION_FACTORIES`. It joins an existing request or connection
-boundary; direct schema and MCP tool execution opens its own boundary. The
+`ANGEE_GRAPHQL_EXTENSION_FACTORIES`. Ordinary execution joins an existing
+boundary or opens one when needed. A fresh transactional boundary inherits
+the caller's facts as defaults, including workflow origin and task correlation.
+It owns its rows and failure state. Capture counts and joined failures follow
+Django's savepoint rollback. An MCP mutation commits its closed rows, history
+and creation receipts with the business change. Rollback discards them
+together and leaves the caller's attribution alone. The
 factory receives Strawberry's sync flag so asynchronous teardown uses the
-changeset owner's thread-sensitive close path. Handled execution errors mark the
-boundary failed while preserving successful statements.
+changeset owner's thread-sensitive close path. In ordinary GraphQL, handled execution
+errors mark the boundary failed while preserving successful statements.

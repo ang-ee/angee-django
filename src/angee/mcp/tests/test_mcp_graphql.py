@@ -20,13 +20,15 @@ import strawberry
 import strawberry_django
 from asgiref.sync import async_to_sync
 from django.contrib.auth.models import AnonymousUser
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured
-from django.db import connection
+from django.db import OperationalError, connection, transaction
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import Tool
 from graphql import (
     GraphQLArgument,
+    GraphQLError,
     GraphQLField,
     GraphQLInt,
     GraphQLNonNull,
@@ -70,6 +72,7 @@ from angee.mcp.graphql import (
     register_graphql_tools,
 )
 from angee.mcp.protocol import PUBLIC_SOURCES_META
+from angee.mcp.testing.tools import mounted_client
 from mcp.types import ToolAnnotations
 
 
@@ -256,6 +259,11 @@ def caller_schema(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, Any]]:
         def inspect_caller(self, info: strawberry.Info) -> ActionResult:
             observed.append((info.context.request.user, current_actor()))
             return ActionResult(ok=True, message="Caller inspected.")
+
+        @strawberry.mutation
+        def write_without_payload(self) -> ActionResult | None:
+            ContentType.objects.create(app_label="mutation", model="written")
+            return None
 
         @strawberry.mutation
         @action_guard("Caller refused.")
@@ -741,3 +749,206 @@ def test_a_refusal_keeps_its_public_cause_and_an_internal_error_stays_generic() 
     assert str(_tool_error(refused)) == "The parent page is archived."
     assert str(_tool_error(echoed)) == "The operation could not be completed."
     assert str(_tool_error(internal)) == "The operation could not be completed."
+
+
+@pytest.fixture
+def mutation(transactional_db):
+    rows = ContentType.objects
+
+    def run(effect=lambda: None, *, errors=None):
+        def execute(document, **kwargs):
+            rows.create(app_label="mutation", model="mutated")
+            effect()
+            return SimpleNamespace(data={"write": True}, errors=errors)
+
+        schema = SimpleNamespace(execute_sync=execute)
+        return mcp_graphql._execute_sync(lambda: schema, "mutation { write }", None)
+
+    return run, rows
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_mutation_must_own_its_transaction(mutation, manual):
+    run, rows = mutation
+    if manual:
+        transaction.set_autocommit(False)
+        try:
+            with pytest.raises(ImproperlyConfigured):
+                run()
+        finally:
+            transaction.rollback()
+            transaction.set_autocommit(True)
+    else:
+        with transaction.atomic(), pytest.raises(ImproperlyConfigured):
+            run()
+    assert not rows.filter(app_label="mutation", model="mutated").exists()
+
+
+def test_silent_rollback_is_not_a_success(mutation):
+    run, rows = mutation
+    with mcp_graphql.mutation_boundary() as boundary, pytest.raises(ToolError) as caught:
+        run(lambda: transaction.set_rollback(True))
+    assert str(caught.value) == mcp_graphql.MUTATION_NOT_SAVED
+    assert boundary.outcome is mcp_graphql.MutationOutcome.ROLLED_BACK
+    assert not rows.filter(app_label="mutation", model="mutated").exists()
+
+
+def test_failure_after_commit_is_saved_unreadable(mutation):
+    run, rows = mutation
+
+    def fail():
+        raise ValueError("callback")
+
+    with mcp_graphql.mutation_boundary() as boundary, pytest.raises(ToolError) as caught:
+        run(lambda: transaction.on_commit(fail))
+    assert str(caught.value) == mcp_graphql.MUTATION_SAVED_UNREADABLE
+    assert boundary.outcome is mcp_graphql.MutationOutcome.COMMITTED
+    assert rows.filter(app_label="mutation", model="mutated").exists()
+
+
+def test_unconfirmed_commit_is_uncertain(monkeypatch, mutation):
+    run, _ = mutation
+
+    def fail():
+        raise OperationalError("connection lost")
+
+    with (
+        monkeypatch.context() as context,
+        mcp_graphql.mutation_boundary() as boundary,
+        pytest.raises(ToolError) as caught,
+    ):
+        context.setattr(connection, "commit", fail)
+        run()
+    assert str(caught.value) == mcp_graphql.MUTATION_UNCONFIRMED
+    assert boundary.outcome is mcp_graphql.MutationOutcome.SENT
+
+
+def test_guard_refusal_rolls_back_the_mutation(mutation):
+    run, rows = mutation
+
+    def refuse():
+        assert connection.in_atomic_block and rows.filter(app_label="mutation", model="mutated").exists()
+        raise ToolError("guard")
+
+    with mcp_graphql.mutation_boundary(refuse) as boundary, pytest.raises(ToolError, match="guard"):
+        run()
+    assert boundary.outcome is mcp_graphql.MutationOutcome.ROLLED_BACK
+    assert not rows.filter(app_label="mutation", model="mutated").exists()
+
+
+def test_mutation_with_graphql_errors_commits_nothing(mutation):
+    run, rows = mutation
+    with pytest.raises(ToolError):
+        run(errors=[GraphQLError("failed")])
+    assert not rows.filter(app_label="mutation", model="mutated").exists()
+
+
+def test_http_mutation_classification_survives_projection(transactional_db, caller_schema):
+    tool = _compile(
+        GraphQLTool(operation="write_without_payload", name="write", fields=ACTION_RESULT, description="Write.")
+    )
+    registry = FastMCP("mounted", mask_error_details=True)
+    registry.add_tool(tool)
+
+    async def invoke():
+        async with mounted_client(registry) as client:
+            return await client.call_tool(tool.name, {}, raise_on_error=False)
+
+    result = async_to_sync(invoke)()
+    assert result.is_error and result.content[0].text == mcp_graphql.MUTATION_SAVED_UNREADABLE
+    assert ContentType.objects.filter(app_label="mutation", model="written").exists()
+
+
+@pytest.mark.parametrize("override", ["class", "instance"])
+def test_compiled_writer_cannot_delegate_around_the_transaction(caller_schema, override):
+    class DelegatingWriter(mcp_graphql._CompiledTool):
+        async def run(self, arguments):
+            raise AssertionError("Handwritten writer ran")
+
+    compiled = _compile(
+        GraphQLTool(operation="inspect_caller", name="write", fields=ACTION_RESULT, description="Write.")
+    )
+    writer = (
+        DelegatingWriter.model_construct(**dict(compiled))
+        if override == "class"
+        else compiled.model_copy(update={"run": DelegatingWriter.run})
+    )
+    with pytest.raises(ImproperlyConfigured, match="compiled GraphQL mutation"):
+        mcp_graphql.require_actor_tool(writer)
+
+
+def test_compiled_writer_needs_confirmation(caller_schema, monkeypatch):
+    async def missing_transaction(*args):
+        return {"inspect_caller": {"ok": True, "message": "ok"}}
+
+    monkeypatch.setattr(mcp_graphql, "execute_under_actor", missing_transaction)
+    tool = _compile(GraphQLTool(operation="inspect_caller", name="write", fields=ACTION_RESULT, description="Write."))
+    with pytest.raises(ToolError, match="confirmed"):
+        async_to_sync(tool.run)({})
+
+
+def test_http_rechecks_the_resolved_writer(monkeypatch, settings):
+    from angee.mcp import server
+
+    effects = []
+    monkeypatch.setattr(server, "RebacTokenVerifier", lambda: None)
+    settings.ANGEE_MCP_TOOL_ACCESS = ""
+    registry = server.mcp_server.__wrapped__()
+
+    @registry.tool(annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False), meta=ACTOR_EXECUTION_META)
+    def late_writer() -> str:
+        effects.append("written")
+        return "ok"
+
+    async def invoke():
+        async with mounted_client(registry) as client:
+            return await client.call_tool("late_writer", {}, raise_on_error=False)
+
+    result = async_to_sync(invoke)()
+    assert not effects
+    assert result.is_error
+
+
+def test_nested_callback_cannot_overwrite_a_commit(mutation):
+    run, rows = mutation
+
+    def nested():
+        with mcp_graphql.mutation_boundary() as inner, inner.write():
+            rows.create(app_label="mutation", model="nested")
+            transaction.set_rollback(True)
+
+    with mcp_graphql.mutation_boundary() as outer:
+        run(lambda: transaction.on_commit(nested, robust=True))
+        assert outer.outcome is mcp_graphql.MutationOutcome.COMMITTED
+        with pytest.raises(ImproperlyConfigured), outer.write():
+            pytest.fail("a second transaction reused a committed witness")
+        assert outer.outcome is mcp_graphql.MutationOutcome.COMMITTED
+    assert list(rows.filter(app_label="mutation").values_list("model", flat=True)) == ["mutated"]
+
+
+def test_nested_guard_is_independent(mutation):
+    run, rows = mutation
+    guards = []
+
+    with mcp_graphql.mutation_boundary(lambda: guards.append("outer")) as outer:
+        with mcp_graphql.mutation_boundary(lambda: guards.append("inner")) as inner:
+            run()
+        assert guards == ["inner"]
+        assert outer.outcome is mcp_graphql.MutationOutcome.NONE
+        assert inner.outcome is mcp_graphql.MutationOutcome.COMMITTED
+    assert rows.filter(app_label="mutation", model="mutated").exists()
+
+
+def test_deferred_checks_precede_guard(mutation, monkeypatch):
+    run, _ = mutation
+    sequence = []
+    check = connection.check_constraints
+
+    def constraints():
+        sequence.append("constraints")
+        check()
+
+    monkeypatch.setattr(connection, "check_constraints", constraints)
+    with mcp_graphql.mutation_boundary(lambda: sequence.append("guard")):
+        run(lambda: sequence.append("mutation"))
+    assert sequence == ["mutation", "constraints", "guard"]

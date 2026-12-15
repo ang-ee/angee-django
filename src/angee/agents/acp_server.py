@@ -585,11 +585,11 @@ class SessionAgent(ABC):
 
     async def _read_projection(
         self, session_id: str, turn: Any, *, after: int,
-    ) -> tuple[list[tuple[int, int, dict[str, Any]]], str | None] | None:
+    ) -> tuple[list[tuple[int, int, dict[str, Any]]], str | None, str | None] | None:
         """Check fresh participation before projecting a turn's activity or settlement."""
 
         try:
-            inspection, updates, failure = await self._db(
+            inspection, updates, failure, notice = await self._db(
                 turn.acp_projection, self.user, after=after, thread_sensitive=False,
             )
         except PermissionDenied:
@@ -597,7 +597,7 @@ class SessionAgent(ABC):
             return None
         if self.attachments[session_id].update_inspection(inspection):
             await self._notify_access(session_id, "changed")
-        return updates, failure
+        return updates, failure, notice
 
     async def _deliver(self, session_id: str, turn: Any) -> None:
         turn_id = str(turn.sqid)
@@ -608,11 +608,16 @@ class SessionAgent(ABC):
         if not delivery.prompt_sent:
             await self._user_message(session_id, turn)
             delivery.prompt_sent = True
-        updates, failure = projected
+        updates, failure, notice = projected
         for _, end, update in updates:
             await self._update(session_id, update)
             delivery.updates = end + 1
         if delivery.status != turn.status:
+            if notice:
+                await self._update(
+                    session_id,
+                    {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "\n\n" + notice}},
+                )
             await self._status_changed(session_id, turn, failure)
         delivery.status = turn.status
         if turn.status in STOP_REASONS:
@@ -902,7 +907,7 @@ class V2SessionAgent(SessionAgent):
             if opening:
                 await self._state(session_id, "running", None)
                 delivery.started = True
-            journal, failure = projected
+            journal, failure, notice = projected
             updates = [self._v2_update(turn, start, update) for start, _, update in journal]
             for update in self._snapshot_updates(updates) if snapshot and opening else updates:
                 await self._update(session_id, update)
@@ -911,13 +916,13 @@ class V2SessionAgent(SessionAgent):
             delivery.status = turn.status
             if turn.status not in STOP_REASONS:
                 break
-            if failure is not None:
+            if failure is not None or notice is not None:
                 await self._update(
                     session_id,
                     {
                         "sessionUpdate": "agent_message",
-                        "messageId": message_id(turn.sqid, "error"),
-                        "content": [{"type": "text", "text": failure}],
+                        "messageId": message_id(turn.sqid, "error" if failure is not None else "notice"),
+                        "content": [{"type": "text", "text": failure or notice}],
                     },
                 )
             await self._state(session_id, "idle", turn)

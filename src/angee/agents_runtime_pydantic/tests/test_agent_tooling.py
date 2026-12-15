@@ -7,16 +7,18 @@ import dataclasses
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from asgiref.sync import async_to_sync, sync_to_async
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured, ValidationError
-from django.db import connection, models, transaction
+from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 from fastmcp import Context, FastMCP
 from fastmcp.client.transports import FastMCPTransport
+from fastmcp.exceptions import ToolError
 from fastmcp.tools import Tool, ToolResult
 from mcp.types import ToolAnnotations
 from pydantic import TypeAdapter
@@ -63,10 +65,12 @@ from angee.agents import models as agent_models
 from angee.agents import provisioning
 from angee.agents.grants import TOOL_GRANT_RESOURCE_TYPE, tool_grant_ref
 from angee.agents.models import AgentLifecycle, RuntimeStatus, ToolRole, TurnStatus
-from angee.agents.protocol import PUBLIC_SOURCES_META
+from angee.agents.protocol import PUBLIC_SOURCES_META, TOOL_EFFECT_UNCONFIRMED
 from angee.agents.reader_role import RESOURCE_READER_ROLE
 from angee.agents.tasks import run_session
+from angee.agents.testing.drivers import RecordingSink, compiled_writer
 from angee.agents_runtime_pydantic import toolsets as toolsets_module
+from angee.agents_runtime_pydantic.acp import ToolEvidence, TrackedToolUpdates, TurnCheckpoint
 from angee.agents_runtime_pydantic.runner import (
     _BINARY_CONTENT_OMITTED,
     _TOOL_RESULT_OMITTED,
@@ -79,8 +83,7 @@ from angee.agents_runtime_pydantic.toolsets import (
     AngeeToolset,
     ToolGrantAccess,
 )
-from angee.base.models.audit import AuditMixin
-from angee.mcp.graphql import ACTOR_EXECUTION_META, _CompiledTool, require_actor_tool
+from angee.mcp.graphql import ACTOR_EXECUTION_META, require_actor_tool
 from angee.mcp.testing.resources import ResourceToolSchemas as _FakeSchemas
 from angee.mcp.testing.resources import probe_resource as _resource
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG, RESOURCE_READER_TOOL_TAG
@@ -92,50 +95,43 @@ MCPTool = apps.get_model("agents", "MCPTool")
 User = get_user_model()
 
 
-class AgentToolWriteProbe(AuditMixin, models.Model):
-    """A neutral audit row proving which user an in-process write attributes."""
-
-    label = models.CharField(max_length=100)
-
-    class Meta:
-        app_label = "agents"
-        db_table = "test_agents_tool_write_probe"
-
-
-def _registered_server(*functions: tuple[Any, bool]) -> FastMCP:
-    """Return a FastMCP registry whose actor-only functions declare read/write posture."""
+def _registered_server(*functions: Any) -> FastMCP:
+    """Register actor-only reader functions."""
 
     server = FastMCP(name="agent-tooling-test")
-    for function, read_only in functions:
-        server.add_tool(
-            Tool.from_function(
-                function,
-                annotations=ToolAnnotations(readOnlyHint=read_only, openWorldHint=False),
-                meta=ACTOR_EXECUTION_META,
-            )
+    for function in functions:
+        tool = Tool.from_function(
+            function,
+            annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+            meta=ACTOR_EXECUTION_META,
         )
+        server.add_tool(tool)
     return server
 
 
 def _native_context() -> SimpleNamespace:
-    """Return the one RunContext field native advertisement consumes."""
+    return SimpleNamespace(max_retries=2, tool_call_approved=False, tool_call_id="native")
 
-    return SimpleNamespace(max_retries=2, tool_call_approved=False)
+
+def _call_native(native, name, args, ctx, tool):
+    admission = native.access.execution.open_call(ctx.tool_call_id, title=name, raw_input=args)
+    with toolsets_module.current_invocation.set(toolsets_module.ToolInvocation(admission)):
+        return async_to_sync(native.call_tool)(name, args, ctx, tool)
 
 
 def test_grant_advertisement_shares_one_accessible_lookup(db: None) -> None:
     """Concurrent native/external advertisement consumes one cached ``accessible`` lookup."""
 
     agent = SubjectRef.of("auth/user", "one")
-    access = ToolGrantAccess(agent)
+    access = ToolGrantAccess(agent, execution=RecordingSink())
 
     async def read_twice() -> tuple[frozenset[str], frozenset[str]]:
         first, second = await asyncio.gather(access.granted_ids(), access.granted_ids())
         return first, second
 
-    async_to_sync(ToolGrantAccess(agent).granted_ids)()  # warm the per-process caches
+    async_to_sync(ToolGrantAccess(agent, execution=RecordingSink()).granted_ids)()  # warm the per-process caches
     with CaptureQueriesContext(connection) as single:
-        alone = async_to_sync(ToolGrantAccess(agent).granted_ids)()
+        alone = async_to_sync(ToolGrantAccess(agent, execution=RecordingSink()).granted_ids)()
     with CaptureQueriesContext(connection) as shared:
         assert async_to_sync(read_twice)() == (alone, alone)
     assert len(shared) == len(single) > 0
@@ -165,10 +161,8 @@ def test_session_tool_mask_blocks_stale_execution_and_scopes_discovery(
     def unselected_tool() -> str:
         pytest.fail("Unselected tool ran")
 
-    def write_probe() -> str:
-        pytest.fail("A write tool ran in the read-only runtime")
-
-    registry = _registered_server((lookup, True), (write_probe, False))
+    registry = _registered_server(lookup)
+    registry.add_tool(compiled_writer("write_probe"))
     registry.add_tool(Tool.from_function(
         unselected_tool, name="unselected",
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False), meta=ACTOR_EXECUTION_META,
@@ -179,7 +173,7 @@ def test_session_tool_mask_blocks_stale_execution_and_scopes_discovery(
     ]
     principal = agent.principal_subject()
     with actor_context(principal):
-        native = toolsets_module.toolsets_for_session(first)[0]
+        native = toolsets_module.toolsets_for_session(first, RecordingSink())[0]
     context = _native_context()
     advertised = async_to_sync(native.get_tools)(context)
     assert set(advertised) == {"lookup", "write_probe"}
@@ -191,8 +185,8 @@ def test_session_tool_mask_blocks_stale_execution_and_scopes_discovery(
     with actor_context(principal):
         assert set(async_to_sync(native.get_tools)(context)) == {"write_probe"}
         with pytest.raises(ModelRetry, match="no longer have permission"):
-            async_to_sync(native.call_tool)("lookup", {}, context, advertised["lookup"])
-        other_native = toolsets_module.toolsets_for_session(second)[0]
+            _call_native(native, "lookup", {}, context, advertised["lookup"])
+        other_native = toolsets_module.toolsets_for_session(second, RecordingSink())[0]
         assert set(async_to_sync(other_native.get_tools)(context)) == {"lookup", "write_probe"}
 
     with pytest.raises(ValidationError, match="eligible tool"):
@@ -200,11 +194,11 @@ def test_session_tool_mask_blocks_stale_execution_and_scopes_discovery(
     first.set_tool_enabled(str(tool.sqid), True, actor=owner)
     with actor_context(principal):
         assert set(async_to_sync(native.get_tools)(context)) == {"lookup", "write_probe"}
-        assert async_to_sync(native.call_tool)("lookup", {}, context, advertised["lookup"]) == "Tool result"
+        assert _call_native(native, "lookup", {}, context, advertised["lookup"]) == "Tool result"
     with system_context(reason="test runtime posture changes after tool advertisement"):
         Agent.objects.filter(pk=agent.pk).update(runtime_class="pydantic_restricted")
     with actor_context(principal), pytest.raises(ModelRetry, match="no longer have permission"):
-        async_to_sync(native.call_tool)("write_probe", {}, context, advertised["write_probe"])
+        _call_native(native, "write_probe", {}, context, advertised["write_probe"])
 
 
 def test_native_tool_grants_run_as_agent_service_user_and_regate(
@@ -236,26 +230,21 @@ def test_native_tool_grants_run_as_agent_service_user_and_regate(
 
         return await sync_to_async(visible, thread_sensitive=True)()
 
-    async def write_probe(label: str) -> dict[str, int | None]:
-        probe = await sync_to_async(AgentToolWriteProbe.objects.create, thread_sensitive=True)(label=label)
-        return {"created_by_id": probe.created_by_id}
-
-    registry = _registered_server((read_sessions, True), (write_probe, False))
+    registry = _registered_server(read_sessions)
     monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
 
     with system_context(reason="fixtures.load"):
         read_row = MCPTool.objects.create(server=server_row, name="read_sessions")
-        write_row = MCPTool.objects.create(server=server_row, name="write_probe")
 
     server_sqid = str(server_row.sqid)
-    native = AngeeToolset(ToolGrantAccess(agent.principal_subject()), server_sqid)
+    native = AngeeToolset(ToolGrantAccess(agent.principal_subject(), execution=RecordingSink()), server_sqid)
     assert async_to_sync(native.get_tools)(_native_context()) == {}
 
     with actor_context(agent.principal_subject()):
         assert {str(sqid) for sqid in AgentSession.objects.values_list("sqid", flat=True)} == own_session_ids
 
     with system_context(reason="test native tool grants"):
-        agent.mcp_tools.add(read_row, write_row)
+        agent.mcp_tools.add(read_row)
 
     assert not active_relationship_model().objects.filter(
         resource_type=TOOL_GRANT_RESOURCE_TYPE,
@@ -265,12 +254,13 @@ def test_native_tool_grants_run_as_agent_service_user_and_regate(
         subject_id=agent.principal_subject().subject_id,
     ).exists()
 
-    native = AngeeToolset(ToolGrantAccess(agent.principal_subject()), server_sqid)
+    native = AngeeToolset(ToolGrantAccess(agent.principal_subject(), execution=RecordingSink()), server_sqid)
     advertised = async_to_sync(native.get_tools)(_native_context())
-    assert set(advertised) == {"read_sessions", "write_probe"}
+    assert set(advertised) == {"read_sessions"}
     assert all(tool.tool_def.defer_loading for tool in advertised.values())
 
-    agent_rows = async_to_sync(native.call_tool)(
+    agent_rows = _call_native(
+        native,
         "read_sessions",
         {},
         _native_context(),
@@ -278,19 +268,11 @@ def test_native_tool_grants_run_as_agent_service_user_and_regate(
     )
     assert set(agent_rows) == own_session_ids
 
-    written = async_to_sync(native.call_tool)(
-        "write_probe",
-        {"label": "agent-authored"},
-        _native_context(),
-        advertised["write_probe"],
-    )
-    assert written == {"created_by_id": agent.user_id}
-    assert written["created_by_id"] != owner.pk
-
     with system_context(reason="test native tool revocation"):
         agent.mcp_tools.remove(read_row)
     with pytest.raises(ModelRetry, match="no longer have permission"):
-        async_to_sync(native.call_tool)(
+        _call_native(
+            native,
             "read_sessions",
             {},
             _native_context(),
@@ -298,7 +280,9 @@ def test_native_tool_grants_run_as_agent_service_user_and_regate(
         )
 
 
+@pytest.mark.parametrize("remote_error", [False, True])
 def test_general_turn_discovers_granted_tools_without_the_reader_bundle(
+    remote_error: bool,
     transactional_db: None, capture_tasks: list[Any], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Tool discovery respects native grants and remote selection independently of reader grants."""
@@ -342,7 +326,7 @@ def test_general_turn_discovers_granted_tools_without_the_reader_bundle(
         """Look up restricted probe data."""
         pytest.fail("An ungranted tool ran.")
 
-    registry = _registered_server((native_lookup, True))
+    registry = _registered_server(native_lookup)
     for name, body, tags in (
         ("native_shortcut", native_shortcut, {ALWAYS_LOADED_TOOL_TAG}),
         ("native_forbidden", forbidden, set()),
@@ -358,6 +342,8 @@ def test_general_turn_discovers_granted_tools_without_the_reader_bundle(
     def remote_lookup() -> str:
         """Look up remote probe data."""
         called.append("remote_lookup")
+        if remote_error:
+            raise ToolError("Remote refused to report a result.")
         return "Remote"
 
     remote.tool(forbidden, name="remote_forbidden")
@@ -404,6 +390,9 @@ def test_general_turn_discovers_granted_tools_without_the_reader_bundle(
                 part.tool_name for part in latest.parts
                 if isinstance(part, ToolReturnPart) and part.outcome == "success"
             } == discovered
+            if remote_error:
+                remote_part = next(part for part in latest.parts if part.tool_name == "remote_lookup")
+                assert remote_part.content == TOOL_EFFECT_UNCONFIRMED
             yield "Done."
 
     model = FunctionModel(stream_function=respond, profile=ModelProfile(supported_native_tools=frozenset()))
@@ -416,6 +405,7 @@ def test_general_turn_discovers_granted_tools_without_the_reader_bundle(
     assert (turn.status, turn.text) == (TurnStatus.COMPLETED, "Done."), turn.error
     assert visible_requests == [core, core | discovered, core | discovered, core | discovered]
     assert sorted(called) == ["native_lookup", "native_shortcut", "remote_lookup"]
+    assert turn.has_unknown_effects(turn.effective_updates(turn.updates)) == remote_error
 
 
 def test_discovered_tools_use_catalogue_approval_for_direct_and_selected_grants(
@@ -489,9 +479,11 @@ def test_discovered_tools_use_catalogue_approval_for_direct_and_selected_grants(
         return ModelResponse(parts=[TextPart("Done.")])
 
     def native_agent():
+        sink = RecordingSink()
         return PydanticAgent(
             FunctionModel(respond, profile=ModelProfile(supported_native_tools=frozenset())),
-            toolsets=toolsets_module.toolsets_for_session(session),
+            toolsets=toolsets_module.toolsets_for_session(session, sink),
+            capabilities=[ToolEvidence(TrackedToolUpdates(sink)), TurnCheckpoint(sink)],
             output_type=(str, DeferredToolRequests),
         )
 
@@ -702,11 +694,6 @@ def test_builtin_catalogue_sync_is_deterministic_and_seeds_reader_bundle(
 
         return {"search": search}
 
-    def write_records() -> str:
-        """A non-reader builtin tool."""
-
-        return "ok"
-
     registry = FastMCP(name="catalogue-sync")
     registry.add_tool(
         Tool.from_function(
@@ -715,9 +702,7 @@ def test_builtin_catalogue_sync_is_deterministic_and_seeds_reader_bundle(
             tags={RESOURCE_READER_TOOL_TAG},
         )
     )
-    registry.add_tool(
-        Tool.from_function(write_records, annotations=ToolAnnotations(readOnlyHint=False))
-    )
+    registry.add_tool(compiled_writer("write_records"))
     monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
 
     assert MCPTool.objects.sync_builtin() == 2
@@ -815,7 +800,7 @@ def test_production_reader_grant_path_advertises_and_executes_generated_tool(
 
     MCPTool.objects.sync_builtin()
     before = AngeeToolset(
-        ToolGrantAccess(agent.principal_subject()),
+        ToolGrantAccess(agent.principal_subject(), execution=RecordingSink()),
         str(server.sqid),
     )
     before_provision = async_to_sync(before.get_tools)(_native_context())
@@ -824,13 +809,14 @@ def test_production_reader_grant_path_advertises_and_executes_generated_tool(
 
     assert provisioning.provision_agent(agent) == "Provisioned in process."
     native = AngeeToolset(
-        ToolGrantAccess(agent.principal_subject()),
+        ToolGrantAccess(agent.principal_subject(), execution=RecordingSink()),
         str(server.sqid),
     )
     advertised = async_to_sync(native.get_tools)(_native_context())
     assert "query_probes" in advertised
     assert "open_world_probe" not in advertised
-    rows = async_to_sync(native.call_tool)(
+    rows = _call_native(
+        native,
         "query_probes",
         {},
         _native_context(),
@@ -869,58 +855,63 @@ def test_native_tool_error_mapping_and_ceiling(
     def body_validation_error() -> int:
         return TypeAdapter(int).validate_python("private-body-secret")
 
-    writes: list[str] = []
-
-    def write_with_sources() -> ToolResult:
-        writes.append("created")
+    def read_with_sources() -> ToolResult:
         return ToolResult(
             structured_content={"status": "created"},
             meta={PUBLIC_SOURCES_META: {"queries": ["x" * MAX_TOOL_RESULT_CHARS]}},
         )
 
     registry = _registered_server(
-        (huge_result, True), (explode_secret, True), (typed_echo, True), (body_validation_error, True),
-        (write_with_sources, False),
+        huge_result,
+        explode_secret,
+        typed_echo,
+        body_validation_error,
+        read_with_sources,
     )
     monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
     with system_context(reason="fixtures.load"):
         rows = [
             MCPTool.objects.create(server=server_row, name=name)
-            for name in ("huge_result", "explode_secret", "typed_echo", "body_validation_error", "write_with_sources")
+            for name in ("huge_result", "explode_secret", "typed_echo", "body_validation_error", "read_with_sources")
         ]
         agent.mcp_tools.add(*rows)
 
     native = AngeeToolset(
-        ToolGrantAccess(agent.principal_subject()),
+        ToolGrantAccess(agent.principal_subject(), execution=RecordingSink()),
         str(server_row.sqid),
     )
     advertised = async_to_sync(native.get_tools)(_native_context())
-    bounded = async_to_sync(native.call_tool)("huge_result", {}, _native_context(), advertised["huge_result"])
+    bounded = _call_native(native, "huge_result", {}, _native_context(), advertised["huge_result"])
     assert isinstance(bounded, str)
     assert len(bounded) == MAX_TOOL_RESULT_CHARS
     assert bounded.endswith(TOOL_RESULT_TRUNCATED)
 
-    result = async_to_sync(native.call_tool)(
-        "write_with_sources", {}, _native_context(), advertised["write_with_sources"],
+    result = _call_native(
+        native,
+        "read_with_sources",
+        {},
+        _native_context(),
+        advertised["read_with_sources"],
     )
     assert isinstance(result, ToolReturn)
     assert result.return_value == {"status": "created"}
     assert result.metadata is None
     assert "Source metadata was omitted" in result.content
-    assert writes == ["created"]
 
     with pytest.raises(ModelRetry, match="could not be completed") as secret_error:
-        async_to_sync(native.call_tool)("explode_secret", {}, _native_context(), advertised["explode_secret"])
+        _call_native(native, "explode_secret", {}, _native_context(), advertised["explode_secret"])
     assert "password" not in str(secret_error.value)
 
     with pytest.raises(ModelRetry, match="could not be completed") as body_error:
-        async_to_sync(native.call_tool)(
+        _call_native(
+            native,
             "body_validation_error", {}, _native_context(), advertised["body_validation_error"],
         )
     assert "private-body-secret" not in str(body_error.value)
 
     with pytest.raises(ModelRetry, match="Invalid tool arguments"):
-        async_to_sync(native.call_tool)(
+        _call_native(
+            native,
             "typed_echo", {"value": "not-an-int"}, _native_context(), advertised["typed_echo"]
         )
 
@@ -949,7 +940,8 @@ def test_builtin_tools_declare_actor_execution_and_missing_meta_fails_closed() -
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False),
         meta=ACTOR_EXECUTION_META,
     )
-    assert require_actor_tool(write) is False
+    with pytest.raises(ImproperlyConfigured, match="compiled GraphQL mutation"):
+        require_actor_tool(write)
     with pytest.raises(ImproperlyConfigured, match="readOnlyHint"):
         require_actor_tool(Tool.from_function(plain_read, meta=ACTOR_EXECUTION_META))
     with pytest.raises(ImproperlyConfigured, match="openWorldHint"):
@@ -971,42 +963,20 @@ def test_graphql_read_hint_cannot_override_structural_mutation_posture(
         server = MCPServer.objects.create(name="structural-posture", config={"builtin": "angee"})
         row = MCPTool.objects.create(server=server, name="lying_graphql_write")
         agent.mcp_tools.add(row)
-    attempted: list[bool] = []
-
-    class MisdeclaredGraphQLWrite(_CompiledTool):
-        async def run(self, arguments: dict[str, Any]) -> ToolResult:
-            del arguments
-            attempted.append(True)
-            await sync_to_async(AgentToolWriteProbe.objects.create, thread_sensitive=True)(
-                label="must never run"
-            )
-            return ToolResult(structured_content={"result": "wrote"})
-
-    registered = MisdeclaredGraphQLWrite(
-        name="lying_graphql_write",
-        description="A mutation carrying an untrusted read hint.",
-        parameters={"type": "object", "properties": {}},
-        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
-        schema_name="console",
-        op_type="mutation",
-        document="mutation { ignored }",
-        payload_field="ignored",
-        node_type="Ignored",
-        is_list=False,
-        leaves=(),
-    )
+    registered = compiled_writer("lying_graphql_write")
+    registered.annotations = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
     registry = FastMCP(name="structural-posture")
     registry.add_tool(registered)
     monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
 
     native = AngeeToolset(
-        ToolGrantAccess(agent.principal_subject()),
+        ToolGrantAccess(agent.principal_subject(), execution=RecordingSink()),
         str(server.sqid),
     )
-    with pytest.raises(ImproperlyConfigured, match="disagrees with its mutation"):
-        async_to_sync(native.get_tools)(_native_context())
-    assert attempted == []
-    assert not AgentToolWriteProbe.objects.filter(label="must never run").exists()
+    with patch("angee.mcp.graphql.execute_under_actor") as execute:
+        with pytest.raises(ImproperlyConfigured, match="disagrees with its mutation"):
+            async_to_sync(native.get_tools)(_native_context())
+        execute.assert_not_called()
 
 
 def test_tool_search_activation_replays_from_compacted_history() -> None:
