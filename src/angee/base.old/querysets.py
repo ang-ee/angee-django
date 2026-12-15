@@ -2,147 +2,33 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
-from contextvars import ContextVar
+from collections.abc import Iterator, Sequence
+from importlib import import_module
 from itertools import batched
-from typing import Any, Self, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Self, TypeVar, cast
 
-from asgiref.sync import sync_to_async
-from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import EmptyResultSet, ValidationError
+from django.core.exceptions import EmptyResultSet
 from django.db import connection, models
 from django.db.models.expressions import BaseExpression
 from django.db.models.functions import Coalesce, RowNumber
-from django.db.models.query import ModelIterable
-from rebac import PermissionDenied, current_actor, generic_target
-from rebac.field_backing import canonical_model
-from rebac.field_visibility import apply_field_visibility
+from rebac import current_actor
 from rebac.managers import RebacQuerySet, TrackedQuerySet
-from rebac.relation_loading import guard_selected_related_instances, selected_related_paths
-from rebac.resources import model_resource_type
-from rebac.schema.cache import schema_operation
 from rebac.watch import KEY_CHUNK
 from rebac.watch import by_key as native_by_key
 
 from angee.base.models.identity import instance_from_public_id
-from angee.base.models.parent_access import PARENT_READ_REASON, ParentAccessMixin
+from angee.base.models.parent_access import ParentAccessQuerySet
 from angee.base.models.rules import PersistenceRulesQuerySet
-from angee.base.pagination import KeysetOrder, KeysetPage, keyset_signer
+from angee.base.pagination import KeysetQuerySet
+
+if TYPE_CHECKING:
+    from angee.base.models.merge import MergeableQuerySet as MergeableQuerySet
+    from angee.base.models.merge import MergeableUnscopedQuerySet as MergeableUnscopedQuerySet
+    from angee.base.models.persistence import ClosedUpdateQuerySet as ClosedUpdateQuerySet
+    from angee.base.models.persistence import OwnerDeleteQuerySet as OwnerDeleteQuerySet
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
 _QuerySetT = TypeVar("_QuerySetT", bound=models.QuerySet[Any])
-
-
-class _ParentReadIterable(ModelIterable):
-    """Deliver admitted rows as their reader, with native instance field gates."""
-
-    def __iter__(self) -> Iterator[models.Model]:
-        actor = self.queryset.actor()
-        mode = self.queryset._effective_field_mode()
-        paths = selected_related_paths(self.queryset.model, self.queryset.query.select_related)
-        for rows in batched(super().__iter__(), self.chunk_size):
-            for row in rows:
-                row.with_actor(actor)
-                row.with_field_deny(mode)
-            apply_field_visibility(rows, model=self.queryset.model, actor=actor, mode=mode)
-            guard_selected_related_instances(
-                rows, root_model=self.queryset.model, paths=paths, actor=actor, mode=mode,
-            )
-            yield from rows
-
-
-class ClosedUpdateQuerySet(models.QuerySet[_ModelT]):
-    """Close generic collection edits while retaining validated owner updates.
-
-    Compose this policy before other queryset capabilities. ``owner_update``
-    skips this sole closed-edit guard and preserves downstream guards, native
-    capture, database routing and tracked writes. Insertion and deletion remain
-    separate policy owners; ``immutable_error`` is their shared error hook.
-    """
-
-    def immutable_error(self, operation: str) -> ValidationError:
-        """Identify the model whose generic collection mutation is forbidden."""
-
-        action = "deleted" if operation in {"delete", "_raw_delete"} else "edited"
-        return ValidationError(f"{self.model._meta.label} rows cannot be {action}.")
-
-    def owner_update(self, **kwargs: Any) -> int:
-        """Protected API: apply an owner-validated write through downstream guards."""
-
-        return super().update(**kwargs)
-
-    def validate_collection_update(self, fields: Iterable[str], *, operation: str) -> None:
-        """Reject a collection edit unless the model allows the named fields."""
-
-        raise self.immutable_error(operation)
-
-    def update(self, **kwargs: Any) -> int:
-        """Check field admission before the native update."""
-
-        self.validate_collection_update(kwargs, operation="update")
-        return self.owner_update(**kwargs)
-
-    def bulk_update(
-        self, objs: Iterable[_ModelT], fields: Iterable[str], batch_size: int | None = None,
-    ) -> int:
-        """Check field admission before native batched edits."""
-
-        field_names = tuple(fields)
-        self.validate_collection_update(field_names, operation="bulk_update")
-        return super().bulk_update(objs, field_names, batch_size)
-
-    def bulk_create(
-        self,
-        objs: Iterable[_ModelT],
-        batch_size: int | None = None,
-        ignore_conflicts: bool = False,
-        update_conflicts: bool = False,
-        update_fields: Iterable[str] | None = None,
-        unique_fields: Iterable[str] | None = None,
-    ) -> list[_ModelT]:
-        """Check field admission on the conflict-update path before native inserts."""
-
-        fields = tuple(update_fields) if update_fields is not None else None
-        unique = tuple(unique_fields) if unique_fields is not None else None
-        if update_conflicts:
-            self.validate_collection_update(fields or (), operation="bulk_create")
-        return super().bulk_create(objs, batch_size, ignore_conflicts, update_conflicts, fields, unique)
-
-
-_owner_deletes: ContextVar[frozenset[type[models.Model]]] = ContextVar("angee_owner_deletes", default=frozenset())
-"""The models whose owner delete is running in this context."""
-
-
-class OwnerDeleteQuerySet(models.QuerySet[_ModelT]):
-    """Refuse Django's raw deletion path except inside the model's own owner delete.
-
-    Django deletes rows that have no delete receivers or dependent relations
-    through ``QuerySet._raw_delete`` instead of its collector. ``owner_delete``
-    admits that path for its own model only, while it deletes rows the owner
-    already validated; a direct call or another model's cascade stays refused.
-    ``owner_delete`` otherwise runs the native ``delete()`` of the querysets
-    composed after this one, so their authorization, receivers and collector
-    cascades all apply. Compose this policy before them.
-    """
-
-    def raw_delete_error(self) -> ValidationError:
-        """Identify the model whose raw deletion is refused."""
-
-        return ValidationError(f"{self.model._meta.label} rows cannot be deleted directly.")
-
-    def owner_delete(self) -> tuple[int, dict[str, int]]:
-        """Protected API: delete owner-validated rows through downstream guards and the collector."""
-
-        token = _owner_deletes.set(_owner_deletes.get() | {self.model})
-        try:
-            return super().delete()
-        finally:
-            _owner_deletes.reset(token)
-
-    def _raw_delete(self, using: str | None) -> int:
-        if self.model not in _owner_deletes.get():
-            raise self.raw_delete_error()
-        return super()._raw_delete(using)
 
 
 def query_batch_size(queryset: models.QuerySet[Any], *, width: int = 1) -> int:
@@ -216,87 +102,6 @@ class CanonicalQuerySet(models.QuerySet[_ModelT]):
         return self
 
 
-class MergeableQuerySet(CanonicalQuerySet[_ModelT]):
-    """Operational identities; compose trash and archival scopes independently."""
-
-    def canonical(self) -> Self:
-        """Rows that redirect nowhere, plus a retained redirect whose survivor these rows do not reach.
-
-        A redirect is identity, not content: a reader this scope withholds the
-        survivor from (an actor's read, a channel filter) still reads the copy it
-        does reach, so a merged record never disappears from a reader who could
-        see only it.
-        """
-
-        rows = super().canonical()
-        survivors = self.filter(pk=models.OuterRef("merged_into_id")).order_by().values("pk")
-        return rows.filter(models.Q(merged_into__isnull=True) | ~models.Exists(survivors))
-
-    @staticmethod
-    def survivor_id(through: str = "", *, ref: Callable[[str], Any] = models.F) -> Coalesce:
-        """Return the survivor id of a row, or of the mergeable row reached through ``through``.
-
-        The survivor id is the id a row redirects to, else its own. Redirects are
-        flattened to one hop, so :meth:`redirect_group` of a survivor is exactly the
-        rows whose survivor id is its pk. ``ref`` builds each column reference:
-        ``F`` within the query, ``OuterRef`` from a subquery.
-        """
-
-        return Coalesce(ref(f"{through}merged_into_id"), ref(f"{through}pk"))
-
-    @staticmethod
-    def survivor_field(through: str, name: str, *, ref: Callable[[str], Any] = models.F) -> Coalesce:
-        """Return column ``name`` of the survivor of the mergeable row reached through ``through``.
-
-        A row pointing at a retired record reads its survivor's value, as if the
-        merge had moved it. It is a ``Coalesce``: where the survivor's value is
-        null (a survivor with no party), the row's own value reads instead.
-        Redirects are flattened to one hop, so the survivor is one join away.
-        ``ref`` builds each column reference, as in :meth:`survivor_id`.
-        """
-
-        return Coalesce(ref(f"{through}merged_into__{name}"), ref(f"{through}{name}"))
-
-    def redirect_group(self, survivor: _ModelT) -> Self:
-        """Return ``survivor`` and the one-hop redirects flattened into it.
-
-        The disjunction probes the primary key and redirect indexes, which suits a
-        bounded or per-row lookup; a corpus-wide join keys on :meth:`survivor_ids`.
-        """
-
-        return self.filter(models.Q(pk=survivor.pk) | models.Q(merged_into_id=survivor.pk))
-
-    def redirect_groups(self, survivors: Any) -> Self:
-        """Return every survivor in ``survivors`` and the one-hop redirects flattened into it.
-
-        ``survivors`` holds canonical primary keys: values, or an uncorrelated
-        queryset or ``Subquery`` selecting them. A reader of rows a merge kept on
-        retired records selects them through the groups of the survivors it reads.
-        Values probe the primary key and redirect indexes, as :meth:`redirect_group`
-        does. A subquery selects ``pk IN`` the id union of the two indexed arms
-        instead: PostgreSQL cannot estimate ``IN (subquery) OR IN (subquery)`` and
-        plans it as a scan of most of the table. A correlated input (an ``OuterRef``)
-        is not supported: it sits one query deeper there, so its reference would
-        name another query.
-        """
-
-        if not hasattr(survivors, "resolve_expression"):
-            return self.filter(models.Q(pk__in=survivors) | models.Q(merged_into_id__in=survivors))
-        rows = self.model._base_manager.order_by()
-        return self.filter(pk__in=rows.filter(pk__in=survivors).values("pk").union(
-            rows.filter(merged_into_id__in=survivors).values("pk"), all=True,
-        ))
-
-    def survivor_ids(self) -> models.QuerySet[Any]:
-        """Return each row's :meth:`survivor_id` as ``survivor``.
-
-        This uncorrelated projection can supply corpus-wide membership tests.
-        Correlating it to an outer row can instead cause repeated group scans.
-        """
-
-        return self.order_by().values(survivor=self.survivor_id())
-
-
 class AngeeQuerySetMixin(PersistenceRulesQuerySet[_ModelT], CanonicalQuerySet[_ModelT]):
     """Shared native lookup and locking, preserving each manager's policy.
 
@@ -360,181 +165,10 @@ class AngeeQuerySetMixin(PersistenceRulesQuerySet[_ModelT], CanonicalQuerySet[_M
 
 class AngeeQuerySet(
     AngeeQuerySetMixin[_ModelT],
-    RebacQuerySet[_ModelT],
+    ParentAccessQuerySet[_ModelT],
+    KeysetQuerySet[_ModelT],
 ):
     """QuerySet API shared by Angee source and runtime models."""
-
-    _parent_permission = "read"
-    _parent_reader: Any = None
-    _parent_result_actor: Any = None
-
-    def _clone(self, **kwargs: Any) -> Self:
-        clone = super()._clone(**kwargs)
-        clone._parent_permission = self._parent_permission
-        clone._parent_reader = self._parent_reader
-        return clone
-
-    def actor(self) -> Any:
-        return super().actor() or self._parent_reader
-
-    def with_actor(self, actor: Any) -> Self:
-        rows = super().with_actor(actor)
-        rows._parent_reader = None
-        if rows._iterable_class is _ParentReadIterable:
-            rows._iterable_class = ModelIterable
-        return rows
-
-    def with_action(self, action: str) -> Self:
-        source = self.with_actor(self._parent_reader) if self._parent_reader is not None else self
-        rows = super(AngeeQuerySet, source).with_action(action)
-        rows._parent_permission = action
-        return rows
-
-    def scoped(self) -> Self:
-        """Use parent admission at the shared eager-scope boundary."""
-
-        if issubclass(self.model, ParentAccessMixin) and self.model.uses_parent_permission(self._parent_permission):
-            return self.through_parent(permission=self._parent_permission)
-        return super().scoped()
-
-    def _parent_evaluation(self) -> Self:
-        """Adapt Django evaluation to the parent owner through public REBAC scopes."""
-        if (
-            issubclass(self.model, ParentAccessMixin)
-            and not self.effective_actor(strict=True)[1]
-            and self.model.uses_parent_permission(self._parent_permission)
-        ):
-            return self.through_parent(permission=self._parent_permission)
-        return self
-
-    @schema_operation
-    def _fetch_all(self) -> None:
-        # Django's materialization hook covers lists, get(), values(), indexing
-        # and prefetch. Keep its cache on the original selection, keyed by its
-        # reader; never replace the caller's query with an elevated query. The
-        # native operation scope includes parent compilation and field delivery;
-        # an ambient evaluator remains owned by its caller's unit of work.
-        if (
-            not issubclass(self.model, ParentAccessMixin)
-            or self.effective_actor(strict=True)[1]
-            or not self.model.uses_parent_permission(self._parent_permission)
-        ):
-            return super()._fetch_all()
-        actor = self.effective_actor(strict=True)[0]
-        if self._result_cache is None or self._parent_result_actor != actor:
-            rows = self._parent_evaluation()
-            rows._fetch_all()
-            self._result_cache = rows._result_cache
-            self._prefetch_done = rows._prefetch_done
-            self._parent_result_actor = actor
-
-    def iterator(self, chunk_size: int | None = None) -> Iterator[_ModelT]:
-        yield from super(AngeeQuerySet, self._parent_evaluation()).iterator(chunk_size=chunk_size)
-
-    async def aiterator(self, chunk_size: int = 2000) -> AsyncIterator[_ModelT]:
-        rows = await sync_to_async(self._parent_evaluation)()
-        async for row in super(AngeeQuerySet, rows).aiterator(chunk_size=chunk_size):
-            yield row
-
-    def count(self) -> int:
-        return super(AngeeQuerySet, self._parent_evaluation()).count()
-
-    def exists(self) -> bool:
-        return super(AngeeQuerySet, self._parent_evaluation()).exists()
-
-    def aggregate(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        return super(AngeeQuerySet, self._parent_evaluation()).aggregate(*args, **kwargs)
-
-    def resolve_expression(self, *args: Any, **kwargs: Any) -> Any:
-        return super(AngeeQuerySet, self._parent_evaluation()).resolve_expression(*args, **kwargs)
-
-    def for_parent(self, parent: models.Model, *, actor: Any = None, permission: str = "read") -> Self:
-        """Bound children to one canonical parent and admit that parent once."""
-
-        if not issubclass(self.model, ParentAccessMixin):
-            raise TypeError(f"{self.model._meta.label} does not declare a parent.")
-        if model_resource_type(generic_target(parent).content_type.model_class()) not in self.model.parent_types():
-            raise PermissionDenied(f"{self.model._meta.label} does not declare that parent type.")
-        source = self.with_actor(actor) if actor is not None else self
-        rows = source.filter(**self.model.parent_lookups(parent))
-        reader, unscoped = source.effective_actor(strict=True)
-        if unscoped:
-            return rows
-        if not self.model.uses_parent_permission(
-            permission, bounded=True
-        ) or not self.model.bounded_parent_permission_matches(
-            canonical_model(type(parent)) or type(parent), permission
-        ):
-            return rows.with_action(permission).scoped()
-        parent.require_access(self.model.parent_permissions[permission], reader)
-        return rows._parent_delivery(reader)
-
-    def for_parents(
-        self,
-        model: type[models.Model],
-        record_ids: Sequence[Any],
-        *,
-        actor: Any = None,
-        permission: str = "read",
-    ) -> Self:
-        """Read children of these canonical parents, checking only this parent type.
-
-        Supplied ids bound the selection; they never prove permission. The parent
-        queryset still admits the reader, including for already scoped pages.
-        """
-        if not issubclass(self.model, ParentAccessMixin):
-            raise TypeError(f"{self.model._meta.label} does not declare a parent.")
-        target = canonical_model(model) or model
-        pointer = self.model.parent_pointer()
-        rows = self.filter(**{
-            pointer.ct_field: ContentType.objects.db_manager(self.db).get_for_model(target),
-            f"{pointer.fk_field}__in": record_ids,
-        })
-        parents = target._default_manager.including_trashed().using(self.db).filter(pk__in=record_ids)
-        return rows.through_parent(actor=actor, permission=permission, parents=parents)
-
-    def _parent_delivery(self, actor: Any) -> Self:
-        # Native internal capture retains write guards without an operator-bypass audit.
-        rows = self._system_capture(reason=PARENT_READ_REASON)
-        rows._parent_reader = actor
-        if rows._iterable_class is ModelIterable:
-            rows._iterable_class = _ParentReadIterable
-        return rows
-
-    def through_parent(
-        self,
-        *,
-        actor: Any = None,
-        permission: str = "read",
-        parents: models.QuerySet | None = None,
-    ) -> Self:
-        """Read through native policy, or an explicitly bounded parent proof.
-
-        Parent identities are never discovered by executing the candidate query.
-        Explicit, pinned and ambient actors use the native resolution order.
-        An admitted system scope needs no filter. Other models retain native
-        REBAC scoping, so shared callers can use this verb without type branches.
-        """
-
-        rows = self.with_actor(actor) if actor is not None else self
-        if not issubclass(self.model, ParentAccessMixin):
-            return rows.with_action(permission).scoped()
-        reader, unscoped = rows.effective_actor(strict=True)
-        if unscoped:
-            return rows
-        if not self.model.uses_parent_permission(permission, bounded=parents is not None) or (
-            parents is not None and not self.model.bounded_parent_permission_matches(parents.model, permission)
-        ):
-            return rows.with_action(permission).scoped()
-        if rows.query.is_empty():
-            return rows._parent_delivery(reader)
-        candidates = rows._chain()
-        low, high = candidates.query.low_mark, candidates.query.high_mark
-        candidates.query.clear_limits()
-        condition = self.model.parent_filter(candidates, reader, permission, parents=parents)
-        admitted = candidates.filter(condition)._parent_delivery(reader)
-        admitted.query.set_limits(low, high)
-        return admitted
 
     def readable_scalar_subquery(
         self,
@@ -590,88 +224,6 @@ class AngeeQuerySet(
             aggregate=aggregate,
         )
 
-    def keyset_page(
-        self,
-        *,
-        order: KeysetOrder,
-        cursor_scope: tuple[Any, ...],
-        cursor_salt: str = "angee.keyset.v1",
-        before_cursor: str | None = None,
-        after_cursor: str | None = None,
-        through_cursor: str | None = None,
-        around: models.Model | None = None,
-        limit: int = 50,
-    ) -> KeysetPage[_ModelT]:
-        """Page this authorized queryset using signed, stable timestamp/PK cuts.
-
-        The caller supplies a prepared, scoped queryset and canonical effective
-        query identity in ``cursor_scope`` (root, filters and any variable order).
-        Database, model and actor are always included. The salt versions the
-        ordering contract. Cuts authorize nothing: each call reevaluates the
-        readable queryset, including rows whose anchor was deleted or moved.
-
-        ``before`` is exclusive; ``through`` is an inclusive fixed lower cut.
-        ``after`` discovers the nearest newer page and cannot combine with either.
-        Return rows newest-first and distinguish an exhausted fixed window from
-        history below that window, even when the window is now empty.
-        """
-
-        if after_cursor is not None and (before_cursor is not None or through_cursor is not None):
-            raise ValueError("after_cursor cannot combine with before_cursor or through_cursor.")
-        limit = max(1, min(int(limit), 200))
-        actor = self.actor() or current_actor()
-        signer = keyset_signer(
-            [self.db, self.model._meta.label_lower, *cursor_scope, str(actor)], salt=cursor_salt,
-        )
-        cursor = before_cursor if before_cursor is not None else after_cursor
-        anchor = order.unsign(cursor, signer, self.model._meta.pk) if cursor is not None else None
-        lower = order.unsign(through_cursor, signer, self.model._meta.pk) if through_cursor is not None else None
-        count = self.count()
-        window = self
-        if anchor is not None:
-            window = window.filter(order.before(anchor) if before_cursor is not None else order.after(anchor))
-        if lower is not None:
-            window = window.exclude(order.before(lower))
-        if around is not None and before_cursor is None and after_cursor is None:
-            # Bound the first window around an already authorized record. The
-            # domain resolves a message/date; this owner only handles tuple order.
-            oldest_first = order.ordering(oldest_first=True)
-            newer = list(self.filter(order.after(order.position(around))).order_by(*oldest_first)[: limit // 2])
-            upper = order.position(newer[-1] if newer else around)
-            window = window.exclude(order.after(upper))
-        ascending = after_cursor is not None
-        selected = list(window.order_by(*order.ordering(oldest_first=ascending))[: limit + 1])
-        has_more = len(selected) > limit
-        rows = selected[:limit]
-        if ascending:
-            rows.reverse()
-        below = self.filter(order.before(lower)).exists() if lower is not None else False
-        if not rows:
-            return KeysetPage(
-                rows=[],
-                count=count,
-                older_cursor=None,
-                newer_cursor=None,
-                has_older=False,
-                has_newer=False,
-                has_more_in_window=False,
-                has_older_than_through=below,
-                has_newer_than_before=self.filter(order.after(anchor)).exists() if anchor is not None else False,
-            )
-        # Re-fetch the bounded identities through the original queryset so callers
-        # retain a composable queryset instead of inheriting this method's probe list.
-        return KeysetPage(
-            rows=self.filter(pk__in=[row.pk for row in rows]).order_by(*order.ordering()),
-            count=count,
-            older_cursor=order.sign(rows[-1], signer),
-            newer_cursor=order.sign(rows[0], signer),
-            has_older=self.filter(order.before(order.position(rows[-1]))).exists(),
-            has_newer=self.filter(order.after(order.position(rows[0]))).exists(),
-            has_more_in_window=has_more,
-            has_older_than_through=below,
-            has_newer_than_before=self.filter(order.after(anchor)).exists() if anchor is not None else False,
-        )
-
 
 class AngeeUnscopedQuerySet(
     AngeeQuerySetMixin[_ModelT],
@@ -694,5 +246,11 @@ class AngeeUnscopedQuerySet(
         return self
 
 
-class MergeableUnscopedQuerySet(MergeableQuerySet[_ModelT], AngeeUnscopedQuerySet[_ModelT]):
-    """Explicit operational identity API for a model that owns merge redirects."""
+def __getattr__(name: str) -> Any:
+    """Keep historical imports without loading model owners during manager construction."""
+
+    if name in {"MergeableQuerySet", "MergeableUnscopedQuerySet"}:
+        return getattr(import_module("angee.base.models.merge"), name)
+    if name in {"ClosedUpdateQuerySet", "OwnerDeleteQuerySet"}:
+        return getattr(import_module("angee.base.models.persistence"), name)
+    raise AttributeError(name)

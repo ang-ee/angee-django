@@ -10,7 +10,8 @@ from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import models
 from rebac.managers import RebacQuerySet, TrackedQuerySet
 
-from angee.base.querysets import AngeeQuerySetMixin, ClosedUpdateQuerySet, OwnerDeleteQuerySet
+from angee.base.models.persistence import ClosedUpdateQuerySet, OwnerDeleteQuerySet
+from angee.base.querysets import AngeeQuerySetMixin
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
 

@@ -14,7 +14,8 @@ from rebac import system_context
 from angee.base.models.append_only import AppendOnlyBaseQuerySet, AppendOnlyQuerySet
 from angee.base.models.audit import retained_set_null
 from angee.base.models.hierarchy import HierarchyQuerySet
-from angee.base.querysets import AngeeQuerySet, ClosedUpdateQuerySet
+from angee.base.models.persistence import ClosedUpdateQuerySet
+from angee.base.querysets import AngeeQuerySet
 from angee.provenance.contrib.angee.querysets import AngeeHistoryUnscopedQuerySet
 from tests.conftest import create_user
 from tests.hierdemo.models import HierNode

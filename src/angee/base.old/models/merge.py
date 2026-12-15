@@ -45,25 +45,29 @@ system verb that folds a duplicate has no actor to authorize and calls it direct
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
-from typing import Any, ClassVar, Self, cast
+from typing import Any, ClassVar, Self, TypeVar, cast
 
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models import ProtectedError, Q, RestrictedError
+from django.db.models.functions import Coalesce
 from rebac import PermissionDenied, actor_context, system_context
 from rebac.actors import is_sudo
 
 from angee.base.hooks import resolve_hooks
-from angee.base.managers import MergeableUnscopedManager
+from angee.base.managers import AngeeUnscopedManager
 from angee.base.models.base import AngeeModel
 from angee.base.models.identity import instances_from_public_ids, public_id_of
 from angee.base.models.merge_references import MergePolicy, Reference, named_in_relationships, references
 from angee.base.models.trash import TrashMixin
 from angee.base.permissions import instance_actor
+from angee.base.querysets import AngeeUnscopedQuerySet, CanonicalQuerySet
 from angee.base.signals import pre_merge
+
+_ModelT = TypeVar("_ModelT", bound=models.Model)
 
 MERGE_REASON = "merge"
 """The system-context reason a merge's moves record."""
@@ -94,6 +98,101 @@ def _maintaining() -> Iterator[None]:
         yield
     finally:
         _MAINTENANCE.reset(token)
+
+
+class MergeableQuerySet(CanonicalQuerySet[_ModelT]):
+    """Operational identities; compose trash and archival scopes independently."""
+
+    def canonical(self) -> Self:
+        """Rows that redirect nowhere, plus a retained redirect whose survivor these rows do not reach.
+
+        A redirect is identity, not content: a reader this scope withholds the
+        survivor from (an actor's read, a channel filter) still reads the copy it
+        does reach, so a merged record never disappears from a reader who could
+        see only it.
+        """
+
+        rows = super().canonical()
+        survivors = self.filter(pk=models.OuterRef("merged_into_id")).order_by().values("pk")
+        return rows.filter(models.Q(merged_into__isnull=True) | ~models.Exists(survivors))
+
+    @staticmethod
+    def survivor_id(through: str = "", *, ref: Callable[[str], Any] = models.F) -> Coalesce:
+        """Return the survivor id of a row, or of the mergeable row reached through ``through``.
+
+        The survivor id is the id a row redirects to, else its own. Redirects are
+        flattened to one hop, so :meth:`redirect_group` of a survivor is exactly the
+        rows whose survivor id is its pk. ``ref`` builds each column reference:
+        ``F`` within the query, ``OuterRef`` from a subquery.
+        """
+
+        return Coalesce(ref(f"{through}merged_into_id"), ref(f"{through}pk"))
+
+    @staticmethod
+    def survivor_field(through: str, name: str, *, ref: Callable[[str], Any] = models.F) -> Coalesce:
+        """Return column ``name`` of the survivor of the mergeable row reached through ``through``.
+
+        A row pointing at a retired record reads its survivor's value, as if the
+        merge had moved it. It is a ``Coalesce``: where the survivor's value is
+        null (a survivor with no party), the row's own value reads instead.
+        Redirects are flattened to one hop, so the survivor is one join away.
+        ``ref`` builds each column reference, as in :meth:`survivor_id`.
+        """
+
+        return Coalesce(ref(f"{through}merged_into__{name}"), ref(f"{through}{name}"))
+
+    def redirect_group(self, survivor: _ModelT) -> Self:
+        """Return ``survivor`` and the one-hop redirects flattened into it.
+
+        The disjunction probes the primary key and redirect indexes, which suits a
+        bounded or per-row lookup; a corpus-wide join keys on :meth:`survivor_ids`.
+        """
+
+        return self.filter(models.Q(pk=survivor.pk) | models.Q(merged_into_id=survivor.pk))
+
+    def redirect_groups(self, survivors: Any) -> Self:
+        """Return every survivor in ``survivors`` and the one-hop redirects flattened into it.
+
+        ``survivors`` holds canonical primary keys: values, or an uncorrelated
+        queryset or ``Subquery`` selecting them. A reader of rows a merge kept on
+        retired records selects them through the groups of the survivors it reads.
+        Values probe the primary key and redirect indexes, as :meth:`redirect_group`
+        does. A subquery selects ``pk IN`` the id union of the two indexed arms
+        instead: PostgreSQL cannot estimate ``IN (subquery) OR IN (subquery)`` and
+        plans it as a scan of most of the table. A correlated input (an ``OuterRef``)
+        is not supported: it sits one query deeper there, so its reference would
+        name another query.
+        """
+
+        if not hasattr(survivors, "resolve_expression"):
+            return self.filter(models.Q(pk__in=survivors) | models.Q(merged_into_id__in=survivors))
+        rows = self.model._base_manager.order_by()
+        return self.filter(pk__in=rows.filter(pk__in=survivors).values("pk").union(
+            rows.filter(merged_into_id__in=survivors).values("pk"), all=True,
+        ))
+
+    def survivor_ids(self) -> models.QuerySet[Any]:
+        """Return each row's :meth:`survivor_id` as ``survivor``.
+
+        This uncorrelated projection can supply corpus-wide membership tests.
+        Correlating it to an outer row can instead cause repeated group scans.
+        """
+
+        return self.order_by().values(survivor=self.survivor_id())
+
+
+class MergeableUnscopedQuerySet(MergeableQuerySet[_ModelT], AngeeUnscopedQuerySet[_ModelT]):
+    """Explicit operational identity API for a model that owns merge redirects."""
+
+
+_MergeableUnscopedManagerBase = AngeeUnscopedManager.from_queryset(MergeableUnscopedQuerySet)
+
+
+class MergeableUnscopedManager[T: models.Model](_MergeableUnscopedManagerBase[T]):
+    """Unfiltered manager for a model's declared merge identity capability."""
+
+    model: type[T]
+
 
 class MergeableMixin(AngeeModel):
     """Merge records of this model into a survivor through one template.

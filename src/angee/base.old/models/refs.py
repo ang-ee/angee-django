@@ -35,11 +35,11 @@ from rebac.schema.cache import schema_operation
 
 from angee.base.identity import public_data_id_field
 from angee.base.models.identity import public_id_for
-from angee.base.models.merge import MergeableMixin
+from angee.base.models.merge import MergeableMixin, MergeableQuerySet
 from angee.base.models.merge_references import MergePolicy, RecordRefMergeContract
 from angee.base.permissions import effective_rebac_definition, reader_queryset, relation_read_queryset
 from angee.base.prefetch import InstancePrefetch
-from angee.base.querysets import MergeableQuerySet, query_batch_size
+from angee.base.querysets import query_batch_size
 from angee.base.refs import RecordRef, generic_pointer_model, generic_pointer_target
 
 

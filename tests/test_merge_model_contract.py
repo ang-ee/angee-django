@@ -4,12 +4,19 @@ from django.db import models
 from django.db.migrations.state import ModelState
 from django.test.utils import isolate_apps
 
+from angee.base import querysets
 from angee.base.models.base import AngeeDataModel
-from angee.base.models.merge import MergeableMixin
+from angee.base.models.merge import MergeableMixin, MergeableQuerySet
 from angee.base.models.merge_references import ForeignKeyReference, MergeContractMixin, MergePolicy
 from angee.base.models.trash import ArchiveMixin
 from angee.provenance.contrib.angee.history import HistoryMixin
 from angee.provenance.contrib.angee.managers import AngeeHistoryMergeableUnscopedManager
+
+
+def test_historical_merge_queryset_import_resolves_to_the_model_owner() -> None:
+    """Published data migrations import the original queryset path."""
+
+    assert querysets.MergeableQuerySet is MergeableQuerySet
 
 
 def test_merge_base_preserves_existing_composed_field_state_and_mro() -> None:

@@ -13,6 +13,8 @@ from django.core import signing
 from django.core.exceptions import BadRequest, ValidationError
 from django.db import models
 from django.utils import timezone
+from rebac import current_actor
+from rebac.managers import RebacQuerySet
 
 MAX_PAGE_SIZE = 100
 """Largest page one read returns, records or group headers alike; refine's ``MAX_PAGE_SIZE`` mirrors it.
@@ -162,3 +164,89 @@ class KeysetOrder:
             return timestamp, *ties, pk_field.to_python(pk)
         except (signing.BadSignature, ValidationError, ValueError, TypeError) as error:
             raise InvalidKeysetCursor("Invalid keyset cursor for this scope.") from error
+
+
+class KeysetQuerySet[Row: models.Model](RebacQuerySet[Row]):
+    """Page an actor-scoped selection using the same order for queries and signed cuts."""
+
+    def keyset_page(
+        self,
+        *,
+        order: KeysetOrder,
+        cursor_scope: tuple[Any, ...],
+        cursor_salt: str = "angee.keyset.v1",
+        before_cursor: str | None = None,
+        after_cursor: str | None = None,
+        through_cursor: str | None = None,
+        around: models.Model | None = None,
+        limit: int = 50,
+    ) -> KeysetPage[Row]:
+        """Page this authorized queryset using signed, stable timestamp/PK cuts.
+
+        The caller supplies a prepared, scoped queryset and canonical effective
+        query identity in ``cursor_scope`` (root, filters and any variable order).
+        Database, model and actor are always included. The salt versions the
+        ordering contract. Cuts authorize nothing: each call reevaluates the
+        readable queryset, including rows whose anchor was deleted or moved.
+
+        ``before`` is exclusive; ``through`` is an inclusive fixed lower cut.
+        ``after`` discovers the nearest newer page and cannot combine with either.
+        Return rows newest-first and distinguish an exhausted fixed window from
+        history below that window, even when the window is now empty.
+        """
+
+        if after_cursor is not None and (before_cursor is not None or through_cursor is not None):
+            raise ValueError("after_cursor cannot combine with before_cursor or through_cursor.")
+        limit = max(1, min(int(limit), 200))
+        actor = self.actor() or current_actor()
+        signer = keyset_signer(
+            [self.db, self.model._meta.label_lower, *cursor_scope, str(actor)], salt=cursor_salt,
+        )
+        cursor = before_cursor if before_cursor is not None else after_cursor
+        anchor = order.unsign(cursor, signer, self.model._meta.pk) if cursor is not None else None
+        lower = order.unsign(through_cursor, signer, self.model._meta.pk) if through_cursor is not None else None
+        count = self.count()
+        window = self
+        if anchor is not None:
+            window = window.filter(order.before(anchor) if before_cursor is not None else order.after(anchor))
+        if lower is not None:
+            window = window.exclude(order.before(lower))
+        if around is not None and before_cursor is None and after_cursor is None:
+            # Bound the first window around an already authorized record. The
+            # domain resolves a message/date; this owner only handles tuple order.
+            oldest_first = order.ordering(oldest_first=True)
+            newer = list(self.filter(order.after(order.position(around))).order_by(*oldest_first)[: limit // 2])
+            upper = order.position(newer[-1] if newer else around)
+            window = window.exclude(order.after(upper))
+        ascending = after_cursor is not None
+        selected = list(window.order_by(*order.ordering(oldest_first=ascending))[: limit + 1])
+        has_more = len(selected) > limit
+        rows = selected[:limit]
+        if ascending:
+            rows.reverse()
+        below = self.filter(order.before(lower)).exists() if lower is not None else False
+        if not rows:
+            return KeysetPage(
+                rows=[],
+                count=count,
+                older_cursor=None,
+                newer_cursor=None,
+                has_older=False,
+                has_newer=False,
+                has_more_in_window=False,
+                has_older_than_through=below,
+                has_newer_than_before=self.filter(order.after(anchor)).exists() if anchor is not None else False,
+            )
+        # Re-fetch the bounded identities through the original queryset so callers
+        # retain a composable queryset instead of inheriting this method's probe list.
+        return KeysetPage(
+            rows=self.filter(pk__in=[row.pk for row in rows]).order_by(*order.ordering()),
+            count=count,
+            older_cursor=order.sign(rows[-1], signer),
+            newer_cursor=order.sign(rows[0], signer),
+            has_older=self.filter(order.before(order.position(rows[-1]))).exists(),
+            has_newer=self.filter(order.after(order.position(rows[0]))).exists(),
+            has_more_in_window=has_more,
+            has_older_than_through=below,
+            has_newer_than_before=self.filter(order.after(anchor)).exists() if anchor is not None else False,
+        )

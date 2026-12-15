@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from typing import Any, ClassVar
+from itertools import batched
+from typing import Any, ClassVar, Self, TypeVar
 
+from asgiref.sync import sync_to_async
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured
 from django.db import models
+from django.db.models.query import ModelIterable
 from rebac import CheckResult, PermissionDenied, PermissionDepthExceeded, generic_target
 from rebac.backends import backend
 from rebac.conf import app_settings
+from rebac.field_backing import canonical_model
+from rebac.field_visibility import apply_field_visibility
+from rebac.managers import RebacQuerySet
+from rebac.relation_loading import guard_selected_related_instances, selected_related_paths
 from rebac.resources import model_resource_type, row_alias
 from rebac.schema import FieldBinding
 from rebac.schema.cache import schema_operation
@@ -21,6 +28,8 @@ from rebac.schema.walker import WalkContext, eval_expr, find_permission, find_re
 from rebac.types import SubjectRef
 
 from angee.base.permissions import candidate_relationships, declared_rebac_definition, effective_rebac_definition
+
+_ModelT = TypeVar("_ModelT", bound=models.Model)
 
 PARENT_READ_REASON = "base.parent.read"
 """Read-only delivery after native policy or a bounded parent proof."""
@@ -272,3 +281,197 @@ class ParentAccessMixin(models.Model):
             yield
         finally:
             self.unsudo()
+
+
+class _ParentReadIterable(ModelIterable):
+    """Deliver admitted rows as their reader, with native instance field gates."""
+
+    def __iter__(self) -> Iterator[models.Model]:
+        actor = self.queryset.actor()
+        mode = self.queryset._effective_field_mode()
+        paths = selected_related_paths(self.queryset.model, self.queryset.query.select_related)
+        for rows in batched(super().__iter__(), self.chunk_size):
+            for row in rows:
+                row.with_actor(actor)
+                row.with_field_deny(mode)
+            apply_field_visibility(rows, model=self.queryset.model, actor=actor, mode=mode)
+            guard_selected_related_instances(
+                rows, root_model=self.queryset.model, paths=paths, actor=actor, mode=mode,
+            )
+            yield from rows
+
+
+class ParentAccessQuerySet(RebacQuerySet[_ModelT]):
+    """Scope and deliver children through the permissions declared by ParentAccessMixin."""
+
+    _parent_permission = "read"
+    _parent_reader: Any = None
+    _parent_result_actor: Any = None
+
+    def _clone(self, **kwargs: Any) -> Self:
+        clone = super()._clone(**kwargs)
+        clone._parent_permission = self._parent_permission
+        clone._parent_reader = self._parent_reader
+        return clone
+
+    def actor(self) -> Any:
+        return super().actor() or self._parent_reader
+
+    def with_actor(self, actor: Any) -> Self:
+        rows = super().with_actor(actor)
+        rows._parent_reader = None
+        if rows._iterable_class is _ParentReadIterable:
+            rows._iterable_class = ModelIterable
+        return rows
+
+    def with_action(self, action: str) -> Self:
+        source = self.with_actor(self._parent_reader) if self._parent_reader is not None else self
+        rows = super(ParentAccessQuerySet, source).with_action(action)
+        rows._parent_permission = action
+        return rows
+
+    def scoped(self) -> Self:
+        """Use parent admission at the shared eager-scope boundary."""
+
+        if issubclass(self.model, ParentAccessMixin) and self.model.uses_parent_permission(self._parent_permission):
+            return self.through_parent(permission=self._parent_permission)
+        return super().scoped()
+
+    def _parent_evaluation(self) -> Self:
+        """Adapt Django evaluation to the parent owner through public REBAC scopes."""
+        if (
+            issubclass(self.model, ParentAccessMixin)
+            and not self.effective_actor(strict=True)[1]
+            and self.model.uses_parent_permission(self._parent_permission)
+        ):
+            return self.through_parent(permission=self._parent_permission)
+        return self
+
+    @schema_operation
+    def _fetch_all(self) -> None:
+        # Django's materialization hook covers lists, get(), values(), indexing
+        # and prefetch. Keep its cache on the original selection, keyed by its
+        # reader; never replace the caller's query with an elevated query. The
+        # native operation scope includes parent compilation and field delivery;
+        # an ambient evaluator remains owned by its caller's unit of work.
+        if (
+            not issubclass(self.model, ParentAccessMixin)
+            or self.effective_actor(strict=True)[1]
+            or not self.model.uses_parent_permission(self._parent_permission)
+        ):
+            return super()._fetch_all()
+        actor = self.effective_actor(strict=True)[0]
+        if self._result_cache is None or self._parent_result_actor != actor:
+            rows = self._parent_evaluation()
+            rows._fetch_all()
+            self._result_cache = rows._result_cache
+            self._prefetch_done = rows._prefetch_done
+            self._parent_result_actor = actor
+
+    def iterator(self, chunk_size: int | None = None) -> Iterator[_ModelT]:
+        yield from super(ParentAccessQuerySet, self._parent_evaluation()).iterator(chunk_size=chunk_size)
+
+    async def aiterator(self, chunk_size: int = 2000) -> AsyncIterator[_ModelT]:
+        rows = await sync_to_async(self._parent_evaluation)()
+        async for row in super(ParentAccessQuerySet, rows).aiterator(chunk_size=chunk_size):
+            yield row
+
+    def count(self) -> int:
+        return super(ParentAccessQuerySet, self._parent_evaluation()).count()
+
+    def exists(self) -> bool:
+        return super(ParentAccessQuerySet, self._parent_evaluation()).exists()
+
+    def aggregate(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return super(ParentAccessQuerySet, self._parent_evaluation()).aggregate(*args, **kwargs)
+
+    def resolve_expression(self, *args: Any, **kwargs: Any) -> Any:
+        return super(ParentAccessQuerySet, self._parent_evaluation()).resolve_expression(*args, **kwargs)
+
+    def for_parent(self, parent: models.Model, *, actor: Any = None, permission: str = "read") -> Self:
+        """Bound children to one canonical parent and admit that parent once."""
+
+        if not issubclass(self.model, ParentAccessMixin):
+            raise TypeError(f"{self.model._meta.label} does not declare a parent.")
+        if model_resource_type(generic_target(parent).content_type.model_class()) not in self.model.parent_types():
+            raise PermissionDenied(f"{self.model._meta.label} does not declare that parent type.")
+        source = self.with_actor(actor) if actor is not None else self
+        rows = source.filter(**self.model.parent_lookups(parent))
+        reader, unscoped = source.effective_actor(strict=True)
+        if unscoped:
+            return rows
+        if not self.model.uses_parent_permission(
+            permission, bounded=True
+        ) or not self.model.bounded_parent_permission_matches(
+            canonical_model(type(parent)) or type(parent), permission
+        ):
+            return rows.with_action(permission).scoped()
+        parent.require_access(self.model.parent_permissions[permission], reader)
+        return rows._parent_delivery(reader)
+
+    def for_parents(
+        self,
+        model: type[models.Model],
+        record_ids: Sequence[Any],
+        *,
+        actor: Any = None,
+        permission: str = "read",
+    ) -> Self:
+        """Read children of these canonical parents, checking only this parent type.
+
+        Supplied ids bound the selection; they never prove permission. The parent
+        queryset still admits the reader, including for already scoped pages.
+        """
+        if not issubclass(self.model, ParentAccessMixin):
+            raise TypeError(f"{self.model._meta.label} does not declare a parent.")
+        target = canonical_model(model) or model
+        pointer = self.model.parent_pointer()
+        rows = self.filter(**{
+            pointer.ct_field: ContentType.objects.db_manager(self.db).get_for_model(target),
+            f"{pointer.fk_field}__in": record_ids,
+        })
+        parents = target._default_manager.including_trashed().using(self.db).filter(pk__in=record_ids)
+        return rows.through_parent(actor=actor, permission=permission, parents=parents)
+
+    def _parent_delivery(self, actor: Any) -> Self:
+        # Native internal capture retains write guards without an operator-bypass audit.
+        rows = self._system_capture(reason=PARENT_READ_REASON)
+        rows._parent_reader = actor
+        if rows._iterable_class is ModelIterable:
+            rows._iterable_class = _ParentReadIterable
+        return rows
+
+    def through_parent(
+        self,
+        *,
+        actor: Any = None,
+        permission: str = "read",
+        parents: models.QuerySet | None = None,
+    ) -> Self:
+        """Read through native policy, or an explicitly bounded parent proof.
+
+        Parent identities are never discovered by executing the candidate query.
+        Explicit, pinned and ambient actors use the native resolution order.
+        An admitted system scope needs no filter. Other models retain native
+        REBAC scoping, so shared callers can use this verb without type branches.
+        """
+
+        rows = self.with_actor(actor) if actor is not None else self
+        if not issubclass(self.model, ParentAccessMixin):
+            return rows.with_action(permission).scoped()
+        reader, unscoped = rows.effective_actor(strict=True)
+        if unscoped:
+            return rows
+        if not self.model.uses_parent_permission(permission, bounded=parents is not None) or (
+            parents is not None and not self.model.bounded_parent_permission_matches(parents.model, permission)
+        ):
+            return rows.with_action(permission).scoped()
+        if rows.query.is_empty():
+            return rows._parent_delivery(reader)
+        candidates = rows._chain()
+        low, high = candidates.query.low_mark, candidates.query.high_mark
+        candidates.query.clear_limits()
+        condition = self.model.parent_filter(candidates, reader, permission, parents=parents)
+        admitted = candidates.filter(condition)._parent_delivery(reader)
+        admitted.query.set_limits(low, high)
+        return admitted

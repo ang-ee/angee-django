@@ -1698,7 +1698,7 @@ those models ([shared test graph](../../tests/models.py)).
   instance deletion overrides do not protect against every collector path; choose
   FK policies deliberately, including generic relations that can cascade into
   retained rows. This is a modelling rule, not a mechanical system check. Generic collection-update guards share
-  [`ClosedUpdateQuerySet`](../../src/angee/base/querysets.py).
+  [`ClosedUpdateQuerySet`](../../src/angee/base/models/persistence.py).
   `validate_collection_update` guards `update`, `bulk_update` and conflict
   updates through `bulk_create`. The default closes collection edits, and
   a model can admit specific fields through that single hook. Compose the
@@ -1717,7 +1717,7 @@ those models ([shared test graph](../../tests/models.py)).
   native collector delete with its receivers and cascades. These public,
   framework-protected APIs skip only the declaring owner's guard and retain
   downstream authorization and queryset guards.
-  [`OwnerDeleteQuerySet`](../../src/angee/base/querysets.py) owns the one
+  [`OwnerDeleteQuerySet`](../../src/angee/base/models/persistence.py) owns the one
   exception: Django's raw delete path, taken when rows have no receivers or
   dependents, is admitted for the owner's own model during its `owner_delete`
   and refused otherwise. Each
