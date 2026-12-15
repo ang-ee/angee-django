@@ -34,7 +34,9 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
 - The built-in steps before a new one: `ask_decision`, `map` (`Map` in `src/angee/workflows/maps.py`), `await_run` (`AwaitRun` in `awaits.py`),
   `transform_data` and `read_table` (`TransformData`, `ReadTable` in `transform_steps.py`); the capability steps `http_request`
   (`HttpRequest` in `src/angee/workflows_integrate/http_steps.py`), `agent_call`, `start_conversation` and `call_tool`
-  (`src/angee/workflows_agents/steps.py`, `tool_steps.py`). A step with named inputs subclasses `NamedInputsConfig` and types its
+  (`src/angee/workflows_agents/steps.py`, `tool_steps.py`). To build the prompt from records the body reads or refuse
+  the call, override `AgentCall.before_request` and leave `run` in place.
+  A step with named inputs subclasses `NamedInputsConfig` and types its
   settings with `TemplateText`, `TemplateLine`, `JsonSchema` and `ObjectSchema` from `src/angee/workflows/schemas.py`.
 - `StepContext` verbs for every record touch: `ctx.subject` / `ctx.subject_for_update()`, `ctx.load(model, id, permission=, lock=)`,
   `ctx.record(record, operation=)`, `ctx.watch(record)`, `ctx.note(message, tone=, kind=, data=)` (kept on the attempt,
