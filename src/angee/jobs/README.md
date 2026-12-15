@@ -17,6 +17,12 @@ and the enabled flag. A failed database read leaves the last schedule in use.
 | `celery-workflows` | Optional prefork capacity for [workflow executions and wakes](../workflows_celery/README.md). |
 | `celery-queues` | Optional threads for extra queues such as long-lived bridge sessions. |
 
+For a short transition on the prefork child's main thread,
+[`defer_soft_time_limit()`](timeouts.py) records a Billiard soft limit and
+delivers it when the outermost section exits. Keep network calls and waits
+for other threads outside. Limit database work to the statements required
+by the transition. Other signal handlers and threads keep their usual behavior.
+
 Use [`enqueue_task`](enqueue.py) to send identifiers after commit. For short
 recovery work, use `angee.jobs.autoconfig.control_queue(namespace)` for a
 beat entry's `options.queue` during settings composition and `control_queue()`

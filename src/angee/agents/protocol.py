@@ -1,5 +1,7 @@
 """Names shared by the ACP route, endpoint and message projections."""
 
+from typing import Any
+
 from angee.mcp.protocol import PUBLIC_SOURCES_META as PUBLIC_SOURCES_META
 
 ACP_PATH = "/acp/agents/"
@@ -16,6 +18,7 @@ TURN_EFFECT_UNKNOWN_NOTE = (
 )
 TOOL_OUTCOME_META = "angee/outcome"
 TOOL_OUTCOME_UNKNOWN = "unknown"
+TOOL_PAYLOAD_OMITTED = "Omitted: larger than an agent turn's journal keeps."
 TOOL_RESULT_UNKNOWN = "The turn ended before this call reported its result; it may have taken effect."
 TOOL_NOT_APPLIED = "The turn ended before this call took effect."
 TOOL_EFFECT_UNCONFIRMED = (
@@ -24,6 +27,16 @@ TOOL_EFFECT_UNCONFIRMED = (
 TOOL_BUSY = "The conversation is busy, so this change was not made. Try again."
 TURN_ACCESS_LOST_MESSAGE = "The agent lost access to the running turn."
 TURN_PROGRESS_UNSAVED_MESSAGE = "The agent's progress could not be saved, so its turn was ended."
+
+
+def minimal_tool_update(event: dict[str, Any]) -> dict[str, Any]:
+    """Keep a validated tool record's exact identity, status and outcome without optional payloads."""
+    if "title" in event:
+        return {**event, "rawInput": TOOL_PAYLOAD_OMITTED}
+    update = {**event, "rawOutput": TOOL_PAYLOAD_OMITTED}
+    if TOOL_OUTCOME_META in update.pop("_meta", {}):
+        update["_meta"] = {TOOL_OUTCOME_META: TOOL_OUTCOME_UNKNOWN}
+    return update
 
 
 def message_id(turn: object, part: str) -> str:

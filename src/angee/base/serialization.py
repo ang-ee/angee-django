@@ -7,8 +7,9 @@ import datetime
 import hashlib
 import json
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from decimal import Decimal
+from itertools import chain
 from typing import Any
 
 # These are native encoder profiles for existing persisted byte contracts.
@@ -197,12 +198,48 @@ def _json_number(spelling: str) -> tuple[str, Decimal]:
     return ("number", Decimal(spelling))
 
 
+def jsonb_text_size(value: Any) -> int:
+    """Return the UTF-8 length of a storable JSON value as PostgreSQL prints it from a ``jsonb`` column.
+
+    Numbers use plain decimal notation, floating zero of either sign prints
+    as ``0.0``, and separators are ``", "`` and ``": "``. In a non-empty container,
+    the two brackets cost exactly the same as one more item separator.
+    """
+    size = 0
+    stack: list[Iterator[Any]] = [iter((value,))]
+    while stack:
+        for item in stack[-1]:
+            if item is None or item is True:
+                size += 4
+            elif item is False:
+                size += 5
+            elif isinstance(item, int):
+                size += len(str(item))
+            elif isinstance(item, float):
+                size += 3 if item == 0 else len(format(Decimal(repr(item)), "f"))
+            elif isinstance(item, str):
+                size += len(json.dumps(item, ensure_ascii=False).encode())
+            elif isinstance(item, list):
+                size += 2 * len(item) or 2
+                stack.append(iter(item))
+                break
+            elif isinstance(item, dict):
+                size += 4 * len(item) or 2
+                stack.append(chain.from_iterable(item.items()))
+                break
+            else:
+                raise TypeError(f"Expected a storable JSON value, got {type(item).__name__}")
+        else:
+            stack.pop()
+    return size
+
+
 def canonical_json_sha256(value: Any = None, *, chunks: Iterable[str] | None = None) -> str:
-    """Hash a canonical value or a caller-owned deterministic JSON stream with one digest."""
+    """Hash canonical UTF-8, preserving lone surrogates distinctly before storage normalization."""
 
     digest = hashlib.sha256()
     for chunk in chunks if chunks is not None else (canonical_json(value),):
-        digest.update(chunk.encode("utf-8"))
+        digest.update(chunk.encode("utf-8", "surrogatepass"))
     return digest.hexdigest()
 
 

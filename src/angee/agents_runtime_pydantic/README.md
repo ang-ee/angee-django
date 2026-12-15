@@ -10,6 +10,15 @@ two hooks. Extend the tuple from `super()` to keep the inherited behavior.
   `str` with the structured answer type, leaving callable output tools available.
   The runner accepts text, a dictionary or a deferred tool request.
 
+If delivery stops during parallel tool execution, [the checkpoint](acp.py)
+matches captured returns to admissions by SDK run, request position,
+tool name and call ID. This keeps an earlier structured output retry
+from consuming a later tool's reservation when the model reuses an ID.
+The checkpoint uses the same event filter as ordinary delivery. Custom
+sink wrappers must forward `recover_result(update, admission=admission)`
+with the original handle. Only that outstanding invocation can consume
+its result reservation before settlement freezes the journal.
+
 ## Trust boundary
 
 The model, its tool choices and arguments, and remote MCP servers are untrusted.
