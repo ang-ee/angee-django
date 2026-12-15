@@ -6,5 +6,3 @@ version = "3.0.0"
 description = "Posts permission roots for projects"
 dependencies = ["angee-posts>=3,<4", "angee-projects>=3,<4"]
 dynamic = ["entry-points"]
-
-[tool.angee]

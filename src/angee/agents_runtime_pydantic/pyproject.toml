@@ -8,7 +8,5 @@ keywords = ["agents", "pydantic-ai", "runtime"]
 dependencies = ["angee-base>=3,<4", "angee-agents>=3,<4", "angee-integrate>=3,<4", "angee-mcp>=3,<4", "pydantic-ai-slim[mcp]>=2.60"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [tool.angee.platform]
 category = "Agents"

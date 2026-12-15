@@ -6,5 +6,3 @@ version = "3.0.0"
 description = "Extraction permission roots for proposals"
 dependencies = ["angee-extraction>=3,<4", "angee-proposals>=3,<4"]
 dynamic = ["entry-points"]
-
-[tool.angee]

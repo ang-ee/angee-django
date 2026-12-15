@@ -18,8 +18,6 @@ dependencies = [
 ]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 # The mails' shipped rows, after the message template library's layout, blocks and parts.
 [tool.angee.resources]
 install = [

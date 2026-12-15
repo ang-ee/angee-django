@@ -8,7 +8,5 @@ keywords = ["workflows", "messaging", "triggers"]
 dependencies = ["angee-workflows>=3,<4", "angee-messaging>=3,<4", "angee-web>=3,<4", "django-compose>=0.1.0.dev15,<0.2"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [tool.angee.platform]
 category = "Workflows"

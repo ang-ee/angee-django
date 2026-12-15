@@ -8,8 +8,6 @@ keywords = ["workflows", "extraction", "documents", "evidence"]
 dependencies = ["angee-base>=3,<4", "angee-workflows>=3,<4", "angee-extraction>=3,<4"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [tool.angee.resources]
 install = ["install/100_workflows.workflow.yaml"]
 

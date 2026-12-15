@@ -8,8 +8,6 @@ keywords = ["openai", "gpt", "inference"]
 dependencies = ["angee-agents>=3,<4", "angee-integrate>=3,<4", "openai>=2.43.0", "pydantic-ai-slim[openai]>=2.66"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [[tool.angee.resources.demo]]
 path = "demo/010_integrate.credential.yaml"
 depends_on = "iam:demo/010_iam.user.yaml"

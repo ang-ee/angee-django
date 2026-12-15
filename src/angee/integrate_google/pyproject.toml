@@ -8,8 +8,6 @@ keywords = ["google", "oauth", "oidc"]
 dependencies = ["angee-integrate>=3,<4"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [[tool.angee.resources.install]]
 path = "install/010_integrate.oauthclient.yaml"
 adopt = ["slug", "environment"]

@@ -8,7 +8,5 @@ keywords = ["resources", "import", "data"]
 dependencies = ["django-compose>=0.1.0.dev15,<0.2", "angee-base>=3,<4", "django-import-export>=4.4", "pyyaml>=6", "tablib>=3"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [tool.angee.platform]
 category = "Foundation"

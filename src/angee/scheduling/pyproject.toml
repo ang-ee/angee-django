@@ -8,7 +8,5 @@ keywords = ["scheduling", "recurrence", "rrule", "rfc-5545", "calendar", "due da
 dependencies = ["angee-base>=3,<4", "angee-graphql>=3,<4", "python-dateutil>=2.9"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [tool.angee.platform]
 category = "Foundation"

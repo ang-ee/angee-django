@@ -8,8 +8,6 @@ keywords = ["message templates", "email templates", "mail layout", "shipped defa
 dependencies = ["angee-base>=3,<4", "angee-provenance>=3,<4", "angee-iam>=3,<4", "angee-resources>=3,<4", "angee-graphql>=3,<4", "angee-parties>=3,<4", "angee-brandkit>=3,<4", "angee-messaging>=3,<4", "angee-web>=3,<4", "markdown-it-py>=4.2,<5"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 # The shipped library, each file after the rows it includes: a row is walked when it
 # saves, and the walk reads every row it includes.
 [tool.angee.resources]

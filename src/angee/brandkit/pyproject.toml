@@ -8,8 +8,6 @@ keywords = ["brand", "brand kit", "logo", "colours", "fonts"]
 dependencies = ["angee-base>=3,<4", "angee-provenance>=3,<4", "angee-iam>=3,<4", "angee-resources>=3,<4", "angee-graphql>=3,<4", "angee-storage>=3,<4", "angee-web>=3,<4"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 # The Angee kit, the default on a fresh install because it is the first kit
 # saved. Every field it seeds is the deployment's once the row exists, and it
 # states no default: a reload neither overwrites an edit nor takes the default

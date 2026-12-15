@@ -17,7 +17,5 @@ dependencies = [
 ]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [tool.angee.platform]
 category = "Integration"

@@ -8,7 +8,5 @@ keywords = ["web", "frontend", "codegen"]
 dependencies = ["django-compose>=0.1.0.dev15,<0.2", "angee-base>=3,<4", "angee-server>=3,<4"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [tool.angee.platform]
 category = "Foundation"

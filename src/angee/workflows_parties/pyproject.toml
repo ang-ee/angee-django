@@ -8,8 +8,6 @@ keywords = ["workflows", "parties", "reviews", "dedupe"]
 dependencies = ["angee-base>=3,<4", "angee-workflows>=3,<4", "angee-decisions>=3,<4", "angee-parties>=3,<4", "angee-provenance>=3,<4"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [tool.angee.resources]
 install = ["install/100_workflows.workflow.yaml"]
 demo = ["demo/010_parties.party.yaml", {path = "demo/020_parties.handle.yaml", depends_on = "demo/010_parties.party.yaml"}]

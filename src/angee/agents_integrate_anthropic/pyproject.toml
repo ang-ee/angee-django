@@ -8,8 +8,6 @@ keywords = ["anthropic", "claude", "inference"]
 dependencies = ["angee-agents>=3,<4", "angee-integrate>=3,<4", "anthropic>=0.109.2", "pydantic-ai-slim[anthropic]>=2.60"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [[tool.angee.resources.install]]
 path = "install/010_integrate.oauthclient.yaml"
 adopt = ["slug", "environment"]

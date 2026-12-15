@@ -6,5 +6,3 @@ version = "3.0.0"
 description = "Extraction permission roots for calendar"
 dependencies = ["angee-extraction>=3,<4", "angee-calendar>=3,<4"]
 dynamic = ["entry-points"]
-
-[tool.angee]

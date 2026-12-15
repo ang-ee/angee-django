@@ -9,7 +9,5 @@ dependencies = ["angee-base>=3,<4", "angee-platform>=3,<4", "angee-integrate-vcs
 
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [tool.angee.platform]
 category = "Integration"

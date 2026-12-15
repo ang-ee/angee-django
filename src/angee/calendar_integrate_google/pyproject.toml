@@ -8,7 +8,5 @@ keywords = ["calendar", "google", "google calendar", "sync"]
 dependencies = ["angee-calendar>=3,<4", "angee-integrate>=3,<4", "angee-integrate-google>=3,<4", "angee-scheduling>=3,<4", "angee-graphql>=3,<4", "angee-web>=3,<4", "angee-base>=3,<4", "icalendar>=6.3,<8"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [tool.angee.platform]
 category = "Integration"

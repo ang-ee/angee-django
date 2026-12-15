@@ -8,7 +8,5 @@ keywords = ["projects", "tasks", "calendar", "due date"]
 dependencies = ["angee-calendar>=3,<4", "angee-projects>=3,<4", "angee-web>=3,<4"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [tool.angee.platform]
 category = "Productivity"

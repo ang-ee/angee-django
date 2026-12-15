@@ -8,7 +8,5 @@ keywords = ["provenance", "history"]
 dependencies = ["angee-base>=3,<4", "angee-graphql>=3,<4", "angee-timeline>=3,<4", "angee-web>=3,<4", "django-simple-history>=3.13,<4", "django-compose>=0.1.0.dev15,<0.2"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [tool.angee.platform]
 category = "Data"

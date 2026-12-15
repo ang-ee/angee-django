@@ -8,8 +8,6 @@ keywords = ["identity", "rebac", "auth"]
 dependencies = ["angee-base>=3,<4", "angee-resources>=3,<4", "angee-graphql>=3,<4", "angee-web>=3,<4", "django-axes>=9.0"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [[tool.angee.resources.demo]]
 path = "demo/010_iam.user.yaml"
 create_only = ["username", "email", "password", "is_staff", "is_superuser", "is_active"]

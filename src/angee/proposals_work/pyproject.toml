@@ -7,7 +7,5 @@ description = "Keep unpublished proposal tracks in authorized work queues"
 dependencies = ["angee-proposals>=3,<4", "angee-work>=3,<4", "angee-web>=3,<4", "django-compose>=0.1.0.dev15,<0.2"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [tool.angee.platform]
 category = "Productivity"

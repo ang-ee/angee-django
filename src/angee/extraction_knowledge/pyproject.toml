@@ -6,5 +6,3 @@ version = "3.0.0"
 description = "Extraction permission roots for knowledge"
 dependencies = ["angee-extraction>=3,<4", "angee-knowledge>=3,<4"]
 dynamic = ["entry-points"]
-
-[tool.angee]

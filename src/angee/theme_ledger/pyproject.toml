@@ -8,7 +8,5 @@ keywords = ["theme", "appearance", "ledger", "ink"]
 dependencies = ["angee-web>=3,<4"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [tool.angee.platform]
 category = "User interface"

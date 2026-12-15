@@ -8,7 +8,5 @@ keywords = ["workflows", "celery", "automation"]
 dependencies = ["angee-base>=3,<4", "angee-workflows>=3,<4", "angee-jobs>=3,<4"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [tool.angee.platform]
 category = "Workflows"

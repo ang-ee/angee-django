@@ -8,7 +8,5 @@ keywords = ["nexus", "contacts", "relationships", "timeline"]
 dependencies = ["angee-base>=3,<4", "angee-parties>=3,<4", "angee-provenance>=3,<4", "angee-messaging>=3,<4", "angee-spaces>=3,<4", "angee-posts>=3,<4", "angee-timeline>=3,<4", "angee-jobs>=3,<4", "angee-web>=3,<4"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [tool.angee.platform]
 category = "Data"

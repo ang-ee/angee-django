@@ -8,7 +8,5 @@ keywords = ["webforms", "messaging", "forms", "channels", "intake"]
 dependencies = ["angee-base>=3,<4", "angee-webforms>=3,<4", "angee-messaging>=3,<4"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [tool.angee.platform]
 category = "Productivity"

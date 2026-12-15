@@ -8,8 +8,6 @@ keywords = ["portfolio", "products", "initiatives", "roadmaps", "releases"]
 dependencies = ["angee-base>=3,<4", "angee-projects>=3,<4", "angee-provenance>=3,<4", "angee-web>=3,<4", "django-compose>=0.1.0.dev15,<0.2"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [[tool.angee.resources.demo]]
 path = "demo/010_portfolio.product.yaml"
 depends_on = "projects:demo/010_projects.project.yaml"

@@ -8,8 +8,6 @@ keywords = ["imap", "email", "sync"]
 dependencies = ["angee-messaging>=3,<4", "angee-integrate>=3,<4", "angee-parties>=3,<4", "angee-storage>=3,<4", "angee-workflows-integrate>=3,<4", "angee-web>=3,<4", "imapclient>=3.1.0", "mail-parser-reply>=1.36", "django-compose>=0.1.0.dev15,<0.2"]
 dynamic = ["entry-points"]
 
-[tool.angee]
-
 [[tool.angee.resources.master]]
 path = "master/010_integrate.vendor.yaml"
 adopt = "slug"
