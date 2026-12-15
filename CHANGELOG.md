@@ -10,6 +10,17 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Breaking change to `agent_call`: a hook before the request, and kept usage.**
+  Override [`AgentCall.before_request(ctx, agent)`](src/angee/workflows_agents/README.md#agent-call)
+  to build the prompt or refuse with a fallback or failure. Access and
+  availability checks now precede rendering, so a blocked agent falls back
+  even with a broken template. `AgentCall.ask` returns
+  `(InferenceResult | None, reason)` and `AgentCall.fallback` accepts
+  `usage=`. Both successful outcomes require `usage` beside `output`,
+  including counters for a paid response the step rejects. Update overrides
+  and consumers that expect an exact output shape. Existing rows stay
+  unchanged. No migration, schema regeneration, stack re-render or
+  compatibility shim.
 - **Renewable agent turn leases and a breaking runtime contract.** Celery
   workers renew 60-second database leases. Stop normally reaches silent work
   within 5 seconds and the control sweep recovers a crashed worker's turn in
