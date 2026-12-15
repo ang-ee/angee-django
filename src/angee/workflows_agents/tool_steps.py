@@ -14,9 +14,10 @@ from rebac import actor_context
 from rebac.actors import to_subject_ref
 
 from angee.agents.grants import allowed_tools
+from angee.mcp.graphql import MutationOutcome, mutation_boundary
 from angee.mcp.protocol import WRITTEN_RECORDS_META
 from angee.provenance.evidence import EvidenceReference, readable_evidence_records
-from angee.workflows.steps import Settlement, Step, StepMode
+from angee.workflows.steps import Done, Settlement, Step, StepMode
 
 
 class CallToolConfig(BaseModel):
@@ -73,6 +74,25 @@ def usable_tool(name: str, actor: Any) -> Any:
     return tool
 
 
+def _mutation_error(name: str, outcome: MutationOutcome) -> ValidationError:
+    message = (
+        "saved its change, but its result could not be read."
+        if outcome is MutationOutcome.COMMITTED
+        else "may have saved its change, but this could not be confirmed."
+    )
+    return ValidationError(f"The tool {name!r} {message} Check the records before running it again.")
+
+
+class _CommittedToolResult(Done):
+    """Keep the commit evidence through the workflow's single output check."""
+
+    def check(self, step: type[Step], *, config: Any = None) -> Done:
+        try:
+            return super().check(step, config=config)
+        except Exception as error:
+            raise _mutation_error(config.tool, MutationOutcome.COMMITTED) from error
+
+
 class CallTool(Step[dict[str, JsonValue], Any, CallToolConfig]):
     """Call one built-in assistant tool once, as the run's actor, and return its structured result.
 
@@ -119,16 +139,23 @@ class CallTool(Step[dict[str, JsonValue], Any, CallToolConfig]):
             with actor_context(ctx.actor):
                 return await tool.run(dict(ctx.input))
 
-        try:
-            result = async_to_sync(call)()
-        except ToolError as error:
-            raise ValidationError(f"The tool {ctx.config.tool!r} failed: {error}") from error
-        output = result.structured_content
-        if output is None:
-            raise ValidationError(f"The tool {ctx.config.tool!r} returned no structured result.")
-        self._record_written(ctx, result.meta or {})
-        ctx.note(f"Called {ctx.config.tool}.")
-        return ctx.done(output)
+        with mutation_boundary() as boundary:
+            try:
+                result = async_to_sync(call)()
+                output = result.structured_content
+                if output is None:
+                    raise ValidationError(f"The tool {ctx.config.tool!r} returned no structured result.")
+                self._record_written(ctx, result.meta or {})
+                ctx.note(f"Called {ctx.config.tool}.")
+                if boundary.outcome is MutationOutcome.COMMITTED:
+                    return _CommittedToolResult(output=output)
+                return ctx.done(output)
+            except Exception as error:
+                if boundary.may_have_written(error):
+                    raise _mutation_error(ctx.config.tool, boundary.outcome) from error
+                if isinstance(error, ToolError):
+                    raise ValidationError(f"The tool {ctx.config.tool!r} failed: {error}") from error
+                raise
 
     @staticmethod
     def _record_written(ctx: Any, meta: dict[str, Any]) -> None:

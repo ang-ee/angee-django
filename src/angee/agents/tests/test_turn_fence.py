@@ -17,7 +17,7 @@ from django.db import DataError, InterfaceError, OperationalError, connection, t
 from django.db.migrations.state import ProjectState
 from rebac import actor_context, system_context
 
-from angee.agents import models, protocol, sessions
+from angee.agents import models, protocol, runners, sessions
 from angee.agents.models import SessionStatus, TurnStatus
 from angee.agents.runners import TurnOutcome
 from angee.agents.testing import drivers
@@ -169,7 +169,7 @@ def test_swallowed_flush_rejection_still_fails_the_turn(session, queued, runner,
         with drivers.fail_once(AgentTurn, "save", DataError, after=True):
             try:
                 emit(update_chunk("Refused"))
-            except sessions.TurnStopped as error:
+            except runners.TurnStopped as error:
                 caught.append(error.reason)
 
     runner.during_turn = swallow_rejection
@@ -186,7 +186,7 @@ def test_unstorable_emission_stops_the_turn(session, runner):
     def emit_bad_update(active, running, emit):
         try:
             emit({"bad": "event"})
-        except sessions.TurnStopped as error:
+        except runners.TurnStopped as error:
             stopped.append(error.reason)
             raise
 
@@ -206,8 +206,7 @@ def test_unstorable_emission_preserves_pending_tool_call(session, runner, monkey
     updates = drivers.tool_call_updates("lookup", "one", output="Done")
 
     def emit_then_fail(active, running, emit):
-        for update in updates:
-            emit(update)
+        drivers.emit_all(emit, updates)
         with drivers.fail_once(sessions, "storable_json", RecursionError, after=False):
             emit({"bad": "event"})
 
@@ -229,8 +228,7 @@ def test_deep_tool_output_preserves_the_answer(session, runner, monkeypatch, int
     updates = drivers.tool_call_updates("lookup", "deep", output=output)
 
     def emit_tool_call(active, running, emit):
-        for update in updates:
-            emit(update)
+        drivers.emit_all(emit, updates)
 
     runner.during_turn = emit_tool_call
     sessions.run_next_turn(session.pk)
@@ -382,8 +380,8 @@ def test_terminal_notification_is_status_only_and_transportable(session, runner,
     assert set(terminal.changed_values) == {"status", "updated_at"}
     assert terminal.changed_values["status"] == TurnStatus.COMPLETED
     msgpack.packb(terminal.as_message())
-    with pytest.raises(OverflowError):
-        msgpack.packb(transport[-2].as_message())
+    assert "updates" not in transport[-2].changed_values
+    msgpack.packb(transport[-2].as_message())
 
 
 @pytest.mark.django_db(transaction=True)
@@ -444,12 +442,12 @@ def test_conflicting_overlap_is_refused_and_discarded(session, monkeypatch):
     with actor_context(claim.principal):
         execution({"n": 2})
         monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 0)
-        with pytest.raises(sessions.TurnStopped, match="conflict") as stopped:
+        with pytest.raises(runners.TurnStopped, match="conflict") as stopped:
             execution({"n": 3})
-        with pytest.raises(sessions.TurnStopped, match="conflict") as latched:
+        with pytest.raises(runners.TurnStopped, match="conflict") as latched:
             execution({"n": 4})
         assert latched.value is stopped.value
-    assert execution.final_batch() is None
+    assert execution.finish().journal is None
     assert session.settle_turn(claim, stopped=stopped.value) is models.SettleResult.SETTLED
     turn.refresh_from_db()
     assert turn.status == TurnStatus.FAILED and turn.error == protocol.TURN_PROGRESS_UNSAVED_MESSAGE
@@ -528,24 +526,24 @@ def test_one_flush_owner_and_exact_prefix_acknowledgement(during_flush, monkeypa
     append = AgentTurn.append_journal
     calls = []
 
-    def persist(claim, pending):
+    def persist(claim, pending, *, opening=None):
         calls.append(pending)
         assert len(calls) == 1
         with ThreadPoolExecutor(max_workers=1) as pool:
             pool.submit(execution, {"n": 2}).result(timeout=5)
-        return append(claim, pending)
+        return append(claim, pending, opening=opening)
 
     monkeypatch.setattr(AgentTurn, "append_journal", persist)
     execution({"n": 1})
     assert calls == [batch({"n": 1})]
-    final = execution.final_batch()
+    final = execution.finish().journal
     assert final == batch({"n": 2}, start=1)
     claim = execution.claim
     result = claim.turn.session.settle_turn(claim, TurnOutcome(kind="completed"), journal=final)
     assert result is models.SettleResult.SETTLED
     claim.turn.refresh_from_db()
     assert claim.turn.updates == [{"n": 1}, {"n": 2}]
-    with pytest.raises(RuntimeError, match="closed"):
+    with pytest.raises(runners.TurnStopped, match="lost"):
         execution({"n": 3})
 
 
@@ -553,14 +551,14 @@ def test_final_batch_refuses_to_race_a_flush(during_flush, monkeypatch):
     execution = during_flush
     append = AgentTurn.append_journal
 
-    def persist(claim, pending):
-        with pytest.raises(RuntimeError, match="race"):
-            execution.final_batch()
-        return append(claim, pending)
+    def persist(claim, pending, *, opening=None):
+        finish = execution.finish()
+        assert finish.stopped.reason == "unsaved" and finish.journal is None
+        return append(claim, pending, opening=opening)
 
     monkeypatch.setattr(AgentTurn, "append_journal", persist)
-    execution({"n": 1})
-    assert execution.final_batch() is None
+    with pytest.raises(runners.TurnStopped, match="lost"):
+        execution({"n": 1})
 
 
 @pytest.mark.django_db(transaction=True)
@@ -570,11 +568,11 @@ def test_runner_returning_during_flush_releases_the_slot(session, queued, runner
     entered, release = Event(), Event()
     emissions = []
 
-    def delayed_append(claim, pending):
+    def delayed_append(claim, pending, *, opening=None):
         entered.set()
         assert release.wait(timeout=10)
         try:
-            return append(claim, pending)
+            return append(claim, pending, opening=opening)
         finally:
             connection.close()
 
@@ -589,7 +587,7 @@ def test_runner_returning_during_flush_releases_the_slot(session, queued, runner
             sessions.run_next_turn(session.pk)
         finally:
             release.set()
-        with pytest.raises(sessions.TurnStopped, match="lost"):
+        with pytest.raises(runners.TurnStopped, match="lost"):
             emissions[0].result(timeout=5)
     check_unsaved(session, queued, runner, capture_tasks, usage=runner.outcome.usage)
 
@@ -640,10 +638,10 @@ def test_permanent_append_error_discards_the_rejected_batch(during_flush):
     execution = during_flush
     with (
         drivers.fail_once(AgentTurn, "save", DataError, after=True),
-        pytest.raises(sessions.TurnStopped, match="unsaved"),
+        pytest.raises(runners.TurnStopped, match="unsaved"),
     ):
         execution({"n": 1})
-    assert execution.final_batch() is None
+    assert execution.finish().journal is None
     execution.claim.turn.refresh_from_db()
     assert execution.claim.turn.updates == []
 

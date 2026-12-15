@@ -19,14 +19,19 @@ resolution remains the authorization boundary.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from django.apps import AppConfig
 from django.conf import settings
 from fastmcp import FastMCP
+from fastmcp.server.middleware.tool_injection import ToolInjectionMiddleware
+from fastmcp.tools import Tool
+from fastmcp.utilities.versions import VersionSpec
 
 from angee.base.addons import addon_contribution, addon_modules, optional_addon_module
 from angee.mcp.middleware import ActorMiddleware
@@ -52,11 +57,41 @@ MOUNT_PATH = "/mcp"
 """The external StreamableHTTP path contributed by ``angee.mcp.asgi.http_mounts``."""
 
 
+class _BuiltinServer(FastMCP[Any]):
+    """Validate the final target, including versioned, transformed and hashed lookups."""
+
+    async def get_tool(self, name: str, version: VersionSpec | None = None) -> Tool | None:
+        from angee.mcp.graphql import require_actor_tool
+
+        tool = await super().get_tool(name, version)
+        if tool is not None:
+            require_actor_tool(tool)
+        return tool
+
+
+def validate_registrations(server: FastMCP) -> None:
+    """Check provider and middleware registrations before FastMCP applies request visibility or authorization."""
+    from angee.mcp.graphql import require_actor_tool
+
+    async def registered() -> list[Tool]:
+        return [tool for provider in server.providers for tool in await provider.list_tools()]
+
+    # Uvicorn imports the application on its event loop. Give the synchronous
+    # registry constructor its own loop, independent of any request context.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        tools = pool.submit(asyncio.run, registered()).result()
+    for middleware in server.middleware:
+        if isinstance(middleware, ToolInjectionMiddleware):
+            tools.extend(middleware.injected_tools)
+    for tool in sorted(tools, key=lambda item: item.key):
+        require_actor_tool(tool)
+
+
 @cache
 def mcp_server() -> FastMCP:
     """Return the process-wide FastMCP server, built and tool-registered once."""
 
-    server = FastMCP(
+    server = _BuiltinServer(
         name="angee",
         auth=RebacTokenVerifier(),
         middleware=[ActorMiddleware()],
@@ -64,6 +99,7 @@ def mcp_server() -> FastMCP:
     )
     for registrar in _registrars():
         registrar(server)
+    validate_registrations(server)
     return server
 
 

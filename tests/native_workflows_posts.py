@@ -36,12 +36,13 @@ from rebac.roles import revoke as revoke_role
 
 from angee.agents.context import record_view_context
 from angee.agents.models import JournalResult
+from angee.agents.protocol import TURN_EFFECT_UNKNOWN_NOTE
 from angee.agents.provisioning import ProvisioningError, provision_agent
 from angee.agents.reader_role import RESOURCE_READER_ROLE
 from angee.agents.runners import TurnOutcome
 from angee.agents.sessions import run_next_turn
 from angee.agents.testing import drivers
-from angee.agents.testing.drivers import FakeRunner, tool_call_updates, update_chunk
+from angee.agents.testing.drivers import FakeRunner, RecordingSink, emit_all, tool_call_updates, update_chunk
 from angee.agents_runtime_pydantic.runtime import PydanticAIRuntime
 from angee.agents_runtime_pydantic.toolsets import AngeeToolset, ToolGrantAccess
 from angee.base.models.identity import instance_from_public_id
@@ -101,8 +102,7 @@ def emitting(*updates):
     """A provider stand-in that streams the given saved updates during its turn."""
 
     def during_turn(session, turn, emit):
-        for update in updates:
-            emit(update)
+        emit_all(emit, updates)
 
     return during_turn
 
@@ -721,20 +721,22 @@ class CommentReplyTests(TransactionTestCase):
         self.assertEqual(self.step(run, "schedule").status, "skipped")
         self.assertFalse(self.replies().exists())
 
-    def test_grounded_answer_prepares_the_reply_beside_failed_calls(self):
+    def test_grounded_answer_prepares_the_reply_beside_an_unknown_call(self):
         run, session = self.grounded_run("grounded-answer")
         self.fake.during_turn = emitting(
-            *tool_call_updates("web_search", "call-1", failed=True),
+            *tool_call_updates("web_search", "call-1")[:-1],
             *tool_call_updates("web_search", "call-2", output="Two results."),
             *tool_call_updates("fetch_url", "call-3", output="Page text."),
         )
         self.complete(run, session)
         self.assertEqual((run.status, run.outcome, self.replies().count()), ("succeeded", "scheduled", 1))
         self.assertEqual(self.step(run).output["text"], "A useful answer.")
+        notes = step_notes(self.step(run))
+        self.assertEqual(notes[0]["message"], TURN_EFFECT_UNKNOWN_NOTE)
         self.assertEqual(
-            [(note["kind"], note["data"]) for note in step_notes(self.step(run)) if note.get("kind") == "tool_call"],
+            [(note["kind"], note["data"]) for note in notes if note.get("kind") == "tool_call"],
             [("tool_call", {"tool": tool, "status": status}) for tool, status in (
-                ("web_search", "failed"), ("web_search", "completed"), ("fetch_url", "completed"),
+                ("web_search", "unknown"), ("web_search", "completed"), ("fetch_url", "completed"),
             )],
         )
 
@@ -929,7 +931,8 @@ class CommentReplyTests(TransactionTestCase):
         run, session = self.waiting_run()
 
         def inspect_tools(current, turn, emit):
-            toolset = AngeeToolset(ToolGrantAccess(self.agent.principal_subject()), str(self.server.sqid))
+            access = ToolGrantAccess(self.agent.principal_subject(), execution=RecordingSink())
+            toolset = AngeeToolset(access, str(self.server.sqid))
             tools = async_to_sync(toolset.get_tools)(SimpleNamespace(max_retries=0))
             self.assertEqual(set(tools), READ_TOOLS)
             self.assertTrue(all(tool.tool_def.metadata["annotations"]["readOnlyHint"] for tool in tools.values()))
@@ -1132,7 +1135,8 @@ class CommentReplyTests(TransactionTestCase):
             self.assertEqual(provision_agent(self.agent), "Provisioned in process.")
             MCPTool.objects.sync_builtin()
         self.waiting_run()
-        toolset = AngeeToolset(ToolGrantAccess(self.agent.principal_subject()), str(self.server.sqid))
+        access = ToolGrantAccess(self.agent.principal_subject(), execution=RecordingSink())
+        toolset = AngeeToolset(access, str(self.server.sqid))
         tools = async_to_sync(toolset.get_tools)(SimpleNamespace(max_retries=0))
         self.assertEqual(set(tools), READ_TOOLS)
 

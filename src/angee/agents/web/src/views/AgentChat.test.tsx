@@ -535,6 +535,11 @@ test("keeps settled tool activity, sources and safe Markdown after a live or rep
     });
     await agent.update("s-1", {
       sessionUpdate: "tool_call_update",
+      toolCallId: "unknown-write", title: "Save notes", status: "failed",
+      _meta: { "angee/outcome": "unknown" },
+    });
+    await agent.update("s-1", {
+      sessionUpdate: "tool_call_update",
       toolCallId: "failed-search",
       title: "Unavailable notes",
       status: "failed",
@@ -563,6 +568,7 @@ test("keeps settled tool activity, sources and safe Markdown after a live or rep
   async function expectSettledActivity(): Promise<void> {
     await screen.findByText(failure);
     const interrupted = screen.getByText("Scan related notes", { selector: "summary" });
+    expect(screen.getByText("Save notes").textContent).toContain("Result unknown");
     expect(interrupted.textContent).toContain("Interrupted");
     fireEvent.click(interrupted);
     expect(within(interrupted.closest("details")!).getByText(/First page scanned/)).toBeTruthy();

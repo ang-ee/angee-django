@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
-from time import monotonic
 from typing import Any, TypedDict, cast
 
 from asgiref.sync import async_to_sync, sync_to_async
@@ -35,7 +33,6 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models import Model, ModelRequestContext
-from pydantic_ai.output import OutputSpec
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RunUsage, UsageLimits
 from rebac import system_context
@@ -45,14 +42,19 @@ from angee.agents.context import render_view_context
 from angee.agents.models import InferenceModel, normalize_inference_usage
 from angee.agents.runners import SessionRunner, SessionUpdateSink, TurnOutcome
 from angee.agents_runtime_pydantic.acp import (
-    BufferedToolUpdates,
-    ToolFailureUpdates,
+    ToolEvents,
+    ToolEvidence,
     TrackedToolUpdates,
+    TurnCheckpoint,
     approval_requests,
-    updates_for_event,
     updates_for_part,
 )
-from angee.agents_runtime_pydantic.toolsets import toolsets_for_session
+from angee.agents_runtime_pydantic.toolsets import (
+    AngeeToolset,
+    DispatchedToolset,
+    ToolGrantToolset,
+    toolsets_for_session,
+)
 from angee.base.validators import validate
 
 MAX_RESTRICTED_HISTORY_BYTES = 40_000
@@ -72,16 +74,6 @@ type SessionOutput = str | dict[str, Any] | DeferredToolRequests
 
 class PydanticAISessionRunner(SessionRunner):
     """Execute one bounded turn with pydantic-ai and return neutral state."""
-
-    def agent_capabilities(self) -> tuple[AbstractCapability[Any], ...]:
-        """Return additional native capabilities constructed for this run."""
-
-        return ()
-
-    def agent_output_type(self) -> tuple[OutputSpec[SessionOutput], ...]:
-        """Return native output forms that render text or request deferred tools."""
-
-        return (str, DeferredToolRequests)
 
     def run_turn(
         self,
@@ -105,7 +97,7 @@ class PydanticAISessionRunner(SessionRunner):
             )
             if deferred_results and not history:
                 return TurnOutcome(kind="failed", error=_DEFERRED_REPLAY_ERROR)
-        toolsets = toolsets_for_session(session)
+        toolsets = toolsets_for_session(session, emit)
         inference_model = agent.inference_model(model)
         model_settings = agent.runtime_backend.model_settings(model) if model is not None else None
         limits = _usage_limits(bounded=bounded)
@@ -150,27 +142,25 @@ class PydanticAISessionRunner(SessionRunner):
         bounded: bool = False,
         deployment_check: _DeploymentCheck | None = None,
     ) -> TurnOutcome:
-        async with asyncio.timeout(deadline - monotonic()), inference_model as model:
+        async with emit.runner(deadline) as work, work, inference_model as model:
             updates = TrackedToolUpdates(emit)
-            capabilities = [*self.agent_capabilities(), ToolFailureUpdates(updates)]
-            buffered_updates = None
+            project = ToolEvents(deferred)
+            publish = sync_to_async(updates, thread_sensitive=True)
+            capabilities: list[AbstractCapability[Any]] = [ToolEvidence(updates)]
             if deployment_check is not None:
                 capabilities.append(deployment_check)
-            if bounded:
-                buffered_updates = BufferedToolUpdates(updates, deferred)
-                capabilities.append(buffered_updates)
-            output_type = self.agent_output_type()
-            if output_schema is not None:
-                # The answer is an object under the schema instead of text; the validator below asks again on a miss.
-                answer_type = StructuredDict(output_schema, name="answer")
-                output_type = tuple(answer_type if kind is str else kind for kind in output_type)
+            capabilities.append(TurnCheckpoint(emit))
+            answer_type = str if output_schema is None else StructuredDict(output_schema, name="answer")
             agent: Agent[None, SessionOutput] = Agent(
                 model=model,
                 model_settings=model_settings,
                 instructions=instructions,
-                toolsets=toolsets,
+                toolsets=[
+                    tools if type(tools) in (AngeeToolset, ToolGrantToolset) else DispatchedToolset(tools, emit)
+                    for tools in toolsets
+                ],
                 capabilities=capabilities,
-                output_type=output_type,
+                output_type=(answer_type, DeferredToolRequests),
             )
             if output_schema is not None:
                 agent.output_validator(_matching(output_schema))
@@ -187,7 +177,7 @@ class PydanticAISessionRunner(SessionRunner):
                 emit.record_usage(usage)
 
             try:
-                if buffered_updates is None:
+                if not bounded:
                     result: AgentRunResult[SessionOutput] | None = None
                     async with agent.run_stream_events(prompt, **options) as events:
                         async for event in events:
@@ -195,10 +185,10 @@ class PydanticAISessionRunner(SessionRunner):
                                 result = event.result
                                 record_usage(result.usage)
                                 continue
-                            for update in updates_for_event(event):
-                                await sync_to_async(updates, thread_sensitive=True)(update)
+                            for update in project(event):
+                                await publish(update)
                 else:
-                    result = await _run_buffered(agent, prompt, buffered_updates, options, record_usage)
+                    result = await _run_buffered(agent, prompt, project, publish, options, record_usage)
             except _RestrictedRequestTooLarge as error:
                 return await _failed_outcome(updates, str(error))
             except UsageLimitExceeded:
@@ -234,9 +224,7 @@ class PydanticAISessionRunner(SessionRunner):
             answer = None
             if isinstance(output, dict):
                 answer, output = output, json.dumps(output, indent=2, ensure_ascii=False)
-            elif not isinstance(output, str):
-                raise TypeError("Pydantic AI session output must be text, an object or a deferred tool request.")
-            if buffered_updates is not None and not output.strip():
+            if bounded and not output.strip():
                 return TurnOutcome(
                     kind="failed", usage=usage,
                     error="The model returned no answer. Retry or narrow your question.",
@@ -248,7 +236,7 @@ class PydanticAISessionRunner(SessionRunner):
                 output=answer,
                 replay_state=replay_state,
             )
-        if buffered_updates is not None:
+        if bounded:
             for update in updates_for_part(TextPart(outcome.text)):
                 await sync_to_async(emit, thread_sensitive=True)(update)
         return outcome
@@ -271,7 +259,7 @@ def _matching(schema: dict[str, Any]) -> Any:
 async def _failed_outcome(updates: TrackedToolUpdates, message: str) -> TurnOutcome:
     """Settle open tool work before returning one public runtime failure."""
 
-    await sync_to_async(updates.fail_open, thread_sensitive=True)(message)
+    await sync_to_async(updates.fail_refused, thread_sensitive=True)()
     return TurnOutcome(kind="failed", error=message)
 
 
@@ -321,7 +309,8 @@ class _RunOptions(TypedDict):
 async def _run_buffered(
     agent: Agent[Any, SessionOutput],
     prompt: str | list[str] | None,
-    updates: BufferedToolUpdates,
+    project: ToolEvents,
+    publish: Callable[[dict[str, Any]], Awaitable[None]],
     options: _RunOptions,
     record_usage: Callable[[RunUsage], None],
 ) -> AgentRunResult[SessionOutput] | None:
@@ -335,7 +324,8 @@ async def _run_buffered(
             elif Agent.is_call_tools_node(node):
                 async with node.stream(run.ctx) as events:
                     async for event in events:
-                        await updates.publish(event)
+                        for update in project(event):
+                            await publish(update)
     return run.result
 
 

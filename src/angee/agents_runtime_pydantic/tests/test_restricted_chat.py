@@ -31,6 +31,7 @@ from angee.agents.context import admitted_view_context, render_view_context
 from angee.agents.models import AgentLifecycle, RuntimeStatus, TurnStatus
 from angee.agents.protocol import PUBLIC_SOURCES_META
 from angee.agents.tasks import run_session
+from angee.agents.testing.drivers import compiled_writer
 from angee.agents.testing.providers import make_provider
 from angee.agents.testing.schemas import console_schema
 from angee.agents_integrate_ollama.backend import OllamaInferenceBackend
@@ -116,12 +117,17 @@ def test_restricted_tools_use_agent_grants_and_publish_scoped_evidence(
             ("unselected_probe", forbidden_probe, True, False, False),
             ("approval_probe", forbidden_probe, True, False, True),
         ):
-            registry.add_tool(Tool.from_function(
-                body,
-                name=name,
-                annotations=ToolAnnotations(readOnlyHint=read_only, openWorldHint=open_world),
-                meta=ACTOR_EXECUTION_META,
-            ))
+            tool = (
+                compiled_writer(name)
+                if not read_only
+                else Tool.from_function(
+                    body,
+                    name=name,
+                    annotations=ToolAnnotations(readOnlyHint=read_only, openWorldHint=open_world),
+                    meta=ACTOR_EXECUTION_META,
+                )
+            )
+            registry.add_tool(tool)
             row = MCPTool.objects.create(server=server, name=name, requires_approval=name == "approval_probe")
             if selected:
                 agent.mcp_tools.add(row)
@@ -411,7 +417,7 @@ def test_restricted_history_marks_oversized_dialogue_and_refuses_an_overbudget_c
         requests.append(list(messages))
         return ModelResponse(parts=[TextPart("A short answer.")])
 
-    monkeypatch.setattr(runner_module, "toolsets_for_session", lambda selected: [])
+    monkeypatch.setattr(runner_module, "toolsets_for_session", lambda selected, execution: [])
     monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(respond))
     accepted = session.post("é" * 24_000, actor=owner)
     run_session.run(session.pk)

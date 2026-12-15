@@ -20,7 +20,7 @@ from django.test.utils import CaptureQueriesContext
 from rebac import actor_context, current_actor, system_context
 from rebac.models import PermissionAuditEvent
 
-from angee.agents import provisioning, sessions
+from angee.agents import protocol, provisioning, sessions
 from angee.agents.models import (
     ACTIVE_TURN_DELETE_MESSAGE,
     JournalBatch,
@@ -638,13 +638,11 @@ def test_tool_calls_fold_the_saved_transcript_per_call_and_select_by_tool_name(
         *tool_call_updates("search_catalogue", "call-1", output="Catalogue offline.", failed=True),
         _chunk("Trying again."),
         *tool_call_updates("search_catalogue", "call-2", output={"hits": 2}),
-        {"sessionUpdate": "tool_call_update", "toolCallId": "call-never-opened", "status": "completed"},
         *tool_call_updates("open_page", "call-3", output="Page text.")[:2],
     ]
 
     def emit_saved(active: Any, running: Any, emit: SessionUpdateSink) -> None:
-        for update in saved:
-            emit(update)
+        drivers.emit_all(emit, saved)
 
     runner.during_turn = emit_saved
     turn = session.post("Look it up")
@@ -652,12 +650,14 @@ def test_tool_calls_fold_the_saved_transcript_per_call_and_select_by_tool_name(
 
     turn.refresh_from_db()
     assert turn.updates == saved
+    turn.updates.append({"sessionUpdate": "tool_call_update", "toolCallId": "call-never-opened", "status": "completed"})
+    assert turn.tool_calls()[-1].field_meta == {"angee/outcome": "unknown"}
     assert [
         (call.tool_call_id, call.title, call.status, call.raw_input, call.raw_output) for call in turn.tool_calls()
     ] == [
         ("call-1", "search_catalogue", "failed", {"query": "call-1"}, "Catalogue offline."),
         ("call-2", "search_catalogue", "completed", {"query": "call-2"}, {"hits": 2}),
-        ("call-3", "open_page", "in_progress", {"query": "call-3"}, None),
+        ("call-3", "open_page", "failed", {"query": "call-3"}, protocol.TOOL_RESULT_UNKNOWN),
     ]
     assert [call.tool_call_id for call in turn.tool_calls("open_page", "absent_tool")] == ["call-3"]
     assert turn.tool_calls("absent_tool") == ()
@@ -698,9 +698,9 @@ def test_flush_and_final_batch_check_the_agent_principal(
     append = AgentTurn.append_journal
     actors: list[Any] = []
 
-    def append_as_agent(claim: TurnClaim, batch: JournalBatch) -> JournalResult:
+    def append_as_agent(claim: TurnClaim, batch: JournalBatch, *, opening: str | None = None) -> JournalResult:
         actors.append(current_actor())
-        return append(claim, batch)
+        return append(claim, batch, opening=opening)
 
     def stream(active: Any, running: Any, emit: SessionUpdateSink) -> None:
         monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 0)

@@ -49,6 +49,7 @@ export const enAgentsMessages: Record<string, string> = {
   "chat.tool": "Tool",
   "chat.toolSources": "Tool sources",
   "chat.toolInterrupted": "Interrupted",
+  "chat.toolUnknown": "Result unknown",
   "chat.scrollToBottom": "Scroll to latest",
   "chat.commands": "Slash commands",
   "chat.commandsEmpty": "No matching commands",

@@ -15,6 +15,14 @@ function toolParts(message: ChatMessage | undefined): Extract<ChatPart, { kind: 
 }
 
 describe("foldIntoLog", () => {
+  it("exports unknown results without treating them as retryable failures", () => {
+    const opened = foldIntoLog([], note({ sessionUpdate: "tool_call", toolCallId: "w", title: "Write", status: "pending" }));
+    const log = foldIntoLog(opened, note({ sessionUpdate: "tool_call_update", toolCallId: "w", status: "failed",
+      _meta: { "angee/outcome": "unknown" } }));
+    expect(toolParts(log[0])[0]).toMatchObject({ outcome: "unknown" });
+    expect(convertMessage(log[0]!).content).toMatchObject([{ args: { outcome: "unknown" }, isError: false }]);
+  });
+
   it("derives a stable assistant id from the persisted turn user id", () => {
     const initial: ChatMessage[] = [
       { id: "user-atn_1", role: "user", parts: [{ kind: "text", text: "Hello" }] },
