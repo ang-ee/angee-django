@@ -49,7 +49,6 @@ from angee.agents.protocol import (
     TOOL_OUTCOME_UNKNOWN,
     TOOL_PAYLOAD_OMITTED,
     TURN_INTERRUPTED_MESSAGE,
-    TURN_PROGRESS_UNSAVED_MESSAGE,
     TURN_RUNTIME_FAILURE_MESSAGE,
     minimal_tool_update,
 )
@@ -186,6 +185,7 @@ class Finish:
     journal: JournalBatch | None
     stopped: TurnStopped | None
     usage: dict[str, int]
+    rejection: JournalResult | None
 
 
 _PROPOSAL_FIELDS = {"sessionUpdate", "toolCallId", "title", "status", "rawInput"}
@@ -263,6 +263,7 @@ class TurnExecution:
         self._dropped_items = self._dropped_bytes = self._reduced_items = 0
         self._waiting: _Write | None = None
         self._flushing = False
+        self._rejection: JournalResult | None = None
         self._closed = False
         self._frozen: Finish | None = None
         self._task: asyncio.Task[Any] | None = None
@@ -395,6 +396,10 @@ class TurnExecution:
     def _lose(self, reason: StopReason, *, withdraw: _Invocation | None = None) -> TurnStopped:
         with self._transition():
             return self._refuse_locked(reason, withdraw=withdraw)
+
+    def interrupt(self, reason: StopReason) -> None:
+        """Cancel runner work from another thread, preserving the first cause and frozen evidence."""
+        self._lose(reason)
 
     def _watchdog(self) -> None:
         with self._transition():
@@ -841,16 +846,18 @@ class TurnExecution:
                         self._stored_bytes += size
                         if result is JournalResult.STOPPED:
                             self._lose_locked("stop")
-                    elif result is JournalResult.UNSAVED and self._calls:
-                        # Settlement can isolate a rejected record from earlier tool evidence.
-                        self._lose_locked("unsaved")
                     elif result is not None:
-                        self._pending.clear()
-                        self._calls.clear()
-                        self._pending_bytes = self._reserved_bytes = 0
-                        waiting = None
+                        # The runner may already be stopping when the database rejects this batch.
+                        self._rejection = result
+                        # Keep unsaved tool evidence for isolation during settlement.
+                        if result is not JournalResult.UNSAVED or not self._calls:
+                            self._pending.clear()
+                            self._calls.clear()
+                            self._pending_bytes = self._reserved_bytes = 0
+                            waiting = None
                         self._lose_locked(_REJECTED[result])
                     elif opening is not None:
+                        self._rejection = JournalResult.UNSAVED
                         self._lose_locked("uncertain")
                     else:
                         # Ordinary writes retry. Until then even a previously
@@ -880,6 +887,7 @@ class TurnExecution:
         self._closed = True
         journal = None
         if self._flushing:
+            self._rejection = JournalResult.UNSAVED
             self._lose_locked("unsaved")
         else:
             for ident, call in self._calls.items():
@@ -889,7 +897,7 @@ class TurnExecution:
                     self._append_locked(_Write((record,), result=call))
             if self._pending:
                 journal = JournalBatch(self._stored, tuple(item for item, _ in self._pending))
-        self._frozen = Finish(journal, self._stopped, (usage or self._usage).copy())
+        self._frozen = Finish(journal, self._stopped, (usage or self._usage).copy(), self._rejection)
         return {
             "turn": self.claim.turn_id,
             "attempt": self.claim.attempt,
@@ -1010,7 +1018,7 @@ def run_next_turn(session_id: int, turn_id: int | None = None) -> None:
         stopped = finish.stopped or stopped
         if interrupted and stopped is None:
             logger.warning("Agent turn %s was interrupted.", claim.turn_id)
-        if stopped is not None and stopped.reason == "lost":
+        if finish.rejection is JournalResult.LOST or (stopped is not None and stopped.reason == "lost"):
             logger.info("Agent turn %s attempt %s lost its claim.", claim.turn_id, claim.attempt)
             return
         _settle(
@@ -1019,6 +1027,7 @@ def run_next_turn(session_id: int, turn_id: int | None = None) -> None:
             outcome=outcome,
             stopped=stopped,
             journal=finish.journal,
+            rejection=finish.rejection,
             usage=finish.usage,
             until=deadline + TASK_SETTLEMENT_RESERVE_SECONDS,
         )
@@ -1036,6 +1045,7 @@ def _settle_once(
     usage: Mapping[str, int],
     remaining: float,
     recovery: JournalRecovery | None,
+    rejection: JournalResult | None,
 ) -> SettleResult:
     """Return after one settlement transaction and its commit callbacks."""
 
@@ -1045,7 +1055,9 @@ def _settle_once(
             database_timeout(timedelta(seconds=min(remaining, 2.0)), setting="lock_timeout"),
             transaction.atomic(),
         ):
-            return session.settle_turn(claim, outcome, stopped=stopped, journal=journal, usage=usage, recovery=recovery)
+            return session.settle_turn(
+                claim, outcome, stopped=stopped, journal=journal, usage=usage, recovery=recovery, rejection=rejection
+            )
 
 
 def _settle(
@@ -1057,6 +1069,7 @@ def _settle(
     journal: JournalBatch | None,
     usage: Mapping[str, int],
     until: float,
+    rejection: JournalResult | None = None,
 ) -> None:
     """Retry persistence within the reserve. Isolate rejected content from prior confirmed results."""
 
@@ -1074,6 +1087,7 @@ def _settle(
                 usage=usage,
                 remaining=remaining,
                 recovery=recovery,
+                rejection=rejection,
             )
             if result is SettleResult.REFUSED:
                 _log_settle(claim, result, content=False)
@@ -1092,8 +1106,8 @@ def _settle(
                 for key, value in usage.items()
                 if isinstance(key, str) and type(value) is int and storable_json(key) == key
             }
-            outcome = TurnOutcome(kind="failed", error=TURN_PROGRESS_UNSAVED_MESSAGE)
-            stopped = None
+            outcome = None
+            rejection = rejection or JournalResult.UNSAVED
         except OperationalError, InterfaceError:
             close_old_connections()
             left = until - monotonic()

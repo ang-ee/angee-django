@@ -9,8 +9,9 @@ pitfalls belong to the `integrate-bridges` skill.
   says it stops within one reconciler tick; the loop that achieves it wakes on a
   bound (shorter than the tick) and checks: (1) the persisted desired-state, so a
   cooperative stop never waits on an idle socket; (2) a process-local
-  `worker_shutting_down` event, or a warm SIGTERM wedges behind the pool's
-  blocking join until SIGKILL; (3) that it still holds its advisory lock —
+  event set through [`on_shutdown_requested`](../../../drain.py), so warm
+  SIGTERM wakes the session outside the signal handler before the pool joins,
+  and (3) that it still holds its advisory lock —
   Postgres advisory locks are connection-scoped, and a DB reconnect drops the
   lock under a live process, so the holder must exit for a clean reconciler
   restart instead of racing a duplicate against shared state. Celery fills

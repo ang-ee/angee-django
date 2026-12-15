@@ -46,6 +46,40 @@ ordinary recovery use the default queue and the workflow tick follows
 worker's `-Q` and the general worker's `-X`. Changing only the host setting
 can leave messages without a consumer.
 
+## Graceful stop
+
+Send warm SIGTERM to the Celery **parent only**. It stops intake and lets
+running tasks continue until the drain delay expires. Leave `REMAP_SIGTERM`
+unset. Workers reject it at startup because it can turn a warm stop into
+a cold one. Set `ANGEE_JOBS_DRAIN_DELAY` to a finite, nonnegative number
+of seconds within Python's threading timeout limit. Workers validate it at startup.
+
+The [drain thread](drain.py) checks for shutdown every 0.2 seconds. It
+immediately wakes live bridge sessions. After `ANGEE_JOBS_DRAIN_DELAY`
+(10 seconds by [default](autoconfig.py)), it creates a marker at the
+worker's unique temporary path in `ANGEE_JOBS_DRAIN_FILE` and logs the
+worker, delay and pool under `angee.jobs.drain`. In a threads pool it
+also notifies holders directly. If marker creation fails, the parent retries
+with bounded backoff until it succeeds or the pool joins. Prefork children
+check the marker on startup and every 0.5 seconds. A child that cannot
+start its watcher or complete the first check refuses to start.
+On Linux, the drain does not cover replacement children created after a child crash.
+The parent removes the marker after the pool joins. A killed worker's
+marker is never reused.
+
+Register a short callback with `on_shutdown_requested` for an immediate
+parent wake or `on_drain` for a task holder. Supply a stable `dispatch_uid`.
+Register holders at both `worker_init` and `worker_process_init` to cover
+threads, fork and spawn. Registrations are idempotent per process.
+`draining()` lets a holder recheck admission after waiting for locks.
+
+Allow **at least the delay plus 30 seconds** of supervisor grace on workers
+that run [agent turns](../agents/README.md#turn-leases). Celery task limits
+still apply. Blocked calls can outlast the grace. Group TERM can kill
+prefork children immediately, and a 10-second grace leaves no time for
+settlement at the default delay. Quiesce work before restarting under
+either policy. Forced exits still rely on expiry and recovery.
+
 ## Broker timeouts
 
 [Jobs defaults](autoconfig.py) apply to all hosts on code upgrade. Redis gets

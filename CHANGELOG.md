@@ -22,6 +22,15 @@ live in code docstrings.
   (`holds_live_claims()`), or a statement of another source that names, pairs or
   cites the subject (`cited_by_statements()`), refuses the purge. No migration or
   stack re-render.
+- **[Celery workers drain on warm parent SIGTERM](src/angee/jobs/README.md#graceful-stop).**
+  Leave `REMAP_SIGTERM` unset. Workers validate `ANGEE_JOBS_DRAIN_DELAY`
+  at startup and retry marker creation on failure. Children require a working
+  watcher. Live bridges wake immediately. After 10 seconds by default, turns
+  are interrupted and workflow IO can yield at safe checkpoints. Access denial
+  and journal failure take precedence over restart advice. Workflow prompts
+  direct readers to check the step. Failed turns never replay automatically.
+  Existing group stops or short grace periods can still force recovery.
+  No migration or stack re-render (`angee stack update`) is required.
 
 - **In-memory subscriptions receive deferred worker updates on their own
   event loop.** This lets ACP clients see tool progress while a turn is
