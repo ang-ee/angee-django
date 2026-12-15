@@ -84,6 +84,30 @@ class Claimed(ClaimedBilling, ClaimedSource):
         rebac_resource_type = "extcontrib/claimed"
 
 
+class Disposable(StatementsMixin, AngeeDataModel):
+    """A subject whose owner lets its statements leave with it once it is ``spent``.
+
+    Another disposable's statements may name it as their ``partner``.
+    """
+
+    sqid_prefix = "xdp_"
+    spent = models.BooleanField(default=False)
+    name = models.CharField(max_length=100, blank=True, default="")
+    partner = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    statements = StatementRecords(
+        aspects={"identity": Aspect(fields=("name",)), "partner": Aspect(fields=("partner",))},
+        sqid_prefix="xds_",
+    )
+
+    class Meta(AngeeDataModel.Meta):
+        abstract = False
+        db_table = "test_extcontrib_disposable"
+        rebac_resource_type = "extcontrib/disposable"
+
+    def statement_purge_blocker(self) -> str | None:
+        return None if self.spent else super().statement_purge_blocker()
+
+
 class Stated(StatementsMixin, HistoryMixin, AngeeDataModel):
     """A subject whose ``status`` shares a stance column's name, recording person stances only once stated.
 
