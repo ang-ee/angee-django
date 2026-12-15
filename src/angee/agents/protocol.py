@@ -16,6 +16,7 @@ TURN_EFFECT_UNKNOWN_NOTE = (
 )
 TOOL_OUTCOME_META = "angee/outcome"
 TOOL_OUTCOME_UNKNOWN = "unknown"
+TOOL_PAYLOAD_OMITTED = "Omitted: larger than an agent turn's journal keeps."
 TOOL_RESULT_UNKNOWN = "The turn ended before this call reported its result; it may have taken effect."
 TOOL_NOT_APPLIED = "The turn ended before this call took effect."
 TOOL_EFFECT_UNCONFIRMED = (

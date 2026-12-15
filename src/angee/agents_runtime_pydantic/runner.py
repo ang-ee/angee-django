@@ -185,11 +185,11 @@ class _PreparedTurn:
     async def run(self, model: Model, emit: SessionUpdateSink) -> TurnOutcome:
         updates = TrackedToolUpdates(emit)
         project = ToolEvents(self.deferred)
-        publish = sync_to_async(updates, thread_sensitive=True)
         capabilities: list[AbstractCapability[Any]] = [ToolEvidence(updates)]
         if self.deployment_check is not None:
             capabilities.append(self.deployment_check)
-        capabilities.append(TurnCheckpoint(emit))
+        checkpoint = TurnCheckpoint(emit)
+        capabilities.append(checkpoint)
         answer_type = str if self.output_schema is None else StructuredDict(self.output_schema, name="answer")
         agent: Agent[None, SessionOutput] = Agent(
             model=model,
@@ -217,18 +217,19 @@ class _PreparedTurn:
             emit.record_usage(usage)
 
         try:
-            if not self.bounded:
-                result: AgentRunResult[SessionOutput] | None = None
-                async with agent.run_stream_events(self.prompt, **options) as events:
-                    async for event in events:
-                        if isinstance(event, AgentRunResultEvent):
-                            result = event.result
-                            record_usage(result.usage)
-                            continue
-                        for update in project(event):
-                            await publish(update)
-            else:
-                result = await _run_buffered(agent, self.prompt, project, publish, options, record_usage)
+            with checkpoint.capture_results():
+                if not self.bounded:
+                    result: AgentRunResult[SessionOutput] | None = None
+                    async with agent.run_stream_events(self.prompt, **options) as events:
+                        async for event in events:
+                            if isinstance(event, AgentRunResultEvent):
+                                result = event.result
+                                record_usage(result.usage)
+                                continue
+                            for update in project(event):
+                                await updates.publish(update)
+                else:
+                    result = await _run_buffered(agent, self.prompt, project, updates.publish, options, record_usage)
         except _RestrictedRequestTooLarge as error:
             return await _failed_outcome(updates, str(error))
         except UsageLimitExceeded:
@@ -296,7 +297,7 @@ def _matching(schema: dict[str, Any]) -> Any:
 async def _failed_outcome(updates: TrackedToolUpdates, message: str) -> TurnOutcome:
     """Settle open tool work before returning one public runtime failure."""
 
-    await sync_to_async(updates.fail_refused, thread_sensitive=True)()
+    await updates.fail_refused()
     return TurnOutcome(kind="failed", error=message)
 
 

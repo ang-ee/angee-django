@@ -561,6 +561,9 @@ jobs:
           import xml.etree.ElementTree as ET
 
           cases = list(ET.parse(sys.argv[1]).getroot().iter("testcase"))
+          for case in cases:
+              for metric in case.findall("properties/property[@name='journal_benchmark']"):
+                  print("Agent turn journal benchmark", metric.get("value"))
           skipped = sum(case.find("skipped") is not None for case in cases)
           assert cases and not skipped, f"expected executed PostgreSQL tests, got tests={len(cases)}, skipped={skipped}"
           PY

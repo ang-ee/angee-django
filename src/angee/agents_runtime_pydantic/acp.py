@@ -23,14 +23,14 @@ pydantic-ai event classes.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
-from contextlib import AbstractAsyncContextManager
+from collections.abc import Iterable, Iterator
+from contextlib import AbstractAsyncContextManager, contextmanager
 from dataclasses import dataclass
 from typing import Any
 
 from asgiref.sync import sync_to_async
 from pydantic import BaseModel, ValidationError
-from pydantic_ai import DeferredToolResults, RunContext
+from pydantic_ai import DeferredToolResults, RunContext, capture_run_messages
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, WrapToolExecuteHandler
 from pydantic_ai.exceptions import (
     ModelRetry,
@@ -45,6 +45,7 @@ from pydantic_ai.messages import (
     AgentStreamEvent,
     FunctionToolCallEvent,
     FunctionToolResultEvent,
+    ModelRequest,
     ModelResponsePart,
     PartDeltaEvent,
     PartStartEvent,
@@ -53,6 +54,7 @@ from pydantic_ai.messages import (
     ThinkingPart,
     ThinkingPartDelta,
     ToolCallPart,
+    ToolReturnPart,
     ToolSearchCallPart,
 )
 from pydantic_ai.models import ModelRequestContext
@@ -76,8 +78,20 @@ class TrackedToolUpdates:
     def require_live(self) -> None:
         self._emit.require_live()
 
-    def __call__(self, update: dict[str, Any]) -> None:
-        self._emit(update)
+    @sync_to_async
+    def _deliver(self, update: dict[str, Any]) -> TurnStopped | None:
+        # A sibling's admission failure can cancel the await while this delivery
+        # finishes. Carry the stop back as a value so a cancelled waiter never
+        # leaves the executor future holding an unobserved exception.
+        try:
+            self._emit(update)
+        except TurnStopped as stopped:
+            return stopped
+        return None
+
+    async def publish(self, update: dict[str, Any]) -> None:
+        if stopped := await self._deliver(update):
+            raise stopped
         if update.get("status") in ("completed", "failed"):
             self._refused.pop(update["toolCallId"], None)
 
@@ -93,9 +107,9 @@ class TrackedToolUpdates:
             current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
         return False
 
-    def fail_refused(self) -> None:
+    async def fail_refused(self) -> None:
         for call_id, text in tuple(self._refused.items()):
-            self(
+            await self.publish(
                 {
                     "sessionUpdate": "tool_call_update",
                     "toolCallId": call_id,
@@ -164,6 +178,23 @@ class TurnCheckpoint(AbstractCapability[None]):
     """Recheck after deployment validation and admit the final validated tool arguments."""
 
     execution: SessionUpdateSink
+    run_id: str | None = None
+
+    @contextmanager
+    def capture_results(self) -> Iterator[None]:
+        """Drain the SDK's confirmed returns if delivery stops before the last sibling event."""
+        with capture_run_messages() as messages:
+            try:
+                yield
+            except BaseException:
+                # The SDK retains even partial tool requests on interruption. A historical
+                # call can have the very same model-supplied ID, so require the SDK run ID.
+                for message in messages:
+                    if isinstance(message, ModelRequest) and self.run_id and message.run_id == self.run_id:
+                        for part in message.parts:
+                            if isinstance(part, ToolReturnPart):
+                                self.execution.recover_result(_tool_result(part))
+                raise
 
     def get_ordering(self) -> CapabilityOrdering:
         return CapabilityOrdering(position="innermost")
@@ -184,6 +215,7 @@ class TurnCheckpoint(AbstractCapability[None]):
         tool_def: ToolDefinition,
         args: dict[str, Any],
     ) -> dict[str, Any]:
+        self.run_id = ctx.run_id
         admission = await sync_to_async(self.execution.open_call, thread_sensitive=True)(
             call.tool_call_id,
             title=call.tool_name,
@@ -213,7 +245,7 @@ class ToolEvents:
             if event.tool_call_id in self._skipped:
                 self._skipped.remove(event.tool_call_id)
                 return
-            yield _tool_result(event)
+            yield _tool_result(event.part)
         elif isinstance(event, PartStartEvent):
             yield from updates_for_part(event.part)
         elif isinstance(event, PartDeltaEvent):
@@ -261,18 +293,18 @@ def _tool_call(part: Any) -> dict[str, Any]:
     }
 
 
-def _tool_result(event: FunctionToolResultEvent) -> dict[str, Any]:
+def _tool_result(part: ToolReturnPart[Any]) -> dict[str, Any]:
     update = {
         "sessionUpdate": "tool_call_update",
-        "toolCallId": event.tool_call_id,
-        "status": "completed" if event.part.outcome == "success" else "failed",
-        "rawOutput": _json_value(event.part.content),
+        "toolCallId": part.tool_call_id,
+        "status": "completed" if part.outcome == "success" else "failed",
+        "rawOutput": _json_value(part.content),
     }
-    if isinstance(event.part.metadata, dict):
-        if event.part.metadata.get(TOOL_OUTCOME_META) == TOOL_OUTCOME_UNKNOWN:
+    if isinstance(part.metadata, dict):
+        if part.metadata.get(TOOL_OUTCOME_META) == TOOL_OUTCOME_UNKNOWN:
             update["status"] = "failed"
             update["_meta"] = {TOOL_OUTCOME_META: TOOL_OUTCOME_UNKNOWN}
-        elif update["status"] == "completed" and (sources := event.part.metadata.get(PUBLIC_SOURCES_META)):
+        elif update["status"] == "completed" and (sources := part.metadata.get(PUBLIC_SOURCES_META)):
             update["_meta"] = {PUBLIC_SOURCES_META: _json_value(sources)}
     return update
 

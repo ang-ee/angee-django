@@ -236,6 +236,11 @@ class RecordingSink(list[dict[str, Any]]):
     def __call__(self, update: dict[str, Any]) -> None:
         self.append(update)
 
+    def recover_result(self, update: dict[str, Any]) -> None:
+        latest = next((item for item in reversed(self) if item.get("toolCallId") == update["toolCallId"]), None)
+        if latest and latest["status"] == "in_progress":
+            self(update)
+
     def record_usage(self, usage: Mapping[str, int]) -> None:
         self.usage = dict(usage)
 

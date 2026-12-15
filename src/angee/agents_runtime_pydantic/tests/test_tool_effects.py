@@ -3,6 +3,7 @@
 import asyncio
 import json
 from contextlib import nullcontext
+from threading import Event
 from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -13,7 +14,7 @@ import strawberry
 from asgiref.sync import async_to_sync
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
-from django.db import connection, transaction
+from django.db import OperationalError, connection, transaction
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
@@ -21,7 +22,7 @@ from pydantic import TypeAdapter
 from pydantic_ai import ModelRetry, Tool
 from pydantic_ai.exceptions import RunCancelled, SkipToolExecution, ToolFailed
 from pydantic_ai.mcp import MCPToolset
-from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets.function import FunctionToolset
@@ -473,6 +474,35 @@ def configure_runtime(monkeypatch, bounded, model):
     monkeypatch.setattr(apps.get_model("agents", "Agent"), "inference_model", lambda self, selected: model)
 
 
+def test_large_remote_result_is_reduced_and_the_turn_continues(session, monkeypatch):
+    registry = FastMCP("external")
+    payload = "x" * (70 * 1024)
+    seen = []
+
+    @registry.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    def probe():
+        return payload
+
+    async def stream(messages, info):
+        for part in messages[-1].parts:
+            if isinstance(part, ToolReturnPart):
+                seen.append(part.model_response_str())
+                yield "done"
+                return
+        yield {0: DeltaToolCall(name="probe", json_args="{}", tool_call_id="remote-id")}
+
+    monkeypatch.setattr(runner, "toolsets_for_session", lambda selected, execution: [remote(execution, registry)])
+    configure_runtime(monkeypatch, False, FunctionModel(stream_function=stream))
+    turn = session.post("Read a large result")
+    sessions.run_next_turn(session.pk)
+    turn.refresh_from_db()
+    assert (turn.status, turn.text) == ("completed", "done"), turn.error
+    assert len(seen) == 1 and payload in seen[0]
+    (call,) = turn.tool_calls()
+    assert (call.tool_call_id, call.title, call.status) == ("remote-id", "probe", "completed")
+    assert call.raw_output == protocol.TOOL_PAYLOAD_OMITTED
+
+
 @pytest.mark.parametrize("bounded", [False, True])
 @pytest.mark.parametrize("failure", [False, True])
 def test_real_turn_executes_parallel_tools_once(session, monkeypatch, bounded, failure):
@@ -506,6 +536,89 @@ def test_real_turn_executes_parallel_tools_once(session, monkeypatch, bounded, f
             "in_progress",
             call.status,
         ]
+
+
+@pytest.mark.parametrize("after", [False, True], ids=["before-commit", "lost-ack"])
+@pytest.mark.parametrize("strict", [False, True], ids=["capacity", "admission"])
+@pytest.mark.parametrize("bounded", [False, True])
+def test_parallel_sdk_results_survive_failed_flush(session, monkeypatch, after, strict, bounded):
+    # Hold the failing write until the parallel tasks have returned to the SDK.
+    # A third admission must not dispatch if its strict commit is unconfirmed.
+    started = asyncio.Event()
+    in_flight = Event()
+    returned = Event()
+    effects = []
+    completed = []
+    failed = []
+    payload = "r" * 1450
+
+    def done(task):
+        if not task.cancelled() and task.exception() is None:
+            completed.append(task)
+            if len(completed) == (2 if strict else 3):
+                returned.set()
+
+    async def effect(name):
+        effects.append(name)
+        if len(effects) == (2 if strict else 3):
+            started.set()
+        await started.wait()
+        if strict:
+            assert await asyncio.to_thread(in_flight.wait, 5)
+        asyncio.current_task().add_done_callback(done)
+        return payload + name
+
+    async def first():
+        return await effect("first")
+
+    async def second():
+        return await effect("second")
+
+    async def third():
+        return await effect("third")
+
+    before = runner.TurnCheckpoint.before_tool_execute
+
+    async def admit(self, ctx, *, call, **kwargs):
+        if strict and call.tool_name == "third":
+            await asyncio.wait_for(started.wait(), 5)
+        return await before(self, ctx, call=call, **kwargs)
+
+    model = apps.get_model("agents", "AgentTurn")
+    append = model.append_journal
+
+    def persist(claim, batch, *, opening=None):
+        if not failed and (
+            (strict and opening and json.loads(batch.items[-1])["title"] == "third")
+            or (not strict and not opening and json.loads(batch.items[0]).get("status") == "completed")
+        ):
+            in_flight.set()
+            assert returned.wait(5)
+            failed.append(batch)
+            if after:
+                append(claim, batch, opening=opening)
+            raise OperationalError("injected")
+        return append(claim, batch, opening=opening)
+
+    monkeypatch.setattr(runner.TurnCheckpoint, "before_tool_execute", admit)
+    monkeypatch.setattr(model, "append_journal", persist)
+    monkeypatch.setattr(sessions, "TURN_BATCH_MAX_BYTES", 2500)
+    monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 3600)
+    monkeypatch.setattr(runner, "toolsets_for_session", lambda *args: [FunctionToolset([first, second, third])])
+    configure_runtime(
+        monkeypatch, bounded, TestModel(call_tools=["first", "second", "third"], custom_output_text="done")
+    )
+    turn = session.post("Parallel returns")
+    sessions.run_next_turn(session.pk)
+    turn.refresh_from_db()
+    assert len(failed) == 1 and sorted(effects) == (["first", "second"] if strict else ["first", "second", "third"])
+    assert turn.status == ("failed" if strict else "completed")
+    if strict:
+        assert turn.error == protocol.TURN_PROGRESS_UNSAVED_MESSAGE
+    assert sorted(item["rawOutput"] for item in turn.updates if item.get("status") == "completed") == sorted(
+        payload + name for name in effects
+    )
+    assert turn.effective_updates() == turn.updates
 
 
 def grant_builtin(session, name):

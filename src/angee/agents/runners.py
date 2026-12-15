@@ -56,7 +56,15 @@ class SessionUpdateSink(Protocol):
     """Receive progress and confirmed usage before the runner awaits cleanup."""
 
     def __call__(self, update: dict[str, Any]) -> None:
-        """Emit progress, proposals and results. Only open_call writes an opening."""
+        """Emit progress, proposals and results. Only open_call writes an opening.
+
+        Progress may be dropped. Oversized, deeply nested or over-budget payloads
+        become TOOL_PAYLOAD_OMITTED while identities, statuses and outcomes survive.
+        Overlong call IDs and titles are refused by their encoded JSON text size.
+        """
+
+    def recover_result(self, update: dict[str, Any]) -> None:
+        """On interrupted delivery, consume an outstanding result reservation once, without I/O."""
 
     def runner(self, deadline: float) -> AbstractAsyncContextManager[AbstractAsyncContextManager[None]]:
         """Enter first inside the runner task. Put setup and work inside the yielded deadline scope.

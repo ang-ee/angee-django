@@ -131,7 +131,7 @@ from angee.base.models.transitions import StateTransitions, save_state, transiti
 from angee.base.permissions import actor_user_id, instance_actor, reader_queryset, require_rebac_queryset
 from angee.base.querysets import AngeeUnscopedQuerySet, ClosedUpdateQuerySet
 from angee.base.refs import RecordRef
-from angee.base.serialization import canonical_json, json_equal, storable_json
+from angee.base.serialization import json_equal, jsonb_text_size, storable_json
 from angee.base.signals import publish_change
 from angee.base.transactions import (
     DEADLOCK_DETECTED,
@@ -645,6 +645,18 @@ class JournalBatch:
 
     start: int
     items: tuple[str, ...]
+
+    def evidence_prefix(self, *, shorter: bool) -> Self | None:
+        """Keep the original offsets through the last result on a content-free retry.
+
+        If storage rejected that prefix too, retreat to the preceding result.
+        Removing an item in the middle would invalidate lost-acknowledgement overlap.
+        """
+        for end in range(len(self.items) - int(shorter), 0, -1):
+            item = json.loads(self.items[end - 1])
+            if item.get("sessionUpdate") == "tool_call_update" and item.get("status") in ("completed", "failed"):
+                return type(self)(self.start, self.items[:end])
+        return None
 
 
 def is_fresh_opening(merged: list[Any], position: int, opening: str) -> bool:
@@ -3861,9 +3873,11 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
             self.refresh_from_db()
 
             if journal_logger.isEnabledFor(logging.INFO):
-                size = len(canonical_json(merged).encode()) if merged is not None else None
-                content = answer is not None or size is not None
-                transaction.on_commit(lambda: _log_settle(claim, disposition, content=content, size=size), robust=True)
+                updates = current.updates
+                content = answer is not None or merged is not None
+                transaction.on_commit(
+                    lambda: _log_settle(claim, disposition, content=content, size=jsonb_text_size(updates)), robust=True
+                )
             return disposition
 
     def _finish_turn(
@@ -3885,10 +3899,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         """
 
         usage = dict(usage or {})
-        fields = []
-        if updates is not None:
-            current.updates = updates
-            fields.append("updates")
+        fields: list[str] = []
         if result == TurnStatus.COMPLETED:
             assert answer is not None
             current.text = storable_json(answer.text)
@@ -3900,7 +3911,9 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         if usage or result != TurnStatus.CANCELED:
             current.usage = usage
             fields.append("usage")
-        if result == TurnStatus.FAILED and updates is None and not usage:
+        if updates is not None:
+            current._save_journal(updates, *fields)
+        elif result == TurnStatus.FAILED and not usage:
             # Expiry has no runner payload to isolate from the status notification.
             current.transition_fields = set(fields)
         elif fields:
@@ -4350,13 +4363,27 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             return None
         return [*stored, *values[len(overlap) :]]
 
+    def _save_journal(self, updates: list[Any], *fields: str) -> None:
+        """Prove the new suffix under the turn lock before acknowledging it or changing status.
+
+        A nested savepoint inside save() can roll back while its caller's
+        transaction commits. The in-memory field would still hold the attempted write.
+        """
+        start = len(self.updates)
+        self.updates = updates
+        self.save(update_fields=["updates", *fields, "updated_at"])
+        stored = type(self)._base_manager.values_list("updates", flat=True).get(pk=self.pk)
+        if len(stored) != len(updates) or not json_equal(stored[start:], updates[start:]):
+            raise OperationalError("Agent turn journal suffix was not confirmed.")
+
     @classmethod
     def append_journal(
         cls, claim: TurnClaim, batch: JournalBatch, *, opening: str | None = None,
     ) -> JournalResult:
         """Persist progress. Admission additionally proves a new opening and an owned commit."""
         strict = opening is not None
-        if strict and (connection.in_atomic_block or not connection.get_autocommit()):
+        owns = not connection.in_atomic_block and connection.get_autocommit()
+        if strict and not owns:
             raise transaction.TransactionManagementError("Opening a tool call requires an owned transaction.")
         committed = False
 
@@ -4369,7 +4396,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             raise PermissionDenied("Only the claim's executor may append runtime updates.")
         try:
             with transaction.atomic(durable=strict):
-                if strict:
+                if owns:
                     transaction.on_commit(mark_committed)
                 probe = cls._base_manager.only("pk").get(pk=claim.turn_id)
                 with lock_binding_targets([probe]) as rows:
@@ -4391,11 +4418,12 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
                     if opening is not None and not is_fresh_opening(merged, position, opening):
                         return JournalResult.INVALID
                     if len(merged) != len(locked.updates or []):
-                        locked.updates = merged
-                        locked.sudo(reason="agents.turn.runtime").save(update_fields=["updates", "updated_at"])
+                        locked.sudo(reason="agents.turn.runtime")._save_journal(merged)
                     result = JournalResult.RUNNING if locked.status == TurnStatus.RUNNING else JournalResult.STOPPED
-            if strict and not committed:
-                raise OpeningCommitUnconfirmed("The tool opening commit was not confirmed.")
+            if owns and not committed:
+                if strict:
+                    raise OpeningCommitUnconfirmed("The tool opening commit was not confirmed.")
+                raise OperationalError("Agent turn journal commit was not confirmed.")
             return result
         except cls.DoesNotExist:
             return JournalResult.LOST

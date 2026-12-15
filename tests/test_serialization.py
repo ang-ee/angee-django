@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from angee.base import serialization
 from angee.base.serialization import (
     MAX_JSON_DEPTH,
     MAX_JSON_DOCUMENT_DEPTH,
@@ -79,6 +80,37 @@ def test_json_equal_refuses_what_canonical_json_refuses() -> None:
 
     with pytest.raises(ValueError):
         json_equal(math.nan, math.nan)
+
+
+def test_jsonb_text_size_counts_plain_decimal_numbers() -> None:
+    values = [1e16, 1.5e-10, 1e300, 0.0, -0.0, 1.0, [-0.0, -0.0], True, 1, False, None, -12]
+    assert [serialization.jsonb_text_size(value) for value in values] == [17, 13, 301, 3, 3, 3, 10, 4, 1, 5, 4, 3]
+
+
+def test_jsonb_text_size_counts_separators_and_escapes() -> None:
+    values = [[1, 2], {"a": 1}, "é", "\u0001", [], {}]
+    assert [serialization.jsonb_text_size(value) for value in values] == [6, 8, 4, 8, 2, 2]
+    nested = {"é\n": [True, None, {"a": '"\\\t', "b": []}], "🦔": {}}
+    assert serialization.jsonb_text_size(nested) == len(json.dumps(nested, ensure_ascii=False).encode())
+
+
+@pytest.mark.parametrize("depth", [475, 550])
+def test_jsonb_text_size_handles_deep_storable_values(depth: int) -> None:
+    value: Any = "é"
+    for _ in range(depth):
+        value = [value]
+    assert serialization.jsonb_text_size(serialization.storable_json(value)) == 4 + 2 * depth
+
+
+def test_canonical_digest_distinguishes_lone_surrogates() -> None:
+    assert canonical_json_sha256("\ud800") != canonical_json_sha256("?")
+    assert canonical_json_sha256("\ud800") != canonical_json_sha256("\ud801")
+
+
+def test_jsonb_text_size_is_at_least_the_canonical_spelling() -> None:
+    for value in [None, True, False, 0, -1, 0.0, 1.0, 1e16, 1e300, -5e-324, "é", [], {}, {"\n": [1, 2]}]:
+        assert serialization.jsonb_text_size(value) >= len(canonical_json(value).encode())
+    assert serialization.jsonb_text_size(-0.0) == len(canonical_json(-0.0).encode()) - 1
 
 
 def test_json_safe_normalizes_nested_values() -> None:

@@ -65,13 +65,38 @@ models, tool selection, permissions and resource declarations.
 Each session runs one turn at a time. [Claim and settlement](models.py) check
 the attempt number, private token and current service user's write access.
 The [worker](sessions.py) freezes each update when the runtime emits it.
-It can save deeply nested tool output in a progress flush or with the answer.
+After saving it reads the new suffix back under the turn lock. Dispatch
+requires both the stored opening and confirmation that it committed.
 If a database acknowledgement is lost, the worker checks any saved overlap
 before appending the remaining updates. It can retry saving the result
 within the task's time reserve without repeating inference or tool calls.
 On PostgreSQL, each settlement attempt uses
 [`angee.base.transactions.database_timeout`](../base/transactions.py) to
 limit statement duration and lock waits within the transaction.
+
+The worker counts [PostgreSQL JSON text bytes](../base/serialization.py)
+against a 4 MiB journal limit. Text and thought progress can fill the
+first 2 MiB. The worker drops individual progress events over 64 KiB
+or deeper than 256 levels. It can also drop progress during a busy flush.
+The keeper, model checkpoints and dispatch checks still observe Stop and
+Close when progress is dropped.
+
+Each proposal reserves space for a result or closing. The tool payload budget
+ends when keeping a payload would take total use, including reservations,
+past 3 MiB. From then on the worker replaces inputs and outputs with
+[`TOOL_PAYLOAD_OMITTED`](protocol.py) and drops sources. This leaves the
+last MiB for exact call identities, statuses and outcomes. A tool record
+over 64 KiB also uses the marker and keeps sources only if they fit.
+A record deeper than 256 levels keeps only the essential evidence.
+If even that cannot fit, the call fails as `unsaved` before dispatch.
+Each ID and title must fit in 1 KiB of JSON text including quotes and
+escapes. Longer identities fail as `invalid`.
+
+Progress and admission flushes send at most 512 KiB each. A transient
+database error during an ordinary timed or capacity flush leaves the
+updates queued for retry. A failed admission flush, including a flush
+needed to make room for the opening, blocks dispatch. Settlement commits
+the remaining records together within the journal limit.
 
 If an update cannot be frozen, the worker keeps earlier pending updates and
 fails the turn. A runtime cannot turn a rejected write into a successful
@@ -81,8 +106,9 @@ also fails the turn, leaving the in-flight write to its original writer.
 The last updates, answer, usage and session state commit together. A separate
 status notification lets ACP clients read the result even if the channel
 cannot encode a progress event. If the database rejects the content, the
-worker records the failure with valid integer usage counters and releases
-the session for the next turn.
+worker retries the failure with valid integer usage counters and the
+prefix through the last storable tool result. It releases the session
+for the next turn.
 
 ### Tool effects
 

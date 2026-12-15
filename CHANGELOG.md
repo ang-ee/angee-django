@@ -21,6 +21,20 @@ live in code docstrings.
   and consumers that expect an exact output shape. Existing rows stay
   unchanged. No migration, schema regeneration, stack re-render or
   compatibility shim.
+- **Agent turn journals are bounded.** [Workers](src/angee/agents/README.md#turn-execution-and-recovery)
+  limit journals to 4 MiB and drop excess progress. The payload budget ends
+  at 3 MiB of journal use including reservations. Later tool records and
+  oversized payloads use `TOOL_PAYLOAD_OMITTED` and preserve exact identities
+  and outcomes. Each ID and title must fit 1 KiB of PostgreSQL JSON text,
+  including quotes and escapes. The only accepted `angee/outcome` value
+  is `"unknown"`. A call without room for minimal evidence fails as
+  `unsaved` before dispatch. Ordinary capacity flushes retry transient errors.
+  Admission requires a verified, committed opening. Custom sink wrappers
+  must forward `recover_result` for interrupted parallel tool calls.
+  Existing journals stay readable in both
+  directions. Follow the [turn lease restart procedure](src/angee/agents/README.md#deploying-or-rolling-back-turn-leases)
+  for rollout and rollback. No migration or stack re-render is required.
+
 - **Renewable agent turn leases and a breaking runtime contract.** Celery
   workers renew 60-second database leases. Stop normally reaches silent work
   within 5 seconds and the control sweep recovers a crashed worker's turn in
