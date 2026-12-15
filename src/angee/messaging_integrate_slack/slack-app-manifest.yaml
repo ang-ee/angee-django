@@ -1,5 +1,5 @@
 display_information:
-  name: Angee Messaging
+  name: Angee Automations
   description: Read Slack workspace conversations into Angee messaging.
 oauth_config:
   scopes:
@@ -13,10 +13,19 @@ oauth_config:
       - im:read
       - mpim:read
       - users:read
+      - users:read.email
       - users.profile:read
       - files:read
       - team:read
 settings:
+  event_subscriptions:
+    # Delivered over Socket Mode on behalf of the installing user; each needs
+    # that conversation kind's history scope above.
+    user_events:
+      - message.channels
+      - message.groups
+      - message.im
+      - message.mpim
   org_deploy_enabled: false
-  socket_mode_enabled: false
+  socket_mode_enabled: true
   token_rotation_enabled: false

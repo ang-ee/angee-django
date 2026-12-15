@@ -56,7 +56,7 @@ from slack_sdk.http_retry import (
 
 from angee.integrate.states import StreamDefinition
 from angee.integrate.streams import CursorInvalid, StreamPage
-from angee.messaging.backends import ChannelBackend, MediaItem, ParsedMessage
+from angee.messaging.backends import LiveChannelBackend, MediaItem, ParsedMessage
 from angee.messaging_integrate_slack.identity import current_message, parsed_message, referenced_users, response_data
 
 _CONVERSATION_TYPES = "public_channel,private_channel,mpim,im"
@@ -73,6 +73,10 @@ _UNREADABLE_CONVERSATION_ERRORS = frozenset(
 """Slack refusals of one conversation's history or replies that leave the token's other conversations readable."""
 _UNKNOWN_USER_ERRORS = frozenset({"user_not_found", "user_not_visible"})
 """``users.info`` refusals that leave the user unnamed (the raw id stays) without failing the poll."""
+SESSION_QUEUE = "slack"
+"""Dedicated queue whose threads-pool worker hosts the Slack live sessions."""
+APP_TOKEN_KEY = "app_token"
+"""Credential material key holding the optional app-level (``xapp-``) Socket Mode token."""
 _SLACK_FILE_HOSTS = ("slack.com", "slack-gov.com")
 """Hosts that may receive the user token: Slack serves a file's bytes only from these and their subdomains."""
 
@@ -205,8 +209,15 @@ class _ConversationWork:
     reply_ids: set[str] = field(default_factory=set)
 
 
-class SlackChannelBackend(ChannelBackend):
-    """Poll one Slack workspace through a user-scoped internal app token.
+class SlackChannelBackend(LiveChannelBackend):
+    """Read one Slack workspace through a user-scoped internal app token.
+
+    A connected channel runs one live session (:class:`~angee.messaging_integrate_slack.session.SlackSession`).
+    It runs this backend's stream sync on the channel's ``poll_interval``, the
+    only reader while the channel has no app-level token. With one
+    (:data:`APP_TOKEN_KEY` in the credential), Slack also pushes message events
+    over Socket Mode, which land within seconds (:meth:`live_message`); the
+    timed sync then fills what a disconnect missed.
 
     Slack deliberately opts out of the generic partition pool. Discovering one
     Slack conversation is not an independent cheap operation like listing IMAP
@@ -226,6 +237,8 @@ class SlackChannelBackend(ChannelBackend):
     defaults = {"vendor": "slack"}
     quote_edges: ClassVar[bool] = False
     sync_parallelism = 1
+    session_queue = SESSION_QUEUE
+    session_class = "angee.messaging_integrate_slack.session.SlackSession"
 
     client_class: ClassVar[type[WebClient]] = WebClient
     """Official protocol client factory; tests substitute an in-memory client."""
@@ -281,6 +294,54 @@ class SlackChannelBackend(ChannelBackend):
                 self._skip_unreadable(stream.partition, refusal.code)
             self._work.popleft()
         return StreamPage(records=(), cursor=deepcopy(self._cursor), exhausted=True)
+
+    def parse_live_message(self, message: ParsedMessage) -> ParsedMessage:
+        """Pass a live event's already-parsed message through (:meth:`live_message`)."""
+
+        return message
+
+    def account_label(self, own_id: str) -> str:
+        """Label the paired account as its workspace and Slack user id."""
+
+        team_id = self._team_id()
+        return f"{team_id}:{own_id}" if team_id else own_id
+
+    def app_token(self) -> str:
+        """Return the channel's app-level Socket Mode token, or ``""`` when it polls only."""
+
+        credential = self.bridge.fresh_credential()
+        if credential is None:
+            return ""
+        return str(credential.reveal().get(APP_TOKEN_KEY) or "").strip()
+
+    def forget_directory(self) -> None:
+        """Drop the cached users and conversations, so the next event reads current names."""
+
+        self._users = None
+        self._conversations = {}
+
+    def live_message(self, event: Mapping[str, Any]) -> ParsedMessage | None:
+        """Parse one Socket Mode ``message`` event, its files downloaded, or ``None`` for noise.
+
+        The event names its conversation by id; one this backend has not
+        discovered (a DM opened since) is discovered again once. A conversation
+        still unknown afterwards is not the token owner's, and is skipped.
+        """
+
+        self._load_credentials()
+        channel_id = str(event.get("channel") or "")
+        if not channel_id:
+            return None
+        if channel_id not in self._conversations:
+            self._conversations = self._discover_conversations()
+        conversation = self._conversations.get(channel_id)
+        if conversation is None:
+            return None
+        message = self._parse_without_media(event, conversation, deadline=None)
+        if message is None:
+            return None
+        media, _downloaded = self._media(event, byte_budget=self._max_batch_bytes())
+        return message.with_media(media)
 
     def _skip_unreadable(self, partition: str, code: str) -> None:
         """Record why this conversation was skipped, warning once per change of refusal."""
@@ -807,7 +868,7 @@ def _slack_file_url(file: Mapping[str, Any]) -> str:
 
 
 def _files(raw: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...]:
-    """Return current-message file mappings; event unwrap is reserved for a future live seam."""
+    """Return the current message's file mappings, unwrapping a live ``message_changed`` event."""
 
     current = current_message(raw)[0]
     return tuple(item for item in current.get("files") or () if isinstance(item, Mapping))

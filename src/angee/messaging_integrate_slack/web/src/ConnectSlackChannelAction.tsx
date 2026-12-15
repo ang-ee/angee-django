@@ -33,6 +33,13 @@ const fields: ConnectChannelFields = (t) => [
       </>
     ),
   },
+  {
+    name: "app_token",
+    label: t("channel.slack.appToken"),
+    widget: "password",
+    placeholder: t("channel.slack.appTokenPlaceholder"),
+    description: t("channel.slack.appTokenHelp"),
+  },
 ];
 
 function parseValues(
@@ -41,6 +48,7 @@ function parseValues(
   return {
     name: mutationDialogValueCodecs.requiredString(values.name, "name"),
     token: mutationDialogValueCodecs.requiredString(values.token, "token"),
+    app_token: typeof values.app_token === "string" ? values.app_token.trim() : "",
   };
 }
 
