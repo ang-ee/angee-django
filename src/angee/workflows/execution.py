@@ -24,6 +24,7 @@ from angee.base.signals import publish_change
 from angee.provenance.context import changeset
 from angee.provenance.evidence import EvidenceReference, ReferenceAdmissionDenied, readable_records
 from angee.workflows.context import StepContext
+from angee.workflows.diagnostics import failure_diagnostic
 from angee.workflows.scheduling import ExecutionLimits, get_scheduler
 from angee.workflows.states import RecordOperation, StepRunStatus
 from angee.workflows.steps import AttemptRecord, Fail, Retryable, StepMode, Superseded
@@ -172,7 +173,7 @@ class WorkflowExecutor:
         )
         return AttemptRecord.failure(
             retry_reason or database_reason or exception_text(failure),
-            diagnostic_error=exception_text(failure, diagnostic=True),
+            diagnostic_error=failure_diagnostic(failure),
             timed_out=database_reason is None and isinstance(failure, limits.timeout_errors), retry_reason=retry_reason,
             retryable=database_reason is not None or isinstance(failure, Retryable),
             stacktrace=traceback.format_exc(),

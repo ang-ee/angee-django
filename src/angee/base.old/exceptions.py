@@ -1,27 +1,11 @@
-"""Transport-independent domain refusals."""
+"""Domain refusals and transport-independent exception text."""
 
 from collections.abc import Iterator
-from dataclasses import dataclass
 
-from django.core.exceptions import NON_FIELD_ERRORS, BadRequest, ObjectDoesNotExist, PermissionDenied, ValidationError
-from rebac import MissingActorError
-
-INTERNAL_ERROR_MESSAGE = "An unexpected error occurred."
+from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
 
 
-@dataclass(frozen=True)
-class ErrorClassification:
-    """Public refusal classification; internal exception values never leave it."""
-
-    code: str
-    message: str
-
-    @property
-    def expected(self) -> bool:
-        return self.code != "INTERNAL"
-
-
-def _chain(error: BaseException | None) -> Iterator[BaseException]:
+def exception_chain(error: BaseException | None) -> Iterator[BaseException]:
     """Walk an exception chain as Python reports it: each error, then its cause, else its unsuppressed context.
 
     A raise that suppressed its context (``raise … from None``) ends the chain,
@@ -35,50 +19,17 @@ def _chain(error: BaseException | None) -> Iterator[BaseException]:
         error = error.__cause__ or (error.__context__ if not error.__suppress_context__ else None)
 
 
-def validation_error(error: BaseException | None) -> ValidationError | None:
-    """Find an authored validation refusal in an exception chain (:func:`_chain`)."""
+def exception_text(error: BaseException) -> str:
+    """Render one exception, including Django validation messages and field names."""
 
-    return next((link for link in _chain(error) if isinstance(link, ValidationError)), None)
-
-
-def classify_error(error: BaseException | None) -> ErrorClassification:
-    """Share domain, authentication, permission and validation wire policy."""
-
-    if isinstance(error, DomainError):
-        return ErrorClassification(error.code, error.code)
-    if isinstance(error, MissingActorError):
-        return ErrorClassification("UNAUTHENTICATED", "Authentication required.")
-    if isinstance(error, PermissionDenied):
-        return ErrorClassification("PERMISSION_DENIED", "Permission denied.")
-    validation = validation_error(error)
-    if validation is not None:
-        return ErrorClassification("VALIDATION", " ".join(validation.messages))
-    if isinstance(error, TransitionNotAllowed | ObjectDoesNotExist):
-        return ErrorClassification("BAD_USER_INPUT", "The requested operation was refused.")
-    if isinstance(error, BadRequest):
-        # Django's client-error type: its authored message names the argument the client fixes.
-        return ErrorClassification("BAD_USER_INPUT", str(error))
-    return ErrorClassification("INTERNAL", INTERNAL_ERROR_MESSAGE)
-
-
-def exception_text(error: BaseException, *, diagnostic: bool = False) -> str:
-    """Render resolved messages, optionally retaining exception types and causes (:func:`_chain`)."""
-    details: list[str] = []
-    for current in _chain(error):
-        if not isinstance(current, ValidationError):
-            message = str(current)
-        # Django ValidationError has error_dict only for field-keyed errors.
-        elif hasattr(current, "error_dict"):
-            message = "; ".join(
-                f"{field}: {' '.join(messages)}" if field != NON_FIELD_ERRORS else " ".join(messages)
-                for field, messages in current.message_dict.items()
-            )
-        else:
-            message = "; ".join(current.messages)
-        if not diagnostic:
-            return message
-        details.append(f"{type(current).__name__}: {message}")
-    return "; caused by ".join(details)
+    if not isinstance(error, ValidationError):
+        return str(error)
+    if hasattr(error, "error_dict"):
+        return "; ".join(
+            f"{field}: {' '.join(messages)}" if field != NON_FIELD_ERRORS else " ".join(messages)
+            for field, messages in error.message_dict.items()
+        )
+    return "; ".join(error.messages)
 
 
 class TransitionNotAllowed(Exception):
@@ -86,10 +37,10 @@ class TransitionNotAllowed(Exception):
 
 
 class DomainError(Exception):
-    """A refusal with a stable wire code.
+    """A refusal with a stable domain code.
 
     Raise concrete subclasses with a nonempty code, never this base directly.
-    Subclasses may carry detail for logs; detail is never projected to the wire.
+    Subclasses may carry diagnostic detail for internal callers.
     """
 
     code: str = ""

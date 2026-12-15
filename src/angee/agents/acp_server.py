@@ -34,9 +34,9 @@ from angee.agents.protocol import (
     TURN_FAILURE_CODE,
     message_id,
 )
-from angee.base.exceptions import classify_error
 from angee.base.models.identity import instance_from_public_id
 from angee.base.pagination import InvalidKeysetCursor, KeysetOrder
+from angee.graphql.errors import classify_error
 from angee.graphql.subscriptions import subscribe
 
 logger = logging.getLogger(__name__)

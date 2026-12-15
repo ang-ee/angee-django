@@ -9,7 +9,6 @@ from django.core.exceptions import BadRequest
 from django.db import models
 from rebac import SubjectRef
 
-from angee.base.exceptions import classify_error
 from angee.base.pagination import MAX_PAGE_SIZE, InvalidKeysetCursor, KeysetOrder, clamp_page_size, valid_page_size
 from tests.test_system_queryset import SystemQueryThing, system_query_tables  # noqa: F401
 
@@ -106,6 +105,4 @@ def test_one_page_bound_clamps_first_pages_and_refuses_explicit_sizes() -> None:
     for size in (0, MAX_PAGE_SIZE + 1):
         with pytest.raises(BadRequest) as refused:
             valid_page_size(size)
-        refusal = classify_error(refused.value)
-        assert refusal.code == "BAD_USER_INPUT"
-        assert refusal.message == f"Page size must be between 1 and {MAX_PAGE_SIZE}."
+        assert str(refused.value) == f"Page size must be between 1 and {MAX_PAGE_SIZE}."

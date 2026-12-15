@@ -31,11 +31,7 @@ def clamp_page_size(size: int) -> int:
 
 
 def valid_page_size(size: int) -> int:
-    """Return ``size`` when one page admits it, else refuse it as the client's error.
-
-    Django's ``BadRequest`` reaches clients as ``BAD_USER_INPUT`` with this message
-    (``angee.base.exceptions.classify_error``).
-    """
+    """Return an admissible page size or raise Django's ``BadRequest``."""
 
     if not 1 <= size <= MAX_PAGE_SIZE:
         raise BadRequest(f"Page size must be between 1 and {MAX_PAGE_SIZE}.")

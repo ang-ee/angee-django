@@ -41,7 +41,7 @@ from strawberry_django_aggregates import ChoicesValueNotInEnumError
 from strawberry_django_hasura import hasura_config
 
 from angee.base.addons import addon_contribution, addon_facts, is_angee_addon, optional_addon_module
-from angee.base.exceptions import DomainError, classify_error, validation_error
+from angee.base.exceptions import DomainError
 from angee.base.fields.implementation import ImplClassField
 from angee.base.models.locks import StaleRevisionError
 from angee.base.permissions import require_rebac_queryset
@@ -52,6 +52,7 @@ from angee.graphql.data.metadata import (
     finalize_data_resources,
     readable_model_field_names,
 )
+from angee.graphql.errors import classify_error, validation_error
 from angee.graphql.field_types import ReferenceDisplayRead, read_implementation_key
 from angee.graphql.ids import assert_unique_sqid_prefixes
 from angee.graphql.introspection import (
