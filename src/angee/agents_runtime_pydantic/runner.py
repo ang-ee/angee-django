@@ -53,7 +53,7 @@ from angee.agents_runtime_pydantic.acp import (
     updates_for_part,
 )
 from angee.agents_runtime_pydantic.toolsets import toolsets_for_session
-from angee.base.validators import validate
+from angee.base.json_schema import validate
 
 MAX_RESTRICTED_HISTORY_BYTES = 40_000
 MAX_RESTRICTED_REQUEST_BYTES = 72_000

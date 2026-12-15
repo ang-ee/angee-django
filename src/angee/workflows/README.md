@@ -28,8 +28,8 @@ Native run fallbacks include `done`, `error`, `canceled` and `interrupted`, each
 allowing an empty output. Parents must route every frozen child outcome. Older
 publications missing a native outcome retain that contract; author the missing
 route and republish before reprocessing an affected parent run.
-Schema declaration checks, format validation and structural schema operations
-come from [`angee.base.validators`](../../../src/angee/base/validators.py).
+[`angee.base.json_schema`](../base/json_schema.py) checks declarations and formats.
+[`workflows.schemas`](schemas.py) owns structural comparisons and projections.
 
 [`Step`](steps.py) owns `ANGEE_WORKFLOW_STEP_CLASSES` through the shared
 implementation registry and supplies its input, output and config types.

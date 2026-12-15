@@ -7,10 +7,10 @@ from typing import Any
 
 from django.apps import apps
 from django.core.exceptions import ValidationError
+from django.core.validators import RegexValidator
 from django.db import models
 
 from angee.base.serialization import strip_null_bytes
-from angee.base.validators import HEX_COLOR_VALIDATOR
 
 
 class DiagnosticTextField(models.TextField):
@@ -78,6 +78,10 @@ class ModelLabelField(models.CharField):
         value = self.normalize(super().pre_save(model_instance, add))
         setattr(model_instance, self.attname, value)
         return value
+
+
+HEX_COLOR_VALIDATOR = RegexValidator(r"^#[0-9a-fA-F]{6}$", "Enter a colour as #rrggbb.")
+"""The one colour form a colour column stores and the colour chooser writes."""
 
 
 class ColorField(models.CharField):

@@ -7,7 +7,7 @@ from typing import Any, ClassVar
 from django.core.exceptions import ValidationError
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
-from angee.base.validators import validate, validator
+from angee.base.json_schema import validate, validator
 from angee.workflows.formatting import render_format_value
 from angee.workflows.schemas import NamedInputsConfig, ObjectSchema, TemplateLine, embed_schema
 from angee.workflows.steps import Settlement, Step

@@ -7,12 +7,13 @@ from django.apps import apps
 from django.core.exceptions import ValidationError
 from pydantic import BaseModel, ConfigDict
 
+from angee.base.json_schema import validator
 from angee.base.models.identity import public_id_of
-from angee.base.validators import schemas_match, validator
 from angee.iam.testing import create_user
 from angee.workflows.awaits import AwaitRun, AwaitRunConfig, AwaitRunInput, _AwaitedRun
 from angee.workflows.definition import Definition
 from angee.workflows.runner import runner
+from angee.workflows.schemas import schemas_match
 from angee.workflows.steps import Done, EmptyOutput, Step
 from angee.workflows.testing.drivers import load_workflow, run_until, start_run
 

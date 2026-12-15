@@ -21,8 +21,8 @@ from angee.agents.models import (
     TurnStatus,
 )
 from angee.agents.protocol import TURN_FAILURE_MESSAGE
+from angee.base.json_schema import validate
 from angee.base.models.identity import instance_from_public_id, public_id_of
-from angee.base.validators import validate
 from angee.jobs.timeouts import task_time_budget
 from angee.workflows.formatting import render_format_text
 from angee.workflows.schemas import NamedInputsConfig, ObjectSchema, TemplateText, embed_schema

@@ -704,7 +704,7 @@ Use these owners instead of maintaining another contract in an addon:
   existing trigger machinery, delete it and move the rule to its Django owner
   in the same change.
 - **JSON Schema concerns have explicit owners.**
-  [`angee.base.validators`](../../src/angee/base/validators.py) validates declarations
+  [`angee.base.json_schema`](../../src/angee/base/json_schema.py) validates declarations
   and values through the native JSON Schema libraries and translates Django errors.
   The same owner handles bounded local-reference operations. Workflow-specific
   schema composition and compatibility checks stay

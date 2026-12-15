@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 from django.core.exceptions import ValidationError
 from django.core.validators import EmailValidator, URLValidator
 
-from angee.base.validators import validation_issues, validator
+from angee.base.json_schema import validation_issues, validator
 
 if TYPE_CHECKING:
     from jsonschema import Draft202012Validator

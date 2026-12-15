@@ -13,6 +13,7 @@ from django.template.defaultfilters import yesno
 from django.utils.translation import pgettext
 from pydantic import (
     MISSING,
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     ConfigDict,
@@ -30,7 +31,6 @@ from angee.base.fields.state import StateField
 from angee.base.models.identity import instances_from_public_ids, public_id_for
 from angee.base.permissions import effective_rebac_definition, require_rebac_queryset
 from angee.base.refs import generic_pointer_model
-from angee.base.validators import SavedRow
 from angee.decisions.mixins import DecisionTargetMixin
 from angee.graphql.data.metadata import data_resource_contributions
 from angee.graphql.schema import schema_parts_for
@@ -445,6 +445,18 @@ class DecisionProposal(BaseModel):
                     if isinstance(operation, ChooseValue) and model._meta.get_field(name).many_to_many:
                         TypeAdapter(list[str]).validate_python((values or {})[identity][name], strict=True)
         return selected
+
+
+def _saved_row(row: models.Model, info: ValidationInfo) -> models.Model:
+    """Require the identity of a row named by a typed field."""
+
+    if row._state.adding or row.pk is None:
+        raise ValueError(f"{info.field_name or 'Value'} must name a saved row.")
+    return row
+
+
+SavedRow = Annotated[InstanceOf[models.Model], AfterValidator(_saved_row)]
+"""A persisted Django row; validation errors name the containing field."""
 
 
 class DecisionRequest(BaseModel):

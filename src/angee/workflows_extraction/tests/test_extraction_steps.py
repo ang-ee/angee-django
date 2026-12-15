@@ -21,7 +21,7 @@ from pydantic_ai.exceptions import ModelHTTPError
 from rebac import actor_context, system_context
 
 from angee.agents.backends import InferenceDiagnostic, TransientInferenceError
-from angee.base.validators import relation_positions
+from angee.base.form_spec import relation_positions
 from angee.extraction.acquisition import (
     AcquisitionFailure,
     ExtractionConfig,

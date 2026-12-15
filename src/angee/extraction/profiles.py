@@ -10,7 +10,7 @@ from jsonpointer import JsonPointer, JsonPointerException
 from pydantic import BaseModel, ConfigDict, StrictBool, field_validator
 
 from angee.base.implementations import ImplBase
-from angee.base.validators import check_schema
+from angee.base.json_schema import check_schema
 from angee.extraction.contracts import DocumentPart, Result, Source
 from angee.extraction.enums import ExtractionRole
 

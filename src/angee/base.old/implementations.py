@@ -7,7 +7,7 @@ import math
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from functools import cache
-from typing import Any, ClassVar, NoReturn, Protocol, cast
+from typing import Any, ClassVar, NoReturn, Protocol, cast, get_args
 
 from django.apps import apps
 from django.conf import settings
@@ -17,18 +17,10 @@ from django.utils.module_loading import import_string
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel
 
-from angee.base.form_spec import form_spec_schema
+from angee.base.form_spec import form_spec_schema, relation_positions
+from angee.base.json_schema import LocalSchemaReferences, schema_nodes, validate, validation_issues, validator
 from angee.base.serialization import canonical_json
-from angee.base.validators import (
-    LocalSchemaReferences,
-    relation_positions,
-    schema_nodes,
-    validate,
-    validate_config_aliases,
-    validate_value,
-    validation_issues,
-    validator,
-)
+from angee.base.validators import validate_value
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,7 +120,7 @@ class ImplBase:
         """Read the one checked Pydantic wire contract for defaults and forms."""
         if cls.config_model is None:
             return None
-        validate_config_aliases(cls.config_model, owner=cls.__name__)
+        _validate_config_aliases(cls.config_model, owner=cls.__name__)
         return cls.config_model.model_json_schema(by_alias=True)
 
     @classmethod
@@ -359,6 +351,39 @@ def impl_choices[T: RegistryBase](
         else:
             choices.append(ImplChoice(key=key, label=key, icon="", category="", defaults={}, config_schema=None))
     return choices
+
+
+def _pydantic_models_in(annotation: Any) -> tuple[type[BaseModel], ...]:
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return (annotation,)
+    return tuple(model for argument in get_args(annotation) for model in _pydantic_models_in(argument))
+
+
+def _validate_config_aliases(
+    model: type[BaseModel], *, owner: str, path: str = "config", seen: frozenset[type[BaseModel]] = frozenset()
+) -> None:
+    """Keep one unambiguous input/output identity for every declared config field."""
+
+    if model in seen:
+        return
+    wire_names = [field.alias or name for name, field in model.model_fields.items()]
+    duplicates = sorted({name for name in wire_names if wire_names.count(name) > 1})
+    if duplicates:
+        raise ImproperlyConfigured(
+            f"{owner}.config_model field {path!r} has colliding wire names: {', '.join(duplicates)}."
+        )
+    for name, field in model.model_fields.items():
+        field_path = f"{path}.{name}"
+        alias = field.alias
+        if (alias is None and (field.validation_alias is not None or field.serialization_alias is not None)) or (
+            alias is not None
+            and (not isinstance(alias, str) or field.validation_alias != alias or field.serialization_alias != alias)
+        ):
+            raise ImproperlyConfigured(
+                f"{owner}.config_model field {field_path!r} must use one string alias for validation and serialization."
+            )
+        for nested in _pydantic_models_in(field.annotation):
+            _validate_config_aliases(nested, owner=owner, path=field_path, seen=seen | {model})
 
 
 def _config_defaults(schema: dict[str, Any] | None) -> dict[str, Any]:

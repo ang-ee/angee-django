@@ -15,8 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, m
 from pydantic.json_schema import JsonDict
 from rebac import to_object_ref
 
+from angee.base.json_schema import validate
 from angee.base.models.identity import instance_from_public_id
-from angee.base.validators import validate
 from angee.integrate.http import HttpClient, HttpRefusal
 from angee.integrate.net import parse_http_url
 from angee.integrate.xml import DtdRefused, parse_untrusted_xml

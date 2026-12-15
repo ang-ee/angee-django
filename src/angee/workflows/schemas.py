@@ -10,15 +10,63 @@ from django.core.exceptions import ValidationError
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from pydantic.json_schema import JsonDict
 
-from angee.base.serialization import canonical_json
-from angee.base.validators import (
+from angee.base.json_schema import (
     SCHEMA_ANNOTATIONS,
     LocalSchemaReferences,
     check_schema,
-    schema_intersection,
+    inline_reference,
     schema_nodes,
-    schemas_match,
 )
+from angee.base.serialization import canonical_json
+
+
+def schemas_match(source: dict[str, Any], target: dict[str, Any]) -> bool:
+    """Prove structural equality, ignoring presentation/default annotations.
+
+    Native schema locations distinguish annotations from literal object keys.
+    Assertion siblings of references remain constraints. Dynamic scope and
+    references into literal data are not proven by this bounded algebra, even
+    when two declarations look alike.
+    """
+    def normalize(root: dict[str, Any]) -> Any:
+        nodes = list(schema_nodes(root))
+        if any("$dynamicRef" in node or "$dynamicAnchor" in node for node in nodes):
+            return None
+        identities = {id(node) for node in nodes}
+        references = LocalSchemaReferences(root)
+        if any(
+            "$ref" in node and isinstance(resolved := references.resolve(node["$ref"]), dict)
+            and id(resolved) not in identities
+            for node in nodes
+        ):
+            return None
+
+        def visit(value: Any, active: frozenset[str]) -> Any:
+            if isinstance(value, list):
+                return [visit(item, active) for item in value]
+            if not isinstance(value, dict):
+                return value
+            is_schema = id(value) in identities
+            result = {
+                key: visit(item, active)
+                for key, item in value.items()
+                if not is_schema or key not in SCHEMA_ANNOTATIONS | {"$defs", "$ref"}
+            }
+            if is_schema and "$ref" in value:
+                reference = value["$ref"]
+                resolved = references.resolve(reference)
+                if resolved is None:
+                    raise ValidationError(f"Unresolved or non-local JSON Schema reference {reference!r}.")
+                target = {"$ref": reference} if reference in active else visit(resolved, active | {reference})
+                if isinstance(target, bool):
+                    return result if target else False
+                return inline_reference(target, result)
+            return result
+
+        return visit(root, frozenset())
+
+    left, right = normalize(source), normalize(target)
+    return left is not None and right is not None and canonical_json(left) == canonical_json(right)
 
 
 def _prefix_references(schema: dict[str, Any], prefix: str) -> None:
@@ -52,8 +100,10 @@ def schema_at(
             target = references.resolve(reference)
             if not isinstance(target, dict):
                 return None
-            siblings = {key: value for key, value in current.items() if key != "$ref" and key not in SCHEMA_ANNOTATIONS}
-            current = schema_intersection([target, siblings]) if siblings else target
+            siblings = {
+                key: value for key, value in current.items() if key not in SCHEMA_ANNOTATIONS | {"$ref", "$defs"}
+            }
+            current = inline_reference(target, siblings)
             return follow(current, remaining, active | {reference}, prove_required)
         if not remaining:
             return current
@@ -72,7 +122,9 @@ def schema_at(
             actual = follow(constraint, remaining, active, prove_required)
             if actual is not None:
                 contributions.append(actual)
-        return schema_intersection(contributions) if contributions else None
+        if not contributions:
+            return None
+        return contributions[0] if len(contributions) == 1 else {"allOf": contributions}
 
     if required and follow(schema, path, frozenset(), True) is None:
         return None

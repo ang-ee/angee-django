@@ -9,18 +9,24 @@ from typing import Any
 import pytest
 from django.core.exceptions import ValidationError
 
-from angee.base.serialization import MAX_JSON_DEPTH, MAX_JSON_MEMBERS
-from angee.base.validators import (
+from angee.base.form_spec import relation_positions
+from angee.base.json_schema import (
     LocalSchemaReferences,
     check_schema,
     materialize_schema,
-    relation_positions,
-    schemas_match,
     validate,
     validation_issues,
     validator,
 )
-from angee.workflows.schemas import embed_schema, schema_assignable, schema_at, union_schema, unmatched_properties
+from angee.base.serialization import MAX_JSON_DEPTH, MAX_JSON_MEMBERS
+from angee.workflows.schemas import (
+    embed_schema,
+    schema_assignable,
+    schema_at,
+    schemas_match,
+    union_schema,
+    unmatched_properties,
+)
 
 
 @pytest.mark.parametrize("choice", ["anyOf", "oneOf"])
@@ -427,19 +433,49 @@ def test_materialization_keeps_boolean_targets_and_repeated_sibling_references()
     assert not compiled.is_valid({"never": None})
 
 
-def test_field_validation_applies_nested_defaults_before_required_regardless_of_key_order():
-    schema = {
-        "required": ["rows"],
-        "properties": {"rows": {
-            "type": "array", "default": [{}], "items": {
-                "required": ["value"], "properties": {"value": {"type": "integer", "default": 3}},
-            },
-        }},
-    }
+def test_field_validation_leaves_default_annotations_and_input_untouched():
+    schema = {"required": ["rows"], "properties": {"rows": {"default": []}}}
     value = {}
-    assert validation_issues(schema, value, defaults=True) == {}
-    assert value == {"rows": [{"value": 3}]}
-    assert schema["properties"]["rows"]["default"] == [{}]
+    assert set(validation_issues(schema, value)) == {"rows"}
+    assert value == {}
+
+
+@pytest.mark.parametrize(("keyword", "allowed"), [("additionalProperties", False), ("unevaluatedProperties", True)])
+def test_reference_siblings_retain_their_own_keyword_scope(keyword, allowed):
+    schema = {
+        "$defs": {"Object": {"properties": {"x": {"type": "string"}}}},
+        "$ref": "#/$defs/Object",
+        keyword: False,
+    }
+    value = {"x": "valid"}
+    assert validator(schema).is_valid(value) is allowed
+    for projected in (materialize_schema(schema), schema_at(schema, [])):
+        assert projected is not None
+        checked = validator(projected)
+        assert checked.is_valid(value) is allowed
+        assert not checked.is_valid({"x": 1})
+        assert not checked.is_valid({"extra": "invalid"})
+
+
+def test_structural_comparison_retains_unevaluated_property_scope():
+    target = {"properties": {"x": {"type": "string"}}}
+    schema = {"$defs": {"Object": target}, "$ref": "#/$defs/Object", "unevaluatedProperties": False}
+    independent = {"allOf": [target, {"unevaluatedProperties": False}]}
+    assert validator(schema).is_valid({"x": "valid"})
+    assert not validator(independent).is_valid({"x": "valid"})
+    assert not schemas_match(schema, independent)
+    assert schemas_match(schema, materialize_schema(schema))
+
+
+def test_projected_allof_does_not_merge_independent_property_scopes():
+    schema = {"allOf": [
+        {"properties": {"object": {"properties": {"x": {"type": "string"}}}}},
+        {"properties": {"object": {"additionalProperties": False}}},
+    ]}
+    selected = schema_at(schema, ["object"])
+    assert selected is not None
+    assert validator(selected).is_valid({})
+    assert not validator(selected).is_valid({"x": "valid"})
 
 
 def test_field_validation_uses_native_additional_property_rules():

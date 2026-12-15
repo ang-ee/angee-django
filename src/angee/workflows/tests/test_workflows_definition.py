@@ -10,7 +10,7 @@ from django.db import connection
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from angee.base.implementations import ImplBase
-from angee.base.validators import validator
+from angee.base.json_schema import validator
 from angee.workflows.bindings import SourceBinding
 from angee.workflows.definition import Definition
 from angee.workflows.scheduling import ExecutionLimits

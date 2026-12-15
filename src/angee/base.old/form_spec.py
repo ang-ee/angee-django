@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from functools import cache
 from typing import Annotated, Any, Literal, Required, TypedDict
 
@@ -10,6 +11,8 @@ from pydantic import Field as SchemaField
 from pydantic import TypeAdapter, with_config
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 from pydantic_core import core_schema
+
+from angee.base.json_schema import SCHEMA_ANNOTATIONS, materialize_schema, schema_nodes, validator
 
 type JsonValue = None | str | float | bool | list[JsonValue] | dict[str, JsonValue]
 type NonEmptyText = Annotated[str, SchemaField(min_length=1)]
@@ -53,6 +56,44 @@ class Relation(TypedDict, total=False):
     labelField: NonEmptyText
     filters: list[Filter]
     create: RelationCreate
+
+
+def relation_positions(
+    schema: dict[str, Any], value: Any,
+) -> Iterator[tuple[tuple[str | int, ...], dict[str, Any], str]]:
+    """Locate string values at declared relation positions in a finite schema.
+
+    Local references and allOf contribute together; anyOf/oneOf contribute only
+    branches valid for the original value. Literal strings outside those
+    positions carry no relation intent.
+    """
+    if not any(node.get("relation") for node in schema_nodes(schema)):
+        return
+    schema = materialize_schema(schema, annotations=SCHEMA_ANNOTATIONS | {"relation"})
+
+    def visit(
+        node: Any, item: Any, path: tuple[str | int, ...],
+    ) -> Iterator[tuple[tuple[str | int, ...], dict[str, Any], str]]:
+        if not isinstance(node, dict) or item is None:
+            return
+        if (relation := node.get("relation")) and isinstance(item, str):
+            yield path, relation, item
+        if isinstance(item, dict):
+            for name, child in node.get("properties", {}).items():
+                if name in item:
+                    yield from visit(child, item[name], (*path, name))
+        elif isinstance(item, list):
+            prefix = node.get("prefixItems", ())
+            for index, element in enumerate(item):
+                yield from visit(prefix[index] if index < len(prefix) else node.get("items"), element, (*path, index))
+        for child in node.get("allOf", ()):
+            yield from visit(child, item, path)
+        for choice in ("anyOf", "oneOf"):
+            for child in node.get(choice, ()):
+                if validator(child).is_valid(item):
+                    yield from visit(child, item, path)
+
+    yield from visit(schema, value, ())
 
 
 @with_config(extra="forbid")
