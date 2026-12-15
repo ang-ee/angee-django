@@ -10,6 +10,10 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **In-memory subscriptions receive deferred worker updates on their own
+  event loop.** This lets ACP clients see tool progress while a turn is
+  running. Shared Redis delivery is unchanged. No migration or stack re-render.
+
 - [`PydanticAISessionRunner`](src/angee/agents_runtime_pydantic/README.md#trust-boundary)
   restores the two hooks that #775 removed. `agent_capabilities()` and
   `agent_output_type()` are trusted extension points. No migration or stack re-render.

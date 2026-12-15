@@ -823,23 +823,32 @@ def test_deferred_broadcasts_do_not_wait_on_the_exiting_runner_loop(monkeypatch)
     class LocalLayer(InMemoryChannelLayer):
         async def group_send(self, group, message):
             sent.append((message["payload"]["id"], asyncio.get_running_loop()))
+            await super().group_send(group, message)
 
     layer = LocalLayer()
     monkeypatch.setattr(publishing, "change_channel_layer", lambda: layer)
+    monkeypatch.setattr(subscriptions, "change_channel_layer", lambda: layer)
 
-    def write():
-        publish_change(Group(id=1), action="create", update_fields=None)
+    def deferred(pk):
         with publishing.defer_broadcasts():
-            publish_change(Group(id=2), action="create", update_fields=None)
+            publish_change(Group(id=pk), action="create", update_fields=None)
 
     async def run():
-        await sync_to_async(write)()
+        ready = asyncio.Event()
+        async with contextlib.aclosing(subscriptions.subscribe(Group, ready=ready)) as stream:
+            pending = asyncio.create_task(anext(stream))
+            await asyncio.wait_for(ready.wait(), timeout=1)
+            # A worker has no reason to share the subscriber's event loop.
+            await asyncio.to_thread(deferred, 1)
+            assert (await asyncio.wait_for(pending, timeout=1)).id == "1"
+        await sync_to_async(publish_change)(Group(id=2), action="create", update_fields=None)
+        await sync_to_async(deferred)(3)
         return asyncio.get_running_loop()
 
     publishing.connect_publishers(Group)
     try:
         runner = async_to_sync(run)()
-        assert sent == [("1", runner), ("2", publishing._transport.get())]
+        assert sent == [("1", runner), ("2", runner), ("3", publishing._transport.get())]
     finally:
         publishing.disconnect_publishers(Group)
 

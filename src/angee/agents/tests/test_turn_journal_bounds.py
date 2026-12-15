@@ -604,7 +604,7 @@ def test_settlement_verifies_content_after_savepoint_rollback(session, runner, m
         turn = run_turn(session, runner, stream)
     session.refresh_from_db()
     assert turn.status == kind and runner.prompts == ["Execute"]
-    assert turn.updates == ([NUMBERS] if overlap else [])
+    assert serialization.json_equal(turn.updates, [NUMBERS] if overlap else [])
     assert turn.usage == session.usage == outcome.usage
     if kind == "completed":
         assert (turn.text, turn.output, turn.error) == (outcome.text, outcome.output, "")

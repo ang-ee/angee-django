@@ -43,9 +43,8 @@ _publisher_fields: dict[type[models.Model], ReadableFields] = {}
 """Declared feeds and the fields their partial-update payloads may carry."""
 
 
-
 class _TransportLoop:
-    """This process's long-lived event loop for sync sends to a shared channel layer, on a daemon thread.
+    """Own the shared transport thread and borrow active in-memory subscribers' loops.
 
     channels-redis keeps one connection pool per running event loop, and
     ``async_to_sync`` outside an event loop runs each call on a new loop that it
@@ -61,6 +60,7 @@ class _TransportLoop:
         self.lock = threading.Lock()
         self.loop: asyncio.AbstractEventLoop | None = None
         self.thread: threading.Thread | None = None
+        self.subscribers: dict[InMemoryChannelLayer, tuple[asyncio.AbstractEventLoop, int]] = {}
 
     def get(self) -> asyncio.AbstractEventLoop:
         with self.lock:
@@ -234,7 +234,7 @@ _deferred: ContextVar[list[Callable[[], None]] | None] = ContextVar("deferred_br
 
 @contextmanager
 def defer_broadcasts() -> Iterator[None]:
-    """Send committed changes on the transport loop after the outer worker section.
+    """Send committed changes after the outer worker section, independently of its caller.
 
     The calling async task can be cancelled during the write. Its event loop
     may already be shutting down when the worker delivers these changes.
@@ -291,15 +291,39 @@ def _in_process(layer: Any) -> bool:
     return issubclass(layer if isinstance(layer, type) else type(layer), InMemoryChannelLayer)
 
 
+@contextmanager
+def bind_subscriber_loop(layer: Any) -> Iterator[None]:
+    """Keep sends to Channels' in-memory asyncio queues on their readers' loop."""
+
+    if not _in_process(layer):
+        yield
+        return
+    loop = asyncio.get_running_loop()
+    with _transport.lock:
+        owner, count = _transport.subscribers.get(layer, (loop, 0))
+        if owner is not loop:
+            raise RuntimeError("An in-memory channel layer requires a single subscriber loop.")
+        _transport.subscribers[layer] = (loop, count + 1)
+    try:
+        yield
+    finally:
+        with _transport.lock:
+            _, count = _transport.subscribers[layer]
+            if count == 1:
+                del _transport.subscribers[layer]
+            else:
+                _transport.subscribers[layer] = (loop, count - 1)
+
+
 def broadcast_group(group: str, payload: dict[str, Any], *, deadline: EffectDeadline | None = None) -> None:
     """Send one change notification through the shared channel-layer transport.
 
     A shared layer is sent on this process's transport loop (:class:`_TransportLoop`),
     so every send from sync code reuses that loop's connections. A send waits at
     most the layer's socket timeout (``CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS``): one
-    that outlasts it is cancelled and raises ``TimeoutError``. Outside deferred
-    worker sends the in-memory layer wakes its subscribers on their own loop,
-    which ``async_to_sync`` reaches from a ``sync_to_async`` thread.
+    that outlasts it is cancelled and raises ``TimeoutError``. Local subscribers
+    must be woken on their own loop, even by a detached worker. Without a
+    subscriber, deferred sends avoid re-entering a possibly exiting caller.
     """
 
     timeout = CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS
@@ -312,10 +336,14 @@ def broadcast_group(group: str, payload: dict[str, Any], *, deadline: EffectDead
     if layer is None:
         return
     message = {"type": "angee.change", "payload": payload}
-    if _in_process(layer) and _deferred.get() is None:
-        async_to_sync(layer.group_send)(group, message)
-        return
-    sent = asyncio.run_coroutine_threadsafe(layer.group_send(group, message), _transport.get())
+    loop = None
+    if _in_process(layer):
+        with _transport.lock:
+            loop, _ = _transport.subscribers.get(layer, (None, 0))
+        if loop is None and _deferred.get() is None:
+            async_to_sync(layer.group_send)(group, message)
+            return
+    sent = asyncio.run_coroutine_threadsafe(layer.group_send(group, message), loop or _transport.get())
     try:
         sent.result(timeout=timeout)
     except TimeoutError:

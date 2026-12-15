@@ -63,6 +63,7 @@ from angee.base.exceptions import RecordAccessSubjectRefused
 from angee.base.serialization import MAX_JSON_DOCUMENT_DEPTH, canonical_json
 from angee.graphql import asgi, publishing
 from angee.graphql.publishing import connect_publishers, disconnect_publishers
+from angee.graphql.testing import capture_broadcasts
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.iam.testing import create_platform_admin
 
@@ -2603,7 +2604,7 @@ def test_terminal_replay_waits_for_ordered_delivery(chat: Any, posted: Any, vers
             outcome = (
                 TurnOutcome(kind="failed", error="Refused") if failed else TurnOutcome(kind="completed", text="Done")
             )
-            with drivers.drop_commit_callbacks():
+            with capture_broadcasts():
                 session.settle_turn(claim, outcome, journal=JournalBatch(1, (canonical_json(progress),)))
 
         peer = Peer(application, agent, cookie, version)
@@ -3108,7 +3109,7 @@ def test_v2_overlapping_retries_wait_for_both_sends(
             observed.set()
 
     def finish() -> None:
-        with drivers.drop_commit_callbacks():
+        with capture_broadcasts():
             session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text="Answer"))
 
     async def scenario() -> None:
@@ -3384,7 +3385,7 @@ def test_v2_missed_admission_at_a_reused_index_precedes_the_next_bracket(chat: A
     peer = Peer(application, agent, _cookie(owner), 2)
 
     def replace() -> Any:
-        with drivers.drop_commit_callbacks():
+        with capture_broadcasts():
             old.delete()
             session.post("X", actor=owner)
             return drivers.claim(session)
@@ -3423,7 +3424,7 @@ def test_v2_deleted_echo_requires_replay_after_index_reuse(chat: Any, queued: bo
     old = session.post("Old")
 
     def replace() -> Any:
-        with drivers.drop_commit_callbacks():
+        with capture_broadcasts():
             if first:
                 session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text="Answer First"))
             session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text="Answer Old"))
@@ -3483,8 +3484,8 @@ def test_v2_retry_responses_survive_revocation_and_reattachment(
     peer = Peer(application, agent, _cookie(participant), 2)
 
     def progress() -> None:
-        with drivers.drop_commit_callbacks():
-            drivers.append(claim, drivers.tool_call_updates("read", "one")[0])
+        with capture_broadcasts():
+            assert drivers.append(claim, drivers.tool_call_updates("read", "one")[0]) is JournalResult.RUNNING
 
     async def scenario() -> None:
         await peer.connect()

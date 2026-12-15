@@ -85,7 +85,6 @@ from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import RequestUsage, RunUsage
 from pydantic_core import PydanticCustomError
 from rebac import SubjectRef, actor_context, current_actor, generic_target, system_context, to_subject_ref
-from rebac.actors import current_sudo_reason
 from rebac.mixins import RebacModelBase
 
 from angee.agents.backends import InferenceBackend, TransientInferenceError
@@ -127,7 +126,7 @@ from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.roles import role_anchor
-from angee.base.models.rules import lock_binding_targets
+from angee.base.models.rules import lock_binding_targets, system_write_reason
 from angee.base.models.transitions import StateTransitions, save_state, transition
 from angee.base.permissions import actor_user_id, instance_actor, reader_queryset, require_rebac_queryset
 from angee.base.querysets import AngeeUnscopedQuerySet, ClosedUpdateQuerySet
@@ -4287,7 +4286,8 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
     @classmethod
     def renew_claims(cls, claims: Sequence[TurnClaim]) -> dict[tuple[int, int], tuple[Renewal, timedelta | None]]:
         """Renew an exact batch without waiting for row locks. Return only committed lease observations."""
-        if current_sudo_reason() != LEASE_REASON:
+        rows = cls._base_manager.all()
+        if system_write_reason(rows) != LEASE_REASON:
             raise PermissionDenied("Lease renewal runs only in the turn keeper's system scope.")
         if len(claims) > TURN_LEASE_BATCH or len({claim.key for claim in claims}) != len(claims):
             raise ValueError(f"At most {TURN_LEASE_BATCH} distinct (turn, attempt) pairs per renewal.")
@@ -4297,7 +4297,6 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             raise RuntimeError("Lease renewal must own its transaction in autocommit mode.")
 
         exact = reduce(or_, (claim.identity() for claim in claims))
-        rows = cls._base_manager
         running = rows.filter(cls.live_q(), exact, status=TurnStatus.RUNNING)
         committed: dict[tuple[int, int], tuple[Renewal, timedelta | None]] = {}
         with (

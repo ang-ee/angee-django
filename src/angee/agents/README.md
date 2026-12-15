@@ -71,7 +71,9 @@ Before changing status, settlement also verifies the saved answer text,
 structured output, error and usage under that lock, even when the journal
 is unchanged. A mismatch rolls back the settlement for retry.
 If a database acknowledgement is lost, the worker checks any saved overlap
-before appending the remaining updates. It can retry saving the result
+before appending the remaining updates. It compares [JSON values](../base/serialization.py)
+so a number still matches when PostgreSQL expands its exponent. Booleans
+remain distinct from numbers. The worker can retry saving the result
 within the task's time reserve without repeating inference or tool calls.
 On PostgreSQL, each settlement attempt uses
 [`angee.base.transactions.database_timeout`](../base/transactions.py) to

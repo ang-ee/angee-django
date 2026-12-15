@@ -18,7 +18,6 @@ import strawberry_django
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from rebac import current_actor
-from rebac.field_visibility import redacted_fields
 from strawberry import auto
 from strawberry.permission import BasePermission
 from strawberry.scalars import JSON
@@ -29,6 +28,7 @@ from angee.agents.context import AgentViewAccessStatus, render_view_context, ses
 from angee.agents.models import DEFAULT_SPECIALIST_LIMIT
 from angee.agents.models import Agent as AgentModel
 from angee.agents.models import AgentSession as AgentSessionBase
+from angee.agents.models import AgentTurn as AgentTurnBase
 from angee.agents.models import InferenceModel as InferenceModelBase
 from angee.base.identity import public_subject_ref
 from angee.base.models.identity import public_id_for
@@ -284,8 +284,8 @@ class AgentTurnType(AngeeNode):
     @strawberry_django.field(name="updates", only=["status", "updates"])
     def effective_updates(self) -> JSON | None:
         """Respect the field mask on the loaded row, including for a status-only refetch."""
-        turn = cast(Any, self)
-        return turn.updates if "updates" in redacted_fields(turn) else turn.effective_updates(turn.updates)
+        turn = cast(AgentTurnBase, self)
+        return turn.updates if "updates" in turn.redacted_fields() else JSON(turn.effective_updates())
 
 
 @strawberry.type
