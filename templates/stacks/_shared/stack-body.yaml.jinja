@@ -501,10 +501,13 @@ services:
 {% for role in celery_roles|split:"," %}{% if role %}
   celery-{{ role }}:
 {% include "../_shared/python-runtime.yaml.jinja" with pool_for_django="" %}
-    # Let Celery finish a warm shutdown, then bound native supervisor updates;
-    # a local worker that hangs on shutdown costs the whole restart its grace.
-    stop_grace_period: 10s
-{% if role == "beat" %}    restart: always
+    # Send warm TERM to the parent so prefork children can drain. Docker uses Tini.
+{% if runtime_mode == "process" %}    stop_parent_only: true
+{% endif %}{% if role == "beat" %}    stop_grace_period: 10s
+    restart: always
+{% elif role == control_queue %}    stop_grace_period: 30s
+{% elif role == "queues" %}    stop_grace_period: 70s
+{% else %}    stop_grace_period: 60s
 {% endif %}    command: [
       "uv", "run", "--no-sync", "python", "manage.py", "celery",
 {% if role == "beat" %}      "beat",

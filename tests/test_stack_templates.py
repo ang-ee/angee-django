@@ -2582,6 +2582,29 @@ def test_dev_stack_local_processes_do_not_depend_on_container_services() -> None
         assert not dependencies & container_services, name
 
 
+@pytest.mark.parametrize(
+    "render",
+    [_render_dev_stack, _render_dev_docker_stack, _render_local_stack, _render_staging_stack],
+)
+@pytest.mark.parametrize("optional_workers", [False, True])
+def test_celery_shutdown_by_role(render, optional_workers: bool) -> None:
+    stack = render(celery_queues="reports", celery_workflow_concurrency=2) if optional_workers else render()
+    services = stack["services"]
+    grace = {
+        "celery-worker": "60s",
+        "celery-control": "30s",
+        "celery-beat": "10s",
+    }
+    if optional_workers:
+        grace.update({"celery-workflows": "60s", "celery-queues": "70s"})
+    for name, service in services.items():
+        if name in grace and render is _render_dev_stack:
+            assert service["stop_parent_only"] is True
+        else:
+            assert "stop_parent_only" not in service
+    assert {name: svc["stop_grace_period"] for name, svc in services.items() if name.startswith("celery-")} == grace
+
+
 def test_celery_queues_share_one_queue_worker_in_both_modes() -> None:
     """`celery_queues` renders one `celery-queues` worker that consumes every entry.
 
@@ -2595,12 +2618,10 @@ def test_celery_queues_share_one_queue_worker_in_both_modes() -> None:
     for render in (_render_dev_stack, _render_dev_docker_stack, _render_local_stack):
         stack = render()
         assert {name for name in stack["services"] if name.startswith("celery-")} == set(CELERY_SERVICES)
-        assert stack["services"]["celery-worker"]["stop_grace_period"] == "10s"
 
     dev = _render_dev_stack(celery_queues="whatsapp")
     dev_service = dev["services"]["celery-queues"]
     assert dev_service["runtime"] == "local"
-    assert dev_service["stop_grace_period"] == "10s"
     command = dev_service["command"]
     assert command[command.index("-Q") + 1] == "whatsapp"
     assert command[command.index("--pool") + 1] == "threads"
@@ -3387,7 +3408,7 @@ def test_control_worker_and_single_beat_share_the_python_lifecycle(render) -> No
     shared = general["command"]
     assert shared[shared.index("-X") + 1] == "control"
     assert "--beat" not in shared and "-B" not in shared
-    for key in ("runtime", "image", "workdir", "mounts", "env", "after", "stop_grace_period"):
+    for key in ("runtime", "image", "workdir", "mounts", "env", "after"):
         assert control.get(key) == beat.get(key) == general.get(key)
     for name in ("py-sync", "compose", "makemigrations"):
         if name in jobs:
@@ -3425,8 +3446,7 @@ def test_workflow_worker_has_isolated_capacity_and_shares_the_python_lifecycle(r
     workflow = services["celery-workflows"]
     assert workflow["after"] == general["after"]
     assert workflow["after"][0] == "provision"
-    assert workflow["stop_grace_period"] == general["stop_grace_period"] == "10s"
-    for key in ("runtime", "image", "workdir", "mounts", "env"):
+    for key in ("runtime", "image", "workdir", "mounts", "env", "stop_grace_period"):
         assert workflow.get(key) == general.get(key)
 
     roles = list(CELERY_SERVICES)

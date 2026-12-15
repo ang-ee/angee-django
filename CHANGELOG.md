@@ -31,6 +31,13 @@ live in code docstrings.
   direct readers to check the step. Failed turns never replay automatically.
   Existing group stops or short grace periods can still force recovery.
   No migration or stack re-render (`angee stack update`) is required.
+- **Celery services get role-specific shutdown grace in both runtimes.**
+  Local services signal only the parent. Upgrade angee-operator to
+  **v0.30.0 or later** before `angee stack update --template`. Quiesce fully
+  for the first switch, which still uses the old stop policy, then restart
+  changed services. On [rollback](docs/howto/getstarted.md#graceful-celery-restarts),
+  restore the previous template, restart and verify live definitions before
+  downgrading the operator. No database migration is required.
 
 - **In-memory subscriptions receive deferred worker updates on their own
   event loop.** This lets ACP clients see tool progress while a turn is
