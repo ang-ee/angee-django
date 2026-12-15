@@ -2,7 +2,8 @@
 
 import { ExportedMessageRepository, SimpleImageAttachmentAdapter } from "@assistant-ui/react";
 import { AuthoredEnvelopeError } from "@angee/refine";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
+import { useLayoutEffect } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { FakeAcpAgent } from "./acp-test-agent";
@@ -22,7 +23,7 @@ async function mount(agent: FakeAcpAgent, sessionId?: string | null, protocolVer
   const providers = createAcpTestProviders(agent, protocolVersion, providerOptions);
   fixtures.push(agent, { close: providers.clearClients });
   transport.open.mockImplementation(agent.open);
-  const hook = renderHook(() => useAcpRuntime({ agentId: "agt-1", view, knownSessionId: sessionId, ...options }), { wrapper: providers.Provider });
+  const hook = renderHook(() => useAcpRuntime({ draftSurface: "dock", agentId: "agt-1", view, knownSessionId: sessionId, ...options }), { wrapper: providers.Provider });
   await waitFor(() => expect(hook.result.current.status).toBe(protocolVersion === 1 || protocolVersion === 2 ? "ready" : "error"), { timeout: 5000 });
   return hook;
 }
@@ -80,6 +81,7 @@ describe("ACP v2 runtime", () => {
     const hook = await mount(agent);
     await send(hook, agent);
     await act(async () => { await agent.chunk("s-1", "Partial"); });
+    await waitFor(() => expect(hook.result.current.canCancel).toBe(true));
     act(() => hook.result.current.runtime.thread.cancelRun());
     await waitFor(() => expect(hook.result.current.runtime.thread.getState().isRunning).toBe(false));
     await waitFor(() => expect(hook.result.current.runtime.thread.getState().messages.at(-1)?.status).toEqual({ type: "incomplete", reason: "cancelled" }));
@@ -119,6 +121,7 @@ describe("ACP v2 runtime", () => {
     const second = await mount(agent, "s-1");
     expect(second.result.current.runtime.thread.getState().isRunning).toBe(true);
     expect(text(second)).toContain("Shared");
+    await waitFor(() => expect(second.result.current.canCancel).toBe(true));
     act(() => second.result.current.runtime.thread.cancelRun());
     await waitFor(() => expect(first.result.current.runtime.thread.getState().isRunning).toBe(false));
     await waitFor(() => expect(second.result.current.runtime.thread.getState().isRunning).toBe(false));
@@ -206,7 +209,7 @@ test.each([
   await waitFor(() => expect(agent.prompts).toHaveLength(1));
   if (version === 2) {
     expect(agent.created[0]?._meta).toEqual({ angee: { context: currentView } });
-    expect(agent.prompts[0]?._meta).toEqual(attached ? { angee: { context: currentView } } : undefined);
+    expect(agent.prompts[0]?._meta).toStrictEqual({ angee: { idempotencyKey: expect.any(String), ...(attached ? { context: currentView } : {}) } });
     expect(agent.prompts[0]?.prompt).toEqual([{ type: "text", text: "User text" }]);
     expect(renderPrompt).not.toHaveBeenCalled();
     expect(text(hook)).not.toContain("system_context");
@@ -229,7 +232,7 @@ test.each([1, 2] as const)("v%s auto-attaches changed normalized views, consumes
   fixtures.push(agent, { close: providers.clearClients });
   transport.open.mockImplementation(agent.open);
   const initialProps: Pick<AcpRuntimeOptions, "view"> = { view: { ...view, params: { a: 1, b: 2 } } };
-  const hook = renderHook(({ view }: Pick<AcpRuntimeOptions, "view">) => useAcpRuntime({ agentId: "agt-1", view }), {
+  const hook = renderHook(({ view }: Pick<AcpRuntimeOptions, "view">) => useAcpRuntime({ draftSurface: "dock", agentId: "agt-1", view }), {
     wrapper: providers.Provider, initialProps,
   });
   await waitFor(() => expect(hook.result.current.status).toBe("ready"));
@@ -238,7 +241,7 @@ test.each([1, 2] as const)("v%s auto-attaches changed normalized views, consumes
     await waitFor(() => expect(hook.result.current.recordAttached).toBe(false));
     const prompt = agent.prompts.at(-1);
     if (version === 2) {
-      expect(prompt?._meta).toEqual(attached ? { angee: { context: initialProps.view } } : undefined);
+      expect(prompt?._meta).toStrictEqual({ angee: { idempotencyKey: expect.any(String), ...(attached ? { context: initialProps.view } : {}) } });
       expect(prompt?.prompt).toEqual([{ type: "text", text: message }]);
     } else {
       expect(prompt?._meta).toBeUndefined();
@@ -287,7 +290,9 @@ test("v2 queued prompts consume the badge before the native queue advances", asy
   });
   await waitFor(() => expect(agent.prompts).toHaveLength(3));
   expect(agent.prompts.map((prompt) => prompt._meta)).toEqual([
-    { angee: { context: view } }, undefined, undefined,
+    { angee: { context: view, idempotencyKey: expect.any(String) } },
+    { angee: { idempotencyKey: expect.any(String) } },
+    { angee: { idempotencyKey: expect.any(String) } },
   ]);
   expect(hook.result.current.recordAttached).toBe(false);
 });
@@ -324,7 +329,7 @@ test("v2 queued prompts attach only changed or manually attached views without r
   fixtures.push(agent, { close: providers.clearClients });
   transport.open.mockImplementation(agent.open);
   const initialProps: Pick<AcpRuntimeOptions, "view"> = { view };
-  const hook = renderHook(({ view }: Pick<AcpRuntimeOptions, "view">) => useAcpRuntime({ agentId: "agt-1", view }), {
+  const hook = renderHook(({ view }: Pick<AcpRuntimeOptions, "view">) => useAcpRuntime({ draftSurface: "dock", agentId: "agt-1", view }), {
     wrapper: providers.Provider, initialProps,
   });
   await waitFor(() => expect(hook.result.current.status).toBe("ready"));
@@ -333,23 +338,23 @@ test("v2 queued prompts attach only changed or manually attached views without r
   expect(hook.result.current.recordAttached).toBe(false);
   await send(hook, agent, "Same view queued");
   await waitFor(() => expect(hook.result.current.sessions.ready).toBe(true));
-  expect(agent.prompts[1]?._meta).toBeUndefined();
+  expect(agent.prompts[1]?._meta).toStrictEqual({ angee: { idempotencyKey: expect.any(String) } });
   const nextView = { kind: "record", type: "agents/agent", sqid: "record-2", params: { focus: "details" } } as const;
   hook.rerender({ view: nextView });
   await send(hook, agent, "Next view");
   expect(agent.created).toHaveLength(1);
   expect(agent.created[0]?._meta).toEqual({ angee: { context: view } });
-  expect(agent.prompts[2]?._meta).toEqual({ angee: { context: nextView } });
+  expect(agent.prompts[2]?._meta).toEqual({ angee: { context: nextView, idempotencyKey: expect.any(String) } });
   expect(agent.prompts[2]?.prompt).toEqual([{ type: "text", text: "Next view" }]);
   await waitFor(() => expect(hook.result.current.sessions.ready).toBe(true));
   act(() => hook.result.current.attachRecord());
   await send(hook, agent, "Explicit queued view");
-  expect(agent.prompts[3]?._meta).toEqual({ angee: { context: nextView } });
+  expect(agent.prompts[3]?._meta).toEqual({ angee: { context: nextView, idempotencyKey: expect.any(String) } });
   await waitFor(() => expect(hook.result.current.sessions.ready).toBe(true));
   hook.rerender({ view });
   act(() => hook.result.current.clearRecord());
   await send(hook, agent, "Removed queued view");
-  expect(agent.prompts[4]?._meta).toBeUndefined();
+  expect(agent.prompts[4]?._meta).toStrictEqual({ angee: { idempotencyKey: expect.any(String) } });
 });
 
 test.each([1, 2] as const)("v%s reload treats replayed views as unsent and New session resets manual removal", async (version) => {
@@ -381,7 +386,7 @@ test.each([true, false])("native v2 reconnect retains locally sent context throu
   expect(hook.result.current.recordAttached).toBe(false);
   await waitFor(() => expect(hook.result.current.canPost).toBe(true));
   await send(hook, agent, "After reconnect");
-  expect(agent.prompts[1]?._meta).toBeUndefined();
+  expect(agent.prompts[1]?._meta).toStrictEqual({ angee: { idempotencyKey: expect.any(String) } });
 });
 
 test("ACP session identity owns the native assistant-ui thread on creation and selection", async () => {
@@ -409,7 +414,7 @@ test.each([1, 2] as const)("v%s general chat omits view context on the wire", as
   await send(hook, agent, "General question");
   expect(agent.created[0]?._meta).toBeUndefined();
   expect(agent.prompts[0]).toMatchObject({ prompt: [{ type: "text", text: "General question" }] });
-  expect(agent.prompts[0]?._meta).toBeUndefined();
+  expect(agent.prompts[0]?._meta).toStrictEqual(version === 2 ? { angee: { idempotencyKey: expect.any(String) } } : undefined);
   expect(renderPrompt).not.toHaveBeenCalled();
 });
 
@@ -752,7 +757,7 @@ test("chatter latest-session updates and rail toggles never reconnect the bindin
   expect(text(hook)).toContain("Retained");
 });
 
-test.each([true, false])("v2 keeps Stop after acceptance before foreground work starts (%s)", async (startWork) => {
+test.each([true, false])("v2 keeps the running indicator after acceptance before foreground work starts (%s)", async (startWork) => {
   const agent = new FakeAcpAgent(2); agent.startWork = startWork;
   const hook = await mount(agent);
   act(() => hook.result.current.runtime.thread.append("Pending"));
@@ -825,7 +830,7 @@ test("explicit protocol disagreement fails before opening a socket", async () =>
   const providers = createAcpTestProviders(agent);
   fixtures.push(agent, { close: providers.clearClients });
   transport.open.mockImplementation(agent.open);
-  const hook = renderHook(() => useAcpRuntime({ agentId: "agt-1", view, protocolVersion: 2 }), { wrapper: providers.Provider });
+  const hook = renderHook(() => useAcpRuntime({ draftSurface: "dock", agentId: "agt-1", view, protocolVersion: 2 }), { wrapper: providers.Provider });
   await waitFor(() => expect(hook.result.current.status).toBe("error"));
   expect(hook.result.current.error).toBe("This agent uses an unsupported chat protocol.");
   expect(agent.opened).toHaveLength(0);
@@ -961,7 +966,7 @@ test("transient open failures back off exponentially to a cap and reset after re
     if (++attempts <= 7) throw new Error("Temporary open failure");
     return agent.open(...args);
   });
-  const hook = renderHook(() => useAcpRuntime({ agentId: "agt-1", view }), { wrapper: providers.Provider });
+  const hook = renderHook(() => useAcpRuntime({ draftSurface: "dock", agentId: "agt-1", view }), { wrapper: providers.Provider });
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   expect(attempts).toBe(1);
   for (const delay of [1000, 2000, 4000, 8000, 16000, 30000, 30000]) {
@@ -1018,4 +1023,216 @@ test("v1 resume-only restores the newest live session without claiming replayabl
   await waitFor(() => expect(hook.result.current.status).toBe("ready"));
   expect(text(hook)).toContain("Local answer");
   expect(text(hook)).not.toContain("Previous answer");
+});
+
+function promptKeys(agent: FakeAcpAgent) {
+  return agent.prompts.map(({ _meta }) => {
+    const envelope = _meta?.angee;
+    if (!envelope || typeof envelope !== "object" || !("idempotencyKey" in envelope) || typeof envelope.idempotencyKey !== "string") {
+      throw new Error("Missing prompt idempotency key");
+    }
+    return envelope.idempotencyKey;
+  });
+}
+
+test("v2 attached view and key share the envelope", async () => {
+  const agent = new FakeAcpAgent(2);
+  const hook = await mount(agent);
+  await send(hook, agent);
+  expect(agent.prompts[0]?._meta).toStrictEqual({ angee: { context: view, idempotencyKey: expect.any(String) } });
+  await send(hook, agent, "Detached");
+  expect(agent.prompts[1]?._meta).toStrictEqual({ angee: { idempotencyKey: expect.any(String) } });
+  expect(new Set(promptKeys(agent)).size).toBe(2);
+});
+
+async function twoSurfaces() {
+  const agent = new FakeAcpAgent(2);
+  const sessionId = agent.create();
+  const providers = createAcpTestProviders(agent, 2, { sessionBootstrap: { session_id: sessionId } });
+  fixtures.push(agent, { close: providers.clearClients });
+  transport.open.mockImplementation(agent.open);
+  const options = { agentId: "agt-1", knownSessionId: sessionId };
+  const hook = renderHook((surface: string) => ({
+    dock: useAcpRuntime({ ...options, draftSurface: "dock" }),
+    routed: useAcpRuntime({ ...options, draftSurface: surface }),
+  }), { wrapper: providers.Provider, initialProps: "routed" });
+  const dock = { result: { get current() { return hook.result.current.dock; } } };
+  const routed = { result: { get current() { return hook.result.current.routed; } } };
+  await waitFor(() => expect(dock.result.current.canPost && routed.result.current.canPost).toBe(true));
+  return { agent, dock, routed, hook };
+}
+
+test("two surfaces under one app runtime keep their own drafts", async () => {
+  const { agent, dock, routed } = await twoSurfaces();
+  agent.dropNextPromptResponse = true;
+  await send(dock, agent, "From dock");
+  await waitFor(() => expect(dock.result.current.status).toBe("closed"));
+  await send(routed, agent, "From page");
+  await waitFor(() => expect(routed.result.current.operationPending).toBe(false));
+  expect(routed.result.current.error).toBeNull();
+  act(() => dock.result.current.reconnect());
+  await waitFor(() => expect(dock.result.current.canPost).toBe(true));
+  await send(dock, agent, "From dock");
+  await waitFor(() => expect(dock.result.current.operationPending).toBe(false));
+  const [first, other, retry] = promptKeys(agent);
+  expect(first).not.toBe(other);
+  expect(retry).toBe(first);
+  expect(agent.sessions.get("s-1")?.messageIds).toEqual(["m-1", "m-2"]);
+  for (const surface of [dock, routed]) {
+    expect(surface.result.current.runtime.thread.getState().messages.filter((message) => message.role === "user").map((message) => message.id))
+      .toEqual(["m-1", "m-2"]);
+  }
+});
+
+test("two dock surfaces on the same session report a draft owner clash", async () => {
+  const { hook } = await twoSurfaces();
+  expect(() => hook.rerender("dock")).toThrow('Two mounted surfaces hold the idempotency draft scope "agents/chat/dock/s-1"');
+});
+
+async function loseResponse() {
+  const agent = new FakeAcpAgent(2);
+  const hook = await mount(agent, null, 2, {}, { sessionBootstrap: { session_id: null } });
+  agent.dropNextPromptResponse = true;
+  await send(hook, agent, "Original");
+  await waitFor(() => expect(hook.result.current.status).toBe("closed"));
+  expect(hook.result.current.runtime.thread.composer.getState().text).toBe("Original");
+  return { agent, hook };
+}
+
+test("resend after a lost response replays", async () => {
+  const { agent, hook } = await loseResponse();
+  act(() => hook.result.current.reconnect());
+  await waitFor(() => expect(hook.result.current.canPost).toBe(true));
+  await send(hook, agent, "Original");
+  await waitFor(() => expect(hook.result.current.operationPending).toBe(false));
+  const [first, retry] = promptKeys(agent);
+  expect(retry).toBe(first);
+  expect(agent.prompts[1]?._meta).toStrictEqual(agent.prompts[0]?._meta);
+  const users = hook.result.current.runtime.thread.getState().messages.filter((message) => message.role === "user");
+  expect(users).toMatchObject([{ id: "m-1", metadata: { custom: { acpDeliveryFailed: false } } }]);
+  expect(agent.sessions.get("s-1")?.messageIds).toEqual(["m-1"]);
+});
+
+test("edited resend gets a conflict, then a new key", async () => {
+  const { agent, hook } = await loseResponse();
+  act(() => hook.result.current.reconnect());
+  await waitFor(() => expect(hook.result.current.canPost).toBe(true));
+  const composer = hook.result.current.runtime.thread.composer;
+  act(() => composer.setText("Edited"));
+  act(() => composer.send());
+  await waitFor(() => expect(hook.result.current.error).toBe("Your earlier message was delivered. These changes were not sent. Send again to post a new message."));
+  expect(agent.sessions.get("s-1")?.messageIds).toEqual(["m-1"]);
+  const users = () => hook.result.current.runtime.thread.getState().messages.filter((m) => m.role === "user").map((m) => m.id);
+  expect(users()).toEqual(["m-1"]);
+  expect(composer.getState().text).toBe("Edited");
+  act(() => composer.send());
+  await waitFor(() => expect(agent.promptCalls).toBe(3));
+  await waitFor(() => expect(hook.result.current.operationPending).toBe(false));
+  expect(hook.result.current.error).toBeNull();
+  const [first, retry, fresh] = promptKeys(agent);
+  expect(retry).toBe(first);
+  expect(fresh).not.toBe(first);
+  expect(users()).toEqual(["m-1", "m-2"]);
+  expect(agent.sessions.get("s-1")?.messageIds).toEqual(["m-1", "m-2"]);
+});
+
+test("settled receipt clears pending", async () => {
+  const { agent, hook } = await loseResponse();
+  await act(async () => { await agent.chunk("s-1", "Answer"); await agent.finish("s-1"); });
+  act(() => hook.result.current.reconnect());
+  await waitFor(() => expect(hook.result.current.canPost).toBe(true));
+  await send(hook, agent, "Original");
+  await waitFor(() => expect(hook.result.current.runtime.thread.getState().isRunning).toBe(false));
+  expect(text(hook)).toBe("Original|Answer");
+  expect(hook.result.current.runtime.thread.getState().messages.at(-1)?.status?.type).toBe("complete");
+  expect(agent.sessions.get("s-1")?.messageIds).toEqual([]);
+});
+
+test("Stop waits for a foreground turn and names it", async () => {
+  const agent = new FakeAcpAgent(2);
+  agent.startWork = false;
+  const hook = await mount(agent, agent.create(), 2, {}, { sessionBootstrap: { session_id: "s-1" } });
+  await waitFor(() => expect(hook.result.current.canPost).toBe(true));
+  await send(hook, agent);
+  expect(hook.result.current.runtime.thread.getState().isRunning).toBe(true);
+  expect(hook.result.current.canCancel).toBe(false);
+  act(() => hook.result.current.runtime.thread.cancelRun());
+  expect(agent.cancels).toEqual([]);
+  await act(async () => { await agent.state("s-1", "running"); });
+  await waitFor(() => expect(hook.result.current.canCancel).toBe(true));
+  await send(hook, agent, "Queued");
+  act(() => hook.result.current.runtime.thread.cancelRun());
+  await waitFor(() => expect(agent.cancels).toEqual([{ sessionId: "s-1", _meta: { angee: { turnId: "turn-m-1" } } }]));
+  expect(agent.sessions.get("s-1")?.messageIds).toEqual(["m-2"]);
+});
+
+test("v1 Stop keeps running until the prompt resolves", async () => {
+  const agent = new FakeAcpAgent(1);
+  agent.deferCancel = true;
+  const hook = await mount(agent);
+  await send(hook, agent);
+  await act(async () => { await agent.chunk("s-1", "Partial"); });
+  act(() => hook.result.current.runtime.thread.cancelRun());
+  await waitFor(() => expect(agent.cancels).toEqual([{ sessionId: "s-1" }]));
+  expect(hook.result.current.runtime.thread.getState().isRunning).toBe(true);
+  await act(async () => { await agent.finish("s-1", "cancelled"); });
+  await waitFor(() => expect(hook.result.current.runtime.thread.getState().isRunning).toBe(false));
+  expect(hook.result.current.runtime.thread.getState().messages.at(-1)?.status).toEqual({ type: "incomplete", reason: "cancelled" });
+});
+
+test("Stop rejects a committed foreground action while the next turn awaits React commit", async () => {
+  const agent = new FakeAcpAgent(2);
+  const hook = await mount(agent, agent.create());
+  await send(hook, agent, "A");
+  await waitFor(() => expect(hook.result.current.canCancel).toBe(true));
+  await send(hook, agent, "B");
+  await waitFor(() => expect(hook.result.current.operationPending).toBe(false));
+  const thread = hook.result.current.runtime.thread;
+  await act(async () => {
+    await agent.finish("s-1");
+    // Let both SDK notifications arrive inside this single uncommitted React batch.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(thread.getState().messages.find((m) => m.id === "assistant-m-1")?.status?.type).toBe("running");
+    thread.cancelRun();
+  });
+  expect(agent.cancels).toEqual([]);
+  expect(agent.sessions.get("s-1")?.messageIds).toEqual(["m-2"]);
+  act(() => thread.cancelRun());
+  await waitFor(() => expect(agent.cancels).toEqual([{ sessionId: "s-1", _meta: { angee: { turnId: "turn-m-2" } } }]));
+});
+
+test.each([false, true])("remount preserves an uncertain attachment decision until edited (edit $0)", async (edit) => {
+  const agent = new FakeAcpAgent(2);
+  const sessionId = agent.create();
+  const providers = createAcpTestProviders(agent, 2, { sessionBootstrap: { session_id: sessionId } });
+  fixtures.push(agent, { close: providers.clearClients });
+  transport.open.mockImplementation(agent.open);
+  let current!: ReturnType<typeof useAcpRuntime>;
+  const result = { get current() { return current; } };
+  function Chat() {
+    const chat = useAcpRuntime({ agentId: "agt-1", knownSessionId: sessionId, draftSurface: "routed", view });
+    useLayoutEffect(() => { current = chat; });
+    return null;
+  }
+  const page = render(<Chat />, { wrapper: providers.Provider });
+  await waitFor(() => expect(result.current.canPost).toBe(true));
+  await send({ result }, agent, "Consume");
+  await waitFor(() => expect(result.current.recordAttached).toBe(false));
+  await act(async () => { await agent.finish(sessionId); });
+  agent.dropNextPromptResponse = true;
+  await send({ result }, agent, "Detached");
+  await waitFor(() => expect(result.current.status).toBe("closed"));
+  page.rerender(<Chat key="remounted" />);
+  await waitFor(() => expect(result.current.canPost).toBe(true));
+  expect(result.current.recordAttached).toBe(false);
+  if (edit) act(() => result.current.attachRecord());
+  await send({ result }, agent, "Detached");
+  await waitFor(() => expect(result.current.operationPending).toBe(false));
+  const [, first, retry] = promptKeys(agent);
+  expect(retry).toBe(first);
+  expect(agent.prompts[1]?._meta).toStrictEqual({ angee: { idempotencyKey: first } });
+  expect(agent.prompts[2]?._meta).toStrictEqual({ angee: { idempotencyKey: first, ...(edit ? { context: view } : {}) } });
+  if (edit) expect(result.current.error).toContain("Your earlier message was delivered");
+  else expect(result.current.error).toBeNull();
+  expect(agent.sessions.get(sessionId)?.messageIds).toEqual(["m-2"]);
 });

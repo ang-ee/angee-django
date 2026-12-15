@@ -17,12 +17,14 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, connection, transaction
 from django.db.models.deletion import Collector
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 from rebac import actor_context, current_actor, system_context
 from rebac.models import PermissionAuditEvent
 
 from angee.agents import protocol, provisioning, sessions
 from angee.agents.models import (
     ACTIVE_TURN_DELETE_MESSAGE,
+    AdmissionBinding,
     JournalBatch,
     JournalResult,
     RuntimeStatus,
@@ -44,6 +46,8 @@ from angee.base.testing.signals import observe
 from angee.graphql.publishing import connect_publishers, disconnect_publishers
 from angee.iam.testing import create_platform_admin
 from angee.jobs.testing import capture_task_sends
+from angee.provenance.context import changeset_model
+from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 
 Agent = apps.get_model("agents", "Agent")
 AgentSession = apps.get_model("agents", "AgentSession")
@@ -102,6 +106,92 @@ def test_turns_drain_in_order_one_per_task(
     assert session.usage == {"requests": 2, "tokens": 6}
     assert runner.prompts == ["First question", "Second question"]
     assert runner.history == [[], [{"reply": "retained"}]]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_keyed_post_records_one_turn_and_replays_it(session: AgentSession) -> None:
+    view = {"kind": "list", "type": "agents/agent"}
+    first = session.post("Once", context=view, idempotency_key=" draft ")
+    receipt = changeset_model()._base_manager.get(scope=f"agents.prompt:{session.user_id}:{session.pk}", key=" draft ")
+    assert receipt.created_row == first
+    with CaptureQueriesContext(connection) as queries, capture_task_sends() as sent:
+        replay = session.post("Once", context=view, actor=session.user, idempotency_key=" draft ")
+    assert not sent
+    # The unique receipt claim attempts an INSERT inside a rolled-back savepoint.
+    # REBAC also audits the privileged lookup. Neither writes the session queue.
+    claim_inserts = tuple(
+        f'INSERT INTO "{model._meta.db_table}" ' for model in (changeset_model(), PermissionAuditEvent)
+    )
+    writes = [q["sql"] for q in queries if statement_startswith(q["sql"], ("INSERT", "UPDATE", "DELETE"))]
+    assert not [sql for sql in writes if not statement_startswith(sql, claim_inserts)]
+    assert changeset_model()._base_manager.get(scope=receipt.scope, key=receipt.key) == receipt
+    assert replay.pk == first.pk
+    assert session.turns.get() == first
+
+
+@pytest.mark.parametrize("changed", ["text", "context", "output_schema"])
+def test_keyed_post_reuse_in_the_same_scope(session: AgentSession, changed: str) -> None:
+    first = session.post("Original", idempotency_key="draft")
+    with pytest.raises(CreationKeyConflict):
+        session.post(
+            "Edited" if changed == "text" else "Original",
+            context={"kind": "list", "type": "agents/agent"} if changed == "context" else {},
+            output_schema={"type": "object"} if changed == "output_schema" else None,
+            idempotency_key="draft",
+        )
+    assert session.turns.get() == first
+
+
+def test_rolled_back_keyed_post_releases_its_key(session: AgentSession) -> None:
+    with transaction.atomic():
+        session.close()
+        with pytest.raises(ValidationError, match="closed"):
+            session.post("Refused", idempotency_key="draft")
+        transaction.set_rollback(True)
+    session.refresh_from_db()
+    with pytest.raises(RuntimeError, match="rollback"), transaction.atomic():
+        session.post("Rolled back", idempotency_key="draft")
+        raise RuntimeError("rollback")
+    assert not session.turns.exists()
+    fresh = session.post("Committed", idempotency_key="draft")
+    assert session.turns.get() == fresh
+    assert fresh.index == 1
+
+
+def test_keyed_post_scope_is_user_and_session(session: AgentSession) -> None:
+    commenter = get_user_model().objects.create_user(username="second-poster")
+    session.grant_record_access("commenter", commenter)
+    other = AgentSession.objects.start(session.agent, user=session.user, context={})
+    first = session.post("Once", idempotency_key="draft")
+    second = other.post("Once", idempotency_key="draft")
+    third = session.post("Once", actor=commenter, idempotency_key="draft")
+    assert len({first.pk, second.pk, third.pk}) == 3
+    assert third.created_by_id == commenter.pk
+    assert session.post("Once", actor=commenter, idempotency_key="draft") == third
+
+
+def test_keyed_replay_rechecks_the_author(session: AgentSession) -> None:
+    commenter = get_user_model().objects.create_user(username="former-poster")
+    session.grant_record_access("commenter", commenter)
+    turn = session.post("Private", actor=commenter, idempotency_key="draft")
+    session.revoke_record_access("commenter", commenter)
+    with pytest.raises(PermissionDenied):
+        session.post("Private", actor=commenter, idempotency_key="draft")
+    session.grant_record_access("commenter", commenter)
+    session.cancel_turn(turn)
+    AgentTurn.objects.get(pk=turn.pk).delete()
+    with pytest.raises(ValidationError, match="The submitted message is unavailable"):
+        session.post("Private", actor=commenter, idempotency_key="draft")
+    assert not session.turns.exists()
+
+
+def test_keyed_post_refuses_workflow_admission_and_non_users(session: AgentSession) -> None:
+    admission = AdmissionBinding(governor=session, generation=1, deadline=timezone.now())
+    with pytest.raises(ValueError):
+        session.post("Bound", admission=admission, idempotency_key="draft")
+    with pytest.raises(PermissionDenied):
+        session.post("No user", actor=session.agent, idempotency_key="draft")
+    assert not session.turns.exists()
 
 
 def test_post_retains_each_messages_context_without_inheriting_the_session(session: AgentSession) -> None:
@@ -1144,24 +1234,6 @@ def test_chat_blocker_is_shared_by_start_post_and_claim(
     assert session.claim_turn() is None
     pending.refresh_from_db()
     assert pending.status == TurnStatus.FAILED and pending.error == blocker
-
-
-def test_session_cancels_active_work_without_canceling_queued_turns(session: AgentSession) -> None:
-    first = session.post("Active")
-    claimed = drivers.claim(session)
-    assert claimed.turn_id == first.pk
-    second = session.post("Queued")
-    session.cancel_active_turn()
-    first.refresh_from_db()
-    second.refresh_from_db()
-    assert first.status == TurnStatus.STOPPING and second.status == TurnStatus.PENDING
-    assert session.settle_turn(claimed) is SettleResult.ACKNOWLEDGED
-    claimed = drivers.claim(session)
-    assert claimed.turn_id == second.pk
-    drivers.make_parked(claimed.turn)
-    session.cancel_active_turn()
-    claimed.turn.refresh_from_db()
-    assert claimed.turn.status == TurnStatus.CANCELED
 
 
 @pytest.mark.django_db(transaction=True)

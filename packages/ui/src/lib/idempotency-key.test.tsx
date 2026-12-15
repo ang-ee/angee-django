@@ -3,7 +3,7 @@
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { AuthoredEnvelopeError, ServerUnavailableError, boundedGraphQLTransportError, type FailedWriteOutcome } from "@angee/refine";
 import { Component, StrictMode, type ReactNode } from "react";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { AppRuntimeProvider, type RuntimeAuthState, type RuntimeViewAs } from "../runtime";
 import {
@@ -56,6 +56,37 @@ async function send(keys: IdempotencyKeys, scope: string, answer: unknown, outco
 }
 
 describe("useIdempotencyKeys", () => {
+  test("a long nested scope stays local when randomUUID is unavailable", async () => {
+    const { current: keys } = keysUnderRuntime();
+    const scope = "dashboard/" + "widget/".repeat(20);
+    const crypto = globalThis.crypto;
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    try {
+      const key = await send(keys, scope, "ok");
+      expect(key).not.toContain(scope);
+      expect(key.length).toBeLessThanOrEqual(128);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("a retry choice belongs to the uncertain attempt until confirmation or conflict", async () => {
+    const { current: keys } = keysUnderRuntime();
+    const lose = async () => { throw new TypeError("Lost response"); };
+    const choice = { name: "include-reference", enabled: false };
+    const pending = keys.send("one", lose, undefined, choice);
+    expect(keys.retryChoice("one", choice.name)).toBe(false);
+    await expect(pending).rejects.toThrow("Lost response");
+    expect(keys.retryChoice("one", "another")).toBeUndefined();
+    expect(keys.retryChoice("two", choice.name)).toBeUndefined();
+    expect(keys.retryChoice("one", choice.name)).toBe(false);
+    await keys.send("one", async () => "sent");
+    expect(keys.retryChoice("one", choice.name)).toBeUndefined();
+    await expect(keys.send("one", lose, undefined, choice)).rejects.toThrow();
+    await keys.send("one", async () => "changed", () => "conflict", { ...choice, enabled: true });
+    expect(keys.retryChoice("one", choice.name)).toBeUndefined();
+  });
+
   test.each<[string, unknown, FailedWriteOutcome, boolean]>([
     ["a network failure", new TypeError("Failed to fetch"), "unconfirmed", true],
     ["a network failure, bounded", boundedGraphQLTransportError(new TypeError("Failed to fetch")), "unconfirmed", true],

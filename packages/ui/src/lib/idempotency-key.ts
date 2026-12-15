@@ -16,6 +16,12 @@ export interface IdempotencyKeyState {
   uncertain: boolean;
 }
 
+/** A switch that a remounted surface would otherwise default differently on retry. */
+interface RetryChoice {
+  name: string;
+  enabled: boolean;
+}
+
 /** The keyed writes of one app runtime, by draft scope ({@link useIdempotencyKeys}). */
 export interface IdempotencyKeys {
   /**
@@ -26,15 +32,18 @@ export interface IdempotencyKeys {
    * it, whatever its content became; its outcome is the draft's state. A `conflict` (the key is
    * spent on an earlier version the server wrote), thrown or returned, ends the draft at its
    * next send, which mints a new key: the caller only says what happened. Every error is
-   * rethrown, and every answer returned.
+   * rethrown, and every answer returned. An optional choice travels with this attempt.
    */
-  send: <T>(scope: string, fire: (key: string) => Promise<T>, outcome?: (answer: T) => FailedWriteOutcome | null) => Promise<T>;
+  send: <T>(scope: string, fire: (key: string) => Promise<T>, outcome?: (answer: T) => FailedWriteOutcome | null, choice?: RetryChoice) => Promise<T>;
+  /** Restore a matching choice while this draft may already have been written. */
+  retryChoice: (scope: string, name: string) => boolean | undefined;
   /** The person gives the draft up: it ends, unless an attempt may have been written or is still on its way (its key then stays for the scope). */
   discard: (scope: string) => void;
 }
 
 interface Draft {
   key: string;
+  choice?: RetryChoice;
   /** Null until an attempt is answered; a new object on each change, as its readers compare it. */
   state: IdempotencyKeyState | null;
   /** Attempts sent and not yet answered: until they are, the draft may have been written. */
@@ -48,7 +57,7 @@ function mayBeWritten(draft: Draft): boolean {
 
 /**
  * Drafts the store keeps beyond those an attempt may have written, oldest first. A draft holds a
- * scope and a key, never content; one that may have been written is never dropped, so the bound
+ * scope, key and optional choice, never a message body. One that may have been written is never dropped, so the bound
  * costs no safety, only the key of an old refused draft (whose write the server never claimed).
  */
 const SETTLED_DRAFTS = 100;
@@ -90,8 +99,14 @@ export class IdempotencyKeyStore implements IdempotencyKeys {
     };
   }
 
-  async send<T>(scope: string, fire: (key: string) => Promise<T>, outcome: (answer: T) => FailedWriteOutcome | null = () => null): Promise<T> {
+  retryChoice(scope: string, name: string): boolean | undefined {
+    const draft = this.drafts.get(scope);
+    return draft?.choice?.name === name && mayBeWritten(draft) && draft.state?.outcome !== "conflict" ? draft.choice.enabled : undefined;
+  }
+
+  async send<T>(scope: string, fire: (key: string) => Promise<T>, outcome: (answer: T) => FailedWriteOutcome | null = () => null, choice?: RetryChoice): Promise<T> {
     const draft = this.draft(scope);
+    draft.choice = choice;
     draft.inFlight += 1;
     let answer: T;
     try {
@@ -111,7 +126,7 @@ export class IdempotencyKeyStore implements IdempotencyKeys {
     const held = this.drafts.get(scope);
     if (held && held.state?.outcome !== "conflict") return held;
     if (held) this.drafts.delete(scope);
-    const draft: Draft = { key: createClientKey(scope), state: null, inFlight: 0 };
+    const draft: Draft = { key: createClientKey(), state: null, inFlight: 0 };
     this.drafts.set(scope, draft);
     const settled = [...this.drafts].filter(([, entry]) => !mayBeWritten(entry));
     for (const [oldest] of settled.slice(0, Math.max(0, settled.length - SETTLED_DRAFTS))) this.drafts.delete(oldest);
@@ -197,7 +212,8 @@ function requireStore(store: IdempotencyKeyStore | null): IdempotencyKeyStore {
 export function useIdempotencyKeys(): IdempotencyKeys {
   const held = React.useContext(IdempotencyKeyStoreContext);
   return React.useMemo<IdempotencyKeys>(() => ({
-    send: async (scope, fire, outcome) => requireStore(held).send(scope, fire, outcome),
+    send: async (scope, fire, outcome, choice) => requireStore(held).send(scope, fire, outcome, choice),
+    retryChoice: (scope, name) => requireStore(held).retryChoice(scope, name),
     discard: (scope) => requireStore(held).discard(scope),
   }), [held]);
 }

@@ -21,6 +21,19 @@ live in code docstrings.
   and consumers that expect an exact output shape. Existing rows stay
   unchanged. No migration, schema regeneration, stack re-render or
   compatibility shim.
+- **ACP prompt retries and targeted Stop.** ACP v1 and v2 accept
+  `_meta.angee.idempotencyKey` on prompts. A v2 retry returns the original
+  message ID and adds `settled` after the connection has delivered the ending.
+  Running updates supply `turnId` for v2 Stop, which can cancel a pending
+  turn before a worker claims it. **Client compatibility change.** An unnamed
+  v2 Stop works only during the first live turn per session on a connection.
+  Name later turns or reconnect. Web v2 Stop targets the displayed turn
+  and ignores a click if the stream has advanced. Dashboard widgets retry
+  independently and keep their view attachment choice across remounts.
+  Web v1 keeps showing work until the prompt resolves.
+  [Upgrade or roll back the server and bundle together](src/angee/agents/README.md#deploying-or-rolling-back-acp-prompts).
+  No migration or stack re-render is required.
+
 - **Renewable agent turn leases and a breaking runtime contract.** Celery
   workers renew 60-second database leases. Stop normally reaches silent work
   within 5 seconds and the control sweep recovers a crashed worker's turn in

@@ -1685,7 +1685,9 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   `relation:<field>` slot (a lines cell's field names its row), so a create
   opened from another form, or from another relation field or row to the same
   resource, never shares a draft with it.
-  Name a scope after its target, never after a component.
+  Name a scope after its target, never after a component. Dashboard widgets
+  nest their persistent widget ID under the dashboard target provided by
+  [the surface](../../packages/ui/src/dashboard/surface.tsx).
 - Client-side gates are UX only. The server is the authorization boundary.
 - **Presence reflects permissions; it never gates.** A menu entry (dependents and the deployment may set it like any declaration
   field) or a container child may name `requires:
@@ -1745,8 +1747,10 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   [runtime](../../src/angee/agents/web/src/useAcpRuntime.ts) derives Current view
   attachment from the session's sent prompts: first/changed views attach automatically,
   sending consumes the badge, and users can remove or reattach it. Replayed history
-  without a known normalized envelope starts unsent. V2 sends context on session
-  creation and attached prompts for server rendering; v1 retains its rendered carrier.
+  without a known normalized envelope starts unsent. For an uncertain v2 draft,
+  restore the same view's attachment choice from the key owner on remount.
+  The person can still change it. V2 sends context on session creation and
+  attached prompts for server rendering. V1 retains its rendered carrier.
   General chats omit the view and use neither carrier. Native assistant-ui
   thread/message identities follow ACP session/message ids.
 - **Relation widgets follow the SDL field kind** — a nested object FK

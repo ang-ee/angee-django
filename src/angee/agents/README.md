@@ -123,6 +123,45 @@ warning first, including on retry. Historical openings without a title
 still appear in progress. Only completed calls with a tool name can ground
 an answer.
 
+### ACP prompts
+
+On ACP v1 and v2, a client can retry `session/prompt` with the same
+`_meta.angee.idempotencyKey`. Use a nonblank string of at most 128 characters.
+Keep it unchanged, including whitespace. Send an attached view as the
+`context` object beside the key and omit `context` when detached.
+
+[AgentSession.post](models.py) records the turn and its [creation receipt](../provenance/managers.py)
+in one transaction per posting user, session and key. A rollback releases
+the key. An identical retry returns the original turn without queuing work.
+The author must still have read access. A change to the text, context or
+output schema returns `CREATION_KEY_CONFLICT`. A deleted turn stays unavailable.
+
+On v1, concurrent retries share the prompt result. The server delivers any
+remaining updates and notice before answering, including on failure
+(`AGENT_TURN_FAILED`). If history already showed the failure, the error
+points back to the transcript. A direct retry on a fresh connection gets
+the outstanding answer even when the client skipped history.
+
+On v2 the response carries the original `messageId`. The server fills gaps
+in session order before echoing a later prompt. Queued prompts can appear
+while one turn is running. Only that turn can send output until its idle
+update. Only an ending delivered on this connection adds
+`_meta.angee.settled` (`end_turn`, `cancelled` or `_angee/failed`). Otherwise
+the last outstanding response for that turn releases its remaining output,
+failure or notice, then idle. A history reload replays the transcript.
+
+The [web client](web/src/useAcpRuntime.ts) keeps an uncertain v2 draft key
+in memory under `agents/chat/<draftSurface>/<sessionId>`. Each surface can
+retry independently across reconnects and remounts in the same app. An
+embedded widget uses its dashboard target and persistent widget ID. The
+draft remembers whether the same Current view was attached. Changing that
+choice or editing the text can cause a conflict. The client keeps the edit
+in the composer, removes failed copies and explains which message arrived.
+Sending again uses a fresh key. Other errors keep the key, so retrying a deleted
+message repeats the unavailable error. A page reload loses the key.
+Resending without the original key can duplicate a turn. Web v1 sends
+remain unkeyed.
+
 ### Stop and acknowledgement
 
 Stop cancels a pending or parked turn immediately. A running turn becomes
@@ -130,7 +169,24 @@ Stop cancels a pending or parked turn immediately. A running turn becomes
 closes it. Close cancels the waiting queue and never dispatches. Stop bounds
 the current claim to the earlier of its existing deadline and 60 seconds from
 the request. Repeating Stop for the same turn cannot extend that deadline.
-A delayed session-only Stop can still select a successor.
+
+On ACP v2, each running `state_update` opens a turn's stream and gives
+its public ID in `_meta.angee.turnId`, including during resume and replay.
+Send that ID in the same field on `session/cancel`. The web enables Stop
+only for the displayed foreground turn. If the stream moves on before
+the next render, the stale click does nothing. A queued echo cannot change
+the target. Stop can cancel a pending turn before a worker claims it.
+An ended, unknown, inaccessible or other session's turn leaves the current
+turn alone.
+
+An unnamed v2 Stop works only while the first live turn opened on that
+connection for the session is still open. Resuming preserves its identity.
+A live turn that finishes before its response arrives still counts.
+Replayed history of ended turns does not count. Name later turns or reconnect.
+The server fixes the target before any database wait, so a delayed Stop
+cannot select a successor.
+On v1, Stop keeps its existing scope and the web shows the turn running
+until the prompt resolves.
 
 A worker usually sees Stop within one [renewal round](keeper.py), about
 5 seconds, even during silent inference. A progress flush, admission,
@@ -271,6 +327,34 @@ timeouts apply per operation. The guard cannot interrupt a slow connection,
 a settings query before the limit takes effect, native commit or rollback,
 or the task lock outside the phases. Measure actual durations. Overlapping
 ticks skip a held task lock.
+
+## Deploying or rolling back ACP prompts
+
+No migration, settings change, data conversion or stack re-render
+(`angee stack update`) is required. In **both directions**, follow the
+[turn-lease hold and chained restart](#deploying-or-rolling-back-turn-leases).
+Pause submissions and resumptions before the hold. Drain pending deliveries
+or fence claims. Worker behavior is unchanged, but the restart can interrupt
+claims, so allow for expiry recovery as described below.
+
+Keep consumers held through compose and provision. Restart **every Django
+and ASGI process before serving the matching web bundle**. Never do a
+partial restart. Verify `/health/ready`, all held services, beat and the
+control sweep before reopening submissions.
+
+A prompt received by an old server has no receipt. If the response was
+lost as ingress closed, check history before resending across the switch.
+Even a keyed retry can create a second turn. Existing receipts can stay
+in the changeset table on rollback.
+
+- **Upgrade.** A cached old tab sends no keys and ignores `settled` and
+  `turnId`. Its unnamed v2 Stop works only on the first live turn per
+  connection. Reload for keyed prompts and named Stop. External clients
+  without these extensions have the same limits.
+- **Rollback.** Restore the server and bundle together and **reload tabs**.
+  The old server ignores keys and Stop metadata and targets the active
+  turn. It sends no `turnId`, so cached new tabs disable v2 Stop until
+  reloaded.
 
 ## Deploying or rolling back turn leases
 

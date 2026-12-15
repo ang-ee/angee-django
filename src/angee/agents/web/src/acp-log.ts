@@ -34,6 +34,7 @@ export interface ChatMessage {
   parts: ChatPart[];
   optimistic?: boolean;
   deliveryFailed?: boolean;
+  draftKey?: string;
   /** Normalized view carried by this runtime's sent prompt; replay may omit it. */
   sentContext?: { sessionId: string; view: JsonObject };
   failed?: boolean;
@@ -155,14 +156,14 @@ function applyUpdate(assistant: ChatMessage, update: SessionNotification["update
   }
 }
 
-/** Replace the optimistic id with the prompt's authoritative id, regardless of echo order. */
-export function reconcileUserMessage(log: ChatMessage[], optimisticId: string, messageId: string): ChatMessage[] {
-  if (log.some((message) => message.id === messageId)) {
-    const local = log.find((message) => message.id === optimisticId);
-    return log.filter((message) => message.id !== optimisticId).map((message) =>
-      message.id === messageId && local?.sentContext ? { ...message, sentContext: local.sentContext } : message);
-  }
-  return log.map((message) => message.id === optimisticId ? { ...message, id: messageId } : message);
+/** Keep the authoritative echo and drop failed copies. A conflict has no id for the edit. */
+export function reconcileUserMessage(log: ChatMessage[], optimisticId: string, messageId: string | null): ChatMessage[] {
+  const local = log.find((message) => message.id === optimisticId);
+  const accepted = messageId === null || log.some((message) => message.id === messageId)
+    ? log.filter((message) => message.id !== optimisticId).map((message) =>
+      message.id === messageId && local?.sentContext ? { ...message, sentContext: local.sentContext } : message)
+    : log.map((message) => message.id === optimisticId ? { ...message, id: messageId } : message);
+  return local?.draftKey ? accepted.filter((message) => !message.deliveryFailed || message.draftKey !== local.draftKey) : accepted;
 }
 
 /** Settle the identified turn; queued user echoes never determine failure attribution. */
