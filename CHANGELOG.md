@@ -23,6 +23,10 @@ live in code docstrings.
   cites the subject (`cited_by_statements()`), refuses the purge. No migration or
   stack re-render.
 
+- **In-memory subscriptions receive deferred worker updates on their own
+  event loop.** This lets ACP clients see tool progress while a turn is
+  running. Shared Redis delivery is unchanged. No migration or stack re-render.
+
 - [`PydanticAISessionRunner`](src/angee/agents_runtime_pydantic/README.md#trust-boundary)
   restores the two hooks that #775 removed. `agent_capabilities()` and
   `agent_output_type()` are trusted extension points. No migration or stack re-render.
@@ -73,6 +77,22 @@ live in code docstrings.
   Web v1 keeps showing work until the prompt resolves.
   [Upgrade or roll back the server and bundle together](src/angee/agents/README.md#deploying-or-rolling-back-acp-prompts).
   No migration or stack re-render is required.
+- **Agent turn journals are bounded.** [Workers](src/angee/agents/README.md#turn-execution-and-recovery)
+  limit journals to 4 MiB and drop excess progress. The payload budget ends
+  at 3 MiB of journal use including reservations. Later tool records and
+  oversized payloads use `TOOL_PAYLOAD_OMITTED` and preserve exact identities
+  and outcomes. Each ID and title must fit 1 KiB of PostgreSQL JSON text,
+  including quotes and escapes. The only accepted `angee/outcome` value
+  is `"unknown"`. A call without room for minimal evidence fails as
+  `unsaved` before dispatch. Ordinary capacity flushes retry transient errors.
+  Admission requires a verified, committed opening. Workers defer soft time
+  limits across journal writes and verify saved content before changing
+  status. A rejected tool payload leaves valid sibling results intact.
+  Custom sink wrappers must forward `recover_result(update, admission=admission)`
+  with the original invocation's handle for interrupted parallel tool calls.
+  Existing journals stay readable in both
+  directions. Follow the [turn lease restart procedure](src/angee/agents/README.md#deploying-or-rolling-back-turn-leases)
+  for rollout and rollback. No migration or stack re-render is required.
 
 - **Renewable agent turn leases and a breaking runtime contract.** Celery
   workers renew 60-second database leases. Stop normally reaches silent work

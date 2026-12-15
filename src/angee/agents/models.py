@@ -85,7 +85,6 @@ from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import RequestUsage, RunUsage
 from pydantic_core import PydanticCustomError
 from rebac import SubjectRef, actor_context, current_actor, generic_target, system_context, to_subject_ref
-from rebac.actors import current_sudo_reason
 from rebac.mixins import RebacModelBase
 
 from angee.agents.backends import InferenceBackend, TransientInferenceError
@@ -107,6 +106,7 @@ from angee.agents.protocol import (
     TURN_REVOKED_MESSAGE,
     TURN_RUNTIME_FAILURE_MESSAGE,
     message_id,
+    minimal_tool_update,
 )
 from angee.agents.reader_role import sync_resource_reader_role
 from angee.agents.resources import AgentResource
@@ -126,12 +126,12 @@ from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.roles import role_anchor
-from angee.base.models.rules import lock_binding_targets
+from angee.base.models.rules import lock_binding_targets, system_write_reason
 from angee.base.models.transitions import StateTransitions, save_state, transition
 from angee.base.permissions import actor_user_id, instance_actor, reader_queryset, require_rebac_queryset
 from angee.base.querysets import AngeeUnscopedQuerySet, ClosedUpdateQuerySet
 from angee.base.refs import RecordRef
-from angee.base.serialization import canonical_json, json_equal, storable_json
+from angee.base.serialization import json_equal, jsonb_text_size, storable_json
 from angee.base.signals import publish_change
 from angee.base.transactions import (
     DEADLOCK_DETECTED,
@@ -645,6 +645,14 @@ class JournalBatch:
 
     start: int
     items: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class JournalRecovery:
+    """Limits for isolating rejected payloads on a failed turn's settlement retry."""
+
+    until: float
+    max_bytes: int
 
 
 def is_fresh_opening(merged: list[Any], position: int, opening: str) -> bool:
@@ -3832,6 +3840,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         stopped: TurnStopped | None = None,
         journal: JournalBatch | None = None,
         usage: Mapping[str, int] | None = None,
+        recovery: JournalRecovery | None = None,
     ) -> SettleResult:
         """Commit the final batch and outcome together while the claim still owns its turn."""
 
@@ -3854,6 +3863,8 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
                 usage = outcome.usage if outcome else {}
             authorized = _executor_may_write(current, claim)
             merged = current.merge_journal(claim, journal) if journal is not None and authorized else None
+            if recovery is not None and merged is not None:
+                merged = current._recover_journal(merged, recovery)
             if current.status == TurnStatus.STOPPING:
                 locked._finish_turn(current, TurnStatus.CANCELED, usage=usage, updates=merged)
                 disposition = SettleResult.ACKNOWLEDGED
@@ -3875,9 +3886,11 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
             self.refresh_from_db()
 
             if journal_logger.isEnabledFor(logging.INFO):
-                size = len(canonical_json(merged).encode()) if merged is not None else None
-                content = answer is not None or size is not None
-                transaction.on_commit(lambda: _log_settle(claim, disposition, content=content, size=size), robust=True)
+                updates = current.updates
+                content = answer is not None or merged is not None
+                transaction.on_commit(
+                    lambda: _log_settle(claim, disposition, content=content, size=jsonb_text_size(updates)), robust=True
+                )
             return disposition
 
     def _finish_turn(
@@ -3898,11 +3911,9 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         in one transaction and owns dispatch.
         """
 
+        settling = usage is not None
         usage = dict(usage or {})
-        fields = []
-        if updates is not None:
-            current.updates = updates
-            fields.append("updates")
+        fields: list[str] = []
         if result == TurnStatus.COMPLETED:
             assert answer is not None
             current.text = storable_json(answer.text)
@@ -3914,11 +3925,11 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         if usage or result != TurnStatus.CANCELED:
             current.usage = usage
             fields.append("usage")
-        if result == TurnStatus.FAILED and updates is None and not usage:
+        if result == TurnStatus.FAILED and not settling:
             # Expiry has no runner payload to isolate from the status notification.
             current.transition_fields = set(fields)
-        elif fields:
-            current.save(update_fields=[*fields, "updated_at"])
+        elif updates is not None or fields:
+            current._save_content(updates, *fields)
         {
             TurnStatus.COMPLETED: current.mark_completed,
             TurnStatus.FAILED: current.mark_failed,
@@ -4275,7 +4286,8 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
     @classmethod
     def renew_claims(cls, claims: Sequence[TurnClaim]) -> dict[tuple[int, int], tuple[Renewal, timedelta | None]]:
         """Renew an exact batch without waiting for row locks. Return only committed lease observations."""
-        if current_sudo_reason() != LEASE_REASON:
+        rows = cls._base_manager.all()
+        if system_write_reason(rows) != LEASE_REASON:
             raise PermissionDenied("Lease renewal runs only in the turn keeper's system scope.")
         if len(claims) > TURN_LEASE_BATCH or len({claim.key for claim in claims}) != len(claims):
             raise ValueError(f"At most {TURN_LEASE_BATCH} distinct (turn, attempt) pairs per renewal.")
@@ -4285,7 +4297,6 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             raise RuntimeError("Lease renewal must own its transaction in autocommit mode.")
 
         exact = reduce(or_, (claim.identity() for claim in claims))
-        rows = cls._base_manager
         running = rows.filter(cls.live_q(), exact, status=TurnStatus.RUNNING)
         committed: dict[tuple[int, int], tuple[Renewal, timedelta | None]] = {}
         with (
@@ -4364,13 +4375,79 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             return None
         return [*stored, *values[len(overlap) :]]
 
+    def _recover_journal(self, updates: list[Any], recovery: JournalRecovery) -> list[Any] | None:
+        """Bisect rejected writes past the verified overlap. Only the final save may commit."""
+        start = len(self.updates)
+        if not any("toolCallId" in item for item in updates[start:]):
+            return None
+
+        def accepts(end: int) -> bool:
+            # Exercise the same save path, discarding its callbacks and the probe instance.
+            try:
+                with transaction.atomic():
+                    probe = copy(self)
+                    probe.updates = updates[:end]
+                    probe.save(update_fields=["updates", "updated_at"])
+                    transaction.set_rollback(True)
+            except PERMANENT_DATA_ERRORS:
+                return False
+            return True
+
+        good = start
+        while good < len(updates) and monotonic() < recovery.until:
+            if accepts(len(updates)):
+                return updates
+            bad = len(updates)
+            while good + 1 < bad and monotonic() < recovery.until:
+                middle = (good + bad) // 2
+                if accepts(middle):
+                    good = middle
+                else:
+                    bad = middle
+            if good + 1 != bad:
+                break
+            item = updates[good]
+            if "toolCallId" not in item:
+                del updates[good]
+                continue
+            minimal = minimal_tool_update(item)
+            # A short rejected value can be smaller than the omission marker.
+            growth = jsonb_text_size(minimal) - jsonb_text_size(item)
+            if growth > 0 and jsonb_text_size(updates) + growth > recovery.max_bytes:
+                minimal.pop("rawInput" if "title" in item else "rawOutput")
+            if minimal == item:
+                break
+            updates[good] = minimal
+        return updates[:good] if good > start else None
+
+    def _save_content(self, updates: list[Any] | None, *fields: str) -> None:
+        """Prove all written content under the turn lock before acknowledging or changing status.
+
+        A nested savepoint inside save() can roll back while its caller's
+        transaction commits. The in-memory field would still hold the attempted write.
+        """
+        expected = {name: getattr(self, name) for name in fields}
+        start = len(self.updates)
+        if updates is not None:
+            self.updates = updates
+            fields = ("updates", *fields)
+        self.save(update_fields=[*fields, "updated_at"])
+        stored = type(self)._base_manager.values(*fields).get(pk=self.pk)
+        if updates is not None:
+            journal = stored.pop("updates")
+            if len(journal) != len(updates) or not json_equal(journal[start:], updates[start:]):
+                raise OperationalError("Agent turn journal suffix was not confirmed.")
+        if expected and not json_equal(stored, expected):
+            raise OperationalError("Agent turn settlement content was not confirmed.")
+
     @classmethod
     def append_journal(
         cls, claim: TurnClaim, batch: JournalBatch, *, opening: str | None = None,
     ) -> JournalResult:
         """Persist progress. Admission additionally proves a new opening and an owned commit."""
         strict = opening is not None
-        if strict and (connection.in_atomic_block or not connection.get_autocommit()):
+        owns = not connection.in_atomic_block and connection.get_autocommit()
+        if strict and not owns:
             raise transaction.TransactionManagementError("Opening a tool call requires an owned transaction.")
         committed = False
 
@@ -4383,7 +4460,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             raise PermissionDenied("Only the claim's executor may append runtime updates.")
         try:
             with transaction.atomic(durable=strict):
-                if strict:
+                if owns:
                     transaction.on_commit(mark_committed)
                 probe = cls._base_manager.only("pk").get(pk=claim.turn_id)
                 with lock_binding_targets([probe]) as rows:
@@ -4405,11 +4482,12 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
                     if opening is not None and not is_fresh_opening(merged, position, opening):
                         return JournalResult.INVALID
                     if len(merged) != len(locked.updates or []):
-                        locked.updates = merged
-                        locked.sudo(reason="agents.turn.runtime").save(update_fields=["updates", "updated_at"])
+                        locked.sudo(reason="agents.turn.runtime")._save_content(merged)
                     result = JournalResult.RUNNING if locked.status == TurnStatus.RUNNING else JournalResult.STOPPED
-            if strict and not committed:
-                raise OpeningCommitUnconfirmed("The tool opening commit was not confirmed.")
+            if owns and not committed:
+                if strict:
+                    raise OpeningCommitUnconfirmed("The tool opening commit was not confirmed.")
+                raise OperationalError("Agent turn journal commit was not confirmed.")
             return result
         except cls.DoesNotExist:
             return JournalResult.LOST

@@ -114,6 +114,30 @@ def test_published_changes_copy_mutable_values_and_keep_immutable_ones() -> None
     assert values["updated_at"] is stamped
 
 
+@pytest.mark.parametrize("depth", [475, 550])
+def test_observation_detaches_deep_json_without_recursing(depth: int) -> None:
+    leaf = ["original"]
+    nested = leaf
+    for _ in range(depth):
+        nested = [nested]
+    row = RunSubjectRecord(pk=1, settlements=nested)
+    captured = []
+
+    def receiver(sender, payload, **kwargs):
+        captured.append(payload.changed_values["settlements"])
+
+    signals.change_published.connect(receiver, sender=RunSubjectRecord)
+    try:
+        signals.publish_change(row, action="update", update_fields=("settlements",))
+    finally:
+        signals.change_published.disconnect(receiver, sender=RunSubjectRecord)
+    leaf.clear()
+    (snapshot,) = captured
+    for _ in range(depth):
+        (snapshot,) = snapshot
+    assert snapshot == ["original"]
+
+
 def _stored(*titles: str) -> list[TrashRow]:
     return [TrashRow._base_manager.create(title=title) for title in titles]
 

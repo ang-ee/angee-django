@@ -23,6 +23,7 @@ from angee.agents.runners import TurnOutcome
 from angee.agents.testing import drivers
 from angee.agents.testing.drivers import runner as runner  # noqa: F401 - shared provider fixture
 from angee.agents.testing.drivers import update_chunk
+from angee.base import serialization
 from angee.base.models.rules import lock_binding_targets
 from angee.base.serialization import canonical_json
 from angee.graphql import publishing
@@ -617,12 +618,15 @@ def test_measurements_are_logged_per_flush_and_settlement(session, runner, monke
 
     runner.during_turn = emit_two
     sessions.run_next_turn(session.pk)
-    flush, settled = [record for record in caplog.records if record.name == JOURNAL]
-    assert flush.turn == settled.turn == turn.pk and flush.attempt == settled.attempt == 1
-    assert flush.items == 1 and flush.bytes == len(canonical_json(items[0]).encode())
+    flush, bounds, settled = [record for record in caplog.records if record.name == JOURNAL]
+    assert flush.turn == bounds.turn == settled.turn == turn.pk
+    assert flush.attempt == bounds.attempt == settled.attempt == 1
+    assert flush.items == 1 and flush.bytes == bounds.acknowledged_bytes == 13
     assert flush.duration_ms >= 0 and flush.result == "running"
+    assert bounds.message == "Agent turn journal bounds"
+    assert bounds.frozen_bytes == serialization.jsonb_text_size(items[1]) + 2
     assert settled.result == "settled" and settled.content is True
-    assert settled.bytes == len(canonical_json(items).encode())
+    assert settled.bytes == serialization.jsonb_text_size(items)
 
 
 @pytest.mark.django_db(transaction=True)

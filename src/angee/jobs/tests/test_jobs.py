@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -13,8 +14,9 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from billiard.pool import SIG_SOFT_TIMEOUT, soft_timeout_sighandler
 from celery import Celery, Task, shared_task
-from celery.exceptions import Retry
+from celery.exceptions import Retry, SoftTimeLimitExceeded
 from django.apps import apps
 from django.db import transaction
 from django.db.utils import OperationalError
@@ -26,11 +28,35 @@ from rebac import current_evaluator, evaluator_scope
 from angee.base.deadlines import bounded_effects
 from angee.base.testing.host import render_project_entrypoint
 from angee.jobs import scheduler as jobs_scheduler
+from angee.jobs import timeouts
 from angee.jobs.enqueue import celery_app, enqueue_task
 from angee.jobs.scheduler import DatabaseScheduler
 from angee.jobs.testing import capture_task_sends
 from angee.jobs.testing import capture_tasks as capture_tasks
 from angee.jobs.timeouts import task_claim_lease, task_time_budget
+
+
+@pytest.mark.skipif(SIG_SOFT_TIMEOUT is None, reason="Billiard soft limits require SIGUSR1")
+def test_soft_limit_is_deferred_only_until_the_outer_section_exits():
+    previous = signal.signal(SIG_SOFT_TIMEOUT, soft_timeout_sighandler)
+    try:
+        completed = []
+        with pytest.raises(SoftTimeLimitExceeded), timeouts.defer_soft_time_limit():
+            with timeouts.defer_soft_time_limit():
+                signal.raise_signal(SIG_SOFT_TIMEOUT)
+                completed.append("inner")
+            completed.append("outer")
+        assert completed == ["inner", "outer"]
+        assert signal.getsignal(SIG_SOFT_TIMEOUT) is soft_timeout_sighandler
+        with pytest.raises(SoftTimeLimitExceeded):
+            signal.raise_signal(SIG_SOFT_TIMEOUT)
+        observed = []
+        signal.signal(SIG_SOFT_TIMEOUT, lambda signum, frame: observed.append(signum))
+        with timeouts.defer_soft_time_limit():
+            signal.raise_signal(SIG_SOFT_TIMEOUT)
+            assert observed == [SIG_SOFT_TIMEOUT]
+    finally:
+        signal.signal(SIG_SOFT_TIMEOUT, previous)
 
 
 @pytest.mark.parametrize("soft,hard,seconds", [(840, 900, 810), (180, 120, 90), (30, 60, 0)])
