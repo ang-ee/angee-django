@@ -33,6 +33,8 @@ from angee.workflows.subjects import RunSubject
 from angee.workflows_checklists.subjects import ChecklistRunSubject
 
 SEPARATOR = models.Value("\x1f")
+CHECK_LOGIC_VERSION = 1
+"""The version of the survey's item rules; a test raises it as a product does when it changes a rule."""
 
 
 class Survey(RunSubject, ChecklistRunSubject, ChecklistMixin, AuditMixin, AngeeDataModel):
@@ -97,13 +99,15 @@ class Survey(RunSubject, ChecklistRunSubject, ChecklistMixin, AuditMixin, AngeeD
         return super().checklist().extend(
             items=(ChecklistItem("title", "Title present", blocking=True), ChecklistItem("owner", "Owner known")),
             codes={"owner": ("no_owner",)},
+            logic_versions={"workflows_checklists_testing": CHECK_LOGIC_VERSION},
         )
 
     @classmethod
     def checklist_revision_expression(cls) -> models.Expression:
         return TextSHA256(Concat(
             models.F("title"), SEPARATOR, models.F("owner_name"), SEPARATOR,
-            Cast("churn", models.TextField()), output_field=models.TextField(),
+            Cast("churn", models.TextField()), SEPARATOR, models.Value(cls.checklist().logic_digest),
+            output_field=models.TextField(),
         ))
 
     def checklist_finding(self, key: str, *, actor: Any) -> ChecklistFinding:

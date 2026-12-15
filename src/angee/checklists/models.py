@@ -135,8 +135,10 @@ class ChecklistMixin(models.Model):
         """Return the record's content token as an SQL expression over its own rows.
 
         Results are compared with it by equality: an opaque string covering the
-        content the checks read, excluding lifecycle and audit stamps. A model with
-        a non-empty checklist must declare one (``checklists.E005``).
+        content the checks read, excluding lifecycle and audit stamps, and the
+        versions of their logic (:attr:`Checklist.logic_digest`) when the
+        checklist declares any. A model with a non-empty checklist must declare
+        a token (``checklists.E005``).
         """
 
         return None
@@ -417,8 +419,9 @@ def _checklist_errors(model: type[ChecklistMixin]) -> list[checks.CheckMessage]:
     errors: list[checks.CheckMessage] = [
         checks.Error(
             f"{model._meta.label}.checklist(): {problem}.",
-            hint="Give every item and category a unique key, every item a declared category, and every code "
-            "a lowercase identifier declared once for a declared item.",
+            hint="Give every item and category a unique key, every item a declared category, every code "
+            "a lowercase identifier declared once for a declared item, and every logic version a positive "
+            "integer under its addon's app label.",
             obj=model,
             id="checklists.E004",
         )

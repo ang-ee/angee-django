@@ -107,12 +107,16 @@ class Checklist:
     ``codes`` is the vocabulary of finding codes, by item key: the codes a
     finding for that item may carry. Under ``None`` are the codes a finding for
     any item may carry, for a rule that answers every item the same way.
+    ``logic_versions`` is the version of each contributor's check logic, by the
+    contributing addon's app label; the record's content token covers their
+    :attr:`logic_digest`.
     """
 
     categories: tuple[ChecklistCategory, ...] = ()
     items: tuple[ChecklistItem, ...] = ()
     supersessions: Mapping[str, tuple[str, ...]] = field(default_factory=dict, hash=False)
     codes: Mapping[str | None, tuple[str, ...]] = field(default_factory=dict, hash=False)
+    logic_versions: Mapping[str, int] = field(default_factory=dict, hash=False)
     _index: dict[str, ChecklistItem] = field(init=False, repr=False, compare=False, hash=False)
 
     def __post_init__(self) -> None:
@@ -127,22 +131,27 @@ class Checklist:
         items: Iterable[ChecklistItem] = (),
         supersessions: Mapping[str, tuple[str, ...]] | None = None,
         codes: Mapping[str | None, Iterable[str]] | None = None,
+        logic_versions: Mapping[str, int] | None = None,
     ) -> Checklist:
         """Append declarations and name the findings that replace retired attention.
 
         Superseded attention remains visible until every replacement has a
         readable result on the current revision. ``codes`` appends to each
         named item's codes, whichever donor declared the item, and ``None``
-        appends to the codes of every item.
+        appends to the codes of every item. ``logic_versions`` declares the
+        version of the donor's own check logic under its app label, once.
         """
         if supersessions is not None and self.supersessions.keys() & supersessions.keys():
             raise ValueError("A retired checklist key has more than one supersession declaration.")
+        if logic_versions is not None and self.logic_versions.keys() & logic_versions.keys():
+            raise ValueError("A checklist contributor declares its logic version more than once.")
         merged = dict(self.codes)
         for key, added in (codes or {}).items():
             merged[key] = (*merged.get(key, ()), *added)
         return Checklist(
             categories=(*self.categories, *categories), items=(*self.items, *items),
             supersessions={**self.supersessions, **(supersessions or {})}, codes=merged,
+            logic_versions={**self.logic_versions, **(logic_versions or {})},
         )
 
     @property
@@ -158,7 +167,8 @@ class Checklist:
         Categories, items and supersessions, under :data:`CHECKLIST_RULE_VERSION`:
         a stored checklist state assessed under another declaration or another
         rule carries another digest, so the state's owner knows to assess it
-        again. Labels and codes are left out: they name, and no status depends on them.
+        again. Labels and codes are left out: they name, and no status depends on them;
+        logic versions have :attr:`logic_digest`.
         """
 
         declaration = {
@@ -168,6 +178,22 @@ class Checklist:
             "supersessions": {key: list(keys) for key, keys in sorted(self.supersessions.items())},
         }
         return sha256(dumps(declaration, separators=(",", ":")).encode()).hexdigest()
+
+    @cached_property
+    def logic_digest(self) -> str:
+        """Fingerprint the declared check-logic versions, for the record's content token to cover.
+
+        A model whose checklist declares versions composes it into its
+        ``checklist_revision_expression()``. A contributor that raises its
+        version then changes every record's token, so the results read stale
+        and the refresh that reaches the change checks them again; the earlier
+        results stay as history. A closed record reads its results as recorded
+        whatever its token, so only the records still checked are checked
+        again. Left out of :attr:`digest`: a version changes what the checks
+        find, not what the status rule reads.
+        """
+
+        return sha256(dumps(dict(self.logic_versions), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
     def item(self, key: str) -> ChecklistItem | None:
         """Return the declared item for ``key``, or ``None`` for an undeclared or retired key."""
@@ -217,4 +243,9 @@ class Checklist:
             declared = codes if coded is None else (*every_item, *codes)
             for code in dict.fromkeys(code for code in codes if declared.count(code) > 1):
                 problems.append(f"code {code!r} is declared more than once for {owner}")
+        for name, version in sorted(self.logic_versions.items(), key=lambda declared: str(declared[0])):
+            if not (isinstance(name, str) and _CODE_FORMAT.fullmatch(name)):
+                problems.append(f"logic version name {name!r} is not an app label")
+            if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+                problems.append(f"logic version {version!r} of {name!r} is not a positive integer")
         return problems
