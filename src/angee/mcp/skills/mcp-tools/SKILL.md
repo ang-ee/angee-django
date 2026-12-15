@@ -51,9 +51,9 @@ through the same ambient actor.
 ## Mutation ownership
 
 Every built-in writer must be a compiled GraphQL mutation. Hand-written tools may only read.
-Startup and system checks inspect provider registrations before request visibility filters.
+Startup and system checks inspect provider and middleware registrations before request visibility filters.
 The HTTP server and in-process callers check the resolved tool. Register writers through
-`register_graphql_tools` and keep the compiler's execution method intact.
+`register_graphql_tools` and keep both FastMCP's `_run` and the compiler's `run` intact.
 Use the mutation's existing schema gates and the [MCP execution boundary](../../graphql.py).
 Each mutation owns an outer transaction, both over HTTP and inside agents and workflows.
 GraphQL errors or a guard refusal roll back the entire operation. The `separate_write` context

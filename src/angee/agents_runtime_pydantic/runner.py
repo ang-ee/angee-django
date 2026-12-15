@@ -6,10 +6,11 @@ import dataclasses
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
+from inspect import getattr_static
 from typing import Any, TypedDict, cast
 
 from asgiref.sync import async_to_sync, sync_to_async
-from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from pydantic_ai import (
     Agent,
     AgentRunResult,
@@ -50,7 +51,12 @@ from angee.agents_runtime_pydantic.acp import (
     approval_requests,
     updates_for_part,
 )
-from angee.agents_runtime_pydantic.toolsets import toolsets_for_session
+from angee.agents_runtime_pydantic.toolsets import (
+    AngeeToolset,
+    DispatchedToolset,
+    ToolGrantToolset,
+    toolsets_for_session,
+)
 from angee.base.validators import validate
 
 MAX_RESTRICTED_HISTORY_BYTES = 40_000
@@ -67,12 +73,48 @@ _DEFERRED_REPLAY_ERROR = "Deferred tools exceed the replay budget."
 type SessionOutput = str | dict[str, Any] | DeferredToolRequests
 """The native output handled by both the turn outcome and the ACP transcript."""
 
+_RESERVED_CAPABILITY_METHODS = (
+    AbstractCapability.get_toolset,
+    AbstractCapability.get_wrapper_toolset,
+    AbstractCapability.get_native_tools,
+    AbstractCapability.prepare_tools,
+    AbstractCapability.prepare_output_tools,
+    AbstractCapability.before_tool_validate,
+    AbstractCapability.after_tool_validate,
+    AbstractCapability.wrap_tool_validate,
+    AbstractCapability.on_tool_validate_error,
+    AbstractCapability.before_tool_execute,
+    AbstractCapability.after_tool_execute,
+    AbstractCapability.wrap_tool_execute,
+    AbstractCapability.on_tool_execute_error,
+    AbstractCapability.handle_deferred_tool_calls,
+    # Either binding hook can substitute an unchecked capability.
+    AbstractCapability.for_agent,
+    AbstractCapability.for_run,
+)
+
+
+def _check_additional_capability(capability: AbstractCapability[Any]) -> None:
+    """Reject class and instance overrides before the SDK binds the capability."""
+    for method in _RESERVED_CAPABILITY_METHODS:
+        if getattr_static(capability, method.__name__, None) is not method:
+            raise ImproperlyConfigured(
+                f"agent_capabilities() returned {type(capability).__name__} overriding "
+                f"{method.__name__}. The runner owns the tool lifecycle and capability binding."
+            )
+
 
 class PydanticAISessionRunner(SessionRunner):
     """Execute one bounded turn with pydantic-ai and return neutral state."""
 
     def agent_capabilities(self) -> tuple[AbstractCapability[Any], ...]:
-        """Return additional native capabilities constructed for this run."""
+        """Return run-specific capabilities outside the tool lifecycle.
+
+        Only the runner can contribute, wrap, prepare, validate, execute or
+        resolve deferred tools. Additional capabilities must inherit these
+        hooks and the ``for_agent`` and ``for_run`` bindings from AbstractCapability.
+        Overrides fail configuration before the first model request.
+        """
 
         return ()
 
@@ -152,7 +194,10 @@ class PydanticAISessionRunner(SessionRunner):
             updates = TrackedToolUpdates(emit)
             project = ToolEvents(deferred)
             publish = sync_to_async(updates, thread_sensitive=True)
-            capabilities = [ToolEvidence(updates), *self.agent_capabilities()]
+            capabilities: list[AbstractCapability[Any]] = [ToolEvidence(updates)]
+            for capability in self.agent_capabilities():
+                _check_additional_capability(capability)
+                capabilities.append(capability)
             if deployment_check is not None:
                 capabilities.append(deployment_check)
             capabilities.append(TurnCheckpoint(emit))
@@ -165,7 +210,10 @@ class PydanticAISessionRunner(SessionRunner):
                 model=model,
                 model_settings=model_settings,
                 instructions=instructions,
-                toolsets=toolsets,
+                toolsets=[
+                    tools if type(tools) in (AngeeToolset, ToolGrantToolset) else DispatchedToolset(tools, emit)
+                    for tools in toolsets
+                ],
                 capabilities=capabilities,
                 output_type=output_type,
             )

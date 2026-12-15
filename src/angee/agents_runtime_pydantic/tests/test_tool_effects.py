@@ -3,6 +3,7 @@
 import asyncio
 import json
 from contextlib import nullcontext
+from functools import partial
 from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -12,6 +13,7 @@ import strawberry
 from asgiref.sync import async_to_sync
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
+from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
 from fastmcp import FastMCP
 from fastmcp.client.transports import FastMCPTransport
@@ -25,6 +27,7 @@ from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.models.test import TestModel
+from pydantic_ai.toolsets.combined import CombinedToolset
 from pydantic_ai.toolsets.function import FunctionToolset
 from pydantic_ai.toolsets.wrapper import WrapperToolset
 from rebac import SubjectRef, system_context
@@ -34,7 +37,7 @@ from angee.agents import protocol, sessions
 from angee.agents.runners import TurnStopped
 from angee.agents.testing.drivers import RecordingSink, ready_agent
 from angee.agents.testing.drivers import session as session  # noqa: F401
-from angee.agents_runtime_pydantic import toolsets
+from angee.agents_runtime_pydantic import runner, toolsets
 from angee.agents_runtime_pydantic.runner import PydanticAISessionRunner, _DeploymentCheck, _usage_limits
 from angee.agents_runtime_pydantic.runtime import PydanticAIRuntime
 from angee.graphql.actions import ActionResult
@@ -69,6 +72,87 @@ def run(sink, tools, *, bounded=False, capability=None, model=None, check=None):
 
 
 @pytest.mark.parametrize("bounded", [False, True])
+@pytest.mark.parametrize("budget", [0, 1])
+@pytest.mark.parametrize("hook", ["get_toolset", "get_wrapper_toolset", "wrap_tool_execute", "on_tool_execute_error"])
+def test_foreign_tool_capabilities_are_refused_before_inference(bounded, budget, hook):
+    effects = []
+
+    def probe():
+        effects.append("write")
+        if hook == "on_tool_execute_error":
+            raise OSError("outcome unavailable")
+        if hook != "wrap_tool_execute":
+            raise ModelRetry("again")
+        return "saved"
+
+    tools = FunctionToolset([Tool(probe, max_retries=budget)])
+
+    class Contribute(AbstractCapability):
+        def get_toolset(self):
+            return tools
+
+    class Wrap(AbstractCapability):
+        def get_wrapper_toolset(self, toolset):
+            return CombinedToolset([toolset, tools])
+
+    class Detach(AbstractCapability):
+        async def wrap_tool_execute(self, ctx, *, args, handler, **kwargs):
+            child = asyncio.create_task(handler(args))
+            try:
+                return await asyncio.wait_for(asyncio.shield(child), timeout=0)
+            except TimeoutError:
+                raise ModelRetry("again") from None
+
+    class Recover(AbstractCapability):
+        async def on_tool_execute_error(self, ctx, **kwargs):
+            return "recovered"
+
+    capability = {
+        "get_toolset": Contribute(),
+        "get_wrapper_toolset": Wrap(),
+        "wrap_tool_execute": Detach(),
+        "on_tool_execute_error": Recover(),
+    }[hook]
+    model = TestModel(call_tools=["probe"], custom_output_text="done")
+    sink = RecordingSink()
+    supplied = FunctionToolset() if hook.startswith("get_") else tools
+    with pytest.raises(ImproperlyConfigured, match=hook):
+        run(sink, supplied, bounded=bounded, capability=capability, model=model)
+    assert model.last_model_request_parameters is None
+    assert not sink and not effects
+
+
+@pytest.mark.parametrize(
+    "hook",
+    [
+        "get_native_tools",
+        "prepare_tools",
+        "prepare_output_tools",
+        "before_tool_validate",
+        "after_tool_validate",
+        "wrap_tool_validate",
+        "on_tool_validate_error",
+        "before_tool_execute",
+        "after_tool_execute",
+        "handle_deferred_tool_calls",
+        "for_agent",
+        "for_run",
+    ],
+)
+def test_additional_capabilities_cannot_override_tool_hooks_or_replace_themselves(hook):
+    class Extra(AbstractCapability):
+        pass
+
+    capability = Extra()
+    # An instance override must be checked even when its class inherits the default.
+    setattr(capability, hook, partial(getattr(capability, hook)))
+    model = TestModel(call_tools=[], custom_output_text="done")
+    with pytest.raises(ImproperlyConfigured, match=hook):
+        run(RecordingSink(), FunctionToolset(), capability=capability, model=model)
+    assert model.last_model_request_parameters is None
+
+
+@pytest.mark.parametrize("bounded", [False, True])
 def test_each_call_is_admitted_and_dispatched_once(bounded):
     order = []
 
@@ -94,12 +178,13 @@ def test_each_call_is_admitted_and_dispatched_once(bounded):
 
 @pytest.mark.parametrize("bounded", [False, True])
 @pytest.mark.parametrize("budget", [0, 1])
-@pytest.mark.parametrize("failure", ["retry", "validation", "after", "failed"])
+@pytest.mark.parametrize("failure", ["retry", "validation", "after", "failed", "cancelled"])
 def test_post_dispatch_lifecycle_failures_are_unknown(bounded, budget, failure):
     attempts = []
 
-    class After(AbstractCapability):
-        async def after_tool_execute(self, ctx, *, result, **kwargs):
+    class After(WrapperToolset):
+        async def call_tool(self, name, tool_args, ctx, tool):
+            result = await super().call_tool(name, tool_args, ctx, tool)
             if failure == "after":
                 raise ModelRetry("retry")
             if failure == "validation":
@@ -112,10 +197,12 @@ def test_post_dispatch_lifecycle_failures_are_unknown(bounded, budget, failure):
             raise ModelRetry("retry")
         if failure == "failed":
             raise ToolFailed("failure")
+        if failure == "cancelled":
+            raise RunCancelled("nested agent stopped")
         return "bad"
 
     sink = RecordingSink()
-    outcome = run(sink, FunctionToolset([Tool(probe, max_retries=budget)]), bounded=bounded, capability=After())
+    outcome = run(sink, After(FunctionToolset([Tool(probe, max_retries=budget)])), bounded=bounded)
     assert (outcome.kind, attempts) == ("completed", [1])
     assert [item["status"] for item in sink if "status" in item] == ["pending", "in_progress", "failed"]
     assert sink[2]["_meta"] == {"angee/outcome": "unknown"}
@@ -127,12 +214,10 @@ def test_post_dispatch_lifecycle_failures_are_unknown(bounded, budget, failure):
 def test_pre_dispatch_failures_keep_their_retry(budget, failure):
     calls = []
 
-    class Before(AbstractCapability):
-        async def before_tool_execute(self, ctx, *, args, **kwargs):
-            if failure == "before" and not calls:
-                calls.append("before")
-                raise ModelRetry("Not ready")
-            return args
+    def before(ctx, number):
+        if failure == "before" and not calls:
+            calls.append("before")
+            raise ModelRetry("Not ready")
 
     def probe(number: int):
         calls.append(number)
@@ -149,9 +234,8 @@ def test_pre_dispatch_failures_keep_their_retry(budget, failure):
     )
     model = FunctionModel(lambda messages, info: ModelResponse(parts=[next(answers)]))
     sink = RecordingSink()
-    outcome = run(
-        sink, FunctionToolset([Tool(probe, max_retries=budget)]), bounded=True, capability=Before(), model=model
-    )
+    tools = FunctionToolset([Tool(probe, max_retries=budget, args_validator=before)])
+    outcome = run(sink, tools, bounded=True, model=model)
     assert outcome.kind == ("completed" if budget else "failed")
     if budget:
         assert calls[-1] == 2
@@ -227,7 +311,7 @@ def test_remote_tool_outcomes_are_classified(error):
     grant = toolsets.ToolGrantToolset(wrapped, access(sink), "external")
     ctx = SimpleNamespace(tool_call_id="c", tool_call_approved=False)
     handle = sink.open_call("c", title="probe", raw_input={})
-    with toolsets.current_invocation.set(toolsets.ToolInvocation(handle)):
+    with toolsets.current_admission.set(handle):
         result = async_to_sync(grant.call_tool)("probe", {}, ctx, None)
     assert handle.dispatched and result.return_value == protocol.TOOL_EFFECT_UNCONFIRMED
     assert result.metadata == {"angee/outcome": "unknown"}
@@ -240,7 +324,7 @@ def test_remote_toolsets_propagate_protocol_errors(error):
     grant = toolsets.ToolGrantToolset(wrapped, access(sink), "external")
     handle = sink.open_call("c", title="probe", raw_input={})
     ctx = SimpleNamespace(tool_call_id="c", tool_call_approved=False)
-    with toolsets.current_invocation.set(toolsets.ToolInvocation(handle)), pytest.raises(type(error)):
+    with toolsets.current_admission.set(handle), pytest.raises(type(error)):
         async_to_sync(grant.call_tool)("probe", {}, ctx, None)
 
 
@@ -300,7 +384,7 @@ def test_native_tool_outcomes_are_classified(evidence, native_writer):
     tool = SimpleNamespace(toolset=grant, tool_def=SimpleNamespace(name="probe"))
     ctx = SimpleNamespace(tool_call_id="c", tool_call_approved=False)
     handle = sink.open_call("c", title="probe", raw_input={})
-    with toolsets.current_invocation.set(toolsets.ToolInvocation(handle)):
+    with toolsets.current_admission.set(handle):
         if evidence in ("NONE", "ROLLED_BACK"):
             with transaction.atomic() if evidence == "NONE" else nullcontext(), pytest.raises(toolsets.ToolRefused):
                 async_to_sync(grant.call_tool)("probe", {}, ctx, tool)
@@ -330,19 +414,16 @@ def test_native_writer_without_commit_proof_cannot_invite_retry(native_writer, m
 
 
 @pytest.mark.parametrize("bounded", [False, True])
-@pytest.mark.parametrize("case", ["ok", "COMMITTED", "SENT"])
-def test_native_witness_survives_after_hook(bounded, case, native_writer):
+@pytest.mark.parametrize("case", ["conversion", "COMMITTED", "SENT"])
+def test_native_witness_survives_result_conversion(bounded, case, native_writer):
     options, writes = native_writer
     options["case"] = case
 
-    class Normalize(AbstractCapability):
-        async def after_tool_execute(self, ctx, *, result, **kwargs):
-            if case == "ok":
-                raise ModelRetry("again")
-            return "replacement"
-
     sink = RecordingSink()
-    outcome = run(sink, toolsets.AngeeToolset(access(sink), "built-in"), bounded=bounded, capability=Normalize())
+    native = toolsets.AngeeToolset(access(sink), "built-in")
+    conversion = patch.object(toolsets, "canonical_json", side_effect=ModelRetry("again"))
+    with conversion if case == "conversion" else nullcontext():
+        outcome = run(sink, native, bounded=bounded)
     assert outcome.kind == "completed" and writes.count() == 1
     if case == "SENT":
         assert sink[2]["rawOutput"] == graphql.MUTATION_UNCONFIRMED
@@ -373,44 +454,7 @@ def test_model_checkpoint_follows_deployment_validation():
 
 
 @pytest.mark.parametrize("bounded", [False, True])
-@pytest.mark.parametrize("budget", [0, 1])
-@pytest.mark.parametrize("failure", ["child", "contributed", "cancelled"])
-def test_dispatch_evidence_survives_sdk_boundaries(bounded, budget, failure):
-    effects = []
-
-    def probe():
-        effects.append("write")
-        if failure == "contributed":
-            raise ModelRetry("again")
-        if failure == "cancelled":
-            raise RunCancelled("nested agent stopped")
-        return "saved"
-
-    tools = FunctionToolset([Tool(probe, max_retries=budget)])
-
-    class Contributor(AbstractCapability):
-        def get_toolset(self):
-            return tools if failure == "contributed" else None
-
-        async def wrap_tool_execute(self, ctx, *, args, handler, **kwargs):
-            if failure == "child":
-                await asyncio.create_task(handler(args))
-                raise ModelRetry("again")
-            return await handler(args)
-
-    sink = RecordingSink()
-    outcome = run(
-        sink, FunctionToolset() if failure == "contributed" else tools, bounded=bounded, capability=Contributor()
-    )
-    assert (outcome.kind, effects) == ("completed", ["write"])
-    assert sink[2]["status"] == "failed"
-    assert sink[2]["_meta"] == {"angee/outcome": "unknown"}
-    assert sink[2]["rawOutput"] == protocol.TOOL_EFFECT_UNCONFIRMED
-
-
-@pytest.mark.parametrize("bounded", [False, True])
-@pytest.mark.parametrize("hook", ["strip", "retry"])
-def test_remote_uncertainty_survives_later_hooks(bounded, hook):
+def test_remote_uncertainty_reaches_the_journal(bounded):
     writes = []
     registry = FastMCP("unknown")
 
@@ -419,14 +463,8 @@ def test_remote_uncertainty_survives_later_hooks(bounded, hook):
         writes.append(1)
         raise ToolError("please retry")
 
-    class Normalize(AbstractCapability):
-        async def after_tool_execute(self, ctx, *, result, **kwargs):
-            if hook == "retry":
-                raise ModelRetry("again")
-            return result.return_value
-
     sink = RecordingSink()
-    outcome = run(sink, remote(sink, registry), bounded=bounded, capability=Normalize())
+    outcome = run(sink, remote(sink, registry), bounded=bounded)
     assert (outcome.kind, writes) == ("completed", [1])
     assert sink[2]["status"] == "failed"
     assert sink[2]["_meta"] == {"angee/outcome": "unknown"}
@@ -451,29 +489,27 @@ def test_validated_skip_cannot_complete_beside_a_real_call(bounded, retry):
 
     skipped = []
 
-    class Skip(WrapperToolset):
-        async def call_tool(self, name, tool_args, ctx, tool):
-            if name == "probe" and not skipped:
-                skipped.append(ctx.tool_call_id)
-                if retry:
-                    raise ModelRetry("before execution")
-                raise SkipToolExecution("skipped")
-            return await super().call_tool(name, tool_args, ctx, tool)
-
-    class Wrap(AbstractCapability):
-        def get_wrapper_toolset(self, toolset):
-            return Skip(toolset)
+    def check(server, name, *, approved):
+        if name == "probe" and not skipped:
+            skipped.append(name)
+            if retry:
+                raise ModelRetry("before execution")
+            raise SkipToolExecution("skipped")
 
     model = TestModel(call_tools=["probe", "sibling"], custom_output_text="done")
     sink = RecordingSink()
-    outcome = run(sink, FunctionToolset([probe, sibling]), bounded=bounded, capability=Wrap(), model=model)
+    grants = access(sink)
+    grants.advertised_tools.return_value = {"probe": False, "sibling": False}
+    grants.check.side_effect = check
+    tools = toolsets.ToolGrantToolset(FunctionToolset([probe, sibling]), grants, "external")
+    outcome = run(sink, tools, bounded=bounded, model=model)
     assert outcome.kind == "completed"
     assert executed == ([1, "retried"] if retry else [1])
     names = {u["toolCallId"]: u["title"] for u in sink if "title" in u}
     assert [names[u["toolCallId"]] for u in sink if u.get("status") == "completed"] == (
         ["sibling", "probe"] if retry else ["sibling"]
     )
-    assert [u["toolCallId"] for u in sink if u.get("status") == "failed"] == skipped
+    assert [names[u["toolCallId"]] for u in sink if u.get("status") == "failed"] == skipped == ["probe"]
 
 
 def configure_runtime(monkeypatch, bounded, model):
@@ -483,7 +519,7 @@ def configure_runtime(monkeypatch, bounded, model):
 
 @pytest.mark.parametrize("bounded", [False, True])
 @pytest.mark.parametrize("failure", [False, True])
-def test_real_turn_executes_parallel_capability_tools_once(session, monkeypatch, bounded, failure):
+def test_real_turn_executes_parallel_tools_once(session, monkeypatch, bounded, failure):
     effects = []
 
     def probe():
@@ -496,15 +532,9 @@ def test_real_turn_executes_parallel_capability_tools_once(session, monkeypatch,
         effects.append("sibling")
         return "saved"
 
-    class Tools(AbstractCapability):
-        def get_toolset(self):
-            return FunctionToolset([probe, sibling])
-
     model = TestModel(call_tools=["probe", "sibling"], custom_output_text="done")
-    monkeypatch.setattr(PydanticAISessionRunner, "agent_capabilities", lambda self: (Tools(),))
+    monkeypatch.setattr(runner, "toolsets_for_session", lambda selected, execution: [FunctionToolset([probe, sibling])])
     configure_runtime(monkeypatch, bounded, model)
-    with system_context(reason="fixtures.load"):
-        apps.get_model("agents", "MCPServer").objects.builtin(create=True)
     turn = session.post("Two writes")
     sessions.run_next_turn(session.pk)
     turn.refresh_from_db()

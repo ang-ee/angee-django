@@ -100,31 +100,39 @@ class _ChangesetBoundary:
     actors, such as a per-event trigger loop. Every row closes with the boundary.
     """
 
-    def __init__(self, facts: dict[str, object], *, defaults: bool, transactional: bool) -> None:
-        self.facts = facts
-        self.transactional = transactional
-        self.explicit = set() if defaults else set(facts)
-        self.rows: dict[tuple[threading.Thread, str], _ChangesetRow] = {}
-        self.staged: dict[Callable[[], None], Callable[[], None]] = {}
-        self.failed = False
+    def __init__(
+        self,
+        facts: dict[str, object],
+        *,
+        defaults: bool,
+        transactional: bool,
+        parent: _ChangesetBoundary | None,
+    ) -> None:
+        # A nested fresh claim owns its rows, but the operation owns the
+        # decision to commit, even after the claim's context has closed.
+        self.operation: _ChangesetBoundary | None = parent.operation if parent else None
+        if transactional:
+            self.operation = self
         self.lock = RLock()
+        self.facts = facts
+        if self.operation is not None and parent is not None:
+            with parent.lock:
+                self.facts = parent.facts | facts
+        self.explicit = set() if defaults else set(self.facts)
+        self.rows: dict[tuple[threading.Thread, str], _ChangesetRow] = {}
+        self.staged: dict[Callable[[], None], tuple[Callable[[], None], bool]] = {}
+        self.failed = False
 
     def mark_failed(self) -> None:
-        if self.transactional and connection.in_atomic_block:
-            self.stage(self._fail)
-        else:
-            self._fail()
+        (self.operation or self).failed = True
 
-    def _fail(self) -> None:
-        self.failed = True
-
-    def stage(self, apply: Callable[[], None]) -> None:
-        """Apply capture or failure evidence at close only if its savepoint survived."""
+    def stage(self, apply: Callable[[], None], *, on_rollback: bool = False) -> None:
+        """At close, count surviving captures and reject discarded refinements."""
 
         def marker() -> None:
             pass
 
-        self.staged[marker] = apply
+        self.staged[marker] = apply, on_rollback
         transaction.on_commit(marker)
 
     @property
@@ -137,6 +145,9 @@ class _ChangesetBoundary:
                 previous = self.facts.get(name)
                 if previous != value and (name in self.explicit or self.recording):
                     raise ValueError(f"Conflicting changeset {name}: {previous!r} and {value!r}.")
+            if self.operation is not None and facts.keys() - self.explicit and connection.in_atomic_block:
+                # Savepoints cannot restore these in-memory facts or the row instances.
+                self.operation.stage(self.operation.mark_failed, on_rollback=True)
             self.facts.update(facts)
             self.explicit.update(facts)
             for row in self.rows.values():
@@ -198,13 +209,17 @@ class _ChangesetBoundary:
             rows = list(self.rows.values())
             if self.staged:
                 pending = {id(entry[1]) for entry in connection.run_on_commit}
-                for marker, apply in self.staged.items():
-                    if id(marker) in pending:
+                for marker, (apply, on_rollback) in self.staged.items():
+                    rolled_back = id(marker) not in pending
+                    if rolled_back == on_rollback:
                         apply()
             if self.failed:
+                if self.operation is self and connection.in_atomic_block:
+                    transaction.set_rollback(True)
+                    return
                 outcome = "failure"
         for row in rows:
-            if self.transactional and connection.in_atomic_block:
+            if self.operation is not None and connection.in_atomic_block:
                 # A failing callback must never strand a committed MCP write with open attribution.
                 if not connection.needs_rollback and (row.persisted or row.pending()):
                     row.instance.close(outcome)
@@ -285,7 +300,7 @@ def record_captures(label: str, count: int) -> None:
         row.instance.touched.append(label)
         row.instance.counts[label] = row.instance.counts.get(label, 0) + count
 
-    if boundary.transactional and connection.in_atomic_block:
+    if boundary.operation is not None and connection.in_atomic_block:
         boundary.stage(accumulate)
     else:
         transaction.on_commit(accumulate)
@@ -339,12 +354,9 @@ class ChangesetContext:
             existing.refine(self.facts)
             self.joined = existing
             return existing.mark_failed
-        transactional = self.transactional or bool(existing and existing.transactional)
-        facts = self.facts
-        if transactional and existing is not None:
-            with existing.lock:
-                facts = existing.facts | facts
-        self.boundary = _ChangesetBoundary(facts, defaults=self.fresh, transactional=transactional)
+        self.boundary = _ChangesetBoundary(
+            self.facts, defaults=self.fresh, transactional=self.transactional, parent=existing
+        )
         self.token = _current_changeset.set(self.boundary)
         if self.process:
             self.previous_process, _process_boundary = _process_boundary, self.boundary
@@ -378,7 +390,7 @@ class ChangesetContext:
         self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
     ) -> None:
         outcome = self._leave(exc_type)
-        if outcome is not None and self.boundary is not None and self.boundary.rows:
+        if outcome is not None and self.boundary is not None and (self.boundary.rows or self.boundary.operation):
             await sync_to_async(self.boundary.close)(outcome)
 
 
@@ -400,7 +412,9 @@ def changeset(
     Use ``transactional=True`` to close rows, including nested fresh claims,
     inside a caller-owned write transaction and propagate closure failures.
     Fresh transactional entries inherit caller facts as defaults. Their rows
-    and failure state belong to that operation alone.
+    and failure state belong to that operation alone. A joined failure or
+    a savepoint rollback that discards a refinement forces the entire
+    operation to roll back, even if the caller caught the exception.
     Ad-hoc nested boundaries join and refine defaults before recording, while
     conflicting explicit facts fail fast. No boundary changes the ambient actor or
     grants authority. A changeset row is constructed when a caller needs the

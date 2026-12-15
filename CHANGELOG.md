@@ -19,11 +19,16 @@ live in code docstrings.
   `acp_projection` returns inspection, updates, failure and notice.
   Built-in writers must be compiled GraphQL mutations. Each commits or
   rolls back as a unit with fresh, closed attribution that retains workflow
-  origin and task correlation. Registration checks include hidden writers.
-  Runtime hooks and workflow output validation preserve commit evidence.
+  origin and task correlation. A joined changeset failure or rolled-back
+  attribution refinement aborts the mutation. Registration checks include
+  hidden and middleware-injected writers. Writers must retain both FastMCP's
+  `_run` and the compiler's `run`. Additional `agent_capabilities()` must
+  leave tool hooks and capability binding to the pydantic runner.
+  Workflow output validation preserves commit evidence.
   A saved but unreadable result and an unconfirmed effect carry different advice. ACP, GraphQL,
   specialist results, workflows and chat use effective outcomes, including
-  **Result unknown** for interrupted calls. Existing hosts need the
+  **Result unknown** for interrupted calls, even without a recorded tool name.
+  Only named calls can ground an answer. Existing hosts need the
   [coordinated stop](src/angee/agents/README.md#coordinated-upgrade-4d)
   and regenerated schemas and web assets. No migration or stack re-render.
 

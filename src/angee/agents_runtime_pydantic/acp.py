@@ -56,11 +56,10 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import ToolDefinition
-from pydantic_ai.toolsets import AbstractToolset
 
 from angee.agents.protocol import PUBLIC_SOURCES_META, TOOL_NOT_APPLIED, TOOL_OUTCOME_META, TOOL_OUTCOME_UNKNOWN
 from angee.agents.runners import SessionUpdateSink, TurnStopped
-from angee.agents_runtime_pydantic.toolsets import DispatchedToolset, ToolInvocation, ToolRefused, current_invocation
+from angee.agents_runtime_pydantic.toolsets import ToolRefused, current_admission, unknown_result
 
 
 class TrackedToolUpdates:
@@ -69,12 +68,6 @@ class TrackedToolUpdates:
     def __init__(self, emit: SessionUpdateSink) -> None:
         self._emit = emit
         self._refused: dict[str, str] = {}
-        self.open_call = emit.open_call
-        self.dispatch = emit.dispatch
-        self.guard_mutation = emit.guard_mutation
-        self.checkpoint = emit.checkpoint
-        self.runner = emit.runner
-        self.record_usage = emit.record_usage
 
     def __call__(self, update: dict[str, Any]) -> None:
         self._emit(update)
@@ -107,7 +100,7 @@ class TrackedToolUpdates:
 
 @dataclass
 class ToolEvidence(AbstractCapability[None]):
-    """Classify failures across the entire SDK lifecycle, including before and after hooks."""
+    """Classify SDK failures against the admission bound to this call's task."""
 
     updates: TrackedToolUpdates
 
@@ -123,37 +116,38 @@ class ToolEvidence(AbstractCapability[None]):
         args: dict[str, Any],
         handler: WrapToolExecuteHandler,
     ) -> Any:
-        invocation = ToolInvocation()
-        with current_invocation.set(invocation):
+        with current_admission.set(None):
             try:
                 result = await handler(args)
             except TurnStopped:
                 raise
             except Exception as error:
-                if invocation.result_failed or invocation.committed:
-                    return invocation.failed_result()
                 if self.updates.remember_refusal(call.tool_call_id, error):
                     raise
-                if invocation.dispatched and isinstance(
-                    error,
-                    (
-                        ModelRetry,
-                        ValidationError,
-                        ToolFailed,
-                        RunCancelled,
-                        SkipToolExecution,
-                        ToolFailedError,
-                        ToolRetryError,
-                        UnexpectedModelBehavior,
-                    ),
+                admission = current_admission.get()
+                if (
+                    admission
+                    and admission.dispatched
+                    and isinstance(
+                        error,
+                        (
+                            ModelRetry,
+                            ValidationError,
+                            ToolFailed,
+                            RunCancelled,
+                            SkipToolExecution,
+                            ToolFailedError,
+                            ToolRetryError,
+                            UnexpectedModelBehavior,
+                        ),
+                    )
                 ):
-                    return invocation.failed_result()
+                    return unknown_result()
                 if isinstance(error, SkipToolExecution) and not isinstance(call, ToolSearchCallPart):
                     raise ToolFailed(TOOL_NOT_APPLIED) from error
                 raise
-            if invocation.result_failed:
-                return invocation.failed_result()
-            if not invocation.dispatched and not isinstance(call, ToolSearchCallPart):
+            admission = current_admission.get()
+            if not (admission and admission.dispatched) and not isinstance(call, ToolSearchCallPart):
                 raise ToolFailed(TOOL_NOT_APPLIED)
             return result
 
@@ -166,10 +160,6 @@ class TurnCheckpoint(AbstractCapability[None]):
 
     def get_ordering(self) -> CapabilityOrdering:
         return CapabilityOrdering(position="innermost")
-
-    def get_wrapper_toolset(self, toolset: AbstractToolset[None]) -> AbstractToolset[None]:
-        """Wrap the combined function tools, including those contributed by capabilities."""
-        return DispatchedToolset(toolset, self.execution)
 
     async def prepare_model_request(
         self,
@@ -187,12 +177,13 @@ class TurnCheckpoint(AbstractCapability[None]):
         tool_def: ToolDefinition,
         args: dict[str, Any],
     ) -> dict[str, Any]:
-        current_invocation.get().admission = await sync_to_async(self.execution.open_call, thread_sensitive=True)(
+        admission = await sync_to_async(self.execution.open_call, thread_sensitive=True)(
             call.tool_call_id,
             title=call.tool_name,
             raw_input=args,
             internal=isinstance(call, ToolSearchCallPart),
         )
+        current_admission.set(admission)
         return args
 
 

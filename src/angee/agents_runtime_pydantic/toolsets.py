@@ -43,7 +43,6 @@ from angee.base.serialization import canonical_json, json_safe
 from angee.mcp.graphql import (
     MUTATION_SAVED_UNREADABLE,
     MUTATION_UNCONFIRMED,
-    MutationBoundary,
     MutationOutcome,
     mutation_boundary,
 )
@@ -68,39 +67,18 @@ class ToolRefused(ModelRetry):
     """A tool proved that it did not apply an effect, so a retry is safe."""
 
 
-@dataclass
-class ToolInvocation:
-    """One lifecycle's evidence, shared even when a hook runs its handler in a child task."""
-
-    admission: ToolAdmission | None = None
-    mutation: MutationBoundary | None = None
-    result_failed: bool = False
-
-    @property
-    def dispatched(self) -> bool:
-        return bool(self.admission and self.admission.dispatched)
-
-    @property
-    def committed(self) -> bool:
-        return self.mutation is not None and self.mutation.outcome is MutationOutcome.COMMITTED
-
-    def failed_result(self) -> str | ToolReturn[str]:
-        """Rebuild from the witness. Hooks can replace or mutate the SDK return value."""
-        self.result_failed = True
-        if self.committed:
-            return MUTATION_SAVED_UNREADABLE
-        message = MUTATION_UNCONFIRMED if self.mutation is not None else TOOL_EFFECT_UNCONFIRMED
-        return ToolReturn(message, metadata={TOOL_OUTCOME_META: TOOL_OUTCOME_UNKNOWN})
+current_admission: ContextVar[ToolAdmission | None] = ContextVar("tool_admission", default=None)
 
 
-current_invocation: ContextVar[ToolInvocation] = ContextVar("tool_invocation")
+def unknown_result(message: str = TOOL_EFFECT_UNCONFIRMED) -> ToolReturn[str]:
+    """Report an unconfirmed effect without inviting an SDK retry."""
+    return ToolReturn(message, metadata={TOOL_OUTCOME_META: TOOL_OUTCOME_UNKNOWN})
 
 
 async def _dispatch(
     execution: SessionUpdateSink, ctx: RunContext[Any], name: str, args: dict[str, Any],
 ) -> ToolAdmission:
-    invocation = current_invocation.get(None)
-    admission = invocation.admission if invocation else None
+    admission = current_admission.get()
     await sync_to_async(execution.dispatch, thread_sensitive=True)(
         admission, call_id=ctx.tool_call_id or "", tool=name, args=args,
     )
@@ -117,18 +95,14 @@ class DispatchedToolset(WrapperToolset[Any]):
     async def call_tool(
         self, name: str, tool_args: dict[str, Any], ctx: RunContext[Any], tool: ToolsetTool[Any],
     ) -> Any:
-        if type(tool.toolset) not in (AngeeToolset, ToolGrantToolset):
-            await _dispatch(self.execution, ctx, name, tool_args)
+        await _dispatch(self.execution, ctx, name, tool_args)
         try:
             return await self.wrapped.call_tool(name, tool_args, ctx, tool)
         except ToolRefused, TurnStopped:
             raise
         except ModelRetry, ToolFailed, RunCancelled:
             # The SDK can convert these to retry events before the outer capability sees them.
-            invocation = current_invocation.get()
-            if invocation.dispatched:
-                return invocation.failed_result()
-            raise
+            return unknown_result()
 
 
 @dataclass
@@ -253,9 +227,6 @@ class AngeeToolset(AbstractToolset[Any]):
         writer = registered.annotations.readOnlyHint is False
         guard = partial(self.access.execution.guard_mutation, admission=handle) if writer else None
         with mutation_boundary(guard) as boundary:
-            invocation = current_invocation.get()
-            if writer:
-                invocation.mutation = boundary
             try:
                 with actor_context(self.access.agent):
                     result = await registered.run(tool_args)
@@ -264,7 +235,9 @@ class AngeeToolset(AbstractToolset[Any]):
                 raise
             except Exception as error:
                 if boundary.may_have_written(error):
-                    return invocation.failed_result()
+                    if boundary.outcome is MutationOutcome.COMMITTED:
+                        return MUTATION_SAVED_UNREADABLE
+                    return unknown_result(MUTATION_UNCONFIRMED)
                 if isinstance(error, ValidationError):
                     raise ToolRefused("Invalid tool arguments. Check the tool schema and try again.") from error
                 if isinstance(error, ToolError | ToolRefused):
@@ -327,7 +300,7 @@ class ToolGrantToolset(WrapperToolset[Any]):
             raise
         except Exception:
             logger.warning("Remote MCP tool %s failed after dispatch.", name, exc_info=True)
-            return current_invocation.get().failed_result()
+            return unknown_result()
 
 
 def toolsets_for_session(session: Any, execution: SessionUpdateSink) -> list[Any]:

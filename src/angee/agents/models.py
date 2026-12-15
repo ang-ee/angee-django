@@ -41,7 +41,7 @@ from typing import (
 from uuid import UUID, uuid4
 
 import yaml
-from acp.schema import ToolCall
+from acp.schema import ToolCall, ToolCallUpdate
 from asgiref.sync import async_to_sync, sync_to_async
 from django.apps import apps
 from django.conf import settings
@@ -4525,25 +4525,38 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         self.require_author(actor)
         return _matches_retained_context(self, context)
 
-    def tool_progress(self, *, actor: Any) -> tuple[tuple[str, str | None], ...]:
-        """Return only the tool names and states to the person or workflow that posted."""
+    def tool_progress(self, *, actor: Any) -> tuple[tuple[str | None, str | None], ...]:
+        """Include unnamed historical updates in the author's progress without assigning a tool key."""
 
         self.require_author(actor)
         saved = type(self)._base_manager.using(self._state.db).only("status", "updates").get(pk=self.pk)
         return tuple(
-            (call.title, TOOL_OUTCOME_UNKNOWN if (call.field_meta or {}).get(TOOL_OUTCOME_META) == TOOL_OUTCOME_UNKNOWN
-             else call.status)
-            for call in saved.tool_calls()
+            (
+                call.title,
+                TOOL_OUTCOME_UNKNOWN
+                if (call.field_meta or {}).get(TOOL_OUTCOME_META) == TOOL_OUTCOME_UNKNOWN
+                else call.status,
+            )
+            for call in map(ToolCallUpdate.model_validate, saved._folded_tool_calls())
         )
 
     def tool_calls(self, *names: str) -> tuple[ToolCall, ...]:
-        """Fold effective tool updates into one ACP call per ``toolCallId``, in call order.
+        """Return named ACP calls in call order, optionally selecting by tool key (``title``).
 
-        A proposal or historical standalone opening starts a call. Updates amend it,
-        each non-null field replacing the earlier value: ACP reads a null or
-        omitted field as unchanged. A call's ``title`` is its tool key
-        (``SessionRunner``); ``names`` keeps only the calls to those tools, and
-        only kept calls are validated.
+        Only selected calls are validated. An untitled opening can supply
+        progress but cannot identify a tool for grounding.
+        """
+
+        return tuple(
+            ToolCall.model_validate(call)
+            for call in self._folded_tool_calls()
+            if call.get("title") and (not names or call["title"] in names)
+        )
+
+    def _folded_tool_calls(self) -> Iterable[dict[str, Any]]:
+        """Fold the effective journal from each proposal or historical standalone opening.
+
+        ACP reads a null or omitted field as unchanged.
         """
 
         calls: dict[str, dict[str, Any]] = {}
@@ -4554,9 +4567,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             if self._opens_call(update) or (update.get("sessionUpdate") == "tool_call_update" and ident in calls):
                 provided = {key: value for key, value in update.items() if value is not None}
                 calls.setdefault(ident, {}).update(provided)
-        return tuple(
-            ToolCall.model_validate(call) for call in calls.values() if not names or call.get("title") in names
-        )
+        return calls.values()
 
     def change_related_records(self) -> tuple[RecordRef, ...]:
         """Name the session without loading its guarded relation, including on delete."""

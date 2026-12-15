@@ -89,9 +89,11 @@ the session for the next turn.
 A proposal announces a tool. Before sending it, the runtime commits a new
 opening against the live claim and consumes that invocation's admission
 once, after checking access. The worker checks the governor and claim again
-at dispatch and before each model request. This includes tools contributed
-by runtime capabilities. A skipped application function cannot count as a
-completed call. Native MCP mutations resolve deferred references before
+at dispatch and before each model request. The [pydantic runner](../agents_runtime_pydantic/runner.py)
+reserves the tool lifecycle for its own capabilities. It rejects additional
+capabilities that could change that lifecycle before the first model request.
+A skipped application function cannot count as a completed call.
+Native MCP mutations resolve deferred references before
 locking the claimed turn without waiting and checking its deadline.
 A busy turn refuses the change. A committed change survives a later Stop
 or a failure to read its result.
@@ -100,8 +102,7 @@ Check the records before repeating a call marked **Result unknown**.
 An error from a remote tool can follow a successful write, even with a
 read-only hint. Remote tools remain available. An unconfirmed result carries
 `angee/outcome: unknown` and never invites an automatic retry. A proven
-refusal can be retried. Stop cannot recall a call already sent. The runtime
-keeps the dispatch and commit evidence across child tasks and result hooks.
+refusal can be retried. Stop cannot recall a call already sent.
 
 Use [AgentTurn.effective_updates()](models.py) for outcomes. The stored
 `updates` journal is forensic. An interrupted call with a last status of
@@ -115,7 +116,9 @@ on progress and status changes. The change feed omits journal values.
 
 ACP and specialist results carry advice separately from a completed or
 canceled answer. Failure messages include it. Workflow notes show the
-warning first, including on retry. Only completed calls count for grounding.
+warning first, including on retry. Historical openings without a title
+still appear in progress. Only completed calls with a tool name can ground
+an answer.
 
 ### Stop and acknowledgement
 

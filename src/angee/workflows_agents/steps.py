@@ -57,6 +57,8 @@ settling the fallback. A claim shorter than twice this leaves half of itself.
 ToolName = Annotated[str, StringConstraints(min_length=1)]
 """A tool's name as the agent calls it and its saved calls carry it in ``title``."""
 
+_UNNAMED_TOOL = "an unnamed tool"
+
 
 def conversation_timeout() -> timedelta:
     """Leave a queue allowance around the runtime's native worker time budget."""
@@ -82,9 +84,9 @@ class GroundingPolicy(BaseModel):
     search: tuple[ToolName, ...] = ()
     fetch: tuple[ToolName, ...] = ()
 
-    def unmet(self, calls: tuple[tuple[str, str | None], ...]) -> str | None:
+    def unmet(self, calls: tuple[tuple[str | None, str | None], ...]) -> str | None:
         """Name each requirement without a completed call, then every call the turn made."""
-        completed = {name for name, status in calls if status == "completed"}
+        completed = {name for name, status in calls if name and status == "completed"}
         missing = [
             f"{requirement} needs a completed {' or '.join(names)} call"
             for requirement in type(self).model_fields
@@ -92,7 +94,7 @@ class GroundingPolicy(BaseModel):
         ]
         if not missing:
             return None
-        made = ", ".join(f"{name} ({status})" for name, status in calls) or "no tools"
+        made = ", ".join(f"{name or _UNNAMED_TOOL} ({status})" for name, status in calls) or "no tools"
         return f"The agent answer is ungrounded: {'; '.join(missing)}. The turn called {made}."
 
 
@@ -283,8 +285,12 @@ class StartConversation(AgentStep[ConversationInput, ConversationOutput, StartCo
                 for tool, status in progress:
                     label = "result unknown" if status == TOOL_OUTCOME_UNKNOWN else status
                     tone = "warning" if status in ("failed", TOOL_OUTCOME_UNKNOWN) else "info"
-                    ctx.note(f"Called {tool}: {label}.", tone=tone,
-                             kind="tool_call", data={"tool": tool, "status": status})
+                    ctx.note(
+                        f"Called {tool or _UNNAMED_TOOL}: {label}.",
+                        tone=tone,
+                        kind="tool_call",
+                        data={"tool": tool, "status": status},
+                    )
                 if turn.status == TurnStatus.COMPLETED and turn.text.strip():
                     ungrounded = ctx.config.grounding.unmet(progress)
             retry = ctx.step_run.retries > retained.retry and (

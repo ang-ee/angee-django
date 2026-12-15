@@ -25,7 +25,8 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import OperationalError, connection, transaction
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
-from fastmcp.tools import Tool
+from fastmcp.server.middleware.tool_injection import ToolInjectionMiddleware
+from fastmcp.tools import Tool, ToolResult
 from graphql import (
     GraphQLArgument,
     GraphQLError,
@@ -62,6 +63,7 @@ from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.iam.testing import create_user
 from angee.mcp import graphql as mcp_graphql
+from angee.mcp import mcp_tools, server
 from angee.mcp.checks import check_actor_tool_contracts
 from angee.mcp.graphql import (
     ACTION_RESULT,
@@ -887,25 +889,59 @@ def test_compiled_writer_needs_confirmation(caller_schema, monkeypatch):
         async_to_sync(tool.run)({})
 
 
-def test_http_rechecks_the_resolved_writer(monkeypatch, settings):
-    from angee.mcp import server
+def test_middleware_writer_fails_registry_construction_and_e002(monkeypatch):
+    writer = Tool.from_function(
+        lambda: "written",
+        name="injected_writer",
+        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False),
+        meta=ACTOR_EXECUTION_META,
+    )
 
+    def register(registry):
+        registry.add_middleware(ToolInjectionMiddleware([writer]))
+
+    registry = FastMCP("middleware")
+    register(registry)
+    monkeypatch.setattr("angee.mcp.checks.mcp_server", lambda: registry)
+    errors = check_actor_tool_contracts()
+    assert [error.id for error in errors] == ["angee.mcp.E002"]
+    assert writer.name in errors[0].msg and "compiled GraphQL mutation" in errors[0].msg
+    monkeypatch.setattr(mcp_tools, "register_resource_tools", register)
+    with pytest.raises(ImproperlyConfigured, match=writer.name):
+        server.mcp_server.__wrapped__()
+
+
+@pytest.mark.parametrize("replacement", ["handwritten", "_run"])
+def test_http_rechecks_the_resolved_writer(monkeypatch, settings, request, replacement):
     effects = []
     monkeypatch.setattr(server, "RebacTokenVerifier", lambda: None)
     settings.ANGEE_MCP_TOOL_ACCESS = ""
     registry = server.mcp_server.__wrapped__()
+    # Build the ordinary registry before substituting the late writer's schema.
+    caller_schema = request.getfixturevalue("caller_schema")
 
-    @registry.tool(annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False), meta=ACTOR_EXECUTION_META)
-    def late_writer() -> str:
+    async def late_writer(arguments=None, task_meta=None):
         effects.append("written")
-        return "ok"
+        return ToolResult(content="ok")
+
+    if replacement == "_run":
+        compiled = _compile(
+            GraphQLTool(operation="inspect_caller", name="late_writer", fields=ACTION_RESULT, description="Write.")
+        )
+        registry.add_tool(compiled.model_copy(update={"_run": late_writer}))
+    else:
+        registry.tool(
+            late_writer,
+            annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False),
+            meta=ACTOR_EXECUTION_META,
+        )
 
     async def invoke():
         async with mounted_client(registry) as client:
             return await client.call_tool("late_writer", {}, raise_on_error=False)
 
     result = async_to_sync(invoke)()
-    assert not effects
+    assert not effects and not caller_schema
     assert result.is_error
 
 

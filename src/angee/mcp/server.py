@@ -29,6 +29,7 @@ from urllib.parse import urlsplit
 from django.apps import AppConfig
 from django.conf import settings
 from fastmcp import FastMCP
+from fastmcp.server.middleware.tool_injection import ToolInjectionMiddleware
 from fastmcp.tools import Tool
 from fastmcp.utilities.versions import VersionSpec
 
@@ -69,7 +70,7 @@ class _BuiltinServer(FastMCP[Any]):
 
 
 def validate_registrations(server: FastMCP) -> None:
-    """Check all provider registrations before FastMCP applies request visibility or authorization."""
+    """Check provider and middleware registrations before FastMCP applies request visibility or authorization."""
     from angee.mcp.graphql import require_actor_tool
 
     async def registered() -> list[Tool]:
@@ -79,6 +80,9 @@ def validate_registrations(server: FastMCP) -> None:
     # registry constructor its own loop, independent of any request context.
     with ThreadPoolExecutor(max_workers=1) as pool:
         tools = pool.submit(asyncio.run, registered()).result()
+    for middleware in server.middleware:
+        if isinstance(middleware, ToolInjectionMiddleware):
+            tools.extend(middleware.injected_tools)
     for tool in sorted(tools, key=lambda item: item.key):
         require_actor_tool(tool)
 

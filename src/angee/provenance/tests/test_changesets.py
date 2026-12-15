@@ -381,6 +381,9 @@ def test_direct_mcp_graphql_rolls_back_a_mutation_with_errors():
     assert not changesets()
 
 
+FAILED_ATTRIBUTION = ("atomic-first", "changeset-first", "handled", "refinement", "nested-refinement")
+
+
 @pytest.fixture
 def attributed_mutation(monkeypatch):
     @strawberry.type
@@ -400,13 +403,29 @@ def attributed_mutation(monkeypatch):
                 with transaction.atomic():
                     write("discarded")
                     transaction.set_rollback(True)
-            if title == "replacement":
+            if title in ("atomic-first", "changeset-first"):
+                scopes = transaction.atomic(), changeset()
+                first, second = scopes if title == "atomic-first" else reversed(scopes)
                 try:
-                    with transaction.atomic(), changeset():
+                    with first, second:
                         write("discarded")
                         raise ValueError("recoverable")
                 except ValueError:
                     pass
+            if title == "handled":
+                with transaction.atomic(), changeset() as mark_failed:
+                    mark_failed()
+                    transaction.set_rollback(True)
+            if title in ("refinement", "nested-refinement", "accepted"):
+                with transaction.atomic():
+                    with changeset(fresh=True) if title == "nested-refinement" else nullcontext():
+                        with changeset(change_reason="provisional"):
+                            write("provisional")
+                    if title != "accepted":
+                        transaction.set_rollback(True)
+            if title in FAILED_ATTRIBUTION:
+                create_claimed("receipt")
+                title = "replacement"
             if title == "receipt":
                 create_claimed(title)
             else:
@@ -495,10 +514,40 @@ def test_nested_creation_receipt_is_closed_before_callbacks(attributed_mutation)
     assert receipt.counts[OwnedRow._meta.label_lower] == 1
 
 
-def test_caught_savepoint_failure_leaves_replacement_revertible(attributed_mutation):
-    async_to_sync(attributed_mutation.run)({"title": "replacement"})
-    assert changesets()[0].counts[OwnedRow._meta.label_lower] == 1
-    assert_revertible(["replacement"])
+@pytest.mark.parametrize("case", FAILED_ATTRIBUTION)
+def test_mcp_rejects_failed_or_rolled_back_attribution(attributed_mutation, case):
+    with changeset(fresh=True, activity="run", correlation_id="run-1", change_reason="workflow"):
+        with mcp_graphql.mutation_boundary() as boundary, pytest.raises(ToolError) as caught:
+            async_to_sync(attributed_mutation.run)({"title": case})
+        assert str(caught.value) == mcp_graphql.MUTATION_NOT_SAVED
+        assert boundary.outcome is mcp_graphql.MutationOutcome.ROLLED_BACK
+        assert not OwnedRow.system_queryset().exists()
+        assert not OwnedRow.history.exists()
+        assert not changesets()
+        async_to_sync(attributed_mutation.run)({"title": "later"})
+    (row,) = changesets()
+    assert (row.activity, row.correlation_id, row.change_reason) == ("run", "run-1", "workflow")
+    assert_revertible(["later"])
+
+
+def test_mcp_keeps_a_refinement_when_the_savepoint_survives(attributed_mutation):
+    with changeset(fresh=True, change_reason="workflow"):
+        async_to_sync(attributed_mutation.run)({"title": "accepted"})
+    (row,) = changesets()
+    assert (row.change_reason, row.outcome) == ("provisional", "success")
+    assert row.counts[OwnedRow._meta.label_lower] == 2
+    with system_context(reason="tests.revert"):
+        row.revert()
+    assert not OwnedRow.system_queryset().exists()
+
+
+def test_joined_failure_outside_mcp_still_records_failed_attribution():
+    with changeset(fresh=True):
+        with transaction.atomic(), changeset() as mark_failed:
+            mark_failed()
+            transaction.set_rollback(True)
+        row = write("ordinary")
+    assert changeset_of(row).outcome == "failure"
 
 
 def test_fresh_mutation_keeps_transactional_defaults(attributed_mutation):

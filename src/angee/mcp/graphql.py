@@ -992,6 +992,8 @@ def require_actor_tool(tool: Tool) -> bool:
     both ``ToolAnnotations.readOnlyHint`` and ``openWorldHint``; a compiled GraphQL
     tool's read hint must also agree with its root operation type. Only a
     compiled GraphQL mutation can own the transaction required of a writer.
+    FastMCP enters through ``Tool._run`` over HTTP and calls the compiler's
+    ``run`` method. Both entry points must be intact.
     """
 
     annotations = tool.annotations
@@ -1011,7 +1013,9 @@ def require_actor_tool(tool: Tool) -> bool:
                 f"GraphQL MCP tool {tool.name!r} readOnlyHint disagrees with its {tool.op_type} operation."
             )
     if not annotations.readOnlyHint and (
-        type(tool) is not _CompiledTool or tool.run != _CompiledTool.run.__get__(tool)
+        type(tool) is not _CompiledTool
+        or tool.run != _CompiledTool.run.__get__(tool)
+        or tool._run != Tool._run.__get__(tool)
     ):
         raise ImproperlyConfigured(f"Built-in MCP writer {tool.name!r} must be a compiled GraphQL mutation.")
     contract = (tool.meta or {}).get("angee")

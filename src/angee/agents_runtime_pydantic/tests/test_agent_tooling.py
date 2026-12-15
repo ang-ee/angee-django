@@ -115,7 +115,7 @@ def _native_context() -> SimpleNamespace:
 
 def _call_native(native, name, args, ctx, tool):
     admission = native.access.execution.open_call(ctx.tool_call_id, title=name, raw_input=args)
-    with toolsets_module.current_invocation.set(toolsets_module.ToolInvocation(admission)):
+    with toolsets_module.current_admission.set(admission):
         return async_to_sync(native.call_tool)(name, args, ctx, tool)
 
 

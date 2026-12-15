@@ -42,7 +42,7 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
 - `integrate.Credential` and `integrate_vcs.Source`/`Template` for secrets, skill sources and workspace templates.
 - `workflows_agents` step `start_conversation` (`src/angee/workflows_agents/steps.py`) when a workflow needs a turn (its run closes the conversation when it finishes);
   its `grounding` config (`GroundingPolicy`) when the answer must follow completed search or fetch calls.
-- `AgentTurn.tool_calls(*names)` to read effective ACP `ToolCall`s by tool name. It includes unknown outcomes. Reserve the raw journal for forensic inspection.
+- `AgentTurn.tool_calls(*names)` to read named ACP calls including unknown outcomes. Use `tool_progress(actor=...)` for the author's progress, including unnamed historical openings. Reserve the raw journal for forensic inspection.
 - Upstream: pydantic-ai (`Model`, toolsets, `UsageLimits`), `agent-client-protocol` SDK, FastMCP — [Stack](../../../../../docs/stack.md#backend): the pydantic-ai-slim, agent-client-protocol and FastMCP rows.
 
 ## Steps
@@ -150,7 +150,8 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    `emit.dispatch(admission, call_id=call_id, tool=tool, args=args)` once before the effect.
    Only an identified SDK-internal read such as tool search can use `internal=True`
    and finish without dispatch. A skipped application function cannot report completion.
-   Keep the admission and effect evidence on the invocation across hooks and child tasks.
+   Keep admission and execution within the handler's lifetime. The [pydantic runner](../../../agents_runtime_pydantic/runner.py)
+   reserves tool hooks for its own capabilities. Use `agent_capabilities()` only for other concerns.
    Use the original identifiers and validated arguments throughout. Native writers supply
    `emit.guard_mutation(admission=admission)` as the mutation's pre-commit guard.
    Report unconfirmed calls as `failed` with `_meta["angee/outcome"] = "unknown"`.

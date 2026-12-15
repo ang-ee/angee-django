@@ -572,13 +572,17 @@ def test_tool_calls_cannot_open_a_redacted_journal(unanswered, deferred):
     assert not queries
 
 
-def test_historical_opening_counts_but_unsolicited_result_does_not(session):
+@pytest.mark.parametrize("title", ["probe", None])
+def test_historical_opening_counts_but_unsolicited_result_does_not(session, title):
     turn = session.post("Legacy")
-    raw = [OPENING, {**RESULT, "toolCallId": "unsolicited"}]
+    raw = [{**OPENING, "title": title}, {**RESULT, "toolCallId": "unsolicited"}]
     drivers._stamp(turn, status="completed", updates=raw)
-    assert turn.tool_progress(actor=session.user) == (("probe", "unknown"),)
+    assert turn.tool_progress(actor=session.user) == ((title, "unknown"),)
     assert turn.has_unknown_effects(turn.effective_updates())
-    assert turn.tool_calls()[0].field_meta == {"angee/outcome": "unknown"}
+    if title:
+        assert turn.tool_calls()[0].field_meta == {"angee/outcome": "unknown"}
+    else:
+        assert turn.tool_calls() == turn.tool_calls("Tool") == ()
     assert turn.acp_projection(session.user)[3] == protocol.TURN_EFFECT_UNKNOWN_NOTE
     assert journal(turn) == raw
 

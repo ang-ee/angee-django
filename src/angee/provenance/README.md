@@ -175,10 +175,12 @@ GraphQL attribution composes Strawberry's native operation extension through
 `ANGEE_GRAPHQL_EXTENSION_FACTORIES`. Ordinary execution joins an existing
 boundary or opens one when needed. A fresh transactional boundary inherits
 the caller's facts as defaults, including workflow origin and task correlation.
-It owns its rows and failure state. Capture counts and joined failures follow
-Django's savepoint rollback. An MCP mutation commits its closed rows, history
-and creation receipts with the business change. Rollback discards them
-together and leaves the caller's attribution alone. The
+It owns its rows and failure state. Capture counts exclude rolled-back
+writes. If a joined changeset records failure or a savepoint rolls back
+an attribution refinement, the entire MCP mutation rolls back, even if
+the resolver catches the exception. The business change, closed changesets,
+history and creation receipts commit or roll back together. The caller's
+attribution stays independent. The
 factory receives Strawberry's sync flag so asynchronous teardown uses the
 changeset owner's thread-sensitive close path. In ordinary GraphQL, handled execution
 errors mark the boundary failed while preserving successful statements.
