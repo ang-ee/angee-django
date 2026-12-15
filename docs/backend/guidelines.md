@@ -980,8 +980,7 @@ data through REBAC, never a queryset bypass.
   native schema-operation scope and retains any caller-owned evaluator. Owner write
   verbs use `parent_write` with an allow-listed persistence reason, after binding a
   candidate's canonical parent. Keep the full `.zed` rule
-  as the equivalence oracle. More than six `parent__*` arrow arms require
-  this owner (`angee.E054`); qualified permission names use `<closed verb>__<qualifier>`.
+  as the equivalence oracle. Qualified permission names use `<closed verb>__<qualifier>`.
   Extend a verb and its mapped direct permission together when adding a native
   arm. The composed-schema check [`angee.E056`](../../src/angee/base/checks.py)
   requires every verb mapped by `parent_permissions`, `direct_permissions` or

@@ -161,6 +161,12 @@ live in code docstrings.
   `discard_exact`'s lock, manage authority and native protection. The kept
   revision and older ones stay unchanged; the next retention allocates the
   revision after it. `discard_exact` still takes only complete lineages.
+- **Removed the parent permission width check.** Permissions with more than six
+  `parent__*` arrows no longer require `ParentAccessMixin`. Adding the mixin
+  left the SQL for unbounded reads unchanged because `parent_filter` delegates
+  them to the native policy compiler. This is the second retirement of
+  `angee.E054`. The width check reused the ID after messaging retired its
+  webform migration check. Never reuse this ID.
 - **A Slack conversation the token cannot read no longer fails the sync.**
   `conversations.history`, `conversations.replies` or `conversations.members`
   refusing one conversation (`channel_not_found`, `not_in_channel`,

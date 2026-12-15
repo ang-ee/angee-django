@@ -90,18 +90,25 @@ def test_closed_permissions_accept_qualified_names(name, allowed):
     assert closed_permission_name(name) is allowed
 
 
-@pytest.mark.parametrize("resource_type, refused", [("projects/project", True), ("storage/file", False)])
-def test_wide_parent_permissions_require_the_parent_owner(monkeypatch, resource_type, refused):
+@pytest.mark.parametrize(
+    "resource_type, permission_name, expected_ids",
+    [
+        ("projects/project", "inspect", []),
+        ("storage/file", "read", []),
+        ("storage/file", "inspect", ["angee.E055"]),
+    ],
+)
+def test_e055_requires_closed_permission_names(monkeypatch, resource_type, permission_name, expected_ids):
     relations = "\n".join(f"relation parent__{i}: probe/parent" for i in range(7))
     arrows = " + ".join(f"parent__{i}->read" for i in range(7))
     schema = parse_zed(
         f"definition {resource_type} {{\n{relations}\npermission read__direct = {arrows}\n"
-        "permission read = read__direct\n}\ndefinition probe/parent { permission read = authenticated }"
+        f"permission {permission_name} = read__direct\n"
+        "}\ndefinition probe/parent { permission read = authenticated }"
     )
     monkeypatch.setattr("angee.base.checks.declared_rebac_schema", lambda config: schema)
     errors = check_parent_permissions([SimpleNamespace(name="probe")])
-    assert bool(errors) is refused
-    assert {error.id for error in errors} <= {"angee.E054"}
+    assert [error.id for error in errors] == expected_ids
 
 
 def test_e056_accepts_framework_composition_without_database(monkeypatch):
