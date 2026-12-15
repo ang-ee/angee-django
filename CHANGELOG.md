@@ -25,6 +25,36 @@ live in code docstrings.
   sweep, so a token change on every record no longer floods the workflow
   queue. No migration or stack re-render.
 
+- **Breaking change to `agent_call`: a hook before the request, and kept usage.**
+  Override [`AgentCall.before_request(ctx, agent)`](src/angee/workflows_agents/README.md#agent-call)
+  to build the prompt or refuse with a fallback or failure. Access and
+  availability checks now precede rendering, so a blocked agent falls back
+  even with a broken template. `AgentCall.ask` returns
+  `(InferenceResult | None, reason)` and `AgentCall.fallback` accepts
+  `usage=`. Both successful outcomes require `usage` beside `output`,
+  including counters for a paid response the step rejects. Update overrides
+  and consumers that expect an exact output shape. Existing rows stay
+  unchanged. No migration, schema regeneration, stack re-render or
+  compatibility shim.
+- **Renewable agent turn leases and a breaking runtime contract.** Celery
+  workers renew 60-second database leases. Stop normally reaches silent work
+  within 5 seconds and the control sweep recovers a crashed worker's turn in
+  about 75 seconds. After PostgreSQL terminates a stalled renewal, the next
+  round checks for Stop on a fresh connection. SQLite compares deadlines
+  at millisecond precision.
+  Runtimes enter `SessionUpdateSink.runner(deadline)` first, delegate through
+  wrappers and call `require_live()` between blocking setup phases inside
+  the work scope. Stop during a credential read prevents OAuth refresh.
+  All cleanup steps share one cutoff. An earlier database deadline applies
+  before commit. Only a confirmed commit extends work. Confirmed expiry
+  prevents renewal and publication on settlement retries even after a
+  database clock correction. Remove independent
+  runner timeouts and publish buffered answers only after teardown. After
+  verifying 4d, drain pending deliveries or fence claims before the
+  [chained restart and direction-specific checks](src/angee/agents/README.md#deploying-or-rolling-back-turn-leases).
+  No migration or immediate re-render is required. The next `angee stack update`
+  applies the PostgreSQL connection and TCP timeouts.
+
 - **Breaking change to agent tools and MCP writes (4d).** Runtimes enter
   `SessionUpdateSink.runner(deadline)`, call `checkpoint()` before model
   requests, obtain a `ToolAdmission` from `open_call`, then `dispatch` once.

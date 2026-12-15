@@ -357,6 +357,10 @@ clears that, and the signing key is never its generic secret.
 `Credential.refreshable` derives refreshability from the current client and grant
 material; it is never stored as a copy of client policy. Ordinary access-token
 expiry with a refresh grant does not ask for new consent.
+Callers can scope a liveness check to credential preparation with
+`with credential_liveness.set(require_live)` from [credentials](credentials.py).
+Renewal checks after acquiring the lock, after re-reading the credential
+and immediately before starting an OAuth refresh.
 
 The credential form edits **name** for non-OAuth kinds through
 the existing `update_credentials_by_pk` resource. `Credential.editable_fields`

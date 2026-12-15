@@ -18,7 +18,7 @@
 {# dev_tools renders Storybook and the Playwright services of a containerized framework stack; author_history renders the makemigrations job, which adopts a database whose history has no files and then authors every pending migration on every run; #}
 {# localhost_public_origin makes a process-mode stack's localhost UI origin its ANGEE_PUBLIC_ORIGIN (http is valid under DEBUG only). #}
 {# Process mode always renders development, even if a caller bypasses the Copier validator. #}
-{% set effective_serve_mode = "development" %}{% if runtime_mode == "docker" %}{% set effective_serve_mode = serve_mode %}{% endif %}{% set database_url = "postgres://"|add:postgres_user|add:":${secret.db-password}@"|add:postgres_address|add:"/"|add:postgres_db %}{% set redis_url = "redis://"|add:redis_address|add:"/"|add:redis_db %}{% set celery_broker_url = "redis://"|add:redis_address|add:"/"|add:redis_broker_db %}
+{% set effective_serve_mode = "development" %}{% if runtime_mode == "docker" %}{% set effective_serve_mode = serve_mode %}{% endif %}{% set database_url = "postgres://"|add:postgres_user|add:":${secret.db-password}@"|add:postgres_address|add:"/"|add:postgres_db|add:"?connect_timeout=5&tcp_user_timeout=10000" %}{% set redis_url = "redis://"|add:redis_address|add:"/"|add:redis_db %}{% set celery_broker_url = "redis://"|add:redis_address|add:"/"|add:redis_broker_db %}
 {# One role list drives services and dependency holds. Queue names also enable dispatch. #}
 {% set control_queue = "" %}{% if enable_celery %}{% set control_queue = "control" %}{% endif %}
 {% set workflow_queue = "" %}{% if enable_celery and celery_workflow_concurrency > 0 %}{% set workflow_queue = "workflows" %}{% endif %}

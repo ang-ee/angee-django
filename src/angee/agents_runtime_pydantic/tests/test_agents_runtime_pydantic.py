@@ -59,7 +59,8 @@ from angee.agents_integrate_ollama.backend import OllamaInferenceBackend
 from angee.agents_integrate_openai.backend import OpenAIInferenceBackend
 from angee.agents_runtime_pydantic import runner as pydantic_runner
 from angee.agents_runtime_pydantic.acp import ToolEvents
-from angee.agents_runtime_pydantic.runner import PydanticAISessionRunner, _usage_limits
+from angee.agents_runtime_pydantic.runner import _usage_limits
+from angee.agents_runtime_pydantic.tests.drivers import run_prepared
 from angee.agents_runtime_pydantic.tests.test_restricted_chat import _chat as restricted_chat
 from angee.agents_runtime_pydantic.toolsets import ToolRefused, _transport_for
 from angee.iam.testing import create_platform_admin
@@ -303,7 +304,7 @@ def test_buffered_run_publishes_accepted_output_after_function_tools(output_firs
         )
     )
     saved = RecordingSink()
-    outcome = async_to_sync(PydanticAISessionRunner()._run_async)(
+    outcome = async_to_sync(run_prepared)(
         prompt="Read the note.",
         history=[],
         deferred=None,
@@ -355,7 +356,7 @@ def test_buffered_final_waits_for_provider_cleanup_and_serialization(
 
     saved = RecordingSink()
     with pytest.raises(error, match=failure):
-        async_to_sync(PydanticAISessionRunner()._run_async)(
+        async_to_sync(run_prepared)(
             prompt="Read the note.",
             history=[],
             deferred=None,
@@ -384,7 +385,7 @@ def test_output_with_a_skipped_function_never_completes_it(bounded: bool) -> Non
         return "Note"
 
     saved = RecordingSink()
-    run = async_to_sync(PydanticAISessionRunner()._run_async)
+    run = async_to_sync(run_prepared)
 
     def turn(
         parts: list[ToolCallPart] | list[TextPart],
@@ -456,7 +457,7 @@ def test_buffered_runner_rejects_an_answer_outside_its_schema() -> None:
     """An invalid structured answer can never become a published reply."""
 
     saved = RecordingSink()
-    outcome = async_to_sync(PydanticAISessionRunner()._run_async)(
+    outcome = async_to_sync(run_prepared)(
         prompt="Answer.",
         history=[],
         deferred=None,
@@ -492,7 +493,7 @@ def test_retried_tool_call_of_a_real_turn_is_saved_failed(db: Any, protected: bo
         return "Companion succeeded."
 
     saved = RecordingSink()
-    outcome = async_to_sync(PydanticAISessionRunner()._run_async)(
+    outcome = async_to_sync(run_prepared)(
         prompt="Run both probes.",
         history=[],
         deferred=None,
@@ -526,7 +527,7 @@ def test_exhausted_tool_retry_settles_the_final_call_failed(db: Any, protected: 
         raise ToolRefused("Public probe refusal.")
 
     saved = RecordingSink()
-    outcome = async_to_sync(PydanticAISessionRunner()._run_async)(
+    outcome = async_to_sync(run_prepared)(
         prompt="Run the probe.",
         history=[],
         deferred=None,
@@ -619,7 +620,7 @@ def test_usage_limits_allow_a_multi_request_tool_turn(db: Any) -> None:
         return {"value": value}
 
     limits = _usage_limits()
-    outcome = async_to_sync(PydanticAISessionRunner()._run_async)(
+    outcome = async_to_sync(run_prepared)(
         prompt="Use the lookup tool.",
         history=[],
         deferred=None,
@@ -828,7 +829,7 @@ def test_stream_sink_can_stop_the_native_model_loop() -> None:
             raise stopped
 
     with pytest.raises(RuntimeError) as raised:
-        async_to_sync(PydanticAISessionRunner()._run_async)(
+        async_to_sync(run_prepared)(
             prompt="Return a streamed reply.",
             history=[],
             deferred=None,
@@ -855,7 +856,7 @@ def test_native_tool_timeout_reaches_the_turn_owner(bounded: bool) -> None:
         raise timeout
 
     with pytest.raises(TimeoutError) as raised:
-        async_to_sync(PydanticAISessionRunner()._run_async)(
+        async_to_sync(run_prepared)(
             prompt="Read the note.",
             history=[],
             deferred=None,
@@ -960,7 +961,7 @@ def test_native_thinking_only_output_limit_uses_safe_diagnostic(
     monkeypatch.setattr(OpenAIInferenceBackend, "async_client_class", staticmethod(client_class))
     with system_context(reason="test selected inference deployment output limit"):
         inference_model = catalogue_model.bind()
-    outcome = async_to_sync(PydanticAISessionRunner()._run_async)(
+    outcome = async_to_sync(run_prepared)(
         prompt="Answer.",
         history=[],
         deferred=None,
@@ -1009,7 +1010,7 @@ def test_stream_cancellation_and_deadline_close_sdk_client(monkeypatch: Any, exp
             credential=_Credential("test-key"), base_url="https://provider.invalid/v1", config={}
         )
         task = asyncio.create_task(
-            PydanticAISessionRunner()._run_async(
+            run_prepared(
                 prompt="Keep the request pending.",
                 history=[],
                 deferred=None,
@@ -1111,7 +1112,7 @@ def test_usage_survives_cancellation_at_iterator_exit(
     monkeypatch.setattr(NativeAgent, method, interrupted)
     sink = RecordingSink()
     with pytest.raises(asyncio.CancelledError):
-        async_to_sync(PydanticAISessionRunner()._run_async)(
+        async_to_sync(run_prepared)(
             prompt="Reply",
             history=[],
             deferred=None,

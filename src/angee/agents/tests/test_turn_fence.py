@@ -361,7 +361,7 @@ def test_claim_stamps_started_and_deadline_in_database_time(session, transport):
     claim = drivers.claim(session)
     turn.refresh_from_db()
     assert turn.attempt == claim.attempt == 1 and turn.claim_token == claim.token
-    assert turn.deadline_at - turn.started_at == models.task_claim_lease()
+    assert turn.deadline_at - turn.started_at == min(models.TURN_LEASE, models.task_claim_lease())
     assert str(claim.token) not in repr(claim)
     change = transport[-1]
     assert set(change.changed_values) == {"status", "error", "updated_at"}
@@ -438,7 +438,7 @@ def test_conflicting_overlap_is_refused_and_discarded(session, monkeypatch):
     turn = session.post("Conflict")
     claim = drivers.claim(session)
     assert drivers.append(claim, {"n": 1}) is models.JournalResult.RUNNING
-    execution = sessions.TurnExecution(claim)
+    execution = sessions.TurnExecution(claim, started=monotonic())
     with actor_context(claim.principal):
         execution({"n": 2})
         monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 0)
@@ -447,7 +447,7 @@ def test_conflicting_overlap_is_refused_and_discarded(session, monkeypatch):
         with pytest.raises(runners.TurnStopped, match="conflict") as latched:
             execution({"n": 4})
         assert latched.value is stopped.value
-    assert execution.finish().journal is None
+    assert execution.finish(wait=0).journal is None
     assert session.settle_turn(claim, stopped=stopped.value) is models.SettleResult.SETTLED
     turn.refresh_from_db()
     assert turn.status == TurnStatus.FAILED and turn.error == protocol.TURN_PROGRESS_UNSAVED_MESSAGE
@@ -515,7 +515,7 @@ def test_mutating_an_emitted_dict_changes_nothing(session, runner):
 def during_flush(session, monkeypatch):
     session.post("Concurrent emits")
     claim = drivers.claim(session)
-    execution = sessions.TurnExecution(claim)
+    execution = sessions.TurnExecution(claim, started=monotonic())
     monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 0)
     with actor_context(claim.principal):
         yield execution
@@ -536,14 +536,14 @@ def test_one_flush_owner_and_exact_prefix_acknowledgement(during_flush, monkeypa
     monkeypatch.setattr(AgentTurn, "append_journal", persist)
     execution({"n": 1})
     assert calls == [batch({"n": 1})]
-    final = execution.finish().journal
+    final = execution.finish(wait=0).journal
     assert final == batch({"n": 2}, start=1)
     claim = execution.claim
     result = claim.turn.session.settle_turn(claim, TurnOutcome(kind="completed"), journal=final)
     assert result is models.SettleResult.SETTLED
     claim.turn.refresh_from_db()
     assert claim.turn.updates == [{"n": 1}, {"n": 2}]
-    with pytest.raises(runners.TurnStopped, match="lost"):
+    with pytest.raises(RuntimeError, match="closed"):
         execution({"n": 3})
 
 
@@ -552,7 +552,9 @@ def test_final_batch_refuses_to_race_a_flush(during_flush, monkeypatch):
     append = AgentTurn.append_journal
 
     def persist(claim, pending, *, opening=None):
-        finish = execution.finish()
+        with pytest.raises(RuntimeError, match="race"):
+            execution.finish(wait=0)
+        finish = execution.finish(wait=0)
         assert finish.stopped.reason == "unsaved" and finish.journal is None
         return append(claim, pending, opening=opening)
 
@@ -641,7 +643,7 @@ def test_permanent_append_error_discards_the_rejected_batch(during_flush):
         pytest.raises(runners.TurnStopped, match="unsaved"),
     ):
         execution({"n": 1})
-    assert execution.finish().journal is None
+    assert execution.finish(wait=0).journal is None
     execution.claim.turn.refresh_from_db()
     assert execution.claim.turn.updates == []
 

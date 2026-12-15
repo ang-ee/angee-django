@@ -6,7 +6,7 @@ from datetime import timedelta
 from time import monotonic
 from typing import Any, TypeGuard
 
-from django.db import OperationalError, connection, transaction
+from django.db import DatabaseError, InterfaceError, OperationalError, connection, transaction
 
 # Keep the driver optional even when base loads before Django chooses a backend.
 SQLITE_BUSY = 5
@@ -29,6 +29,18 @@ RECOVERY_LOCK_TIMEOUT = timedelta(milliseconds=250)
 def sqlstate(error: Exception) -> str | None:
     """Read the native driver's SQLSTATE, if the database cause carries one."""
     return getattr(error.__cause__, "sqlstate", None)
+
+
+def is_connection_lost(error: DatabaseError | InterfaceError) -> bool:
+    """Identify a terminated database session without issuing an unbounded health check."""
+    native = connection.connection
+    state = sqlstate(error) or ""
+    return (
+        native is None
+        or state.startswith(("08", "57P0"))
+        or state == "25P03"
+        or (connection.vendor == "postgresql" and native.closed)
+    )
 
 
 def is_unique_violation(error: Exception) -> bool:
@@ -54,13 +66,17 @@ def is_lock_timeout(error: object) -> TypeGuard[OperationalError]:
 
 
 @contextmanager
-def database_timeout(timeout: timedelta, *, setting: str = "statement_timeout") -> Iterator[None]:
-    """Bound each PostgreSQL statement, flooring sub-millisecond limits to 1 ms."""
+def database_timeout(timeout: timedelta, *, setting: str = "statement_timeout", restore: bool = True) -> Iterator[None]:
+    """Set a local PostgreSQL limit, flooring sub-millisecond limits to 1 ms.
+
+    With restore=False, skip the initial read and leave restoration to transaction exit.
+    """
     previous = None
     if connection.vendor == "postgresql":
         with connection.cursor() as cursor:
-            cursor.execute("SELECT current_setting(%s)", [setting])
-            previous = cursor.fetchone()[0]
+            if restore:
+                cursor.execute("SELECT current_setting(%s)", [setting])
+                previous = cursor.fetchone()[0]
             cursor.execute(
                 "SELECT set_config(%s, %s, true)",
                 [setting, str(max(1, int(timeout.total_seconds() * 1000)))],

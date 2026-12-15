@@ -327,6 +327,7 @@ def toolsets_for_session(session: Any, execution: SessionUpdateSink) -> list[Any
     restricted = agent.runtime_backend.native_read_tools_only
     access = ToolGrantAccess(agent.principal_subject(), execution=execution, selected_only=restricted, session=session)
     builtin = apps.get_model("agents", "MCPServer").objects.builtin()
+    execution.require_live()
     native = AngeeToolset(access, str(builtin.sqid))
     if restricted:
         return [native]
@@ -338,6 +339,7 @@ def toolsets_for_session(session: Any, execution: SessionUpdateSink) -> list[Any
     for server_id, name in external.values_list("server_id", "name"):
         selected[server_id].add(name)
 
+    execution.require_live()
     toolsets: list[Any] = [native]
     for server in agent.mcp_servers.system_context(reason="agents.runtime.server_catalogue").select_related(
         "credential",
@@ -347,6 +349,8 @@ def toolsets_for_session(session: Any, execution: SessionUpdateSink) -> list[Any
         names = selected.get(server.pk)
         if not names:
             continue
+        # Resolving transport authorization may refresh this server's credential.
+        execution.require_live()
         transport = _transport_for(server, agent)
         toolset: AbstractToolset[Any] = MCPToolset(
             transport, id=str(server.sqid), tool_error_behavior="error",

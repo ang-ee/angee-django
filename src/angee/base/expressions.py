@@ -12,6 +12,27 @@ if TYPE_CHECKING:
     from django.db.models.sql.compiler import SQLCompiler, _AsSqlType
 
 
+class ComparableInstant(models.Func):
+    """Compare datetimes natively, normalizing SQLite's zero, three or six fractional digits to milliseconds."""
+
+    arity = 1
+    output_field = models.DateTimeField()
+    template = "%(expressions)s"
+
+    def as_sqlite(
+        self,
+        compiler: SQLCompiler,
+        connection: BaseDatabaseWrapper,
+        **extra_context: Any,
+    ) -> _AsSqlType:
+        return super().as_sql(
+            compiler,
+            connection,
+            template="STRFTIME('%%%%Y-%%%%m-%%%%d %%%%H:%%%%M:%%%%f', %(expressions)s)",
+            **extra_context,
+        )
+
+
 class JSONArraySubquery(models.Subquery):
     """Collect ordered JSON objects selected as ``_item``; no rows yield ``[]``.
 
