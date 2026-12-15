@@ -13,7 +13,9 @@ live in code docstrings.
 - **Renewable agent turn leases and a breaking runtime contract.** Celery
   workers renew 60-second database leases. Stop normally reaches silent work
   within 5 seconds and the control sweep recovers a crashed worker's turn in
-  about 75 seconds. SQLite compares deadlines at millisecond precision.
+  about 75 seconds. After PostgreSQL terminates a stalled renewal, the next
+  round checks for Stop on a fresh connection. SQLite compares deadlines
+  at millisecond precision.
   Runtimes enter `SessionUpdateSink.runner(deadline)` first, delegate through
   wrappers and call `require_live()` between blocking setup phases inside
   the work scope. Stop during a credential read prevents OAuth refresh.

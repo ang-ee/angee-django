@@ -955,6 +955,31 @@ def test_failed_round_discards_only_terminated_connections(claim, native, discar
     assert sum(getattr(record, "failed_batches", 0) for record in caplog.records) == 1
 
 
+def test_keeper_recovers_from_savepoint_timeout(session, claim):
+    keeper = lease_keeper.TurnKeeper()
+    sink = sessions.TurnExecution(claim, started=monotonic())
+    timeout = InternalError("terminating connection due to idle-in-transaction timeout")
+    original = connection.connection
+
+    def disconnect(execute, sql, params, many, context):
+        # The renewal already has a savepoint when the write guard opens its own.
+        if sql.startswith("SAVEPOINT") and connection.savepoint_ids:
+            connection.connection.close()
+            raise timeout from errors.IdleInTransactionSessionTimeout()
+        return execute(sql, params, many, context)
+
+    with drivers.registered(keeper, sink), drivers.capture_renewal_failures() as failures:
+        with connection.execute_wrapper(disconnect):
+            assert drivers.lease_round(keeper).failed_batches == 1
+        assert failures == [(timeout, original)]
+        assert connection.connection is not original
+        sink.require_live()
+        session.stop_turns([claim.turn_id])
+        assert drivers.lease_round(keeper).lost == 1
+        assert connection.connection is not None and connection.connection is not original
+        assert sink.finish(wait=0).stopped.reason == "stop"
+
+
 def test_sweep_stops_on_internal_idle_timeout(session):
     drivers.age_dispatch(session.post("Never repair under an abandoned task lock"))
     error = InternalError()

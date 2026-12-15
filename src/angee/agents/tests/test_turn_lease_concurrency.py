@@ -5,6 +5,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from queue import SimpleQueue
 from threading import Event
 from time import monotonic, sleep
 from unittest.mock import patch
@@ -93,26 +94,16 @@ def test_renewal_lock_strength_and_shape(claim):
 @pytest.mark.slow
 def test_stalled_keeper_releases_its_locks(session, claim):
     sink = sessions.TurnExecution(claim, started=monotonic())
-    failures = []
-    reconnected = Event()
-    original = AgentTurn.renew_claims
+    stopped = SimpleQueue()
     apply = sink.apply_renewal
 
     def delivered(status, *args, **kwargs):
         apply(status, *args, **kwargs)
-        if status == models.Renewal.STOP_REQUESTED and failures and connection.connection is not failures[0][1]:
-            reconnected.set()
-
-    def observe(claims):
-        try:
-            result = original(claims)
-        except (DatabaseError, InterfaceError) as error:
-            failures.append((error, connection.connection))
-            raise
-        return result
+        if status is models.Renewal.STOP_REQUESTED:
+            stopped.put(connection.connection)
 
     with (
-        patch.object(AgentTurn, "renew_claims", observe),
+        drivers.capture_renewal_failures() as failures,
         patch.object(sink, "apply_renewal", delivered),
         drivers.stall_after_lock(3) as locked,
         drivers.live_keeper() as keeper,
@@ -122,9 +113,10 @@ def test_stalled_keeper_releases_its_locks(session, claim):
         began = monotonic()
         session.stop_turns([claim.turn_id])
         assert 1.5 < monotonic() - began < 2.8
-        assert reconnected.wait(2)
-        error, native = failures[0]
-        assert sqlstate(error) == "25P03" or native is None or native.closed
+        replacement = stopped.get(timeout=2)
+        ((error, native),) = failures
+        assert sqlstate(error) == "25P03" or native.closed
+        assert replacement is not None and replacement is not native
         assert sink.finish(wait=0).stopped.reason == "stop"
 
 
@@ -134,26 +126,21 @@ def test_lost_keeper_connection_recovers_before_the_horizon(claim):
     resume = Event()
     renewed = Event()
     pids = []
-    failures = []
     original = AgentTurn.renew_claims
 
     def interrupt(claims):
-        connection.ensure_connection()
         pids.append(connection.connection.info.backend_pid)
         if len(pids) == 1:
             first.set()
             assert resume.wait(2)
-        try:
-            result = original(claims)
-        except (DatabaseError, InterfaceError) as error:
-            failures.append(error)
-            raise
+        result = original(claims)
         if result[claim.turn_id, claim.attempt][0] == models.Renewal.RENEWED:
             renewed.set()
         return result
 
     with (
         patch.object(AgentTurn, "renew_claims", interrupt),
+        drivers.capture_renewal_failures() as failures,
         drivers.live_keeper() as keeper,
         drivers.registered(keeper, sink),
     ):
@@ -162,8 +149,9 @@ def test_lost_keeper_connection_recovers_before_the_horizon(claim):
             terminate_contender(pids[0])
         finally:
             resume.set()
-        assert renewed.wait(2) and failures and pids[0] != pids[1]
-        assert sqlstate(failures[0]) in (None, "57P01")
+        assert renewed.wait(2) and pids[0] != pids[1]
+        ((error, native),) = failures
+        assert native.closed and sqlstate(error) in (None, "57P01")
         sink.require_live()
 
 

@@ -19,7 +19,7 @@ from asgiref.sync import async_to_sync, sync_to_async
 from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.db import OperationalError, connection, transaction
+from django.db import DatabaseError, InterfaceError, OperationalError, connection, transaction
 from django.db.backends.signals import connection_created
 from django.db.models.functions import Now
 from fastmcp import FastMCP
@@ -434,6 +434,27 @@ def lease_round(keeper: TurnKeeper) -> Any:
 def failing_renewal(error: Exception) -> Iterator[MagicMock]:
     with patch.object(apps.get_model("agents", "AgentTurn"), "renew_claims", side_effect=error) as failed:
         yield failed
+
+
+@contextmanager
+def capture_renewal_failures() -> Iterator[list[tuple[DatabaseError | InterfaceError, Any]]]:
+    """Record database errors and the native connections that failed during renewal."""
+    turn = apps.get_model("agents", "AgentTurn")
+    renew = turn.renew_claims
+    failures: list[tuple[DatabaseError | InterfaceError, Any]] = []
+
+    def observe(claims: Any) -> Any:
+        # Django can reconnect while restoring autocommit after a failed rollback.
+        connection.ensure_connection()
+        native = connection.connection
+        try:
+            return renew(claims)
+        except (DatabaseError, InterfaceError) as error:
+            failures.append((error, native))
+            raise
+
+    with patch.object(turn, "renew_claims", observe):
+        yield failures
 
 
 def kill_keeper(keeper: TurnKeeper) -> None:

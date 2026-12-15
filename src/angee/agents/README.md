@@ -159,9 +159,11 @@ loss keeps renewal through settlement. Renewal never extends Stop or moves
 the absolute cap. Append and settlement recheck database time after
 locking. Equality is expired. SQLite compares milliseconds and
 can expire a claim up to 0.5 ms early. Watch `angee.agents.lease` for local
-stops, slow or failed rounds and minute summaries. PostgreSQL terminates
-a renewal transaction idle for 2 seconds. The keeper discards a terminated
-connection and reconnects on its next round.
+stops, slow or failed rounds and minute summaries. PostgreSQL closes a
+connection left idle in a renewal transaction for 2 seconds, releasing
+its locks. The next round uses a fresh connection and can observe a
+pending Stop. Django may already have reopened the connection while
+restoring autocommit after the failed rollback.
 
 The [execution](sessions.py) keeps a monotonic horizon one second inside
 the confirmed lease. An earlier database deadline shortens the horizon
