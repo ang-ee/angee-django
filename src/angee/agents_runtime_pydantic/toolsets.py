@@ -14,7 +14,6 @@ from collections import defaultdict
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from functools import partial
 from typing import Any
 
 from asgiref.sync import sync_to_async
@@ -44,6 +43,7 @@ from angee.mcp.graphql import (
     MUTATION_SAVED_UNREADABLE,
     MUTATION_UNCONFIRMED,
     MutationOutcome,
+    MutationUnconfirmed,
     mutation_boundary,
 )
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
@@ -225,8 +225,11 @@ class AngeeToolset(AbstractToolset[Any]):
         handle = await _dispatch(self.access.execution, ctx, name, tool_args)
         assert registered.annotations is not None  # validated by registered_native_tool
         writer = registered.annotations.readOnlyHint is False
-        guard = partial(self.access.execution.guard_mutation, admission=handle) if writer else None
-        with mutation_boundary(guard) as boundary:
+
+        def guard() -> None:
+            self.access.execution.guard_mutation(admission=handle, can_withdraw=boundary.can_withdraw)
+
+        with mutation_boundary(guard if writer else None) as boundary:
             try:
                 with actor_context(self.access.agent):
                     result = await registered.run(tool_args)
@@ -234,6 +237,8 @@ class AngeeToolset(AbstractToolset[Any]):
             except TurnStopped:
                 raise
             except Exception as error:
+                if isinstance(error, MutationUnconfirmed) and isinstance(error.__cause__, TurnStopped):
+                    raise error.__cause__
                 if boundary.may_have_written(error):
                     if boundary.outcome is MutationOutcome.COMMITTED:
                         return MUTATION_SAVED_UNREADABLE

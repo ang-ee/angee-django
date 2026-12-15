@@ -128,8 +128,13 @@ class _ChangesetExtension(SchemaExtension):
     """Mark native handled errors on the operation's attribution boundary."""
 
     def _boundary(self) -> ChangesetContext:
-        separate = bool(getattr(self.execution_context.context, "separate_write", False))
-        return changeset(fresh=separate, transactional=separate)
+        context = self.execution_context.context
+        independent = getattr(context, "on_independent_write", None)
+        return changeset(
+            fresh=bool(getattr(context, "separate_write", False)),
+            transactional=independent is not None,
+            on_independent_write=independent,
+        )
 
     def _mark_failed(self, mark_failed: Callable[[], None]) -> None:
         result = self.execution_context.result

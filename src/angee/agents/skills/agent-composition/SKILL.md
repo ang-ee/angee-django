@@ -150,10 +150,11 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    `emit.dispatch(admission, call_id=call_id, tool=tool, args=args)` once before the effect.
    Only an identified SDK-internal read such as tool search can use `internal=True`
    and finish without dispatch. A skipped application function cannot report completion.
-   Keep admission and execution within the handler's lifetime. The [pydantic runner](../../../agents_runtime_pydantic/runner.py)
-   reserves tool hooks for its own capabilities. Use `agent_capabilities()` only for other concerns.
+   Keep admission and execution within the handler's lifetime. The [Pydantic AI runner](../../../agents_runtime_pydantic/README.md#trust-boundary)
+   owns its capabilities and data-only output forms.
    Use the original identifiers and validated arguments throughout. Native writers supply
-   `emit.guard_mutation(admission=admission)` as the mutation's pre-commit guard.
+   `emit.guard_mutation(admission=admission, can_withdraw=boundary.can_withdraw)`
+   at pre-commit time so the guard sees any independent writes.
    Report unconfirmed calls as `failed` with `_meta["angee/outcome"] = "unknown"`.
    Call `emit.record_usage` as soon as the provider confirms counters, inside the native
    result iterator before any await or cleanup can interrupt the run.

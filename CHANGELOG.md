@@ -13,17 +13,21 @@ live in code docstrings.
 - **Breaking change to agent tools and MCP writes (4d).** Runtimes enter
   `SessionUpdateSink.runner(deadline)`, call `checkpoint()` before model
   requests, obtain a `ToolAdmission` from `open_call`, then `dispatch` once.
-  Native writers use `guard_mutation` before commit. Ordinary emissions
-  refuse openings. Import `TurnStopped` from `angee.agents.runners` and
+  Native writers pass `can_withdraw=boundary.can_withdraw` to `guard_mutation`
+  before commit. Ordinary emissions refuse openings. Import `TurnStopped` from `angee.agents.runners` and
   pass execution to `toolsets_for_session(session, execution)`.
   `acp_projection` returns inspection, updates, failure and notice.
-  Built-in writers must be compiled GraphQL mutations. Each commits or
-  rolls back as a unit with fresh, closed attribution that retains workflow
-  origin and task correlation. A joined changeset failure or rolled-back
-  attribution refinement aborts the mutation. Registration checks include
+  Built-in writers must be compiled GraphQL mutations. Each owns a transaction
+  with fresh attribution that retains workflow origin and task correlation.
+  Queries leave the caller's transaction intact. Use `atomic()` for savepoints
+  around captures or refinements. A joined failure or discarded refinement
+  aborts the transaction. After a captured write on another connection, a
+  rollback leaves the result unknown. Registration checks include
   hidden and middleware-injected writers. Writers must retain both FastMCP's
-  `_run` and the compiler's `run`. Additional `agent_capabilities()` must
-  leave tool hooks and capability binding to the pydantic runner.
+  `_run` and the compiler's `run`.
+  Removed `PydanticAISessionRunner.agent_capabilities()` and
+  `agent_output_type()`. The [runner](src/angee/agents_runtime_pydantic/README.md)
+  owns its capabilities and data-only outputs.
   Workflow output validation preserves commit evidence.
   A saved but unreadable result and an unconfirmed effect carry different advice. ACP, GraphQL,
   specialist results, workflows and chat use effective outcomes, including

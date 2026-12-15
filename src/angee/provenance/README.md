@@ -7,8 +7,8 @@ provenance dependency.
 
 [`context.py`](context.py) owns logical boundaries and commit-aware persistence.
 Its native transaction adapter tracks the identity of an `on_commit` callback
-in Django's callback queue: savepoint rollback removes that callback, while
-release retains it. This lets the next captured write recreate a rolled-back
+in Django's callback queue. Rolling back an `atomic()` savepoint removes that
+callback, while release retains it. This lets the next captured write recreate a rolled-back
 attribution row without querying it on every write. The public `on_commit`
 notification alone cannot distinguish those states before the outer commit.
 [`history.py`](history.py) and [`querysets.py`](querysets.py) extend Django and
@@ -87,7 +87,7 @@ Strict mode refuses a captured write without an open boundary
 | Management command | one per command, `manage.<command>`; `serve`, `runserver` and `test` hand it to their requests, connections, tasks and tests | the server launcher's `ANGEE_SERVER_COMMAND_CONTEXT`, contributed by [provenance](contrib/angee/context.py) |
 | Bridge live session | one per session run, in the task or the spawned child | [`run_bridge_session_job`](../integrate/session_runner.py) |
 | Separate logical writes | `fresh=True` for merge, revert and seed | their owners |
-| MCP GraphQL mutation | `separate_write` requests fresh attribution closed in the business transaction, including nested creation claims | [operation extension](graphql.py) and [changeset context](context.py) |
+| MCP GraphQL operation | `separate_write` requests fresh attribution. Only mutations own the transaction, including nested creation claims. | [operation extension](graphql.py) and [changeset context](context.py) |
 | Test | one per test, `pytest` | the `captured_changeset` fixture of the [`angee.provenance.testing.fixtures`](testing/fixtures.py) plugin provenance test hosts load explicitly |
 
 `current_changeset()` is optional; `required=True` refuses unavailable storage.
@@ -173,14 +173,21 @@ touched subject; direct changeset access does not grant those records' reads.
 
 GraphQL attribution composes Strawberry's native operation extension through
 `ANGEE_GRAPHQL_EXTENSION_FACTORIES`. Ordinary execution joins an existing
-boundary or opens one when needed. A fresh transactional boundary inherits
+boundary or opens one when needed. A failed MCP query leaves its caller's
+transaction and attribution intact. A fresh mutation boundary inherits
 the caller's facts as defaults, including workflow origin and task correlation.
 It owns its rows and failure state. Capture counts exclude rolled-back
-writes. If a joined changeset records failure or a savepoint rolls back
-an attribution refinement, the entire MCP mutation rolls back, even if
-the resolver catches the exception. The business change, closed changesets,
-history and creation receipts commit or roll back together. The caller's
-attribution stays independent. The
-factory receives Strawberry's sync flag so asynchronous teardown uses the
+writes. Use `transaction.atomic()` for savepoints. The mutation rolls back if
+a joined changeset records a failure, a savepoint discards a refinement or
+an explicit savepoint surrounds a capture or refinement. Catching the exception
+doesn't clear the failure. On that connection the business change, closed changesets,
+history and creation receipts commit or roll back together.
+
+Workers that copy the context can commit independently. The operation reports
+their captures to MCP and closes their committed changesets with the operation's
+outcome after the owning transaction ends. A rollback on the owning connection
+then leaves the tool result unknown. The caller's attribution stays independent.
+
+The factory receives Strawberry's sync flag so asynchronous teardown uses the
 changeset owner's thread-sensitive close path. In ordinary GraphQL, handled execution
 errors mark the boundary failed while preserving successful statements.

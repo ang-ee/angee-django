@@ -5,9 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from contextvars import copy_context
 from typing import Any
 
 import pytest
@@ -17,7 +15,7 @@ from channels.db import database_sync_to_async
 from django.apps import apps
 from django.core.management import ManagementUtility
 from django.core.management.base import BaseCommand
-from django.db import close_old_connections, connections, transaction
+from django.db import connections, transaction
 from django.http import HttpResponse
 from django.test import RequestFactory
 from fastmcp import FastMCP
@@ -32,7 +30,7 @@ from angee.iam.testing import create_user
 from angee.jobs.celery import app as celery_app
 from angee.mcp import graphql as mcp_graphql
 from angee.mcp.graphql import _execute_sync
-from angee.mcp.testing.tools import mounted_client
+from angee.mcp.testing.tools import allow_worker_write, in_worker, mounted_client
 from angee.provenance.context import (
     ChangesetRequired,
     changeset,
@@ -208,21 +206,13 @@ def test_a_connection_scope_owns_one_changeset(failing: bool) -> None:
 
 def test_worker_threads_record_their_own_changesets_under_the_shared_facts() -> None:
     def work(title: str) -> Any:
-        close_old_connections()
-        try:
-            write(title)
-            return current_changeset().pk  # type: ignore[union-attr]
-        finally:
-            connections.close_all()
-
-    def in_new_thread(title: str) -> Any:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(copy_context().run, work, title).result(timeout=10)
+        write(title)
+        return require_changeset().pk
 
     with changeset(fresh=True, change_reason="pool"):
         write("main")
-        main_pk = current_changeset().pk  # type: ignore[union-attr]
-        worker_pks = [in_new_thread(title) for title in ("a", "b")]
+        main_pk = require_changeset().pk
+        worker_pks = [in_worker(lambda title=title: work(title)) for title in ("a", "b")]
     assert len({main_pk, *worker_pks}) == 3
     assert {row.title: changeset_of(row).pk for row in OwnedRow.system_queryset()} == {
         "main": main_pk,
@@ -381,7 +371,86 @@ def test_direct_mcp_graphql_rolls_back_a_mutation_with_errors():
     assert not changesets()
 
 
-FAILED_ATTRIBUTION = ("atomic-first", "changeset-first", "handled", "refinement", "nested-refinement")
+@pytest.mark.parametrize("document", ["{ missing }", "{ fail }"])
+def test_failed_mcp_query_preserves_the_callers_transaction(document):
+    seen = []
+
+    @strawberry.type
+    class Query:
+        @strawberry.field
+        def fail(self) -> bool:
+            seen.append(current_changeset())
+            raise ValueError("query failed")
+
+    schema = AngeeSchema(query=Query)
+    with changeset(fresh=True), transaction.atomic():
+        write("before")
+        caller = current_changeset()
+        with pytest.raises(ToolError):
+            _execute_sync(lambda: schema, document, None)
+        assert not transaction.get_rollback()
+        if document == "{ fail }":
+            assert len(seen) == 1 and seen[0] is not None and seen[0] is not caller
+        assert current_changeset() is caller
+        write("after")
+    assert list(OwnedRow.system_queryset().order_by("pk").values_list("title", flat=True)) == ["before", "after"]
+    (row,) = changesets()
+    assert (row.state, row.outcome) == ("closed", "success")
+
+
+@pytest.mark.parametrize("failure", ["joined", "graphql", "guard", None])
+def test_mcp_worker_write_is_outside_rollback_evidence(monkeypatch, failure):
+    allow_worker_write(monkeypatch)
+
+    @strawberry.type
+    class Query:
+        ready: bool = True
+
+    @strawberry.type
+    class Mutation:
+        @strawberry.mutation
+        def save(self) -> bool:
+            in_worker(lambda: write("independent"))
+            write("owned")
+            if failure == "joined":
+                with changeset() as mark_failed:
+                    mark_failed()
+            if failure == "graphql":
+                raise ValueError("declined")
+            return True
+
+    def guard():
+        if failure == "guard":
+            raise ToolError("refused")
+
+    schema = AngeeSchema(query=Query, mutation=Mutation)
+    with mcp_graphql.mutation_boundary(guard) as boundary:
+        if failure:
+            with pytest.raises(ToolError) as caught:
+                _execute_sync(lambda: schema, "mutation { save }", None)
+            assert str(caught.value) == mcp_graphql.MUTATION_UNCONFIRMED
+            assert boundary.outcome is not mcp_graphql.MutationOutcome.ROLLED_BACK
+            assert boundary.may_have_written(caught.value)
+        else:
+            _execute_sync(lambda: schema, "mutation { save }", None)
+            boundary.require_commit()
+    titles = ["independent"] if failure else ["independent", "owned"]
+    assert list(OwnedRow.system_queryset().order_by("pk").values_list("title", flat=True)) == titles
+    independent = changeset_of(OwnedRow.system_queryset().get(title="independent"))
+    assert (independent.state, independent.outcome) == ("closed", "failure" if failure else "success")
+    assert independent.counts[OwnedRow._meta.label_lower] == 1
+
+
+FAILED_ATTRIBUTION = (
+    "atomic-first",
+    "changeset-first",
+    "handled",
+    "refinement",
+    "nested-refinement",
+    "explicit",
+    "explicit-write",
+    "explicit-capture",
+)
 
 
 @pytest.fixture
@@ -416,6 +485,16 @@ def attributed_mutation(monkeypatch):
                 with transaction.atomic(), changeset() as mark_failed:
                     mark_failed()
                     transaction.set_rollback(True)
+            if title.startswith("explicit"):
+                sid = transaction.savepoint_create()
+                with changeset(change_reason="provisional") if title != "explicit-capture" else nullcontext():
+                    if title != "explicit":
+                        write("provisional")
+                transaction.savepoint_rollback(sid)
+                transaction.savepoint_commit(sid)
+            if title == "nested-query":
+                with pytest.raises(ToolError):
+                    _execute_sync(lambda: AngeeSchema(query=Query), "{ missing }", None)
             if title in ("refinement", "nested-refinement", "accepted"):
                 with transaction.atomic():
                     with changeset(fresh=True) if title == "nested-refinement" else nullcontext():
@@ -423,6 +502,12 @@ def attributed_mutation(monkeypatch):
                             write("provisional")
                     if title != "accepted":
                         transaction.set_rollback(True)
+                if title == "accepted":
+                    with transaction.atomic():
+                        write("discarded")
+                        transaction.set_rollback(True)
+                    probe = transaction.savepoint_create()
+                    transaction.savepoint_commit(probe)
             if title in FAILED_ATTRIBUTION:
                 create_claimed("receipt")
                 title = "replacement"
@@ -528,6 +613,11 @@ def test_mcp_rejects_failed_or_rolled_back_attribution(attributed_mutation, case
     (row,) = changesets()
     assert (row.activity, row.correlation_id, row.change_reason) == ("run", "run-1", "workflow")
     assert_revertible(["later"])
+
+
+def test_failed_mcp_query_preserves_an_enclosing_mutation(attributed_mutation):
+    async_to_sync(attributed_mutation.run)({"title": "nested-query"})
+    assert_revertible(["nested-query"])
 
 
 def test_mcp_keeps_a_refinement_when_the_savepoint_survives(attributed_mutation):

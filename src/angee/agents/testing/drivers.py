@@ -250,7 +250,7 @@ class RecordingSink(list[dict[str, Any]]):
         assert admission and admission.call_id == call_id and not admission.dispatched
         admission.dispatched = True
 
-    def guard_mutation(self, *, admission: ToolAdmission) -> None:
+    def guard_mutation(self, *, admission: ToolAdmission, can_withdraw: bool = True) -> None:
         assert admission.dispatched
 
 

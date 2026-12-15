@@ -135,14 +135,25 @@ class MutationBoundary:
     guard: Callable[[], None] | None
     _outcome: MutationOutcome = field(default=MutationOutcome.NONE, init=False)
     _started: bool = field(default=False, init=False)
+    _independent_writes: list[Callable[[bool], None]] = field(default_factory=list, init=False)
 
     @property
     def outcome(self) -> MutationOutcome:
-        """Only the owned transaction can change its witness."""
+        """The evidence available for this invocation across all writing connections."""
         return self._outcome
 
     def _committed(self) -> None:
         self._outcome = MutationOutcome.COMMITTED
+
+    def on_independent_write(self, close: Callable[[bool], None]) -> None:
+        """A captured worker write may survive even if the owning transaction rolls back."""
+        self._independent_writes.append(close)
+        self._outcome = MutationOutcome.SENT
+
+    @property
+    def can_withdraw(self) -> bool:
+        """A refusal at the guard can withdraw only writes covered by this transaction."""
+        return not self._independent_writes
 
     def may_have_written(self, error: Exception) -> bool:
         """Only a proved refusal can safely invite another write."""
@@ -182,7 +193,13 @@ class MutationBoundary:
                 raise MutationUnconfirmed(MUTATION_UNCONFIRMED) from error
             self._outcome = MutationOutcome.ROLLED_BACK
             raise
+        finally:
+            # A worker's changeset survives even a rollback of the owning connection.
+            for close in self._independent_writes:
+                close(self.outcome is MutationOutcome.COMMITTED)
         if self.outcome is not MutationOutcome.COMMITTED:
+            if not self.can_withdraw:
+                raise MutationUnconfirmed(MUTATION_UNCONFIRMED)
             self._outcome = MutationOutcome.ROLLED_BACK
             raise ToolError(MUTATION_NOT_SAVED)
 
@@ -248,7 +265,7 @@ def _execute_sync(
     try:
         built = build_schema()
 
-        def execute() -> ExecutionResult:
+        def execute(boundary: MutationBoundary | None = None) -> ExecutionResult:
             user = _actor_user()
             request = HttpRequest()
             request.user = (
@@ -257,7 +274,11 @@ def _execute_sync(
             result = built.execute_sync(
                 document,
                 variable_values=dict(variables or {}),
-                context_value=SimpleNamespace(request=request, separate_write=True),
+                context_value=SimpleNamespace(
+                    request=request,
+                    separate_write=True,
+                    on_independent_write=boundary.on_independent_write if boundary else None,
+                ),
             )
             if result.errors:
                 if mutation:
@@ -268,7 +289,7 @@ def _execute_sync(
         if not mutation:
             return execute()
         with _operation_boundary() as boundary, boundary.write():
-            return execute()
+            return execute(boundary)
     finally:
         try:
             if recycle:

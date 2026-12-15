@@ -6,11 +6,10 @@ import dataclasses
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
-from inspect import getattr_static
 from typing import Any, TypedDict, cast
 
 from asgiref.sync import async_to_sync, sync_to_async
-from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from pydantic_ai import (
     Agent,
     AgentRunResult,
@@ -34,7 +33,6 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models import Model, ModelRequestContext
-from pydantic_ai.output import OutputSpec
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RunUsage, UsageLimits
 from rebac import system_context
@@ -73,55 +71,9 @@ _DEFERRED_REPLAY_ERROR = "Deferred tools exceed the replay budget."
 type SessionOutput = str | dict[str, Any] | DeferredToolRequests
 """The native output handled by both the turn outcome and the ACP transcript."""
 
-_RESERVED_CAPABILITY_METHODS = (
-    AbstractCapability.get_toolset,
-    AbstractCapability.get_wrapper_toolset,
-    AbstractCapability.get_native_tools,
-    AbstractCapability.prepare_tools,
-    AbstractCapability.prepare_output_tools,
-    AbstractCapability.before_tool_validate,
-    AbstractCapability.after_tool_validate,
-    AbstractCapability.wrap_tool_validate,
-    AbstractCapability.on_tool_validate_error,
-    AbstractCapability.before_tool_execute,
-    AbstractCapability.after_tool_execute,
-    AbstractCapability.wrap_tool_execute,
-    AbstractCapability.on_tool_execute_error,
-    AbstractCapability.handle_deferred_tool_calls,
-    # Either binding hook can substitute an unchecked capability.
-    AbstractCapability.for_agent,
-    AbstractCapability.for_run,
-)
-
-
-def _check_additional_capability(capability: AbstractCapability[Any]) -> None:
-    """Reject class and instance overrides before the SDK binds the capability."""
-    for method in _RESERVED_CAPABILITY_METHODS:
-        if getattr_static(capability, method.__name__, None) is not method:
-            raise ImproperlyConfigured(
-                f"agent_capabilities() returned {type(capability).__name__} overriding "
-                f"{method.__name__}. The runner owns the tool lifecycle and capability binding."
-            )
-
 
 class PydanticAISessionRunner(SessionRunner):
     """Execute one bounded turn with pydantic-ai and return neutral state."""
-
-    def agent_capabilities(self) -> tuple[AbstractCapability[Any], ...]:
-        """Return run-specific capabilities outside the tool lifecycle.
-
-        Only the runner can contribute, wrap, prepare, validate, execute or
-        resolve deferred tools. Additional capabilities must inherit these
-        hooks and the ``for_agent`` and ``for_run`` bindings from AbstractCapability.
-        Overrides fail configuration before the first model request.
-        """
-
-        return ()
-
-    def agent_output_type(self) -> tuple[OutputSpec[SessionOutput], ...]:
-        """Return native output forms that render text or request deferred tools."""
-
-        return (str, DeferredToolRequests)
 
     def run_turn(
         self,
@@ -195,17 +147,10 @@ class PydanticAISessionRunner(SessionRunner):
             project = ToolEvents(deferred)
             publish = sync_to_async(updates, thread_sensitive=True)
             capabilities: list[AbstractCapability[Any]] = [ToolEvidence(updates)]
-            for capability in self.agent_capabilities():
-                _check_additional_capability(capability)
-                capabilities.append(capability)
             if deployment_check is not None:
                 capabilities.append(deployment_check)
             capabilities.append(TurnCheckpoint(emit))
-            output_type = self.agent_output_type()
-            if output_schema is not None:
-                # The answer is an object under the schema instead of text; the validator below asks again on a miss.
-                answer_type = StructuredDict(output_schema, name="answer")
-                output_type = tuple(answer_type if kind is str else kind for kind in output_type)
+            answer_type = str if output_schema is None else StructuredDict(output_schema, name="answer")
             agent: Agent[None, SessionOutput] = Agent(
                 model=model,
                 model_settings=model_settings,
@@ -215,7 +160,7 @@ class PydanticAISessionRunner(SessionRunner):
                     for tools in toolsets
                 ],
                 capabilities=capabilities,
-                output_type=output_type,
+                output_type=(answer_type, DeferredToolRequests),
             )
             if output_schema is not None:
                 agent.output_validator(_matching(output_schema))
@@ -279,8 +224,6 @@ class PydanticAISessionRunner(SessionRunner):
             answer = None
             if isinstance(output, dict):
                 answer, output = output, json.dumps(output, indent=2, ensure_ascii=False)
-            elif not isinstance(output, str):
-                raise TypeError("Pydantic AI session output must be text, an object or a deferred tool request.")
             if bounded and not output.strip():
                 return TurnOutcome(
                     kind="failed", usage=usage,

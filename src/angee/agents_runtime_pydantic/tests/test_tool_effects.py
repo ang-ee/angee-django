@@ -3,7 +3,6 @@
 import asyncio
 import json
 from contextlib import nullcontext
-from functools import partial
 from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -13,21 +12,18 @@ import strawberry
 from asgiref.sync import async_to_sync
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import ImproperlyConfigured
-from django.db import transaction
+from django.db import connection, transaction
 from fastmcp import FastMCP
 from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import TypeAdapter
 from pydantic_ai import ModelRetry, Tool
-from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import RunCancelled, SkipToolExecution, ToolFailed
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.models.test import TestModel
-from pydantic_ai.toolsets.combined import CombinedToolset
 from pydantic_ai.toolsets.function import FunctionToolset
 from pydantic_ai.toolsets.wrapper import WrapperToolset
 from rebac import SubjectRef, system_context
@@ -44,19 +40,15 @@ from angee.graphql.actions import ActionResult
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.schemas import schema_addon
 from angee.mcp import graphql
-from angee.mcp.testing.tools import lose_commit_acknowledgement
+from angee.mcp.testing.tools import allow_worker_write, in_worker, lose_commit_acknowledgement
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
 from angee.provenance.context import changeset, current_changeset
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
 
-def run(sink, tools, *, bounded=False, capability=None, model=None, check=None):
-    class Runner(PydanticAISessionRunner):
-        def agent_capabilities(self):
-            return (capability,) if capability else ()
-
-    return async_to_sync(Runner()._run_async)(
+def run(sink, tools, *, bounded=False, model=None, check=None):
+    return async_to_sync(PydanticAISessionRunner()._run_async)(
         prompt="Call the tool.",
         history=[],
         deferred=None,
@@ -69,87 +61,6 @@ def run(sink, tools, *, bounded=False, capability=None, model=None, check=None):
         bounded=bounded,
         deployment_check=check,
     )
-
-
-@pytest.mark.parametrize("bounded", [False, True])
-@pytest.mark.parametrize("budget", [0, 1])
-@pytest.mark.parametrize("hook", ["get_toolset", "get_wrapper_toolset", "wrap_tool_execute", "on_tool_execute_error"])
-def test_foreign_tool_capabilities_are_refused_before_inference(bounded, budget, hook):
-    effects = []
-
-    def probe():
-        effects.append("write")
-        if hook == "on_tool_execute_error":
-            raise OSError("outcome unavailable")
-        if hook != "wrap_tool_execute":
-            raise ModelRetry("again")
-        return "saved"
-
-    tools = FunctionToolset([Tool(probe, max_retries=budget)])
-
-    class Contribute(AbstractCapability):
-        def get_toolset(self):
-            return tools
-
-    class Wrap(AbstractCapability):
-        def get_wrapper_toolset(self, toolset):
-            return CombinedToolset([toolset, tools])
-
-    class Detach(AbstractCapability):
-        async def wrap_tool_execute(self, ctx, *, args, handler, **kwargs):
-            child = asyncio.create_task(handler(args))
-            try:
-                return await asyncio.wait_for(asyncio.shield(child), timeout=0)
-            except TimeoutError:
-                raise ModelRetry("again") from None
-
-    class Recover(AbstractCapability):
-        async def on_tool_execute_error(self, ctx, **kwargs):
-            return "recovered"
-
-    capability = {
-        "get_toolset": Contribute(),
-        "get_wrapper_toolset": Wrap(),
-        "wrap_tool_execute": Detach(),
-        "on_tool_execute_error": Recover(),
-    }[hook]
-    model = TestModel(call_tools=["probe"], custom_output_text="done")
-    sink = RecordingSink()
-    supplied = FunctionToolset() if hook.startswith("get_") else tools
-    with pytest.raises(ImproperlyConfigured, match=hook):
-        run(sink, supplied, bounded=bounded, capability=capability, model=model)
-    assert model.last_model_request_parameters is None
-    assert not sink and not effects
-
-
-@pytest.mark.parametrize(
-    "hook",
-    [
-        "get_native_tools",
-        "prepare_tools",
-        "prepare_output_tools",
-        "before_tool_validate",
-        "after_tool_validate",
-        "wrap_tool_validate",
-        "on_tool_validate_error",
-        "before_tool_execute",
-        "after_tool_execute",
-        "handle_deferred_tool_calls",
-        "for_agent",
-        "for_run",
-    ],
-)
-def test_additional_capabilities_cannot_override_tool_hooks_or_replace_themselves(hook):
-    class Extra(AbstractCapability):
-        pass
-
-    capability = Extra()
-    # An instance override must be checked even when its class inherits the default.
-    setattr(capability, hook, partial(getattr(capability, hook)))
-    model = TestModel(call_tools=[], custom_output_text="done")
-    with pytest.raises(ImproperlyConfigured, match=hook):
-        run(RecordingSink(), FunctionToolset(), capability=capability, model=model)
-    assert model.last_model_request_parameters is None
 
 
 @pytest.mark.parametrize("bounded", [False, True])
@@ -342,7 +253,9 @@ def native_writer(monkeypatch):
     class Mutation:
         @strawberry.mutation
         def probe(self) -> ActionResult | None:
-            if "target" in options:
+            if "worker" in options:
+                in_worker(options["worker"])
+            elif "target" in options:
                 target = apps.get_model("agents", "Agent").objects.get(pk=options["target"])
                 target.description = "Updated by a tool"
                 target.save(update_fields=["description"])
@@ -559,6 +472,48 @@ def grant_builtin(session, name):
         session.agent.mcp_tools.add(row)
 
 
+def stop_on_dispatch(monkeypatch, session, turn):
+    dispatch = sessions.TurnExecution.dispatch
+
+    def stop_after_dispatch(execution, admission, **kwargs):
+        dispatch(execution, admission, **kwargs)
+        session.stop_turns([turn.pk], actor=session.user)
+
+    monkeypatch.setattr(sessions.TurnExecution, "dispatch", stop_after_dispatch)
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_real_turn_never_withdraws_or_retries_a_worker_write(session, monkeypatch, settings, native_writer, stop):
+    allow_worker_write(monkeypatch)
+    if connection.vendor == "sqlite":
+        # An optional audit insert at actor lookup would take the sole writer slot first.
+        settings.REBAC_AUDIT_BYPASSES = False
+    options, _ = native_writer
+    target = ready_agent(session.user, "Specialist")
+    target.with_actor(session.user).grant_record_access("editor", session.agent.user)
+
+    def worker():
+        with changeset(fresh=True):
+            agent = apps.get_model("agents", "Agent").objects.get(pk=target.pk)
+            agent.description = "Worker change"
+            agent.save(update_fields=["description"])
+
+    options.update(worker=worker, case=None if stop else "ROLLED_BACK")
+    grant_builtin(session, "probe")
+    configure_runtime(monkeypatch, True, TestModel(call_tools=["probe"], custom_output_text="done"))
+    turn = session.post("Save in a worker")
+    if stop:
+        stop_on_dispatch(monkeypatch, session, turn)
+    sessions.run_next_turn(session.pk)
+    turn.refresh_from_db()
+    with system_context(reason="tests.turn.worker"):
+        assert target.history.filter(description="Worker change").count() == 1
+    assert turn.status == ("canceled" if stop else "completed")
+    assert turn.tool_progress(actor=session.user) == (("probe", "unknown"),)
+    if not stop:
+        assert next(u["rawOutput"] for u in turn.updates if "rawOutput" in u) == graphql.MUTATION_UNCONFIRMED
+
+
 @pytest.mark.parametrize("bounded", [False, True])
 def test_real_turn_attributes_a_separate_revertible_mutation(session, monkeypatch, native_writer, bounded):
     options, _ = native_writer
@@ -601,13 +556,7 @@ def test_real_turn_withdraws_compiled_specialist_write(session, monkeypatch, bou
     )
     configure_runtime(monkeypatch, bounded, model)
     turn = session.post("Ask the specialist")
-    dispatch = sessions.TurnExecution.dispatch
-
-    def stop_after_dispatch(execution, admission, **kwargs):
-        dispatch(execution, admission, **kwargs)
-        session.stop_turns([turn.pk], actor=session.user)
-
-    monkeypatch.setattr(sessions.TurnExecution, "dispatch", stop_after_dispatch)
+    stop_on_dispatch(monkeypatch, session, turn)
     sessions.run_next_turn(session.pk)
     turn.refresh_from_db()
     assert turn.status == "canceled", turn.error

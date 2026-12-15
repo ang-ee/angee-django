@@ -1,7 +1,9 @@
 """Exercise compiled tools through FastMCP's actual HTTP application in memory."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from contextvars import copy_context
 from typing import Any
 from unittest.mock import patch
 
@@ -12,6 +14,27 @@ from fastmcp import Client, FastMCP
 from fastmcp.client.transports import StreamableHttpTransport
 
 from angee.mcp import server
+
+
+def allow_worker_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let the worker take SQLite's single writer slot before the resolver writes."""
+    database = connections["default"]
+    if database.vendor == "sqlite":
+        monkeypatch.setitem(database.settings_dict["OPTIONS"], "transaction_mode", "DEFERRED")
+        monkeypatch.setattr(database, "transaction_mode", "DEFERRED")
+
+
+def in_worker[T](call: Callable[[], T]) -> T:
+    """Join a copy of the resolver's context on a separate Django connection."""
+
+    def work() -> T:
+        try:
+            return call()
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(copy_context().run, work).result(timeout=10)
 
 
 def lose_commit_acknowledgement(monkeypatch: pytest.MonkeyPatch) -> None:

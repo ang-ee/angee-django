@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from copy import deepcopy
 from time import monotonic
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import httpx
 import pytest
@@ -21,8 +21,7 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from pydantic_ai import Agent as NativeAgent
-from pydantic_ai import DeferredToolRequests, DeferredToolResults, ModelRetry, RunContext, Tool, ToolOutput
-from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai import DeferredToolRequests, DeferredToolResults, Tool
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
@@ -43,7 +42,6 @@ from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.test import TestModel
-from pydantic_ai.output import OutputContext, OutputSpec
 from pydantic_ai.toolsets import ApprovalRequiredToolset
 from pydantic_ai.toolsets.function import FunctionToolset
 from rebac import actor_context, current_actor, system_context
@@ -61,7 +59,7 @@ from angee.agents_integrate_ollama.backend import OllamaInferenceBackend
 from angee.agents_integrate_openai.backend import OpenAIInferenceBackend
 from angee.agents_runtime_pydantic import runner as pydantic_runner
 from angee.agents_runtime_pydantic.acp import ToolEvents
-from angee.agents_runtime_pydantic.runner import PydanticAISessionRunner, SessionOutput, _usage_limits
+from angee.agents_runtime_pydantic.runner import PydanticAISessionRunner, _usage_limits
 from angee.agents_runtime_pydantic.tests.test_restricted_chat import _chat as restricted_chat
 from angee.agents_runtime_pydantic.toolsets import ToolRefused, _transport_for
 from angee.iam.testing import create_platform_admin
@@ -276,29 +274,12 @@ def test_acp_unsuccessful_result_keeps_an_explicit_unknown_marker():
     assert update["status"] == "failed" and update["_meta"] == marker
 
 
+REPLY_SCHEMA = {"type": "object", "properties": {"reply": {"type": "string"}}, "required": ["reply"]}
+
+
 @pytest.mark.parametrize("output_first", [False, True])
 def test_buffered_run_publishes_accepted_output_after_function_tools(output_first: bool) -> None:
     """Drafts, thoughts and output tools stay private while real function tools report progress."""
-
-    class RejectDraft(AbstractCapability[None]):
-        async def before_output_process(
-            self, ctx: RunContext[None], *, output_context: OutputContext, output: Any,
-        ) -> Any:
-            if output == "Unverified draft":
-                raise ModelRetry("Choose an acceptable answer.")
-            return output
-
-    def render_reply() -> str:
-        """Render the accepted answer."""
-
-        return "Rendered answer"
-
-    class ConfiguredRunner(PydanticAISessionRunner):
-        def agent_capabilities(self) -> tuple[AbstractCapability[Any], ...]:
-            return (RejectDraft(),)
-
-        def agent_output_type(self) -> tuple[OutputSpec[SessionOutput], ...]:
-            return (*super().agent_output_type(), ToolOutput(render_reply, name="render_reply"))
 
     def read_note(id: str) -> dict[str, str]:
         """Read a synthetic note."""
@@ -306,18 +287,28 @@ def test_buffered_run_publishes_accepted_output_after_function_tools(output_firs
         return {"id": id, "title": "Note"}
 
     function_call = ToolCallPart("read_note", {"id": "nte_1"}, tool_call_id="read-1")
-    output_call = ToolCallPart("render_reply", {}, tool_call_id="output-1")
+    answer = {"reply": "Rendered answer"}
+    output_call = ToolCallPart("final_result", answer, tool_call_id="output-1")
     calls = [output_call, function_call] if output_first else [function_call, output_call]
-    responses = iter((
-        ModelResponse(parts=[ThinkingPart("Private draft thought"), TextPart("Unverified draft")]),
-        ModelResponse(parts=[TextPart("Intermediate text"), *calls]),
-    ))
+    responses = iter(
+        (
+            ModelResponse(
+                parts=[
+                    ThinkingPart("Private draft thought"),
+                    TextPart("Unverified draft"),
+                    ToolCallPart("final_result", {"reply": 17}, tool_call_id="draft"),
+                ]
+            ),
+            ModelResponse(parts=[TextPart("Intermediate text"), *calls]),
+        )
+    )
     saved = RecordingSink()
-    outcome = async_to_sync(ConfiguredRunner()._run_async)(
+    outcome = async_to_sync(PydanticAISessionRunner()._run_async)(
         prompt="Read the note.",
         history=[],
         deferred=None,
         instructions="",
+        output_schema=REPLY_SCHEMA,
         inference_model=FunctionModel(lambda _messages, _info: next(responses)),
         toolsets=[FunctionToolset([read_note])],
         limits=_usage_limits(bounded=True),
@@ -326,14 +317,15 @@ def test_buffered_run_publishes_accepted_output_after_function_tools(output_firs
         bounded=True,
     )
 
-    assert (outcome.kind, outcome.text) == ("completed", "Rendered answer")
+    assert (outcome.kind, outcome.output) == ("completed", answer)
+    assert json.loads(outcome.text) == answer
     assert [item["sessionUpdate"] for item in saved] == [
         "tool_call", "tool_call_update", "tool_call_update", "agent_message_chunk",
     ]
     assert [item["status"] for item in saved[:3]] == ["pending", "in_progress", "completed"]
     assert all(item["toolCallId"] == "read-1" for item in saved[:3])
     assert saved[2]["rawOutput"] == {"id": "nte_1", "title": "Note"}
-    assert saved[3]["content"] == {"type": "text", "text": "Rendered answer"}
+    assert saved[3]["content"] == {"type": "text", "text": outcome.text}
     retained = ModelMessagesTypeAdapter.validate_python(outcome.replay_state)
     assert any(isinstance(message, ModelResponse) and message.text == "Unverified draft" for message in retained)
 
@@ -391,22 +383,14 @@ def test_output_with_a_skipped_function_never_completes_it(bounded: bool) -> Non
         executed.append("read")
         return "Note"
 
-    def render_reply() -> str:
-        """Render a final response."""
-
-        return "Rendered answer"
-
-    class ConfiguredRunner(PydanticAISessionRunner):
-        def agent_output_type(self) -> tuple[OutputSpec[SessionOutput], ...]:
-            return (*super().agent_output_type(), ToolOutput(render_reply, name="render_reply"))
-
     saved = RecordingSink()
-    run = async_to_sync(ConfiguredRunner()._run_async)
+    run = async_to_sync(PydanticAISessionRunner()._run_async)
 
     def turn(
         parts: list[ToolCallPart] | list[TextPart],
         *,
         prompt: str = "Read the note.",
+        output_schema: dict[str, Any] | None = None,
         history: list[ModelMessage] | None = None,
         deferred: DeferredToolResults | None = None,
     ) -> Any:
@@ -421,6 +405,7 @@ def test_output_with_a_skipped_function_never_completes_it(bounded: bool) -> Non
                     )}
         return run(
             prompt=None if deferred is not None else prompt,
+            output_schema=output_schema,
             history=history or [],
             deferred=deferred,
             instructions="",
@@ -433,8 +418,9 @@ def test_output_with_a_skipped_function_never_completes_it(bounded: bool) -> Non
         )
 
     read = ToolCallPart("read_note", {}, tool_call_id="read-1")
-    complete = turn([ToolCallPart("render_reply", {}, tool_call_id="output-1"), read])
-    assert complete.kind == "completed"
+    answer = {"reply": "Rendered answer"}
+    complete = turn([ToolCallPart("final_result", answer, tool_call_id="output-1"), read], output_schema=REPLY_SCHEMA)
+    assert (complete.kind, complete.output) == ("completed", answer)
     assert not any("toolCallId" in item for item in saved)
     assert executed == []
 
@@ -466,34 +452,26 @@ def test_output_with_a_skipped_function_never_completes_it(bounded: bool) -> Non
         assert executed == (["read"] if approved else [])
 
 
-def test_buffered_runner_rejects_an_output_outside_its_text_contract() -> None:
-    """An extension violating the output type cannot publish a mismatched turn."""
-
-    def render_number() -> int:
-        return 17
-
-    class InvalidRunner(PydanticAISessionRunner):
-        def agent_output_type(self) -> tuple[OutputSpec[SessionOutput], ...]:
-            unsupported = ToolOutput(render_number, name="render_number")
-            return (*super().agent_output_type(), cast(OutputSpec[SessionOutput], unsupported))
+def test_buffered_runner_rejects_an_answer_outside_its_schema() -> None:
+    """An invalid structured answer can never become a published reply."""
 
     saved = RecordingSink()
-    with pytest.raises(TypeError, match="session output must be text, an object or a deferred tool request"):
-        async_to_sync(InvalidRunner()._run_async)(
-            prompt="Answer.",
-            history=[],
-            deferred=None,
-            instructions="",
-            inference_model=FunctionModel(
-                lambda _messages, _info: ModelResponse(parts=[ToolCallPart("render_number", {})])
-            ),
-            toolsets=[],
-            limits=_usage_limits(bounded=True),
-            emit=saved,
-            deadline=monotonic() + 30,
-            bounded=True,
-        )
-
+    outcome = async_to_sync(PydanticAISessionRunner()._run_async)(
+        prompt="Answer.",
+        history=[],
+        deferred=None,
+        instructions="",
+        output_schema=REPLY_SCHEMA,
+        inference_model=FunctionModel(
+            lambda _messages, _info: ModelResponse(parts=[ToolCallPart("final_result", {"reply": 17})])
+        ),
+        toolsets=[],
+        limits=_usage_limits(bounded=True),
+        emit=saved,
+        deadline=monotonic() + 30,
+        bounded=True,
+    )
+    assert outcome.kind == "failed"
     assert saved == []
 
 

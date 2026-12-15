@@ -56,10 +56,16 @@ The HTTP server and in-process callers check the resolved tool. Register writers
 `register_graphql_tools` and keep both FastMCP's `_run` and the compiler's `run` intact.
 Use the mutation's existing schema gates and the [MCP execution boundary](../../graphql.py).
 Each mutation owns an outer transaction, both over HTTP and inside agents and workflows.
-GraphQL errors or a guard refusal roll back the entire operation. The `separate_write` context
-asks provenance for fresh attribution closed in that transaction. The caller's workflow
-or task facts supply defaults. Each invocation has its own guard and commit evidence,
-including a mutation started by a commit callback.
+The `separate_write` context asks for fresh attribution for both queries and mutations.
+Only a mutation supplies `on_independent_write` and owns a transaction. GraphQL errors
+or guard refusal roll back that transaction. Use `transaction.atomic()` for savepoints
+around captured writes or attribution refinements. The caller's workflow or task facts
+supply defaults. Each invocation has its own guard and commit evidence, including a
+mutation started by a commit callback.
+
+Join workers before returning. A worker can commit on a different connection.
+Once provenance observes such a write, rollback of the owning transaction leaves
+the result unknown. Check the records before repeating the call.
 
 The first commit callback confirms success. An error after commit means the change was saved
 even when its result cannot be read. This includes a workflow's output schema or size

@@ -89,14 +89,14 @@ the session for the next turn.
 A proposal announces a tool. Before sending it, the runtime commits a new
 opening against the live claim and consumes that invocation's admission
 once, after checking access. The worker checks the governor and claim again
-at dispatch and before each model request. The [pydantic runner](../agents_runtime_pydantic/runner.py)
-reserves the tool lifecycle for its own capabilities. It rejects additional
-capabilities that could change that lifecycle before the first model request.
+at dispatch and before each model request. The [Pydantic AI runner](../agents_runtime_pydantic/README.md#trust-boundary)
+owns its capabilities and output forms.
 A skipped application function cannot count as a completed call.
 Native MCP mutations resolve deferred references before
 locking the claimed turn without waiting and checking its deadline.
-A busy turn refuses the change. A committed change survives a later Stop
-or a failure to read its result.
+A busy turn refuses the local commit. If a worker already made a captured
+write on another connection, refusal leaves the result unknown. A committed
+change survives a later Stop or a failure to read its result.
 
 Check the records before repeating a call marked **Result unknown**.
 An error from a remote tool can follow a successful write, even with a
