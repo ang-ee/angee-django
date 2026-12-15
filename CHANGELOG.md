@@ -21,11 +21,13 @@ live in code docstrings.
   and consumers that expect an exact output shape. Existing rows stay
   unchanged. No migration, schema regeneration, stack re-render or
   compatibility shim.
-- **ACP delivery after reconnect.** A failed response or update closes the
-  socket so the client can [resync from history](src/angee/agents/README.md#acp-prompts).
-  V2 keeps retries in order after turn deletion, leaves unrelated skipped
-  history alone and preserves the unnamed Stop target across access changes.
-  Web retries remember the attachment choice when Current view returns late.
+- **ACP delivery and recovery.** A failed send, a session validation
+  exception or deletion of an unsettled v2 echo closes the socket with
+  1011 so clients can [rebuild the transcript from history](src/angee/agents/README.md#acp-prompts).
+  V2 preserves outstanding response counts and the unnamed Stop target
+  across access changes. Retries stay ordered after index reuse and leave
+  unrelated skipped history alone. Web retries keep the attachment choice
+  even if another attempt fails before Current view returns.
   No migration or stack re-render is required.
 - **ACP prompt retries and targeted Stop.** ACP v1 and v2 accept
   `_meta.angee.idempotencyKey` on prompts. A v2 retry returns the original

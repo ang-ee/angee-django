@@ -57,18 +57,25 @@ class WebsocketTransport:
         return message if message is not None and await self._authenticated() else None
 
     async def send(self, message: dict[str, Any]) -> None:
+        if not await self._authenticated():
+            raise ConnectionError("ACP WebSocket closed")
         # The SDK only observes successful sends. A lost response or update
         # makes the stream ambiguous, so recovery must start on a new socket.
         try:
-            if not await self._authenticated():
-                raise ConnectionError("ACP WebSocket closed")
             await self.consumer.send(text_data=json.dumps(message, separators=(",", ":")) + "\n")
         except BaseException:
             await self.close(code=1011)
             raise
 
     async def _authenticated(self) -> bool:
-        if not self.closed and not await self.consumer.validate_session():
+        if self.closed:
+            return False
+        try:
+            valid = await self.consumer.validate_session()
+        except BaseException:
+            await self.close(code=1011)
+            raise
+        if not valid:
             await self.close(code=4401)
         return not self.closed
 

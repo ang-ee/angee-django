@@ -1205,6 +1205,7 @@ test.each([
   { route: "same view", edit: false },
   { route: "same view", edit: true },
   { route: "late view", edit: false },
+  { route: "failed retry without view", edit: false },
   { route: "away and back", edit: false },
   { route: "away and back", edit: true },
 ])("remount preserves an uncertain attachment decision ($route, edit $edit)", async ({ route, edit }) => {
@@ -1228,8 +1229,15 @@ test.each([
   agent.dropNextPromptResponse = true;
   await send({ result }, agent, "Detached");
   await waitFor(() => expect(result.current.status).toBe("closed"));
-  page.rerender(<Chat key="remounted" view={route === "late view" ? undefined : view} />);
+  const failedRetry = route === "failed retry without view";
+  page.rerender(<Chat key="remounted" view={route === "late view" || failedRetry ? undefined : view} />);
   await waitFor(() => expect(result.current.canPost).toBe(true));
+  if (failedRetry) {
+    agent.failPrompt = true;
+    await send({ result }, agent, "Detached");
+    await waitFor(() => expect(result.current.error).toBe("The agent did not respond."));
+    agent.failPrompt = false;
+  }
   if (route === "away and back") {
     page.rerender(<Chat key="remounted" view={{ kind: "record", type: view.type, sqid: "record-2" }} />);
     expect(result.current.recordAttached).toBe(true);
@@ -1242,11 +1250,19 @@ test.each([
   }
   await send({ result }, agent, "Detached");
   await waitFor(() => expect(result.current.operationPending).toBe(false));
-  const [, first, retry] = promptKeys(agent);
-  expect(retry).toBe(first);
+  const [, first] = promptKeys(agent);
   expect(agent.prompts[1]?._meta).toStrictEqual({ angee: { idempotencyKey: first } });
-  expect(agent.prompts[2]?._meta).toStrictEqual({ angee: { idempotencyKey: first, ...(edit ? { context: view } : {}) } });
+  expect(agent.prompts.at(-1)?._meta).toStrictEqual({ angee: { idempotencyKey: first, ...(edit ? { context: view } : {}) } });
   if (edit) expect(result.current.error).toContain("Your earlier message was delivered");
   else expect(result.current.error).toBeNull();
   expect(agent.sessions.get(sessionId)?.messageIds).toEqual(["m-2"]);
+  if (failedRetry) {
+    expect(agent.prompts[2]?._meta).toStrictEqual(agent.prompts[1]?._meta);
+    await send({ result }, agent, "Next");
+    await waitFor(() => expect(result.current.operationPending).toBe(false));
+    const keys = promptKeys(agent).slice(1);
+    expect(keys).toEqual([first, first, first, expect.any(String)]);
+    expect(keys[3]).not.toBe(first);
+    expect(agent.sessions.get(sessionId)?.messageIds).toEqual(["m-2", "m-3"]);
+  }
 });

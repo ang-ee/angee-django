@@ -32,7 +32,7 @@ export interface IdempotencyKeys {
    * it, whatever its content became; its outcome is the draft's state. A `conflict` (the key is
    * spent on an earlier version the server wrote), thrown or returned, ends the draft at its
    * next send, which mints a new key: the caller only says what happened. Every error is
-   * rethrown, and every answer returned. An optional choice travels with this attempt.
+   * rethrown, and every answer returned. Omitting a choice keeps the draft's previous choice.
    */
   send: <T>(scope: string, fire: (key: string) => Promise<T>, outcome?: (answer: T) => FailedWriteOutcome | null, choice?: RetryChoice) => Promise<T>;
   /** Restore a matching choice while this draft may already have been written. */
@@ -106,7 +106,7 @@ export class IdempotencyKeyStore implements IdempotencyKeys {
 
   async send<T>(scope: string, fire: (key: string) => Promise<T>, outcome: (answer: T) => FailedWriteOutcome | null = () => null, choice?: RetryChoice): Promise<T> {
     const draft = this.draft(scope);
-    draft.choice = choice;
+    if (choice !== undefined) draft.choice = choice;
     draft.inFlight += 1;
     let answer: T;
     try {

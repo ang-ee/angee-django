@@ -145,24 +145,30 @@ the outstanding answer even when the client skipped history.
 On v2 the response carries the original `messageId`. Before echoing a later
 prompt, the server checks for missed turns in session order, even when
 deleting a completed turn freed its index. Queued prompts can appear while
-one turn is running. Only that turn can send output until its idle update.
+one turn is running. Only that turn can send output until it settles.
+A turn parked for approval reports idle without a stop reason.
 Only an ending delivered on this connection adds
 `_meta.angee.settled` (`end_turn`, `cancelled` or `_angee/failed`). Otherwise
 the last outstanding response for that turn releases its remaining output,
-failure or notice, then idle. This also applies to a direct retry without
-loading history. Resuming without replay leaves skipped turns alone unless
-the client retries them individually.
+failure or notice, then idle. This holds across loss and restoration of
+session access on the same socket and for a direct retry without loading
+history. Resuming without replay leaves skipped turns alone unless the
+client retries them individually.
 
-If the server cannot confirm a response or update was sent, it closes the
-connection. Reconnect and load history (v1) or resume with `replayFrom` set
-to `{"type": "start"}` (v2). Reuse the original key for an uncertain prompt.
+The server closes the socket with 1011 if session validation raises or a
+response or update fails to send. V2 also closes with 1011 if a turn this
+socket echoed disappears before the client receives its ending. Reconnect
+and rebuild the transcript with load (v1) or resume with `replayFrom` set to
+`{"type": "start"}` (v2). Reuse the original key for an uncertain prompt.
+An invalid session closes with 4401 and requires authentication.
 
 The [web client](web/src/useAcpRuntime.ts) keeps an uncertain v2 draft key
 in memory under `agents/chat/<draftSurface>/<sessionId>`. Each surface can
 retry independently across reconnects and remounts in the same app. An
 embedded widget uses its dashboard target and persistent widget ID. The
 draft remembers whether Current view was attached, even if that view loads
-late or the person leaves and returns. Changing the attachment explicitly
+late or the person leaves and returns. A failed retry while the view is
+absent preserves that choice. Changing the attachment explicitly
 or editing the text can cause a conflict. The client keeps the edit
 in the composer, removes failed copies and explains which message arrived.
 Sending again uses a fresh key. Other errors keep the key, so retrying a deleted
@@ -308,7 +314,8 @@ Deliveries have no broker expiry. Resending never extends admission.
 A lost workflow wake leaves the record watch latched for
 the workflow tick. ACP reloads pending rows under the viewer's permissions
 on resume, before advancing brackets and every 30 seconds. A deleted turn
-ends its waiter or bracket. Loss of read access detaches the session.
+ends its v1 waiter. See [ACP prompts](#acp-prompts) for v2 replay after
+deletion. Loss of read access detaches the session.
 
 Each phase freezes its highest eligible id and walks pages of 100 across
 ticks. A busy row gets another chance next cycle despite new arrivals. This

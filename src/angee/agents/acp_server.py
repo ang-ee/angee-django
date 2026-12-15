@@ -10,6 +10,7 @@ import asyncio
 import logging
 import traceback
 from abc import ABC, abstractmethod
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -85,7 +86,6 @@ class _Delivery:
     status: str = ""
     started: bool = False
     historical: bool = False
-    responses: int = 0
     failure_streamed: bool = False
 
 
@@ -544,7 +544,6 @@ class SessionAgent(ABC):
                             attachment = self.attachments[sid]
                             if payload.id in attachment.pending or payload.id in self._waiting(attachment.session.pk):
                                 await self._pending_deleted(sid, payload.id)
-                                await self._after_delete(sid)
                     continue
                 session_id = attached[turn.session_id]
                 attachment = self.attachments[session_id]
@@ -702,9 +701,6 @@ class SessionAgent(ABC):
     async def observe_stream(self, event: StreamEvent) -> None:
         """Receive SDK-owned wire events; v1 needs no post-response delivery."""
 
-    async def _after_delete(self, session_id: str) -> None:
-        """V2 may now be able to open another queued bracket."""
-
     def _fail_waiters(self, error: RequestError, session_pk: Any = None) -> None:
         pass
 
@@ -852,8 +848,10 @@ class V2SessionAgent(SessionAgent):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        # Revocation drops the attachment, but cannot make an unnamed Stop unambiguous again.
+        # Revocation drops the attachment, but the socket still owes its replies
+        # and an unnamed Stop still refers to the first live turn.
         self.first_live_pk: dict[str, int] = {}
+        self.responses: Counter[str] = Counter()
 
     @rpc_operation
     async def initialize(self, protocol_version: int, **kwargs: Any) -> Any:
@@ -912,7 +910,7 @@ class V2SessionAgent(SessionAgent):
             if not delivery.prompt_sent:
                 await self._user_message(session_id, turn)
                 delivery.prompt_sent = True
-            delivery.responses += 1
+            self.responses[result["messageId"]] += 1
         return v2.PromptResponse.model_validate(result)
 
     async def _acknowledge(self, turn: Any, acknowledgment: Any) -> Any:
@@ -925,17 +923,17 @@ class V2SessionAgent(SessionAgent):
         if event.direction != StreamDirection.OUTGOING or not isinstance(result, dict):
             return
         accepted_id = result.get("messageId")
-        if accepted_id is None or "_meta" in result:
+        if not isinstance(accepted_id, str) or "_meta" in result or accepted_id not in self.responses:
             return
         async with self.lock:
+            self.responses[accepted_id] -= 1
+            if self.responses[accepted_id]:
+                return
+            del self.responses[accepted_id]
             for session_id, attachment in self.attachments.items():
-                for turn_id in attachment.pending:
-                    delivery = attachment.turns[turn_id]
-                    if delivery.responses and message_id(turn_id, "user") == accepted_id:
-                        delivery.responses -= 1
-                        if not delivery.responses:
-                            await self._drain(session_id)
-                        return
+                if any(message_id(turn_id, "user") == accepted_id for turn_id in attachment.pending):
+                    await self._drain(session_id)
+                    return
 
     async def _restore(
         self,
@@ -968,9 +966,8 @@ class V2SessionAgent(SessionAgent):
                     continue
                 delivery = attachment.observe(turn, historical=ended)
                 if replay and was_pending:
-                    delivery.responses = previous[turn_id].responses
                     delivery.historical = previous[turn_id].historical
-            # Resume must close a missing foreground bracket before opening its successor.
+            # Without full replay, reconcile missing echoes before opening a successor.
             if not blocked and (replay or not prior):
                 await self._drain(session_id, snapshot=not replay, fresh=True)
                 if session_id not in self.attachments:
@@ -991,11 +988,11 @@ class V2SessionAgent(SessionAgent):
     async def _pending_deleted(self, session_id: str, turn_id: str) -> None:
         await super()._pending_deleted(session_id, turn_id)
         delivery = self.attachments[session_id].turns.pop(turn_id, None)
-        if delivery is not None and delivery.started:
-            await self._state(session_id, "idle", None)
-
-    async def _after_delete(self, session_id: str) -> None:
-        await self._drain(session_id)
+        if delivery is not None and delivery.prompt_sent:
+            # Only replay can remove an unsettled echo, even a queued one.
+            await self.close_socket(code=1011)
+            # Cancel this delivery or resume so the SDK won't send a reply on the closed socket.
+            raise asyncio.CancelledError
 
     async def _refresh_pending(self, session_id: str, turn_ids: dict[str, int]) -> None:
         fresh = await self._classify(session_id, turn_ids)
@@ -1042,7 +1039,7 @@ class V2SessionAgent(SessionAgent):
         for turn in tuple(attachment.pending.values()):
             turn_id = str(turn.sqid)
             delivery = attachment.turns[turn_id]
-            if delivery.responses:
+            if message_id(turn_id, "user") in self.responses:
                 break
             projected = await self._read_projection(session_id, turn, after=delivery.updates)
             if projected is None:
