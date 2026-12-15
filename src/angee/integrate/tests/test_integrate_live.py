@@ -23,6 +23,7 @@ from angee.integrate.models import Bridge, IntegrationRuntimeStatus
 from angee.integrate.session import PASSWORD_SKIPPED, LiveSession, PasswordSkipped
 from angee.integrate.testing.live import FakeLiveChannelBackend, FakeLiveSession
 from angee.integrate.testing.records import make_integration
+from angee.jobs.testing import run_worker
 from angee.messaging.backends import ParsedMessage, ParsedPart, ParsedThread
 
 Channel = apps.get_model("messaging", "Channel")
@@ -229,6 +230,37 @@ def test_live_session_lost_lock_exits_for_clean_restart(live_tables: Any, monkey
     with system_context(reason="fixtures.load"):
         assert not channel.sync_is_locked()  # nothing holds the bridge's advisory lock
         assert session.run() == PairingState.STARTING
+
+
+@pytest.mark.slow
+def test_worker_notifies_live_sessions_immediately_off_signal_thread(tmp_path):
+    module = """
+import os, signal, threading
+from pathlib import Path
+from celery import shared_task
+from celery.signals import worker_ready
+from angee.integrate.tasks import _shutdown
+from angee.jobs.drain import draining, on_shutdown_requested
+
+def notified():
+    if threading.current_thread() is not threading.main_thread() and _shutdown.is_set() and not draining():
+        Path("notified").touch()
+
+on_shutdown_requested(notified, dispatch_uid="test.bridge")
+
+@shared_task
+def trial():
+    assert not _shutdown.is_set()
+    os.kill(os.getpid(), signal.SIGTERM)
+    assert _shutdown.wait(0.5)
+    Path("immediate").touch()
+
+@worker_ready.connect
+def submit(**kwargs):
+    trial.delay()
+"""
+    output = run_worker(tmp_path, module, pool="threads", delay=10)
+    assert (tmp_path / "notified").exists() and (tmp_path / "immediate").exists(), output
 
 
 @pytest.mark.django_db(transaction=True)

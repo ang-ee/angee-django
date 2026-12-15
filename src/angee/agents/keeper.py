@@ -18,6 +18,7 @@ from rebac import system_context
 
 from angee.agents.models import LEASE_REASON, TURN_LEASE_BATCH, Renewal
 from angee.base.transactions import is_connection_lost
+from angee.jobs import drain
 
 if TYPE_CHECKING:
     from angee.agents.sessions import TurnExecution
@@ -57,14 +58,26 @@ class TurnKeeper:
         self.doorbell = threading.Event()
         self.thread: threading.Thread | None = None
         self.executions: dict[tuple[int, int], TurnExecution] = {}
+        self._draining = False
         self._closing = False
         self._due: float | None = None
         self._busy: dict[tuple[int, int], int] = {}
         self._reset_summary()
 
-    def enable(self, **kwargs: object) -> None:
+    def enable(self) -> None:
         with self.lock:
             self.enabled = True
+
+    def drain(self) -> None:
+        """Interrupt active runners without retiring their leases before settlement."""
+        with self.lock:
+            self._draining = True
+            snapshot = tuple(self.executions.values())
+        for execution in snapshot:
+            try:
+                execution.interrupt("shutdown")
+            except Exception:  # noqa: BLE001 - keep interrupting the remaining runners
+                logger.exception("Could not interrupt turn %s attempt %s.", *execution.claim.key)
 
     def register(self, execution: TurnExecution) -> None:
         key = execution.claim.key
@@ -91,6 +104,9 @@ class TurnKeeper:
             if first:
                 self._due = monotonic() + self.renew
                 self.doorbell.set()
+            interrupt = self._draining or drain.draining()
+        if interrupt:
+            execution.interrupt("shutdown")
 
     def _remove(self, execution: TurnExecution) -> None:
         """Retire exactly this registration, including a confirmed expiry before settlement."""

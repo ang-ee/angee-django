@@ -1,8 +1,5 @@
-"""Real PostgreSQL contention, session termination and Celery warm shutdown."""
+"""Real PostgreSQL contention and session termination."""
 
-import os
-import subprocess
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from queue import SimpleQueue
@@ -10,7 +7,6 @@ from threading import Event
 from time import monotonic, sleep
 from unittest.mock import patch
 
-import billiard
 import pytest
 from django.apps import apps
 from django.db import DatabaseError, InterfaceError, connection, transaction
@@ -329,84 +325,3 @@ def test_blocked_tool_keeps_stopping_unrenewed_until_expiry(session):
     turn.refresh_from_db()
     assert turn.status == models.TurnStatus.CANCELED
     assert turn.effective_updates()[-1]["rawOutput"] == protocol.TOOL_RESULT_UNKNOWN
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize(
-    "pool",
-    [
-        "threads",
-        pytest.param(
-            "prefork",
-            marks=pytest.mark.skipif(
-                billiard.get_start_method() != "fork",
-                reason="Spawned billiard children cannot import the inline worker's python -c task.",
-            ),
-        ),
-    ],
-)
-def test_warm_shutdown_keeps_renewing(session, pool, tmp_path):
-    """Only a disposable Celery app, the isolated test database and an in-memory broker."""
-    turn = session.post("Drain")
-    script = """
-import os, signal, sys, time
-from pathlib import Path
-from unittest.mock import patch
-import django
-from django.conf import settings
-from django.db import connections
-from celery import Celery
-from celery.signals import worker_ready, worker_shutting_down
-
-pool, db, session_id, marker = sys.argv[1:]
-settings.DATABASES["default"]["NAME"] = db
-django.setup()
-from angee.agents import sessions
-from angee.agents.testing import drivers
-
-app = Celery("lease_test", broker="memory://", fixups=[])
-app.conf.update(worker_enable_remote_control=False, task_ignore_result=True)
-parent = os.getpid()
-marker = Path(marker)
-
-@worker_shutting_down.connect
-def shutting_down(how, **kwargs):
-    if how == "Warm":
-        marker.touch()
-
-def drain(active, running, emit):
-    os.kill(parent, signal.SIGTERM)
-    until = time.monotonic() + 2
-    while not marker.exists():
-        assert time.monotonic() < until
-        time.sleep(0.01)
-    time.sleep(0.9)
-
-@app.task
-def trial():
-    sessions.keeper.renew = 0.1
-    runner = drivers.FakeRunner()
-    runner.during_turn = drain
-    with drivers.short_turn_lease(1.6), patch.object(drivers.PydanticAIRuntime, "session_runner", return_value=runner):
-        sessions.run_next_turn(int(session_id))
-
-@worker_ready.connect
-def ready(**kwargs):
-    trial.delay()
-
-connections.close_all()
-app.Worker(pool=pool, concurrency=1, without_gossip=True, without_mingle=True, without_heartbeat=True).start()
-"""
-    marker = tmp_path / "warm"
-    run = subprocess.run(
-        [sys.executable, "-c", script, pool, connection.settings_dict["NAME"], str(session.pk), str(marker)],
-        env=dict(os.environ, CELERY_BROKER_URL="memory://"),
-        capture_output=True,
-        # Cold subprocesses took 8.1 s (threads) and 10.2 s (prefork). Allow twice the slower run, rounded up.
-        timeout=25,
-        check=False,
-    )
-    assert run.returncode == 0 and marker.exists(), (run.stdout, run.stderr)
-    turn.refresh_from_db()
-    assert turn.status == models.TurnStatus.COMPLETED, run.stderr
-    assert turn.deadline_at - turn.started_at > timedelta(seconds=2.2)

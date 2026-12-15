@@ -339,7 +339,9 @@ recording the marker, or at `ctx.checkpoint()` when no call is in flight and
 no answer still needs settlement. Use `heartbeat()`, `renew()` and
 `raise_if_canceled()` during a call or after an answer. They preserve the
 opportunity to settle it. DATABASE steps roll back with their claims.
-The process-local stop flag has no production producer in this release.
+The [Celery adapter](../workflows_celery/tasks.py) sets the executor's stop
+flag in each task process when the [worker drains](../jobs/README.md#graceful-stop).
+A blocked call can outlast the grace and leave its attempt for deadline recovery.
 
 An INTERRUPTED attempt keeps its notes and discards staged record links.
 The next claim increments the attempt number and retains the retry count,

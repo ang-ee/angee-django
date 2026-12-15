@@ -1,9 +1,11 @@
 """Celery entrypoints that deliver workflow identifiers to their executor."""
 
 from celery import shared_task
+from celery.signals import worker_init, worker_process_init
 from rebac import SubjectRef
 
 from angee.base.locks import LockKey, task_lock
+from angee.jobs.drain import on_drain
 from angee.workflows.execution import executor
 from angee.workflows.managers import CancellationBusy
 from angee.workflows_celery.constants import (
@@ -15,6 +17,12 @@ from angee.workflows_celery.constants import (
     WAKE_RUN_TASK,
 )
 from angee.workflows_celery.delivery import CeleryScheduler
+
+
+@worker_init.connect
+@worker_process_init.connect
+def _register_drain(**kwargs: object) -> None:
+    on_drain(executor.stopping.set, dispatch_uid="workflows_celery.stopping")
 
 
 @shared_task(name=EXECUTE_TASK)

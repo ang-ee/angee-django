@@ -16,6 +16,8 @@ _BROKER_RETRY = {
 
 SETTINGS: dict[str, object] = {
     "ANGEE_CONTROL_QUEUE": "",
+    # On turn workers allow at least another 30 seconds of supervisor grace for settlement.
+    "ANGEE_JOBS_DRAIN_DELAY": 10,
     # Beat keeps its schedule in the database (django-celery-beat) while code owns
     # it: addons declare CELERY_BEAT_SCHEDULE, beat writes those entries into
     # PeriodicTask rows at startup and prunes rows no longer declared. Rows hold

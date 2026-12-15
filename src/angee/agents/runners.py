@@ -21,7 +21,9 @@ from dataclasses import dataclass, field
 from time import monotonic
 from typing import Any, Literal, Protocol
 
-type StopReason = Literal["stop", "lost", "denied", "conflict", "unsaved", "uncertain", "invalid", "revoked", "horizon"]
+type StopReason = Literal[
+    "stop", "lost", "denied", "conflict", "unsaved", "uncertain", "invalid", "revoked", "horizon", "shutdown"
+]
 
 
 class TurnStopped(Exception):

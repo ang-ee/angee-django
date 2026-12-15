@@ -101,12 +101,12 @@ from angee.agents.protocol import (
     TURN_ACCESS_LOST_MESSAGE,
     TURN_EFFECT_UNKNOWN_NOTE,
     TURN_FAILURE_MESSAGE,
-    TURN_LOST_MESSAGE,
     TURN_PROGRESS_UNSAVED_MESSAGE,
     TURN_REVOKED_MESSAGE,
     TURN_RUNTIME_FAILURE_MESSAGE,
     message_id,
     minimal_tool_update,
+    turn_recovery_message,
 )
 from angee.agents.reader_role import sync_resource_reader_role
 from angee.agents.resources import AgentResource
@@ -151,6 +151,7 @@ from angee.integrate.credentials import CredentialKind
 from angee.integrate.errors import IntegrationError
 from angee.integrate.models import IntegrationCreateMode
 from angee.integrate_vcs.registry import VcsOutput, VcsOutputManager
+from angee.jobs import drain
 from angee.jobs.enqueue import enqueue_task
 from angee.jobs.timeouts import RECOVERY_LOCK_TIMEOUT, task_claim_lease
 from angee.mcp.server import mcp_server
@@ -712,19 +713,20 @@ def _decide(
     stopped: TurnStopped | None,
     *,
     authorized: bool,
-    conflict: bool,
+    journal_failed: bool,
+    governed: bool,
 ) -> tuple[TurnStatus, str]:
     """Decide a running turn's outcome after authorization and journal verification."""
 
     reason = stopped.reason if stopped else None
     if not authorized or reason == "denied":
         return TurnStatus.FAILED, TURN_ACCESS_LOST_MESSAGE
-    if conflict or reason in ("conflict", "unsaved", "uncertain"):
+    if journal_failed or reason in ("conflict", "unsaved", "uncertain"):
         return TurnStatus.FAILED, TURN_PROGRESS_UNSAVED_MESSAGE
     if reason == "revoked":
         return TurnStatus.FAILED, TURN_REVOKED_MESSAGE
-    if reason == "horizon":
-        return TurnStatus.FAILED, TURN_LOST_MESSAGE
+    if reason in ("horizon", "shutdown"):
+        return TurnStatus.FAILED, turn_recovery_message(governed=governed, shutdown=reason == "shutdown")
     if reason == "stop":
         logger.error("A stopped agent turn is still running at settlement.")
     if reason is not None or outcome is None:
@@ -3806,6 +3808,8 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
                 return None
 
             token = uuid4()
+            if drain.draining():
+                return None
             turn.mark_running(token=token, started_at=started_at)
             locked.mark_running()
             try:
@@ -3841,6 +3845,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         journal: JournalBatch | None = None,
         usage: Mapping[str, int] | None = None,
         recovery: JournalRecovery | None = None,
+        rejection: JournalResult | None = None,
     ) -> SettleResult:
         """Commit the final batch and outcome together while the claim still owns its turn."""
 
@@ -3861,7 +3866,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
 
             if usage is None:
                 usage = outcome.usage if outcome else {}
-            authorized = _executor_may_write(current, claim)
+            authorized = _executor_may_write(current, claim) and rejection is not JournalResult.DENIED
             merged = current.merge_journal(claim, journal) if journal is not None and authorized else None
             if recovery is not None and merged is not None:
                 merged = current._recover_journal(merged, recovery)
@@ -3870,8 +3875,14 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
                 disposition = SettleResult.ACKNOWLEDGED
                 answer = None
             else:
-                conflict = journal is not None and authorized and merged is None
-                result, error = _decide(outcome, stopped, authorized=authorized, conflict=conflict)
+                result, error = _decide(
+                    outcome,
+                    stopped,
+                    authorized=authorized,
+                    journal_failed=rejection in (JournalResult.CONFLICT, JournalResult.UNSAVED)
+                    or (journal is not None and merged is None),
+                    governed=current.governed,
+                )
                 answer = outcome if result == TurnStatus.COMPLETED else None
                 locked._finish_turn(
                     current,
@@ -3968,7 +3979,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
             if current.status == TurnStatus.STOPPING:
                 self._finish_turn(current, TurnStatus.CANCELED)
             else:
-                self._finish_turn(current, TurnStatus.FAILED, error=TURN_LOST_MESSAGE)
+                self._finish_turn(current, TurnStatus.FAILED, error=turn_recovery_message(governed=current.governed))
             self._reconcile_queue()
             return True
 
