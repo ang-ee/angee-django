@@ -258,11 +258,6 @@ class PatternOpsIndex(models.Index):
         super().__init__(*args, **kwargs)
         self.opclasses = tuple(opclasses)
 
-    def deconstruct(self):
-        """Preserve the serialized identity of already-migrated indexes."""
-        _, args, kwargs = super().deconstruct()
-        return "angee.base.indexes.PatternOpsIndex", args, kwargs
-
 
 class HierarchyMixin(PersistenceMixin):
     """Materialized-path tree membership for a self-parented model.
