@@ -33,6 +33,142 @@ live in code docstrings.
   one message whose attachment could not be stored parked WhatsApp and Telegram
   channels for days. **Migration: none.** A bridge already latched by such a
   failure stays latched until its repair verb (or a disconnect/connect) runs.
+- **Breaking change to `agent_call`: a hook before the request, and kept usage.**
+  Override [`AgentCall.before_request(ctx, agent)`](src/angee/workflows_agents/README.md#agent-call)
+  to build the prompt or refuse with a fallback or failure. Access and
+  availability checks now precede rendering, so a blocked agent falls back
+  even with a broken template. `AgentCall.ask` returns
+  `(InferenceResult | None, reason)` and `AgentCall.fallback` accepts
+  `usage=`. Both successful outcomes require `usage` beside `output`,
+  including counters for a paid response the step rejects. Update overrides
+  and consumers that expect an exact output shape. Existing rows stay
+  unchanged. No migration, schema regeneration, stack re-render or
+  compatibility shim.
+
+- **Breaking change to agent tools and MCP writes (4d).** Runtimes enter
+  `SessionUpdateSink.runner(deadline)`, call `checkpoint()` before model
+  requests, obtain a `ToolAdmission` from `open_call`, then `dispatch` once.
+  Native writers call `guard_mutation(admission=admission)` before commit.
+  Ordinary emissions refuse openings. Import `TurnStopped` from `angee.agents.runners` and
+  pass execution to `toolsets_for_session(session, execution)`.
+  `acp_projection` returns inspection, updates, failure and notice.
+  Built-in writers must be compiled GraphQL mutations. Each owns a transaction
+  with fresh attribution that retains workflow origin and task correlation.
+  Queries use a savepoint inside a caller's atomic block. MCP operations refuse
+  captured writes and attribution refinements on other connections. Use
+  `atomic()` for savepoints around captures or refinements. A joined failure
+  or discarded refinement aborts the mutation. The runner never follows remote
+  MCP redirects and reports **Result unknown** after dispatch if the server
+  redirects the call. Registration checks include
+  hidden and middleware-injected writers. Writers must retain both FastMCP's
+  `_run` and the compiler's `run`.
+  Removed `PydanticAISessionRunner.agent_capabilities()` and
+  `agent_output_type()`. The [runner](src/angee/agents_runtime_pydantic/README.md)
+  owns its capabilities and data-only outputs.
+  Workflow output validation preserves commit evidence.
+  A saved but unreadable result and an unconfirmed effect carry different advice. ACP, GraphQL,
+  specialist results, workflows and chat use effective outcomes, including
+  **Result unknown** for interrupted calls, even without a recorded tool name.
+  Only named calls can ground an answer. Existing hosts need the
+  [coordinated stop](src/angee/agents/README.md#coordinated-upgrade-4d)
+  and regenerated schemas and web assets. No migration or stack re-render.
+
+- **Workflow turn release.** Close and Stop reuse the single ordered session
+  lock through `StateTransitions.lock_rows`. Stop locks turn batches by primary
+  key and applies changes in queue order. This fix requires no additional
+  migration or stack re-render beyond the 4c upgrade below.
+
+- **Breaking change to workflow turn admission (4c).** Replace
+  `AgentSession.post(dispatch_expires=...)` with `post(admission=...)`.
+  The turn keeps its governor, generation and one start deadline.
+  `WorkflowRun.generation` advances on each open-to-terminal transition.
+  `AgentTurn.admission_refusal` preserves the cause of refusal across wakes.
+  `dispatch_expires`, `redeliver_turn`, `MAX_PENDING_REDISPATCHES` and
+  `close_as_system` are removed. Delivery repair includes governed heads.
+  The new `run_lock_scope` collects cleanup for one ordered
+  `AgentSession.objects.release` before commit. Cancellation and deadline
+  settlement remove watches after that release. PostgreSQL bridge hosts
+  require `deadlock_timeout` above 250 ms. Existing hosts require
+  [a brief full stop and migrations](src/angee/agents/README.md#turn-admission-upgrade-4c).
+  W2 cancels unverified pending work and wakes its waiters. Retry posts a new
+  bound turn. All Workflows hosts need G1. No stack template re-render is required.
+- **Fixed a PostgreSQL deadlock when deleting a session creator.** A concurrent
+  claim, Stop or expiry can finish before deletion clears the creator's
+  attribution. The session and turns are retained. This fix needs no additional
+  migration or stack re-render beyond the Stop upgrade below.
+- **Agent turns can retry saving a result without rerunning the agent.**
+  Each claim binds progress and settlement to one attempt and service user.
+  Retried writes preserve each update and count usage once. Deeply nested
+  tool output survives settlement. If the worker cannot serialize an update,
+  it keeps earlier pending updates and fails the turn. ACP receives a separate
+  terminal status even if a progress event exceeds the transport's integer
+  range.
+  Agents and workflows share `database_timeout` in `angee.base.transactions`,
+  alongside `sqlstate`. The existing workflow import still works.
+  Before upgrading to STOPPING, migrate `AgentTurn.attempt` and `claim_token`
+  and measure the PostgreSQL check scan on a populated copy. The fence
+  requires no stack re-render.
+- **Agent Stop now holds the execution slot until acknowledgement or expiry.**
+  Turn status includes `STOPPING` in Django and GraphQL. Regenerate the host
+  SDL and clients. Runners must call `emit.record_usage` before asynchronous
+  cleanup. Stop keeps confirmed counters and verified progress. Check tool
+  effects before retrying interrupted work. The new control task expires lost
+  claims and repairs head deliveries. `AgentSession.enqueue_execution` is removed. Post through the
+  session and use `stop_turns` for a batch. New deliveries call
+  `agents.run_session(session_id, turn_id)`. The session-only form remains
+  for pre-upgrade messages.
+  Recovery uses `statement_deadline` and `atomic_with_lock_timeout` from
+  `angee.base.transactions` to bound new statements and lock waits.
+  **Existing hosts require a coordinated migration.** Apply the 4a fence
+  (`attempt`, `claim_token`) first. Follow the
+  [cutover and recovery runbook](src/angee/agents/README.md#turn-admission-upgrade-4c)
+  for the fields, interruption and constraint templates (M1–M3) plus the
+  workflows watch template (W1) on bridge hosts before the 4c chain. Skip the normal chained
+  restart. Snapshot the stopped host, run the individual operator jobs
+  and check the verification SQL before starting control, beat, workers
+  and web in order. Templates and verification SQL ship through 3.x
+  and are removed in 4.0. Hosts with the control worker and standalone beat
+  need no stack re-render.
+- **Breaking workflow changes.** `WorkflowRun.objects.reap_interrupted()` and
+  `WorkflowRun.interrupt()` are removed. Delete calls to them. Existing
+  INTERRUPTED runs remain readable. Graceful interruption settles the worker's
+  IO attempt as INTERRUPTED. Expired claims on active runs are reaped as
+  TIMED_OUT. The production stop signal stays disabled in this release.
+  `StepContext` now requires a `horizon` field. The `WorkflowExecutor` methods
+  `begin_effect`, `retract_effect`, `heartbeat`, `raise_if_canceled` and `record`
+  now take `ctx` in place of `step_run`.
+  Duplicate-effect retry now requires the reviewed attempt number. Reload open
+  consoles before confirming a retry. Old bundles get a GraphQL argument error
+  on that action. Binding reprocess acknowledgement remains a separate follow-up.
+  **Hosts need a migration** to widen `StepAttempt.result` to 11 characters.
+  Run `makemigrations workflows`, migrate, regenerate the SDL and console
+  operations, and restart all workers and mutation servers together. No stack
+  re-render is needed. Once an interrupted attempt is stored, rollback requires
+  a database restore.
+- **A reset may keep one cited revision of a lineage.**
+  `Extraction.objects.discard_after(kept_id, ids, actor=...)` discards exactly the
+  revisions newer than `kept_id` and moves the lineage head back to it, under
+  `discard_exact`'s lock, manage authority and native protection. The kept
+  revision and older ones stay unchanged; the next retention allocates the
+  revision after it. `discard_exact` still takes only complete lineages.
+- **Slack messages can arrive live; Slack sender emails are kept.** A
+  connected Slack channel now runs a live session on the `slack` queue
+  (`SlackSession`). The session runs the channel's cursor-based stream sync when
+  it starts and then on each `poll_interval`. Give the channel an app-level
+  token (`xapp-`, scope `connections:write`) at connect time or later with
+  `update_slack_app_token`. The session then also opens Socket Mode, and each
+  pushed `message` event lands within seconds. Events are acknowledged on
+  receipt, so one that fails to land, or one missed during a disconnect, is
+  read by the next timed sync. A permanent refusal of the sync (a revoked user
+  token) ends the session with a runtime error; a rate limit waits for the next
+  interval. The manifest is now named Angee Automations. It enables Socket Mode,
+  subscribes the installing user's `message.channels`, `message.groups`,
+  `message.im` and `message.mpim` events, and adds `users:read.email`, whose
+  address lands on the sender's Slack handle as `metadata.email`.
+  **Upgrade:** add `slack` to the stack's `celery_queues` so its threads worker
+  hosts the session; without it, a Slack channel is no longer read. Then
+  reinstall the Slack app from the updated manifest to grant the new scope and
+  events.
 - **A Slack conversation the token cannot read no longer fails the sync.**
   `conversations.history`, `conversations.replies` or `conversations.members`
   refusing one conversation (`channel_not_found`, `not_in_channel`,

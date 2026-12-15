@@ -126,11 +126,15 @@ def handle_for_user(
         user_display_name(user) or fallback_values.get("username") or fallback_profile.get("name") or user_id
     )
     username = str(user.get("name") or "").strip()
+    raw_profile = user.get("profile")
+    email = str(raw_profile.get("email") or "").strip() if isinstance(raw_profile, Mapping) else ""
     return ParsedHandle(
         platform=PLATFORM,
         external_id=f"{team_id}:{user_id}",
         value=f"@{username}" if username else user_id,
         display_name=display_name,
+        # ``users:read.email`` lets Slack include the profile's address; it stays evidence on the handle.
+        metadata={"email": email} if email else {},
     )
 
 
