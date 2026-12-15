@@ -142,20 +142,28 @@ remaining updates and notice before answering, including on failure
 points back to the transcript. A direct retry on a fresh connection gets
 the outstanding answer even when the client skipped history.
 
-On v2 the response carries the original `messageId`. The server fills gaps
-in session order before echoing a later prompt. Queued prompts can appear
-while one turn is running. Only that turn can send output until its idle
-update. Only an ending delivered on this connection adds
+On v2 the response carries the original `messageId`. Before echoing a later
+prompt, the server checks for missed turns in session order, even when
+deleting a completed turn freed its index. Queued prompts can appear while
+one turn is running. Only that turn can send output until its idle update.
+Only an ending delivered on this connection adds
 `_meta.angee.settled` (`end_turn`, `cancelled` or `_angee/failed`). Otherwise
 the last outstanding response for that turn releases its remaining output,
-failure or notice, then idle. A history reload replays the transcript.
+failure or notice, then idle. This also applies to a direct retry without
+loading history. Resuming without replay leaves skipped turns alone unless
+the client retries them individually.
+
+If the server cannot confirm a response or update was sent, it closes the
+connection. Reconnect and load history (v1) or resume with `replayFrom` set
+to `{"type": "start"}` (v2). Reuse the original key for an uncertain prompt.
 
 The [web client](web/src/useAcpRuntime.ts) keeps an uncertain v2 draft key
 in memory under `agents/chat/<draftSurface>/<sessionId>`. Each surface can
 retry independently across reconnects and remounts in the same app. An
 embedded widget uses its dashboard target and persistent widget ID. The
-draft remembers whether the same Current view was attached. Changing that
-choice or editing the text can cause a conflict. The client keeps the edit
+draft remembers whether Current view was attached, even if that view loads
+late or the person leaves and returns. Changing the attachment explicitly
+or editing the text can cause a conflict. The client keeps the edit
 in the composer, removes failed copies and explains which message arrived.
 Sending again uses a fresh key. Other errors keep the key, so retrying a deleted
 message repeats the unavailable error. A page reload loses the key.
@@ -180,7 +188,8 @@ An ended, unknown, inaccessible or other session's turn leaves the current
 turn alone.
 
 An unnamed v2 Stop works only while the first live turn opened on that
-connection for the session is still open. Resuming preserves its identity.
+connection for the session is still open. Resuming preserves its identity,
+even if the session was detached while access was revoked.
 A live turn that finishes before its response arrives still counts.
 Replayed history of ended turns does not count. Name later turns or reconnect.
 The server fixes the target before any database wait, so a delayed Stop

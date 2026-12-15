@@ -113,7 +113,7 @@ export interface AcpRuntime {
  * Both versions auto-attach a view differing from the last locally sent context,
  * consume it on send, and allow a manual override until the view changes.
  * V2 reconnect restores known sent envelopes by message identity. Replay alone
- * lacks them. An uncertain draft retains its choice for the same view on remount.
+ * lacks them. An uncertain draft retains its choice whenever the same view returns.
  */
 export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const { agentId, draftSurface, view, protocolVersion, showSessions = false } = options;
@@ -195,6 +195,16 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const viewKey = viewInput && stableKey(viewInput);
   const contextScope = canInspect && viewKey !== undefined ? stableKey([agentId, activeSessionId, viewKey]) : undefined;
   if (recordOverride !== null && recordOverride.viewKey !== viewKey) setRecordOverride(null);
+  // Render and queued sends see the same choice even when the view arrives after reconnect.
+  const isRecordAttached = React.useCallback((log: ChatMessage[], sessionId: string | null, key: string, override: RecordOverride) => {
+    if (override?.viewKey === key) return override.attached;
+    if (endpoint?.protocol_version === 2 && sessionId) {
+      const retry = keys.retryChoice(chatDraftScope(draftSurface, sessionId), key);
+      if (retry !== undefined) return retry;
+    }
+    const last = log.findLast((message) => message.role === "user" && message.sentContext?.sessionId === sessionId && !message.deliveryFailed);
+    return last?.sentContext === undefined || stableKey(last.sentContext.view) !== key;
+  }, [draftSurface, endpoint?.protocol_version, keys]);
   const recordAttached = viewKey !== undefined && isRecordAttached(messages, activeSessionId, viewKey, recordOverride);
   const [permissions, setPermissions] = React.useState<AcpPermission[]>([]);
   const connectionRef = React.useRef<AcpClient | null>(null);
@@ -553,11 +563,6 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
           binding.replayContext = undefined;
           replayLog = null;
         }
-        if (connection.protocolVersion === 2 && binding.sessionId && viewRef.current && !recordOverrideRef.current) {
-          const viewKey = stableKey(viewRef.current);
-          const attached = keys.retryChoice(chatDraftScope(draftSurface, binding.sessionId), viewKey);
-          if (attached !== undefined) setRecordOverride({ viewKey, attached });
-        }
         connectionRef.current = connection;
         setClient(connection);
         setActiveSessionId(bindingRef.current?.sessionId ?? null);
@@ -589,7 +594,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       ++generation;
       tearDown(readOnlyRef.current);
     };
-  }, [agentId, protocolVersion, readOnly, reconnectNonce, mintEndpoint, t, bindSession, resetSession, finishOperation, forgetSession, refreshSessionAccess, applyConfigOptions, applyUpdate, dismissPermissions, queryClient, setMessages, setStatus, listOptionsRef, optionsRef, readOnlyRef, refreshRef, actionsRef, unloadNativeTranscript, draftSurface, keys, setRecordOverride, viewRef]);
+  }, [agentId, protocolVersion, readOnly, reconnectNonce, mintEndpoint, t, bindSession, resetSession, finishOperation, forgetSession, refreshSessionAccess, applyConfigOptions, applyUpdate, dismissPermissions, queryClient, setMessages, setStatus, listOptionsRef, optionsRef, readOnlyRef, refreshRef, actionsRef, unloadNativeTranscript]);
 
   const createSession = React.useCallback(async (operation: SessionOperation) => {
     const { connection } = operation;
@@ -753,7 +758,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
         if (connection.protocolVersion === 1) { setV1Running(false); dismissPermissions(); refreshRef.current(); }
       }
     }
-  }, [actionsRef, agentId, beginOperation, createSession, dismissPermissions, draftSurface, finishOperation, keys, operationIsCurrent, optionsRef, publishCreated, queryClient, queryKey, readOnlyRef, refreshRef, renderPrompt, setMessages, setRecordOverride, t, viewRef]);
+  }, [actionsRef, agentId, beginOperation, createSession, dismissPermissions, draftSurface, finishOperation, isRecordAttached, keys, operationIsCurrent, optionsRef, publishCreated, queryClient, queryKey, readOnlyRef, refreshRef, renderPrompt, setMessages, setRecordOverride, t, viewRef]);
   const onCancel = React.useCallback(async (): Promise<void> => {
     const connection = connectionRef.current;
     const binding = bindingRef.current;
@@ -898,13 +903,6 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     availableCommands: session.availableCommands, imageSupported, recordAttached,
     attachRecord, clearRecord, contextScope, dataAccessSessionId, dataAccessSessionPending, renderContext, permissions, answerPermission, sessions,
   };
-}
-
-/** One attach/consume/toggle rule for both protocol carriers and queued sends. */
-function isRecordAttached(log: ChatMessage[], sessionId: string | null, viewKey: string, override: RecordOverride): boolean {
-  if (override?.viewKey === viewKey) return override.attached;
-  const last = log.findLast((message) => message.role === "user" && message.sentContext?.sessionId === sessionId && !message.deliveryFailed);
-  return last?.sentContext === undefined || stableKey(last.sentContext.view) !== viewKey;
 }
 
 function parseEndpoint(data: DocumentType<typeof AgentChatEndpointMutation> | undefined, unsupported: string, invalid: string, explicit?: 1 | 2): AgentChatEndpoint {

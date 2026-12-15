@@ -36,9 +36,11 @@ class WebsocketTransport:
     def __init__(self, consumer: _AgentACPConsumer) -> None:
         self.consumer = consumer
         self.messages: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
-        self.authentication_lost = False
+        self.closed = False
 
     def feed(self, data: bytes) -> None:
+        if self.closed:
+            return
         for record in data.splitlines():
             if not record.strip():
                 continue
@@ -55,21 +57,28 @@ class WebsocketTransport:
         return message if message is not None and await self._authenticated() else None
 
     async def send(self, message: dict[str, Any]) -> None:
-        if await self._authenticated():
+        # The SDK only observes successful sends. A lost response or update
+        # makes the stream ambiguous, so recovery must start on a new socket.
+        try:
+            if not await self._authenticated():
+                raise ConnectionError("ACP WebSocket closed")
             await self.consumer.send(text_data=json.dumps(message, separators=(",", ":")) + "\n")
+        except BaseException:
+            await self.close(code=1011)
+            raise
 
     async def _authenticated(self) -> bool:
-        if self.authentication_lost:
-            return False
-        valid = await self.consumer.validate_session()
-        if not valid and not self.authentication_lost:
-            self.authentication_lost = True
-            await self.close()
-            await self.consumer.close(code=4401)
-        return valid and not self.authentication_lost
+        if not self.closed and not await self.consumer.validate_session():
+            await self.close(code=4401)
+        return not self.closed
 
-    async def close(self) -> None:
+    async def close(self, *, code: int | None = None) -> None:
+        if self.closed:
+            return
+        self.closed = True
         self.messages.put_nowait(None)
+        if code is not None:
+            await self.consumer.close(code=code)
 
 
 class _AgentACPConsumer(AsyncWebsocketConsumer):
@@ -111,7 +120,7 @@ class _AgentACPConsumer(AsyncWebsocketConsumer):
         self.transport = WebsocketTransport(self)
 
         def build(connection: Any, adapter: type[SessionAgent]) -> Any:
-            self.adapter = adapter(connection, self.scope["user"], agent, self.close)
+            self.adapter = adapter(connection, self.scope["user"], agent, self.transport.close)
             return self.adapter
 
         self.connection = AgentProtocolRouter(

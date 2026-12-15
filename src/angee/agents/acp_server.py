@@ -11,7 +11,7 @@ import logging
 import traceback
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import suppress
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import wraps
 from importlib import metadata
@@ -96,14 +96,8 @@ class _Attachment:
     turns: dict[str, _Delivery] = field(default_factory=dict)
     pending: dict[str, Any] = field(default_factory=dict)
     state: tuple[str, str | None] | None = None
-    last_index: int = 0
-    first_live_pk: int | None = None
     foreground_pk: int | None = None
     config_options: list[dict[str, Any]] | None = None
-
-    def first_open_turn_pk(self) -> int | None:
-        """Only the first live bracket on this attachment is unambiguous without a turn id."""
-        return self.first_live_pk if self.foreground_pk == self.first_live_pk else None
 
     def update_inspection(self, inspection: bool) -> bool:
         changed = self.inspection != inspection
@@ -111,7 +105,6 @@ class _Attachment:
         return changed
 
     def observe(self, turn: Any, *, historical: bool = False) -> _Delivery:
-        self.last_index = max(self.last_index, turn.index)
         turn_id = str(turn.sqid)
         delivery = self.turns.setdefault(turn_id, _Delivery(historical=historical))
         if delivery.status not in STOP_REASONS:
@@ -176,11 +169,10 @@ class SessionAgent(ABC):
             context=context,
             actor=self.user,
         )
-        await self._attach(session)
         return self.schema.NewSessionResponse.model_validate(
             {
                 "sessionId": str(session.sqid),
-                "configOptions": await self._configuration_snapshot(session),
+                "configOptions": await self._attach_with_config(session),
             }
         )
 
@@ -235,8 +227,7 @@ class SessionAgent(ABC):
 
     async def _resume(self, session_id: str, *, replay: bool, response: Any) -> Any:
         session = await self._db(self._session, session_id)
-        await self._attach(session, replay=replay)
-        return response.model_validate({"configOptions": await self._configuration_snapshot(session)})
+        return response.model_validate({"configOptions": await self._attach_with_config(session, replay=replay)})
 
     @rpc_operation
     async def prompt(self, session_id: str, prompt: list[Any], **kwargs: Any) -> Any:
@@ -252,8 +243,7 @@ class SessionAgent(ABC):
             else:
                 raise RequestError(-32602, "Only text and resource links are supported.")
         session = await self._db(self._session, session_id)
-        await self._attach(session)
-        async with self.lock:
+        async with self._attached(session):
             turn = await self._db(
                 session.post,
                 "\n".join(blocks),
@@ -359,8 +349,9 @@ class SessionAgent(ABC):
 
         return await database_sync_to_async(scoped, thread_sensitive=thread_sensitive)()
 
-    async def _attach(self, session: Any, *, replay: bool | None = None) -> None:
-        """Only explicit load/resume requests a replay or a current-state snapshot."""
+    @asynccontextmanager
+    async def _attached(self, session: Any, *, replay: bool | None = None) -> AsyncIterator[str]:
+        """Keep restoration and the request's registration atomic with respect to the follower."""
         if self.follower is None:
             self.follower = asyncio.create_task(self._follow(), name="angee-acp-changes")
         ready = asyncio.gather(self.ready.wait(), self.session_ready.wait(), self.group_ready.wait())
@@ -373,16 +364,17 @@ class SessionAgent(ABC):
             await asyncio.gather(ready, return_exceptions=True)
         async with self.lock:
             session_id = str(session.sqid)
-            if session_id in self.attachments and replay is None:
-                return
-            if session_id not in self.attachments:
+            is_new = session_id not in self.attachments
+            if is_new:
                 inspection = await self._db(
                     lambda: session.with_actor(self.user).has_access('manage'), thread_sensitive=False,
                 )
                 self.attachments[session_id] = _Attachment(session, inspection)
-            await self._restore(session_id, self._turn_batches(session_id), replay=replay)
+            if is_new or replay is not None:
+                await self._restore(session_id, self._turn_batches(session_id), replay=replay)
             if replay is not None and session_id in self.attachments:
                 await self._report_state(session_id)
+            yield session_id
 
     async def _observe(self, session_id: str, turn: Any) -> None:
         self.attachments[session_id].observe(turn)
@@ -391,7 +383,7 @@ class SessionAgent(ABC):
         self,
         session_id: str,
         *,
-        after: int = -1,
+        after_id: str | None = None,
         through: int | None = None,
     ) -> AsyncIterator[list[Any]]:
         """Read a bounded range of visible session indices without retaining past journals."""
@@ -399,6 +391,14 @@ class SessionAgent(ABC):
         def turns() -> Any:
             return self._session(session_id).turns.with_actor(self.user).order_by("index")
 
+        after = -1
+        if after_id is not None:
+            # Deleting a suffix permits index reuse. Only a surviving turn
+            # proves which prefix has already been seen on this attachment.
+            after = await self._db(
+                lambda: turns().filter(sqid=after_id).values_list("index", flat=True).first() or 0,
+                thread_sensitive=False,
+            )
         if through is None:
             through = await self._db(
                 lambda: turns().values_list("index", flat=True).last(),
@@ -573,9 +573,8 @@ class SessionAgent(ABC):
                 async with self.lock:
                     await self._report_configuration(payload.id)
 
-    async def _configuration_snapshot(self, session: Any) -> list[dict[str, Any]]:
-        session_id = str(session.sqid)
-        async with self.lock:
+    async def _attach_with_config(self, session: Any, *, replay: bool | None = None) -> list[dict[str, Any]]:
+        async with self._attached(session, replay=replay) as session_id:
             options = await self._db(lambda: self._config_options(self._session(session_id)))
             if attachment := self.attachments.get(session_id):
                 attachment.config_options = options
@@ -691,9 +690,7 @@ class SessionAgent(ABC):
 
     async def _update(self, session_id: str, update: dict[str, Any]) -> None:
         note = self.notification_schema.model_validate({"sessionId": session_id, "update": update})
-        # The SDK can close its connection between authorization and delivery.
-        with suppress(ConnectionError):
-            await self.connection.session_update(session_id=session_id, update=note.update)
+        await self.connection.session_update(session_id=session_id, update=note.update)
 
     async def _status_changed(self, session_id: str, turn: Any, failure: str | None) -> None:
         pass
@@ -853,6 +850,11 @@ class V2SessionAgent(SessionAgent):
     notification_schema = v2.UpdateSessionNotification
     config_id_key = "configId"
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        # Revocation drops the attachment, but cannot make an unnamed Stop unambiguous again.
+        self.first_live_pk: dict[str, int] = {}
+
     @rpc_operation
     async def initialize(self, protocol_version: int, **kwargs: Any) -> Any:
         return v2.InitializeResponse.model_validate(
@@ -870,8 +872,8 @@ class V2SessionAgent(SessionAgent):
         target = None
         if turn_id is None:
             attachment = self.attachments.get(session_id)
-            target = attachment.first_open_turn_pk() if attachment else None
-            if target is None:
+            target = self.first_live_pk.get(session_id)
+            if target is None or attachment is None or attachment.foreground_pk != target:
                 logger.info("ambiguous Stop ignored for session %s", session_id)
                 return
         session = await self._db(self._session, session_id)
@@ -889,9 +891,12 @@ class V2SessionAgent(SessionAgent):
     async def _observe(self, session_id: str, turn: Any) -> None:
         """Fill missed admissions before echoing a later prompt on any surface."""
         attachment = self.attachments[session_id]
-        if turn.index > attachment.last_index + 1:
-            async for batch in self._turn_batches(session_id, after=attachment.last_index, through=turn.index - 1):
+        if turn.index > 1 and str(turn.sqid) not in attachment.turns:
+            cursor = next(reversed(attachment.turns), None)
+            async for batch in self._turn_batches(session_id, after_id=cursor, through=turn.index - 1):
                 for earlier in batch:
+                    if str(earlier.sqid) in attachment.turns:
+                        continue
                     attachment.observe(earlier)
                     if not await self._echo_pending(session_id, earlier):
                         raise PermissionDenied
@@ -953,11 +958,13 @@ class V2SessionAgent(SessionAgent):
             for turn in batch:
                 turn_id = str(turn.sqid)
                 was_pending = prior.pop(turn_id, None) is not None
+                # A retry opts in only its own turn. Full replay clears turns above.
+                if not was_pending and turn_id in attachment.turns:
+                    continue
                 ended = turn.status in STOP_REASONS
                 historical = historical and ended and not was_pending
                 if historical:
-                    attachment.last_index = max(attachment.last_index, turn.index)
-                    attachment.turns.setdefault(turn_id, _Delivery(historical=True))
+                    attachment.turns[turn_id] = _Delivery(historical=True)
                     continue
                 delivery = attachment.observe(turn, historical=ended)
                 if replay and was_pending:
@@ -1049,8 +1056,8 @@ class V2SessionAgent(SessionAgent):
             if opening:
                 await self._state(session_id, "running", None, foreground=turn)
                 delivery.started = True
-                if not delivery.historical and attachment.first_live_pk is None:
-                    attachment.first_live_pk = turn.pk
+                if not delivery.historical:
+                    self.first_live_pk.setdefault(session_id, turn.pk)
             journal, failure, notice = projected
             updates = [self._v2_update(turn, start, update) for start, _, update in journal]
             for update in self._snapshot_updates(updates) if snapshot and opening else updates:

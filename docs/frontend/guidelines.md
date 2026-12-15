@@ -1748,8 +1748,9 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   attachment from the session's sent prompts: first/changed views attach automatically,
   sending consumes the badge, and users can remove or reattach it. Replayed history
   without a known normalized envelope starts unsent. For an uncertain v2 draft,
-  restore the same view's attachment choice from the key owner on remount.
-  The person can still change it. V2 sends context on session creation and
+  both the badge and the send use the key owner's choice whenever the same
+  normalized view returns. A manual toggle takes precedence.
+  V2 sends context on session creation and
   attached prompts for server rendering. V1 retains its rendered carrier.
   General chats omit the view and use neither carrier. Native assistant-ui
   thread/message identities follow ACP session/message ids.

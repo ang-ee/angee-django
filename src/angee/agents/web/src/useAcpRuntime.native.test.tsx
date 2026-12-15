@@ -1201,7 +1201,13 @@ test("Stop rejects a committed foreground action while the next turn awaits Reac
   await waitFor(() => expect(agent.cancels).toEqual([{ sessionId: "s-1", _meta: { angee: { turnId: "turn-m-2" } } }]));
 });
 
-test.each([false, true])("remount preserves an uncertain attachment decision until edited (edit $0)", async (edit) => {
+test.each([
+  { route: "same view", edit: false },
+  { route: "same view", edit: true },
+  { route: "late view", edit: false },
+  { route: "away and back", edit: false },
+  { route: "away and back", edit: true },
+])("remount preserves an uncertain attachment decision ($route, edit $edit)", async ({ route, edit }) => {
   const agent = new FakeAcpAgent(2);
   const sessionId = agent.create();
   const providers = createAcpTestProviders(agent, 2, { sessionBootstrap: { session_id: sessionId } });
@@ -1209,12 +1215,12 @@ test.each([false, true])("remount preserves an uncertain attachment decision unt
   transport.open.mockImplementation(agent.open);
   let current!: ReturnType<typeof useAcpRuntime>;
   const result = { get current() { return current; } };
-  function Chat() {
+  function Chat({ view }: Pick<AcpRuntimeOptions, "view">) {
     const chat = useAcpRuntime({ agentId: "agt-1", knownSessionId: sessionId, draftSurface: "routed", view });
     useLayoutEffect(() => { current = chat; });
     return null;
   }
-  const page = render(<Chat />, { wrapper: providers.Provider });
+  const page = render(<Chat view={view} />, { wrapper: providers.Provider });
   await waitFor(() => expect(result.current.canPost).toBe(true));
   await send({ result }, agent, "Consume");
   await waitFor(() => expect(result.current.recordAttached).toBe(false));
@@ -1222,10 +1228,18 @@ test.each([false, true])("remount preserves an uncertain attachment decision unt
   agent.dropNextPromptResponse = true;
   await send({ result }, agent, "Detached");
   await waitFor(() => expect(result.current.status).toBe("closed"));
-  page.rerender(<Chat key="remounted" />);
+  page.rerender(<Chat key="remounted" view={route === "late view" ? undefined : view} />);
   await waitFor(() => expect(result.current.canPost).toBe(true));
-  expect(result.current.recordAttached).toBe(false);
-  if (edit) act(() => result.current.attachRecord());
+  if (route === "away and back") {
+    page.rerender(<Chat key="remounted" view={{ kind: "record", type: view.type, sqid: "record-2" }} />);
+    expect(result.current.recordAttached).toBe(true);
+  }
+  if (route !== "same view") page.rerender(<Chat key="remounted" view={{ ...view, displayLabel: "Restored" }} />);
+  expect.soft(result.current.recordAttached).toBe(false);
+  if (edit) {
+    act(() => result.current.attachRecord());
+    expect(result.current.recordAttached).toBe(true);
+  }
   await send({ result }, agent, "Detached");
   await waitFor(() => expect(result.current.operationPending).toBe(false));
   const [, first, retry] = promptKeys(agent);
