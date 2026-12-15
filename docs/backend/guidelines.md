@@ -1358,7 +1358,10 @@ declarations keep their shared-pk owner. An aspect whose precedence leaves PERSO
 out belongs to its native owner: a person's save writes those fields as an ordinary
 save. A person's create states no group whose values are all empty; clearing a
 field later is an edit and is stated. Retained statements protect their subject and
-every row they name from deletion, so a subject whose local rows stay deletable sets
+every row they name from deletion. A subject owner whose own hard deletion is admitted
+overrides `StatementsMixin.statement_purge_blocker()` and purges the subject's own rows
+first ([`purge_statements`](../../src/angee/provenance/statements.py)); everything else
+keeps the retained default. A subject whose local rows stay deletable sets
 `StatementsMixin.person_stances_once_stated`: a person's save states nothing until
 the row carries a statement (`carries_statements()`). Known debt: the first source
 assertion on such a row applies over its local values even from a plain stream,

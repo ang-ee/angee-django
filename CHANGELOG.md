@@ -10,6 +10,16 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A subject's owner may let its statements leave with it.** Statements stay
+  retained by default, and a subject carrying them still cannot be deleted. A
+  subject owner whose own hard deletion is admitted overrides
+  `StatementsMixin.statement_purge_blocker()`, which refuses by default; then
+  `subject.purge_statements(actor=actor)` deletes the subject's own statement
+  rows, records each deletion in the statement history, and the caller deletes
+  the subject in the same transaction. The actor needs `delete` on the subject.
+  A statement of another record that names, pairs or cites the subject refuses
+  the purge (`cited_by_statements()`). No migration or stack re-render.
+
 - **A check-logic version rechecks open records; sweeps start a bounded number
   of runs.** A result stays current while its record's content token is
   unchanged, so a fix to a check's rule left recorded results in place. Each
