@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
+from angee.base.testing.sources import production_sources
 from angee.messaging import identity
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -43,19 +44,6 @@ def test_messaging_identity_public_owner() -> None:
     assert identity.millis_to_utc("invalid") is None
 
 
-def _production_sources(root: Path) -> Iterator[tuple[Path, ast.Module]]:
-    """Read active Python sources, excluding migrations and test probes."""
-
-    for path in sorted(root.rglob("*.py")):
-        if (
-            {"migrations", "runtime_migrations", "tests"}.intersection(path.relative_to(root).parts)
-            or path.stem == "tests"
-            or path.stem.startswith("test_")
-        ):
-            continue
-        yield path, ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-
-
 def _blank_state_fields_without_null(tree: ast.Module) -> Iterator[int]:
     """Check direct and qualified StateField calls with literal blank=True."""
 
@@ -79,8 +67,7 @@ def test_blank_state_fields_use_null() -> None:
 
     violations = [
         f"{path.relative_to(PROJECT_ROOT).as_posix()}:{line}"
-        for root in (PROJECT_ROOT / "src/angee",)
-        for path, tree in _production_sources(root)
+        for path, tree in production_sources(PROJECT_ROOT / "src/angee")
         for line in _blank_state_fields_without_null(tree)
     ]
     assert not violations, "Declare blank StateFields with null=True:\n" + "\n".join(violations)
