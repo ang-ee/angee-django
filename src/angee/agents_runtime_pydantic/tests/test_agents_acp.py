@@ -42,6 +42,8 @@ from angee.agents.models import AgentSessionManager, JournalBatch, JournalResult
 from angee.agents.protocol import (
     ACP_PATH,
     PUBLIC_SOURCES_META,
+    TOOL_NOT_APPLIED,
+    TURN_EFFECT_UNKNOWN_NOTE,
     TURN_FAILED_STOP_REASON,
     TURN_FAILURE_CODE,
 )
@@ -241,7 +243,7 @@ def test_terminal_status_survives_untransportable_journal(chat, runner, version,
             session = await _row(sid, owner)
             await _wait_turn(session)
             await _worker(session)
-            assert len(rejected) == len(terminal) == 1
+            assert not rejected and len(terminal) == 1
             assert set(terminal[0]["changed_values"]) == {"status", "updated_at"}
             if version == 1:
                 assert (await peer.response(request))["result"] == {"stopReason": "end_turn"}
@@ -535,6 +537,8 @@ def test_disconnect_resume_running_turn_and_other_tab_cancel(
             completed = Peer(application, agent, cookie, version)
             await completed.connect()
             await completed.resume(session_id)
+            last_call = [u for u in completed.updates if "toolCallId" in u][-1]
+            assert last_call["status"] == "failed" and last_call["rawOutput"] == TOOL_NOT_APPLIED
             if version == 2:
                 assert completed.updates[-1]["stopReason"] == ("cancelled" if cancel else "end_turn")
                 assert completed.updates[0]["sessionUpdate"] == "user_message"
@@ -1109,7 +1113,7 @@ def test_prompt_context_reaches_each_turn_and_its_native_model_request(
         yield "Reply"
 
     monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(stream_function=respond))
-    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected: [])
+    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution: [])
 
     async def scenario() -> None:
         peer = Peer(application, agent, cookie, version)
@@ -1345,17 +1349,16 @@ def test_v2_ordinary_participant_sees_public_tool_activity_and_settled_text(chat
                 "sessionUpdate": "tool_call",
                 "toolCallId": "lookup",
                 "title": "Lookup",
-                "kind": "read",
                 "status": "pending",
                 "rawInput": {"record": "Private arguments"},
             }
         )
+        drivers.dispatch_tool(emit, "lookup", title="Lookup", raw_input={"record": "Private arguments"})
         emit(
             {
                 "sessionUpdate": "tool_call_update",
                 "toolCallId": "lookup",
                 "status": "completed",
-                "content": [{"type": "content", "content": {"type": "text", "text": "Found"}}],
                 "rawOutput": {"text": "Private output"},
                 "_meta": {PUBLIC_SOURCES_META: {"references": [reference]}},
             }
@@ -1378,11 +1381,11 @@ def test_v2_ordinary_participant_sees_public_tool_activity_and_settled_text(chat
         await peer.state("idle", "end_turn")
         assert all(update["sessionUpdate"] != "agent_thought_chunk" for update in peer.updates)
         tools = [u for u in peer.updates if u["sessionUpdate"] == "tool_call_update"]
-        assert [u["status"] for u in tools] == ["pending", "completed"]
+        assert [u["status"] for u in tools] == ["pending", "in_progress", "completed"]
         assert tools[0]["title"] == "Tool"
         assert all("content" not in update or not update["content"] for update in tools)
-        assert "rawInput" not in tools[0] and "rawOutput" not in tools[1]
-        assert tools[1]["_meta"] == {PUBLIC_SOURCES_META: {"references": [reference]}}
+        assert all("rawInput" not in item and "rawOutput" not in item for item in tools)
+        assert tools[-1]["_meta"] == {PUBLIC_SOURCES_META: {"references": [reference]}}
         assert all(private not in str(peer.updates) for private in ("Found", "Thinking", "Answer"))
         assert peer.updates[-2]["content"]["text"] == "Reply"
         await peer.socket.disconnect()
@@ -1559,6 +1562,7 @@ def test_v2_resume_mid_second_queued_turn_keeps_its_bracket_open(
             release.set()
             await worker
             await replay.settlements(2)
+            assert replay.updates[-3]["rawOutput"] == TOOL_NOT_APPLIED
             assert replay.updates[-2]["content"]["text"] == "Reply"
             assert [u.get("state", u["sessionUpdate"]) for u in replay.updates][-2:] == ["agent_message_chunk", "idle"]
             await replay.socket.disconnect()
@@ -1669,6 +1673,7 @@ def test_v2_segments_keep_arrival_order_and_ids_across_flushes_snapshot_and_repl
         emit(_chunk("Before"))
         emit(_chunk(" more"))
         emit({"sessionUpdate": "tool_call", "toolCallId": "lookup", "title": "Lookup", "status": "pending"})
+        drivers.dispatch_tool(emit, "lookup", title="Lookup", raw_input={})
         emit({"sessionUpdate": "tool_call_update", "toolCallId": "lookup", "status": "completed"})
         emit(_chunk("After"))
         emit(_chunk("Thinking", thought=True))
@@ -1694,7 +1699,7 @@ def test_v2_segments_keep_arrival_order_and_ids_across_flushes_snapshot_and_repl
                 await peer.receive()
             assert not any(u["sessionUpdate"] in ("agent_message_chunk", "agent_thought_chunk") for u in peer.updates)
             tools = [u for u in peer.updates if u["sessionUpdate"] == "tool_call_update"]
-            assert [u["toolCallId"] for u in tools] == [f"{turn.sqid}:tool:2"] * 2
+            assert [u["toolCallId"] for u in tools] == [f"{turn.sqid}:tool:2"] * 3
             snapshot = Peer(application, agent, cookie, 2)
             await snapshot.connect()
             await snapshot.resume(sid, replay=False)
@@ -1706,7 +1711,7 @@ def test_v2_segments_keep_arrival_order_and_ids_across_flushes_snapshot_and_repl
             await worker
             await peer.settlements(1)
             await snapshot.settlements(1)
-            assert peer.updates[-2]["messageId"] == snapshot.updates[-2]["messageId"] == f"{turn.sqid}:agent:8"
+            assert peer.updates[-2]["messageId"] == snapshot.updates[-2]["messageId"] == f"{turn.sqid}:agent:9"
             await snapshot.socket.disconnect()
             replay = Peer(application, agent, cookie, 2)
             await replay.connect()
@@ -2337,5 +2342,54 @@ def test_lost_terminal_event_is_reconciled_before_the_next_bracket(chat: Any, de
             assert idle.get("stopReason") == (None if deleted_on_resume else "cancelled")
         finally:
             await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("admitted", [True, False])
+def test_unknown_marker_and_advice_reach_acp_clients(chat, runner, version, admitted):
+    agent, owner, application, _ = chat
+    cookie = _cookie(owner)
+
+    def invoke(session, turn, emit):
+        emit(drivers.tool_call_updates("write", "raw")[0])
+        if admitted:
+            emit.open_call("raw", title="write", raw_input={})
+
+    runner.during_turn = invoke
+
+    def check(updates):
+        last = [item for item in updates if "toolCallId" in item][-1]
+        assert last["toolCallId"] != "raw" and last["status"] == "failed"
+        assert ((last.get("_meta") or {}).get("angee/outcome") == "unknown") == admitted
+        notices = [u for u in updates if TURN_EFFECT_UNKNOWN_NOTE in str(u)]
+        assert len(notices) == int(admitted)
+        if admitted and version == 1:
+            assert notices[0]["content"]["text"] == "\n\n" + TURN_EFFECT_UNKNOWN_NOTE
+        if admitted and version == 2:
+            assert notices[0]["messageId"].endswith(":notice") and notices[0]["sessionUpdate"] == "agent_message"
+
+    async def scenario():
+        peer = Peer(application, agent, cookie, version)
+        await peer.connect()
+        sid = await peer.new()
+        request = await peer.prompt(sid, "Do it")
+        if version == 2:
+            await peer.response(request)
+        session = await _row(sid, owner)
+        await _wait_turn(session)
+        await _worker(session)
+        if version == 1:
+            assert (await peer.response(request))["result"]["stopReason"] == "end_turn"
+        else:
+            await peer.state("idle", "end_turn")
+        check(peer.updates)
+        await peer.socket.disconnect()
+        replay = Peer(application, agent, cookie, version)
+        await replay.connect()
+        await replay.resume(sid)
+        check(replay.updates)
+        await replay.socket.disconnect()
 
     asyncio.run(scenario())

@@ -20,6 +20,7 @@ export type ChatPart = (
       title?: string;
       name?: string;
       status: string;
+      outcome?: "unknown";
       input?: JsonValue;
       output?: unknown;
       content?: ToolCallContent[];
@@ -98,10 +99,10 @@ export function convertMessage(message: ChatMessage): ThreadMessageLike {
           type: "tool-call" as const,
           toolCallId: part.id,
           toolName: part.title || part.name || "",
-          args: { status: part.status, sources: part.sources ?? null, input: part.input ?? null },
+          args: { status: part.status, outcome: part.outcome ?? null, sources: part.sources ?? null, input: part.input ?? null },
           argsText: "",
           result: output === undefined ? blocks : blocks ? { output, content: blocks } : output,
-          isError: part.status === "failed",
+          isError: part.status === "failed" && part.outcome !== "unknown",
         };
       }
       default: {
@@ -282,6 +283,7 @@ function upsertToolPart(parts: ChatPart[], update: ToolUpdateFields, create: boo
 /** Omitted ACP fields keep their previous value. Null clears the corresponding field. */
 function mergeToolPart(existing: ToolPart | undefined, update: ToolUpdateFields): ToolPart {
   const sources = update._meta?.[ACP_SOURCES_META_KEY];
+  const outcome = update._meta?.["angee/outcome"];
   return {
     kind: "tool",
     id: update.toolCallId,
@@ -291,6 +293,7 @@ function mergeToolPart(existing: ToolPart | undefined, update: ToolUpdateFields)
     input: update.rawInput === undefined ? existing?.input : jsonValueFromUnknown(update.rawInput),
     output: update.rawOutput === undefined ? existing?.output : update.rawOutput,
     content: update.content === undefined ? existing?.content : update.content ?? undefined,
+    outcome: update._meta === null ? undefined : outcome === undefined ? existing?.outcome : outcome === "unknown" ? outcome : undefined,
     sources: update._meta === null ? undefined : sources === undefined ? existing?.sources : jsonObjectFromUnknown(sources),
   };
 }

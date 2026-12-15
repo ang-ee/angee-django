@@ -5,13 +5,13 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from datetime import datetime
 from threading import RLock
 from types import TracebackType
-from typing import ClassVar, Protocol, cast
+from typing import Any, ClassVar, Protocol, cast
 
 from asgiref.sync import sync_to_async
 from django.apps import apps
@@ -26,7 +26,7 @@ REQUIRED_MESSAGE = "A captured write requires an open changeset."
 
 
 class ChangesetRequired(Exception):
-    """A captured write has no logical attribution boundary."""
+    """The current connection has no usable attribution boundary."""
 
 
 def changeset_model_label() -> str:
@@ -83,37 +83,119 @@ class _ChangesetRow:
     persisted: bool = False
     pending_commit: Callable[[], None] | None = None
 
+    def pending(self) -> bool:
+        """Django drops this marker when the insert's managed savepoint rolls back."""
+        return self.pending_commit is not None and any(
+            entry[1] is self.pending_commit for entry in connection.run_on_commit
+        )
+
 
 class _ChangesetBoundary:
     """Shared facts of one logical boundary, stored as one row per writing thread and actor.
 
     Django connections are per thread, so a row's insert must share the thread
-    and transaction of the captured writes that reference it; ``copy_context().run``
-    in a worker pool therefore records its own row under the boundary's facts.
+    and transaction of the captured writes that reference it. A worker pool
+    can record its own rows unless an operation requires a single connection.
     A row per actor keeps attribution exact when one boundary serves several
     actors, such as a per-event trigger loop. Every row closes with the boundary.
     """
 
-    def __init__(self, facts: dict[str, object], *, defaults: bool) -> None:
-        self.facts = facts
-        self.explicit = set() if defaults else set(facts)
-        self.rows: dict[tuple[threading.Thread, str], _ChangesetRow] = {}
-        self.failed = False
+    def __init__(
+        self,
+        facts: dict[str, object],
+        *,
+        defaults: bool,
+        transactional: bool | None,
+        parent: _ChangesetBoundary | None,
+    ) -> None:
+        # A nested fresh claim owns its rows, but the operation owns the
+        # decision to commit, even after the claim's context has closed.
+        self.operation: _ChangesetBoundary | None = parent.operation if parent else None
+        self.owner = transaction.get_connection() if transactional is not None else None
+        self.transactional = transactional is True
+        if self.owner is not None:
+            self.operation = self
         self.lock = RLock()
+        self.facts = facts
+        if self.operation is not None and self.operation.transactional and parent is not None:
+            with parent.lock:
+                self.facts = parent.facts | facts
+        self.explicit = set() if defaults else set(self.facts)
+        self.rows: dict[tuple[threading.Thread, str], _ChangesetRow] = {}
+        self.staged: dict[Callable[[], None], tuple[Callable[[], None], bool]] = {}
+        self.failed = False
+        self.savepoint_depth = 0
 
     def mark_failed(self) -> None:
-        self.failed = True
+        (self.operation or self).failed = True
+
+    def require_owner_connection(self) -> None:
+        """Refuse before a copied context can change the operation's facts or write a row."""
+        if self.operation is not None and self.operation.owner is not transaction.get_connection():
+            self.mark_failed()
+            raise ChangesetRequired("Attribution requires the operation's owning connection.")
+
+    @property
+    def in_transaction(self) -> bool:
+        """Only the operation's own connection shares its savepoints and commit queue."""
+        return (
+            self.operation is not None
+            and self.operation.transactional
+            and self.operation.owner is transaction.get_connection()
+            and connection.in_atomic_block
+        )
+
+    @contextmanager
+    def observe_savepoints(self) -> Iterator[None]:
+        """Count live Django savepoints, including those absent from atomic()'s stack."""
+        ops = connection.ops
+        create = ops.savepoint_create_sql("").removesuffix(ops.quote_name(""))
+        release = ops.savepoint_commit_sql("").removesuffix(ops.quote_name(""))
+
+        def observe(execute: Any, sql: str, params: Any, many: bool, context: Any) -> Any:
+            result = execute(sql, params, many, context)
+            if isinstance(sql, str):
+                if sql.startswith(create):
+                    self.savepoint_depth += 1
+                elif sql.startswith(release):
+                    self.savepoint_depth -= 1
+            return result
+
+        with connection.execute_wrapper(observe):
+            yield
+
+    def require_managed_savepoints(self) -> None:
+        # Explicit savepoints don't participate in Django's on_commit bookkeeping.
+        # Latch the refusal through any subsequent rollback and replacement write.
+        if self.savepoint_depth != sum(sid is not None for sid in connection.savepoint_ids):
+            self.mark_failed()
+
+    def stage(self, apply: Callable[[], None], *, on_rollback: bool = False) -> None:
+        """At close, count surviving captures and reject discarded refinements."""
+
+        def marker() -> None:
+            pass
+
+        self.staged[marker] = apply, on_rollback
+        transaction.on_commit(marker)
 
     @property
     def recording(self) -> bool:
         return any(row.pending_commit is not None or row.persisted for row in self.rows.values())
 
     def refine(self, facts: dict[str, object]) -> None:
+        if not facts:
+            return
+        self.require_owner_connection()
         with self.lock:
             for name, value in facts.items():
                 previous = self.facts.get(name)
                 if previous != value and (name in self.explicit or self.recording):
                     raise ValueError(f"Conflicting changeset {name}: {previous!r} and {value!r}.")
+            if self.operation is not None and facts.keys() - self.explicit and self.in_transaction:
+                self.operation.require_managed_savepoints()
+                # Savepoints cannot restore these in-memory facts or the row instances.
+                self.operation.stage(self.operation.mark_failed, on_rollback=True)
             self.facts.update(facts)
             self.explicit.update(facts)
             for row in self.rows.values():
@@ -143,17 +225,16 @@ class _ChangesetBoundary:
             return row
 
     def capture(self, *, record: bool) -> ChangesetLike:
+        self.require_owner_connection()
+        if record and self.operation is not None and self.in_transaction:
+            self.operation.require_managed_savepoints()
         row = self.row()
         instance = row.instance
         if not row.attributed:
             instance.change_reason = cast(str, self.facts.get("change_reason", instance.ambient_attribution()[1]))
             row.attributed = True
         if record and not row.persisted:
-            # Django removes callbacks on savepoint/transaction rollback and
-            # retains them on savepoint release. The queue owns that distinction.
-            if row.pending_commit is None or not any(
-                entry[1] is row.pending_commit for entry in connection.run_on_commit
-            ):
+            if not row.pending():
                 instance._set_pk_val(None)
                 instance._state.adding = True
                 instance.save(force_insert=True)
@@ -177,11 +258,24 @@ class _ChangesetBoundary:
     def close(self, outcome: str) -> None:
         with self.lock:
             rows = list(self.rows.values())
+            if self.staged:
+                pending = {id(entry[1]) for entry in connection.run_on_commit}
+                for marker, (apply, on_rollback) in self.staged.items():
+                    rolled_back = id(marker) not in pending
+                    if rolled_back == on_rollback:
+                        apply()
+            if self.failed:
+                if self.operation is self and self.in_transaction:
+                    transaction.set_rollback(True)
+                    return
+                outcome = "failure"
         for row in rows:
-            try:
-                self._close_row(row, outcome)
-            except Exception:
-                logger.exception("Could not close changeset %s", row.instance.pk)
+            if self.in_transaction:
+                # A failing callback must never strand a committed MCP write with open attribution.
+                if not connection.needs_rollback and (row.persisted or row.pending()):
+                    row.instance.close(outcome)
+                continue
+            self._close_row(row, outcome)
 
     @staticmethod
     def _close_row(row: _ChangesetRow, outcome: str) -> None:
@@ -193,10 +287,13 @@ class _ChangesetBoundary:
             with transaction.atomic():
                 instance.close(outcome)
 
-        if connection.in_atomic_block:
-            transaction.on_commit(close_persisted, robust=True)
-        else:
-            close_persisted()
+        try:
+            if connection.in_atomic_block:
+                transaction.on_commit(close_persisted, robust=True)
+            else:
+                close_persisted()
+        except Exception:
+            logger.exception("Could not close changeset %s", instance.pk)
 
 
 _current_changeset: ContextVar[_ChangesetBoundary | None] = ContextVar("angee_current_changeset", default=None)
@@ -243,6 +340,24 @@ def current_changeset(*, required: bool = False, record: bool = False) -> Change
     return boundary.capture(record=record) if required or record else boundary.row().instance
 
 
+def record_captures(label: str, count: int) -> None:
+    """Count durable history at commit, or at transactional closure for a separate write."""
+    boundary = _open_boundary()
+    if boundary is None or not changeset_model_label():
+        return
+    boundary.require_owner_connection()
+    row = boundary.row()
+
+    def accumulate() -> None:
+        row.instance.touched.append(label)
+        row.instance.counts[label] = row.instance.counts.get(label, 0) + count
+
+    if boundary.in_transaction:
+        boundary.stage(accumulate)
+    else:
+        transaction.on_commit(accumulate)
+
+
 def require_changeset(*, record: bool = False) -> ChangesetLike:
     """Return attribution for an operation that cannot run without its storage."""
 
@@ -267,14 +382,23 @@ class ChangesetContext:
     so an async entrypoint never hops threads for the request itself.
     """
 
-    def __init__(self, facts: dict[str, object], *, fresh: bool, process: bool = False) -> None:
+    def __init__(
+        self,
+        facts: dict[str, object],
+        *,
+        fresh: bool,
+        process: bool = False,
+        transactional: bool | None = None,
+    ) -> None:
         self.facts = facts
+        self.transactional = transactional
         self.fresh = fresh
         self.process = process
         self.previous_process: _ChangesetBoundary | None = None
         self.boundary: _ChangesetBoundary | None = None
         self.joined: _ChangesetBoundary | None = None
         self.token: Token[_ChangesetBoundary | None] | None = None
+        self.stack = ExitStack()
 
     def __enter__(self) -> Callable[[], None]:
         global _process_boundary
@@ -283,7 +407,14 @@ class ChangesetContext:
             existing.refine(self.facts)
             self.joined = existing
             return existing.mark_failed
-        self.boundary = _ChangesetBoundary(self.facts, defaults=self.fresh)
+        self.boundary = _ChangesetBoundary(
+            self.facts,
+            defaults=self.fresh,
+            transactional=self.transactional,
+            parent=existing,
+        )
+        if self.transactional:
+            self.stack.enter_context(self.boundary.observe_savepoints())
         self.token = _current_changeset.set(self.boundary)
         if self.process:
             self.previous_process, _process_boundary = _process_boundary, self.boundary
@@ -298,10 +429,11 @@ class ChangesetContext:
             return None
         assert self.boundary is not None and self.token is not None
         _current_changeset.reset(self.token)
+        self.stack.close()
         if self.process:
             global _process_boundary
             _process_boundary = self.previous_process
-        return "failure" if exc_type is not None or self.boundary.failed else "success"
+        return "failure" if exc_type is not None else "success"
 
     def __exit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
@@ -317,7 +449,7 @@ class ChangesetContext:
         self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
     ) -> None:
         outcome = self._leave(exc_type)
-        if outcome is not None and self.boundary is not None and self.boundary.rows:
+        if outcome is not None and self.boundary is not None and (self.boundary.rows or self.boundary.operation):
             await sync_to_async(self.boundary.close)(outcome)
 
 
@@ -330,11 +462,21 @@ def changeset(
     origin: models.Model | None = None,
     occurred_at: datetime | None = None,
     fresh: bool = False,
+    transactional: bool | None = None,
     process: bool = False,
 ) -> ChangesetContext:
     """Open logical attribution, yielding a callback to mark a handled failure.
 
-    Entrypoints use ``fresh=True`` to own a boundary; their facts are defaults.
+    Entrypoints use ``fresh=True`` to own a boundary. Their facts are defaults.
+    Use ``transactional=True`` inside the owning mutation's outermost transaction.
+    Nested fresh claims inherit its transaction by default. A separate query uses
+    ``transactional=False`` to isolate its failure from any enclosing mutation.
+    Both operations require captured writes and refinements to use the
+    operation's connection. Only ``atomic()`` savepoints may surround them.
+    Fresh transactional entries inherit caller facts as defaults. Their rows
+    and failure state belong to that operation alone. A joined failure or
+    a savepoint rollback that discards a refinement forces the entire
+    operation to roll back, even if the caller caught the exception.
     Ad-hoc nested boundaries join and refine defaults before recording, while
     conflicting explicit facts fail fast. No boundary changes the ambient actor or
     grants authority. A changeset row is constructed when a caller needs the
@@ -359,7 +501,7 @@ def changeset(
         )
         if value is not None
     }
-    return ChangesetContext(facts, fresh=fresh, process=process)
+    return ChangesetContext(facts, fresh=fresh, process=process, transactional=transactional)
 
 
 @dataclass

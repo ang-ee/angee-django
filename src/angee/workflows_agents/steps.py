@@ -23,7 +23,7 @@ from angee.agents.models import (
     SessionStatus,
     TurnStatus,
 )
-from angee.agents.protocol import TURN_FAILURE_MESSAGE
+from angee.agents.protocol import TOOL_OUTCOME_UNKNOWN, TURN_EFFECT_UNKNOWN_NOTE, TURN_FAILURE_MESSAGE
 from angee.base.models.identity import instance_from_public_id, public_id_of
 from angee.base.validators import validate
 from angee.jobs.timeouts import task_time_budget
@@ -57,6 +57,8 @@ settling the fallback. A claim shorter than twice this leaves half of itself.
 ToolName = Annotated[str, StringConstraints(min_length=1)]
 """A tool's name as the agent calls it and its saved calls carry it in ``title``."""
 
+_UNNAMED_TOOL = "an unnamed tool"
+
 
 def conversation_timeout() -> timedelta:
     """Leave a queue allowance around the runtime's native worker time budget."""
@@ -82,9 +84,9 @@ class GroundingPolicy(BaseModel):
     search: tuple[ToolName, ...] = ()
     fetch: tuple[ToolName, ...] = ()
 
-    def unmet(self, calls: tuple[tuple[str, str | None], ...]) -> str | None:
+    def unmet(self, calls: tuple[tuple[str | None, str | None], ...]) -> str | None:
         """Name each requirement without a completed call, then every call the turn made."""
-        completed = {name for name, status in calls if status == "completed"}
+        completed = {name for name, status in calls if name and status == "completed"}
         missing = [
             f"{requirement} needs a completed {' or '.join(names)} call"
             for requirement in type(self).model_fields
@@ -92,7 +94,7 @@ class GroundingPolicy(BaseModel):
         ]
         if not missing:
             return None
-        made = ", ".join(f"{name} ({status})" for name, status in calls) or "no tools"
+        made = ", ".join(f"{name or _UNNAMED_TOOL} ({status})" for name, status in calls) or "no tools"
         return f"The agent answer is ungrounded: {'; '.join(missing)}. The turn called {made}."
 
 
@@ -264,6 +266,7 @@ class StartConversation(AgentStep[ConversationInput, ConversationOutput, StartCo
         prompt = self.prompt(ctx)
         agent = self.callable_agent(ctx)
         retained = ConversationState.model_validate(ctx.state) if ctx.state else None
+        warning = ""
         ungrounded: str | None = None
         if retained is not None:
             # Match the executor's session-before-turn lock order.
@@ -274,12 +277,22 @@ class StartConversation(AgentStep[ConversationInput, ConversationOutput, StartCo
             ):
                 raise ValidationError("The retained turn belongs to a different conversation.")
             if turn.status not in ACTIVE_TURN_STATUSES:
-                # Each call the settled turn made, by tool name and state only, never its arguments or output.
-                for tool, status in turn.tool_progress(actor=ctx.actor):
-                    ctx.note(f"Called {tool}: {status}.", tone="warning" if status == "failed" else "info",
-                             kind="tool_call", data={"tool": tool, "status": status})
-            if turn.status == TurnStatus.COMPLETED and turn.text.strip():
-                ungrounded = ctx.config.grounding.unmet(turn.tool_progress(actor=ctx.actor))
+                progress = turn.tool_progress(actor=ctx.actor)
+                if any(status == TOOL_OUTCOME_UNKNOWN for _, status in progress):
+                    # Per-call notes can exhaust the step's note limit.
+                    ctx.note(TURN_EFFECT_UNKNOWN_NOTE, tone="warning")
+                    warning = f" {TURN_EFFECT_UNKNOWN_NOTE}"
+                for tool, status in progress:
+                    label = "result unknown" if status == TOOL_OUTCOME_UNKNOWN else status
+                    tone = "warning" if status in ("failed", TOOL_OUTCOME_UNKNOWN) else "info"
+                    ctx.note(
+                        f"Called {tool or _UNNAMED_TOOL}: {label}.",
+                        tone=tone,
+                        kind="tool_call",
+                        data={"tool": tool, "status": status},
+                    )
+                if turn.status == TurnStatus.COMPLETED and turn.text.strip():
+                    ungrounded = ctx.config.grounding.unmet(progress)
             retry = ctx.step_run.retries > retained.retry and (
                 turn.status in (TurnStatus.FAILED, TurnStatus.CANCELED, TurnStatus.STOPPING) or ungrounded is not None
             )
@@ -314,16 +327,17 @@ class StartConversation(AgentStep[ConversationInput, ConversationOutput, StartCo
             )
         if turn.status == TurnStatus.COMPLETED:
             if ungrounded:
-                return ctx.fail(ungrounded)
+                return ctx.fail(ungrounded + warning)
             ctx.record(turn, "Agent answer")
             if ctx.config.output is not None:
                 # The runtime asked again with the reasons; an answer still outside the schema fails the step.
                 if turn.output is None:
-                    return ctx.fail("The agent did not answer with the requested object.")
+                    return ctx.fail("The agent did not answer with the requested object." + warning)
                 try:
                     validate(ctx.config.output, turn.output)
                 except ValidationError as error:
-                    return ctx.fail("The agent's answer does not match the output schema: " + "; ".join(error.messages))
+                    reason = "The agent's answer does not match the output schema: " + "; ".join(error.messages)
+                    return ctx.fail(reason + warning)
                 ctx.note("Agent prepared an answer.")
                 return ctx.done(ConversationOutput(
                     session=retained.session, turn=retained.turn, text=turn.text, output=turn.output,
@@ -334,9 +348,9 @@ class StartConversation(AgentStep[ConversationInput, ConversationOutput, StartCo
                 session=retained.session, turn=retained.turn, text=turn.text,
             ), outcome=outcome)
         if turn.status == TurnStatus.FAILED:
-            return ctx.fail(TURN_FAILURE_MESSAGE)
+            return ctx.fail(TURN_FAILURE_MESSAGE + warning)
         if turn.status == TurnStatus.CANCELED:
-            return ctx.fail(CANCEL_REPORTS.get(turn.admission_refusal, TURN_CANCELED_MESSAGE))
+            return ctx.fail(CANCEL_REPORTS.get(turn.admission_refusal, TURN_CANCELED_MESSAGE) + warning)
         if turn.status == TurnStatus.STOPPING:
             if retained.stopping_since is None:
                 retained.stopping_since = ctx.now

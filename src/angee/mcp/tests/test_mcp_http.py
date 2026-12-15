@@ -1,6 +1,7 @@
 """Mounted MCP host/origin validation composes the native FastMCP guard."""
 
 import asyncio
+from importlib import import_module
 from typing import Any
 
 import httpx
@@ -56,3 +57,21 @@ def test_mcp_mount_composes_native_host_and_origin_guard(
             assert asyncio.run(request()) == status
     finally:
         server.mcp_app.cache_clear()
+
+
+def test_asgi_builds_inside_the_serving_loop():
+    """Uvicorn imports the composed application in a running event loop."""
+
+    async def load():
+        application = import_module("angee.server.asgi").application
+        assert server.MOUNT_PATH in application.mounts
+        # Exercise a cold registry even if another test imported the ASGI module.
+        assert server.mcp_app()
+
+    server.mcp_app.cache_clear()
+    server.mcp_server.cache_clear()
+    try:
+        asyncio.run(load())
+    finally:
+        server.mcp_app.cache_clear()
+        server.mcp_server.cache_clear()

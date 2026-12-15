@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from copy import deepcopy
 from time import monotonic
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import httpx
 import pytest
@@ -21,8 +21,7 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from pydantic_ai import Agent as NativeAgent
-from pydantic_ai import DeferredToolRequests, DeferredToolResults, ModelRetry, RunContext, Tool, ToolOutput
-from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai import DeferredToolRequests, DeferredToolResults, Tool
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
@@ -43,7 +42,6 @@ from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.test import TestModel
-from pydantic_ai.output import OutputContext, OutputSpec
 from pydantic_ai.toolsets import ApprovalRequiredToolset
 from pydantic_ai.toolsets.function import FunctionToolset
 from rebac import actor_context, current_actor, system_context
@@ -60,10 +58,10 @@ from angee.agents_integrate_anthropic.backend import AnthropicInferenceBackend
 from angee.agents_integrate_ollama.backend import OllamaInferenceBackend
 from angee.agents_integrate_openai.backend import OpenAIInferenceBackend
 from angee.agents_runtime_pydantic import runner as pydantic_runner
-from angee.agents_runtime_pydantic.acp import updates_for_event
-from angee.agents_runtime_pydantic.runner import PydanticAISessionRunner, SessionOutput, _usage_limits
+from angee.agents_runtime_pydantic.acp import ToolEvents
+from angee.agents_runtime_pydantic.runner import PydanticAISessionRunner, _usage_limits
 from angee.agents_runtime_pydantic.tests.test_restricted_chat import _chat as restricted_chat
-from angee.agents_runtime_pydantic.toolsets import _transport_for
+from angee.agents_runtime_pydantic.toolsets import ToolRefused, _transport_for
 from angee.iam.testing import create_platform_admin
 from angee.integrate.credentials import CredentialKind
 
@@ -218,13 +216,14 @@ def test_acp_events_emit_reducer_shapes_and_one_tool_call() -> None:
         PartStartEvent(index=0, part=TextPart("Hello")),
         PartDeltaEvent(index=0, delta=TextPartDelta(" world")),
         PartStartEvent(index=1, part=call),
-        FunctionToolCallEvent(call),
+        FunctionToolCallEvent(call, args_valid=True),
         FunctionToolResultEvent(
             ToolReturnPart(tool_name="read_note", content={"title": "Note"}, tool_call_id="call-1")
         ),
     ]
 
-    updates = [update for event in events for update in updates_for_event(event)]
+    project = ToolEvents(None)
+    updates = [update for event in events for update in project(event)]
 
     assert updates == [
         {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Hello"}},
@@ -234,13 +233,6 @@ def test_acp_events_emit_reducer_shapes_and_one_tool_call() -> None:
             "toolCallId": "call-1",
             "title": "read_note",
             "status": "pending",
-            "rawInput": {"id": "nte_1"},
-        },
-        {
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "call-1",
-            "title": "read_note",
-            "status": "in_progress",
             "rawInput": {"id": "nte_1"},
         },
         {
@@ -259,7 +251,7 @@ def test_acp_unsuccessful_tool_results_are_saved_failed(outcome: Any) -> None:
 
     result = ToolReturnPart(tool_name="read_note", content="Note missing.", tool_call_id="call-1", outcome=outcome)
 
-    assert list(updates_for_event(FunctionToolResultEvent(result))) == [
+    assert list(ToolEvents(None)(FunctionToolResultEvent(result))) == [
         {
             "sessionUpdate": "tool_call_update",
             "toolCallId": "call-1",
@@ -269,29 +261,25 @@ def test_acp_unsuccessful_tool_results_are_saved_failed(outcome: Any) -> None:
     ]
 
 
+def test_acp_unsuccessful_result_keeps_an_explicit_unknown_marker():
+    marker = {"angee/outcome": "unknown"}
+    result = ToolReturnPart(
+        tool_name="change",
+        content="Unconfirmed",
+        tool_call_id="call",
+        outcome="failed",
+        metadata=marker,
+    )
+    (update,) = ToolEvents(None)(FunctionToolResultEvent(result))
+    assert update["status"] == "failed" and update["_meta"] == marker
+
+
+REPLY_SCHEMA = {"type": "object", "properties": {"reply": {"type": "string"}}, "required": ["reply"]}
+
+
 @pytest.mark.parametrize("output_first", [False, True])
 def test_buffered_run_publishes_accepted_output_after_function_tools(output_first: bool) -> None:
     """Drafts, thoughts and output tools stay private while real function tools report progress."""
-
-    class RejectDraft(AbstractCapability[None]):
-        async def before_output_process(
-            self, ctx: RunContext[None], *, output_context: OutputContext, output: Any,
-        ) -> Any:
-            if output == "Unverified draft":
-                raise ModelRetry("Choose an acceptable answer.")
-            return output
-
-    def render_reply() -> str:
-        """Render the accepted answer."""
-
-        return "Rendered answer"
-
-    class ConfiguredRunner(PydanticAISessionRunner):
-        def agent_capabilities(self) -> tuple[AbstractCapability[Any], ...]:
-            return (RejectDraft(),)
-
-        def agent_output_type(self) -> tuple[OutputSpec[SessionOutput], ...]:
-            return (*super().agent_output_type(), ToolOutput(render_reply, name="render_reply"))
 
     def read_note(id: str) -> dict[str, str]:
         """Read a synthetic note."""
@@ -299,18 +287,28 @@ def test_buffered_run_publishes_accepted_output_after_function_tools(output_firs
         return {"id": id, "title": "Note"}
 
     function_call = ToolCallPart("read_note", {"id": "nte_1"}, tool_call_id="read-1")
-    output_call = ToolCallPart("render_reply", {}, tool_call_id="output-1")
+    answer = {"reply": "Rendered answer"}
+    output_call = ToolCallPart("final_result", answer, tool_call_id="output-1")
     calls = [output_call, function_call] if output_first else [function_call, output_call]
-    responses = iter((
-        ModelResponse(parts=[ThinkingPart("Private draft thought"), TextPart("Unverified draft")]),
-        ModelResponse(parts=[TextPart("Intermediate text"), *calls]),
-    ))
+    responses = iter(
+        (
+            ModelResponse(
+                parts=[
+                    ThinkingPart("Private draft thought"),
+                    TextPart("Unverified draft"),
+                    ToolCallPart("final_result", {"reply": 17}, tool_call_id="draft"),
+                ]
+            ),
+            ModelResponse(parts=[TextPart("Intermediate text"), *calls]),
+        )
+    )
     saved = RecordingSink()
-    outcome = async_to_sync(ConfiguredRunner()._run_async)(
+    outcome = async_to_sync(PydanticAISessionRunner()._run_async)(
         prompt="Read the note.",
         history=[],
         deferred=None,
         instructions="",
+        output_schema=REPLY_SCHEMA,
         inference_model=FunctionModel(lambda _messages, _info: next(responses)),
         toolsets=[FunctionToolset([read_note])],
         limits=_usage_limits(bounded=True),
@@ -319,14 +317,15 @@ def test_buffered_run_publishes_accepted_output_after_function_tools(output_firs
         bounded=True,
     )
 
-    assert (outcome.kind, outcome.text) == ("completed", "Rendered answer")
+    assert (outcome.kind, outcome.output) == ("completed", answer)
+    assert json.loads(outcome.text) == answer
     assert [item["sessionUpdate"] for item in saved] == [
         "tool_call", "tool_call_update", "tool_call_update", "agent_message_chunk",
     ]
     assert [item["status"] for item in saved[:3]] == ["pending", "in_progress", "completed"]
     assert all(item["toolCallId"] == "read-1" for item in saved[:3])
     assert saved[2]["rawOutput"] == {"id": "nte_1", "title": "Note"}
-    assert saved[3]["content"] == {"type": "text", "text": "Rendered answer"}
+    assert saved[3]["content"] == {"type": "text", "text": outcome.text}
     retained = ModelMessagesTypeAdapter.validate_python(outcome.replay_state)
     assert any(isinstance(message, ModelResponse) and message.text == "Unverified draft" for message in retained)
 
@@ -372,7 +371,8 @@ def test_buffered_final_waits_for_provider_cleanup_and_serialization(
     assert [item["status"] for item in saved] == ["pending", "in_progress", "completed"]
 
 
-def test_buffered_skipped_and_resumed_deferred_calls_preserve_real_status() -> None:
+@pytest.mark.parametrize("bounded", [False, True])
+def test_output_with_a_skipped_function_never_completes_it(bounded: bool) -> None:
     """Native skipped calls are hidden, and genuine approval requests and decisions remain visible."""
 
     executed = []
@@ -383,43 +383,45 @@ def test_buffered_skipped_and_resumed_deferred_calls_preserve_real_status() -> N
         executed.append("read")
         return "Note"
 
-    def render_reply() -> str:
-        """Render a final response."""
-
-        return "Rendered answer"
-
-    class ConfiguredRunner(PydanticAISessionRunner):
-        def agent_output_type(self) -> tuple[OutputSpec[SessionOutput], ...]:
-            return (*super().agent_output_type(), ToolOutput(render_reply, name="render_reply"))
-
     saved = RecordingSink()
-    run = async_to_sync(ConfiguredRunner()._run_async)
+    run = async_to_sync(PydanticAISessionRunner()._run_async)
 
     def turn(
         parts: list[ToolCallPart] | list[TextPart],
         *,
         prompt: str = "Read the note.",
+        output_schema: dict[str, Any] | None = None,
         history: list[ModelMessage] | None = None,
         deferred: DeferredToolResults | None = None,
     ) -> Any:
         saved.clear()
+        async def stream(messages, info):
+            for index, part in enumerate(parts):
+                if isinstance(part, TextPart):
+                    yield part.content
+                else:
+                    yield {index: DeltaToolCall(
+                        name=part.tool_name, json_args=part.args_as_json_str(), tool_call_id=part.tool_call_id,
+                    )}
         return run(
             prompt=None if deferred is not None else prompt,
+            output_schema=output_schema,
             history=history or [],
             deferred=deferred,
             instructions="",
-            inference_model=FunctionModel(lambda _messages, _info: ModelResponse(parts=parts)),
+            inference_model=FunctionModel(lambda _messages, _info: ModelResponse(parts=parts), stream_function=stream),
             toolsets=[FunctionToolset([Tool(read_note, requires_approval=True)])],
-            limits=_usage_limits(bounded=True),
+            limits=_usage_limits(bounded=bounded),
             emit=saved,
             deadline=monotonic() + 30,
-            bounded=True,
+            bounded=bounded,
         )
 
     read = ToolCallPart("read_note", {}, tool_call_id="read-1")
-    complete = turn([ToolCallPart("render_reply", {}, tool_call_id="output-1"), read])
-    assert complete.kind == "completed"
-    assert saved == [{"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Rendered answer"}}]
+    answer = {"reply": "Rendered answer"}
+    complete = turn([ToolCallPart("final_result", answer, tool_call_id="output-1"), read], output_schema=REPLY_SCHEMA)
+    assert (complete.kind, complete.output) == ("completed", answer)
+    assert not any("toolCallId" in item for item in saved)
     assert executed == []
 
     pending = turn([read])
@@ -428,11 +430,12 @@ def test_buffered_skipped_and_resumed_deferred_calls_preserve_real_status() -> N
     assert [item["status"] for item in saved] == ["pending"]
     history = ModelMessagesTypeAdapter.validate_python(pending.replay_state)
 
-    oversized = turn([read], prompt="x" * pydantic_runner.MAX_RESTRICTED_HISTORY_BYTES)
-    assert oversized.kind == "failed"
-    assert oversized.error == "Deferred tools exceed the replay budget."
-    assert not oversized.approval_requests
-    assert not oversized.replay_state
+    if bounded:
+        oversized = turn([read], prompt="x" * pydantic_runner.MAX_RESTRICTED_HISTORY_BYTES)
+        assert oversized.kind == "failed"
+        assert oversized.error == "Deferred tools exceed the replay budget."
+        assert not oversized.approval_requests
+        assert not oversized.replay_state
 
     for approved, expected in (
         (False, ["pending", "failed"]),
@@ -449,40 +452,32 @@ def test_buffered_skipped_and_resumed_deferred_calls_preserve_real_status() -> N
         assert executed == (["read"] if approved else [])
 
 
-def test_buffered_runner_rejects_an_output_outside_its_text_contract() -> None:
-    """An extension violating the output type cannot publish a mismatched turn."""
-
-    def render_number() -> int:
-        return 17
-
-    class InvalidRunner(PydanticAISessionRunner):
-        def agent_output_type(self) -> tuple[OutputSpec[SessionOutput], ...]:
-            unsupported = ToolOutput(render_number, name="render_number")
-            return (*super().agent_output_type(), cast(OutputSpec[SessionOutput], unsupported))
+def test_buffered_runner_rejects_an_answer_outside_its_schema() -> None:
+    """An invalid structured answer can never become a published reply."""
 
     saved = RecordingSink()
-    with pytest.raises(TypeError, match="session output must be text, an object or a deferred tool request"):
-        async_to_sync(InvalidRunner()._run_async)(
-            prompt="Answer.",
-            history=[],
-            deferred=None,
-            instructions="",
-            inference_model=FunctionModel(
-                lambda _messages, _info: ModelResponse(parts=[ToolCallPart("render_number", {})])
-            ),
-            toolsets=[],
-            limits=_usage_limits(bounded=True),
-            emit=saved,
-            deadline=monotonic() + 30,
-            bounded=True,
-        )
-
+    outcome = async_to_sync(PydanticAISessionRunner()._run_async)(
+        prompt="Answer.",
+        history=[],
+        deferred=None,
+        instructions="",
+        output_schema=REPLY_SCHEMA,
+        inference_model=FunctionModel(
+            lambda _messages, _info: ModelResponse(parts=[ToolCallPart("final_result", {"reply": 17})])
+        ),
+        toolsets=[],
+        limits=_usage_limits(bounded=True),
+        emit=saved,
+        deadline=monotonic() + 30,
+        bounded=True,
+    )
+    assert outcome.kind == "failed"
     assert saved == []
 
 
 @pytest.mark.parametrize("protected", [False, True])
 def test_retried_tool_call_of_a_real_turn_is_saved_failed(db: Any, protected: bool) -> None:
-    """A tool raising ``ModelRetry`` is saved failed and its successful retry completed."""
+    """A tool raising ``ToolRefused`` is saved failed and its successful retry completed."""
 
     del db
     attempts: list[str] = []
@@ -490,7 +485,7 @@ def test_retried_tool_call_of_a_real_turn_is_saved_failed(db: Any, protected: bo
     async def retry_probe(value: str = "a") -> str:
         attempts.append(value)
         if len(attempts) == 1:
-            raise ModelRetry("Probe temporarily unavailable.")
+            raise ToolRefused("Probe temporarily unavailable.")
         return "Retry succeeded."
 
     async def companion_probe(value: str = "a") -> str:
@@ -528,7 +523,7 @@ def test_exhausted_tool_retry_settles_the_final_call_failed(db: Any, protected: 
     async def retry_probe() -> str:
         nonlocal attempts
         attempts += 1
-        raise ModelRetry("Public probe refusal.")
+        raise ToolRefused("Public probe refusal.")
 
     saved = RecordingSink()
     outcome = async_to_sync(PydanticAISessionRunner()._run_async)(
@@ -684,7 +679,7 @@ def test_view_context_persists_in_native_history_at_its_turn(
 
     monkeypatch.setattr(TestModel, "request_stream", inspect_request)
     monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: TestModel(custom_output_text="Reply"))
-    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected: [])
+    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution: [])
     contexts = [
         {"kind": "record", "type": "agents/agent", "sqid": str(agent.sqid)},
         {},
@@ -794,7 +789,7 @@ def test_view_identity_and_agent_tool_access_are_independent(
         assert current_actor() == principal
         return TestModel(call_tools=["read_attached_record"], custom_output_text="Reply")
 
-    def toolsets(selected: Any) -> list[FunctionToolset]:
+    def toolsets(selected: Any, execution: Any) -> list[FunctionToolset]:
         assert current_actor() == principal
         return [FunctionToolset([read_attached_record])]
 
@@ -900,7 +895,7 @@ def test_unsupported_approval_does_not_poison_native_model_history(
     monkeypatch.setattr(
         pydantic_runner,
         "toolsets_for_session",
-        lambda selected: [ApprovalRequiredToolset(FunctionToolset([read_document]))],
+        lambda selected, execution: [ApprovalRequiredToolset(FunctionToolset([read_document]))],
     )
     monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: TestModel(call_tools=["read_document"]))
     with actor_context(owner):
@@ -1064,7 +1059,7 @@ def test_a_turn_posted_with_an_output_schema_ends_with_a_matching_object(
         yield {0: DeltaToolCall(name=info.output_tools[0].name, json_args=json.dumps(next(answers)))}
 
     monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(stream_function=answer))
-    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected: [])
+    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution: [])
     with actor_context(owner):
         session = AgentSession.objects.start(agent, user=owner, context={})
         turn = session.post("Write the page.", output_schema=schema)
@@ -1143,7 +1138,7 @@ def test_usage_survives_cancellation_at_iterator_exit(
                 runtime_status=RuntimeStatus.RUNNING,
             )
     monkeypatch.setattr(Agent, "inference_model", lambda *_: model)
-    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected: [])
+    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution: [])
     with actor_context(owner):
         session = AgentSession.objects.start(agent, user=owner, context={})
         turn = session.post("Reply")

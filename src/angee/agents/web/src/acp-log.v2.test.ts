@@ -14,6 +14,17 @@ function startTurn(): ChatMessage[] {
 }
 
 describe("ACP v2 transcript", () => {
+  test("keeps the outcome across a snapshot and the server notice as a separate message", () => {
+    const update = note({ sessionUpdate: "tool_call_update", toolCallId: "w", status: "failed",
+      _meta: { "angee/outcome": "unknown" } });
+    let log = foldIntoLog(foldIntoLog(startTurn(), update), update);
+    log = foldIntoLog(log, note({ sessionUpdate: "agent_message", messageId: "u1:notice",
+      content: [{ type: "text", text: "Check before repeating." }] }));
+    expect(convertMessage(log[1]!).content).toMatchObject([
+      { args: { outcome: "unknown" }, isError: false }, { text: "Check before repeating." },
+    ]);
+  });
+
   test("upserts by messageId with replacement, append, omission and null semantics", () => {
     let log = startTurn();
     log = foldIntoLog(log, note({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "Draft" } }));

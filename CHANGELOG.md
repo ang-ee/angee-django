@@ -25,6 +25,34 @@ live in code docstrings.
   sweep, so a token change on every record no longer floods the workflow
   queue. No migration or stack re-render.
 
+- **Breaking change to agent tools and MCP writes (4d).** Runtimes enter
+  `SessionUpdateSink.runner(deadline)`, call `checkpoint()` before model
+  requests, obtain a `ToolAdmission` from `open_call`, then `dispatch` once.
+  Native writers call `guard_mutation(admission=admission)` before commit.
+  Ordinary emissions refuse openings. Import `TurnStopped` from `angee.agents.runners` and
+  pass execution to `toolsets_for_session(session, execution)`.
+  `acp_projection` returns inspection, updates, failure and notice.
+  Built-in writers must be compiled GraphQL mutations. Each owns a transaction
+  with fresh attribution that retains workflow origin and task correlation.
+  Queries use a savepoint inside a caller's atomic block. MCP operations refuse
+  captured writes and attribution refinements on other connections. Use
+  `atomic()` for savepoints around captures or refinements. A joined failure
+  or discarded refinement aborts the mutation. The runner never follows remote
+  MCP redirects and reports **Result unknown** after dispatch if the server
+  redirects the call. Registration checks include
+  hidden and middleware-injected writers. Writers must retain both FastMCP's
+  `_run` and the compiler's `run`.
+  Removed `PydanticAISessionRunner.agent_capabilities()` and
+  `agent_output_type()`. The [runner](src/angee/agents_runtime_pydantic/README.md)
+  owns its capabilities and data-only outputs.
+  Workflow output validation preserves commit evidence.
+  A saved but unreadable result and an unconfirmed effect carry different advice. ACP, GraphQL,
+  specialist results, workflows and chat use effective outcomes, including
+  **Result unknown** for interrupted calls, even without a recorded tool name.
+  Only named calls can ground an answer. Existing hosts need the
+  [coordinated stop](src/angee/agents/README.md#coordinated-upgrade-4d)
+  and regenerated schemas and web assets. No migration or stack re-render.
+
 - **Workflow turn release.** Close and Stop reuse the single ordered session
   lock through `StateTransitions.lock_rows`. Stop locks turn batches by primary
   key and applies changes in queue order. This fix requires no additional

@@ -33,7 +33,7 @@ def register(server: FastMCP) -> None:
             name="read_agent_result", schema="console", operation="read_agent_result", tags=_TAGS,
             args=("session_id", "turn_id", "offset", "reference_offset"),
             fields=(
-                "status", "text", "text_total_chars", "next_offset",
+                "status", "text", "text_total_chars", "next_offset", "notice",
                 ("references", ("model", "id", "label")), "next_reference_offset",
             ),
             result_metadata={PUBLIC_SOURCES_META: ("references",)},

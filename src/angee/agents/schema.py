@@ -18,6 +18,7 @@ import strawberry_django
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from rebac import current_actor
+from rebac.field_visibility import redacted_fields
 from strawberry import auto
 from strawberry.permission import BasePermission
 from strawberry.scalars import JSON
@@ -274,12 +275,17 @@ class AgentTurnType(AngeeNode):
     prompt: auto
     context: JSON | None
     status: auto
-    updates: JSON | None
     text: auto
     usage: JSON
     error: str | None
     created_at: auto
     updated_at: auto
+
+    @strawberry_django.field(name="updates", only=["status", "updates"])
+    def effective_updates(self) -> JSON | None:
+        """Respect the field mask on the loaded row, including for a status-only refetch."""
+        turn = cast(Any, self)
+        return turn.updates if "updates" in redacted_fields(turn) else turn.effective_updates(turn.updates)
 
 
 @strawberry.type
@@ -326,6 +332,7 @@ class AgentMessageResult:
     next_offset: int | None
     references: list[AgentResultSource]
     next_reference_offset: int | None
+    notice: str | None
 
 
 @strawberry.type
@@ -723,6 +730,7 @@ class AgentSessionQuery:
             next_offset=result.next_offset,
             references=[AgentResultSource(**reference) for reference in result.references],
             next_reference_offset=result.next_reference_offset,
+            notice=result.notice,
         )
 
     @strawberry.field

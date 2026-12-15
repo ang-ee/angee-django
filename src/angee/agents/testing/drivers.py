@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import timedelta
@@ -14,19 +14,73 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
+from asgiref.sync import async_to_sync
 from django.apps import apps
+from django.contrib.auth import get_user_model
 from django.db import OperationalError, connection, transaction
 from django.db.models.functions import Now
+from fastmcp import FastMCP
+from fastmcp.tools import Tool, ToolResult
 from rebac import actor_context, current_actor, system_context
 
 from angee.agents import models, tasks
-from angee.agents.runners import SessionRunner, SessionUpdateSink, TurnOutcome
+from angee.agents.mcp_tools import register
+from angee.agents.runners import SessionRunner, SessionUpdateSink, ToolAdmission, TurnOutcome, bounded_runner
 from angee.agents.signals import govern_turns, turn_admission
 from angee.agents_runtime_pydantic.runtime import PydanticAIRuntime
 from angee.base import serialization
 from angee.base.testing.locks import submit
 from angee.graphql import publishing
 from angee.jobs.enqueue import celery_app
+
+
+@pytest.fixture
+def session(db: None, capture_tasks: list[Any]) -> Iterator[models.AgentSession]:
+    del db, capture_tasks
+    owner = get_user_model().objects.create_user(username="session-user")
+    with system_context(reason="test agent session seed"):
+        agent = apps.get_model("agents", "Agent").objects.create(
+            name="Session agent",
+            owner=owner,
+            runtime_class="pydantic",
+            lifecycle=models.AgentLifecycle.READY,
+            runtime_status=models.RuntimeStatus.RUNNING,
+        )
+    with actor_context(owner):
+        yield apps.get_model("agents", "AgentSession").objects.start(
+            agent,
+            user=owner,
+            context={"kind": "record", "type": "agents/agent", "sqid": str(agent.sqid)},
+        )
+
+
+def collaboration_tools() -> dict[str, Tool]:
+    server = FastMCP("agent collaboration tests")
+    register(server)
+    return {tool.name: tool for tool in async_to_sync(server.list_tools)()}
+
+
+def compiled_writer(name: str) -> Tool:
+    """Register the genuine collaboration mutation under a catalogue fixture's name."""
+    return collaboration_tools()["message_agent"].model_copy(update={"name": name})
+
+
+def call(tools: dict[str, Tool], user: Any, name: str, **arguments: Any) -> ToolResult:
+    with actor_context(user):
+        return async_to_sync(tools[name].run)(arguments)
+
+
+def ready_agent(owner: Any, name: str, *, runtime_class: str = "pydantic", **values: Any) -> Any:
+    with system_context(reason="tests.agent_tools.seed"):
+        return apps.get_model("agents", "Agent").objects.create(
+            name=name,
+            owner=owner,
+            runtime_class=runtime_class,
+            lifecycle=models.AgentLifecycle.READY,
+            runtime_status=models.RuntimeStatus.RUNNING,
+            resource_reader=False,
+            **values,
+        )
 
 
 def update_chunk(text: str, *, thought: bool = False) -> dict[str, Any]:
@@ -49,6 +103,21 @@ def tool_call_updates(name: str, call_id: str, *, output: Any = "", failed: bool
             "rawOutput": output,
         },
     ]
+
+
+def dispatch_tool(emit: SessionUpdateSink, call_id: str, *, title: str, raw_input: dict[str, Any]) -> None:
+    """Run a fixture's validated call through admission and dispatch."""
+    handle = emit.open_call(call_id, title=title, raw_input=raw_input)
+    emit.dispatch(handle, call_id=call_id, tool=title, args=raw_input)
+
+
+def emit_all(emit: SessionUpdateSink, updates: Iterable[dict[str, Any]]) -> None:
+    """Replay a fixture through the same admission boundary as a provider."""
+    for update in updates:
+        if update.get("status") == "in_progress":
+            dispatch_tool(emit, update["toolCallId"], title=update["title"], raw_input=update["rawInput"])
+        else:
+            emit(update)
 
 
 class FakeRunner(SessionRunner):
@@ -158,6 +227,31 @@ class RecordingSink(list[dict[str, Any]]):
 
     def record_usage(self, usage: Mapping[str, int]) -> None:
         self.usage = dict(usage)
+
+    def runner(self, deadline: float) -> Any:
+        return bounded_runner(deadline)
+
+    def open_call(self, call_id: str, *, title: str, raw_input: Any, internal: bool = False) -> ToolAdmission:
+        self(
+            {
+                "sessionUpdate": "tool_call_update",
+                "status": "in_progress",
+                "toolCallId": call_id,
+                "title": title,
+                "rawInput": raw_input,
+            }
+        )
+        return ToolAdmission(call_id)
+
+    def checkpoint(self) -> None:
+        pass
+
+    def dispatch(self, admission: ToolAdmission | None, *, call_id: str, tool: str, args: Mapping[str, Any]) -> None:
+        assert admission and admission.call_id == call_id and not admission.dispatched
+        admission.dispatched = True
+
+    def guard_mutation(self, *, admission: ToolAdmission) -> None:
+        assert admission.dispatched
 
 
 def _stamp(turn: models.AgentTurn, **values: Any) -> None:

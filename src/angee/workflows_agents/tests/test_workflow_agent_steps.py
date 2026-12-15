@@ -17,6 +17,7 @@ from psycopg.errors import LockNotAvailable
 from rebac import actor_context, system_context, to_subject_ref
 
 from angee.agents.models import AdmissionBinding, AgentSessionManager, SettleResult
+from angee.agents.protocol import TURN_EFFECT_UNKNOWN_NOTE
 from angee.agents.runners import TurnOutcome
 from angee.agents.testing import drivers
 from angee.base import transactions
@@ -26,9 +27,10 @@ from angee.jobs.enqueue import celery_app
 from angee.jobs.testing import capture_task_sends
 from angee.workflows.managers import CancellationBusy
 from angee.workflows.runner import runner
-from angee.workflows.testing.drivers import load_workflow, run_until
+from angee.workflows.testing.drivers import load_workflow, run_until, step_notes
 from angee.workflows.testing.steps import Echo, document
 from angee.workflows_agents import apps as bridge
+from angee.workflows_agents.steps import GroundingPolicy
 from angee.workflows_agents.tests.test_agent_call import make_agent
 
 AgentSession = apps.get_model("agents", "AgentSession")
@@ -363,3 +365,46 @@ def test_running_cleanup_under_contention_stops_turns_once(execution: Any) -> No
     stop.assert_called_once()
     turn.refresh_from_db()
     assert turn.status == "stopping"
+
+
+@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("opening_kind", ["paired", "standalone", "untitled"])
+def test_unknown_effects_warning_is_the_first_note(execution, retry, opening_kind):
+    actor, _ = execution
+    run, session = start_conversation(actor)
+    claim = drivers.claim(session)
+    calls = [item for n in range(52) for item in drivers.tool_call_updates("inspect", str(n))]
+    opening = drivers.tool_call_updates("write", "first")[:2]
+    if opening_kind != "paired":
+        opening = opening[1:]
+    if opening_kind == "untitled":
+        del opening[0]["title"]
+    drivers.append(claim, *opening, *calls)
+    session.settle_turn(claim, TurnOutcome(kind="failed"))
+    step = _wake(run)
+    assert TURN_EFFECT_UNKNOWN_NOTE in step.failure_reason
+    if retry:
+        StepRun.objects.retry_step(step, actor=actor)
+        run_until(run)
+        step.refresh_from_db()
+    notes = step_notes(step)
+    assert len(notes) == (100 if retry else 50)
+    for start in range(0, len(notes), 50):
+        assert notes[start]["message"] == TURN_EFFECT_UNKNOWN_NOTE
+        assert "result unknown" in notes[start + 1]["message"]
+        if opening_kind == "untitled":
+            assert notes[start + 1]["data"] == {"tool": None, "status": "unknown"}
+            assert "None" not in notes[start + 1]["message"]
+
+
+def test_untitled_completed_call_cannot_ground_an_answer(execution):
+    actor, _ = execution
+    _, session = start_conversation(actor)
+    claim = drivers.claim(session)
+    _, opening, result = drivers.tool_call_updates("write", "legacy")
+    del opening["title"]
+    drivers.append(claim, opening, result)
+    session.settle_turn(claim, TurnOutcome(kind="completed", text="Answer"))
+    progress = claim.turn.tool_progress(actor=actor)
+    assert progress == ((None, "completed"),)
+    assert GroundingPolicy(fetch=("Tool",)).unmet(progress)

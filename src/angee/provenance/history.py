@@ -25,7 +25,7 @@ from simple_history.utils import get_change_reason_from_object, get_history_mana
 
 from angee.base.fields.implementation import ImplClassField
 from angee.provenance.bases import ChangesetHistory as ChangesetHistory
-from angee.provenance.context import changeset, changeset_model_label, current_changeset, write_group
+from angee.provenance.context import changeset, changeset_model_label, current_changeset, record_captures, write_group
 from angee.provenance.querysets import HistoryQuerySet, model_history
 
 BASELINE_REASON = "history.baseline"
@@ -247,16 +247,7 @@ class ModelHistory(HistoricalRecords):
     def record_rows(self, model: type[models.Model], count: int) -> None:
         """Accumulate durable captures in memory; the boundary closes them once."""
 
-        context = current_changeset()
-        if context is None:
-            return
-        label = model._meta.label_lower
-
-        def committed() -> None:
-            context.touched.append(label)
-            context.counts[label] = context.counts.get(label, 0) + count
-
-        transaction.on_commit(committed)
+        record_captures(model._meta.label_lower, count)
 
     def diff(self, first: Any, last: Any, *, previous: Any = UNLOADED) -> Any:
         """Return the native field delta across one changeset boundary.
