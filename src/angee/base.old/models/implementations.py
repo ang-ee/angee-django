@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from django.core import checks
@@ -294,6 +294,16 @@ class ImplDefaultsMixin(models.Model):
         if not isinstance(field, models.JSONField) or not field.concrete:
             raise FieldDoesNotExist(f"{cls._meta.label}.{cls.impl_config_field} must be a concrete JSONField.")
         return field
+
+    def impl_config_references(self, selector: str) -> Iterator[tuple[tuple[str | int, ...], dict[str, Any], str]]:
+        """Read declared references from the selected implementation's stored config."""
+        field = self._meta.get_field(selector)
+        if not isinstance(field, ImplClassField):
+            raise FieldDoesNotExist(f"{self._meta.label}.{selector} must be an ImplClassField.")
+        implementation = field.resolve_for(self)
+        if not issubclass(implementation, ImplBase):
+            return iter(())
+        return implementation.config_references(self._config_field().value_from_object(self))
 
     def impl_config_error(self, error: ValidationError) -> ValidationError:
         """Return ``error``, an implementation's refusal of a configuration, under this model's column.

@@ -611,10 +611,11 @@ manifest/dependency change, synchronize at the stack's dependency owner before c
 ## Frontend Packages And Addon Fragments
 
 FormSpec source generation is a repository operation, separate from package builds.
-From the framework source root, run `pnpm generate:form-spec` after editing the
-canonical `src/angee/base/schemas/form_spec.schema.json`, and verify committed
-outputs with `pnpm check:form-spec`. Generator tool versions are exact in
-`packages/ui/package.json`; ordinary UI builds consume the committed outputs.
+From the framework source root, run `pnpm generate:form-spec` with the locked
+Python environment on `PATH` after editing `src/angee/base/form_spec.py`. Verify
+committed outputs with `pnpm check:form-spec` in the same environment.
+Generator tool versions are exact in `packages/ui/package.json`. Ordinary UI
+builds consume the committed outputs.
 
 The stack's JS dependencies must already be installed. Framework packages are
 schema-independent; addon fragments need the composed host's generated documents.

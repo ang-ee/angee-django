@@ -88,12 +88,11 @@ class FormResource(AngeeResource):
         super().import_instance(instance, row, **kwargs)
         if "target_config" not in row or self.is_unchanged(row):
             return
-        schema = instance.get_target_class_impl().config_json_schema()
-        if schema is None:
-            return
         try:
             instance.target_config = self.ledger_model.objects.resolve_config_references(
-                instance.target_config, schema=schema, addon_aliases=self.addon_aliases,
+                instance.target_config,
+                references=instance.impl_config_references("target_class"),
+                addon_aliases=self.addon_aliases,
             )
         except (ValueError, LookupError) as error:
             raise ValidationError({"target_config": str(error)}) from error

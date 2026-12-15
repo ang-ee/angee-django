@@ -9,6 +9,7 @@ from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
 from rebac import actor_context, system_context
 
+from angee.base.validators import relation_positions
 from angee.iam.testing import create_platform_admin
 from angee.resources.widgets import NativeJSONWidget, resolve_ledger_xref, split_xref
 
@@ -30,14 +31,16 @@ def test_config_resolution_uses_only_valid_relation_branches_and_preserves_the_s
     ]}}}
     value = {"value": {"kind": "literal", "target": "iam.missing"}}
     with actor_context(actor):
-        assert Resource.objects.resolve_config_references(value, schema=schema) == value
+        assert Resource.objects.resolve_config_references(value, references=relation_positions(schema, value)) == value
         value = {"value": {"kind": "reference", "target": "iam.config_reader"}}
-        assert Resource.objects.resolve_config_references(value, schema=schema) == {
+        assert Resource.objects.resolve_config_references(value, references=relation_positions(schema, value)) == {
             "value": {"kind": "reference", "target": str(actor.sqid)},
         }
         # One load's addon selection scopes a reference, as it scopes the load's relation columns.
         with pytest.raises(ValueError, match="unresolved xref 'iam.config_reader'"):
-            Resource.objects.resolve_config_references(value, schema=schema, addon_aliases={"tags": "angee.tags"})
+            Resource.objects.resolve_config_references(
+                value, references=relation_positions(schema, value), addon_aliases={"tags": "angee.tags"},
+            )
     assert value["value"]["target"] == "iam.config_reader"
 
 

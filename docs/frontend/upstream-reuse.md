@@ -97,8 +97,8 @@ supplies the initial read and post-mutation refetch. Completions win in arrival
 order; no daemon revision field exists to establish stronger ordering.
 
 Generated resource metadata uses Valibot schemas and their inferred wire types.
-FormSpec has one [JSON Schema owner](../../src/angee/base/schemas/form_spec.schema.json)
-shared with Python producers. The [native generator](../../packages/ui/scripts/generate-form-spec.mjs)
+FormSpec has one [Python contract](../../src/angee/base/form_spec.py) that derives
+the JSON Schema. The [native generator](../../packages/ui/scripts/generate-form-spec.mjs)
 emits its TypeScript types, annotation keys and standalone Ajv validator; the
 ordinary browser parser imports that generated validator. Permitted extension
 keys and optional sections remain explicit in the canonical schema.

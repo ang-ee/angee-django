@@ -1,4 +1,4 @@
-/* Generated from src/angee/base/schemas/form_spec.schema.json. Do not edit. */
+/* Generated from src/angee/base/form_spec.py. Do not edit. */
 
 export type FormSpecDocument = FormSpecWire & {
   type?: "object";
@@ -6,97 +6,54 @@ export type FormSpecDocument = FormSpecWire & {
 };
 /**
  * This interface was referenced by `undefined`'s JSON-Schema
+ * via the `definition` "NonEmptyText".
+ */
+export type NonEmptyText = string;
+export type PropertyOrder = NonEmptyText[];
+/**
+ * This interface was referenced by `undefined`'s JSON-Schema
  * via the `definition` "JsonValue".
  */
 export type JsonValue =
-  | null
   | string
   | number
   | boolean
   | JsonValue[]
   | {
       [k: string]: JsonValue;
-    };
-export type PropertyOrder = string[];
-export type Options = {
-  value: JsonValue;
-  label: string;
-  disabled?: boolean;
-  [k: string]: JsonValue | string | boolean | undefined;
-}[];
+    }
+  | null;
+export type Options = Option[];
 /**
  * This interface was referenced by `undefined`'s JSON-Schema
  * via the `definition` "Filter".
  */
-export type Filter =
-  | {
-      operator: "and" | "or";
-      key?: string;
-      value: Filter[];
-    }
-  | {
-      operator:
-        | "eq"
-        | "ne"
-        | "eqs"
-        | "nes"
-        | "lt"
-        | "gt"
-        | "lte"
-        | "gte"
-        | "in"
-        | "nin"
-        | "ina"
-        | "nina"
-        | "contains"
-        | "ncontains"
-        | "containss"
-        | "ncontainss"
-        | "between"
-        | "nbetween"
-        | "null"
-        | "nnull"
-        | "startswith"
-        | "nstartswith"
-        | "startswiths"
-        | "nstartswiths"
-        | "endswith"
-        | "nendswith"
-        | "endswiths"
-        | "nendswiths";
-      field: string;
-      value?: JsonValue;
-    };
+export type Filter = FilterGroup | FilterClause;
+/**
+ * This interface was referenced by `undefined`'s JSON-Schema
+ * via the `definition` "FieldType".
+ */
+export type FieldType = "string" | "integer" | "number" | "boolean" | "object" | "array" | "null";
+/**
+ * This interface was referenced by `undefined`'s JSON-Schema
+ * via the `definition` "NonNegativeInt".
+ */
+export type NonNegativeInt = number;
 
 /**
  * This interface was referenced by `undefined`'s JSON-Schema
  * via the `definition` "Field".
  */
 export interface FormSpecWire {
-  type?:
-    | ("string" | "integer" | "number" | "boolean" | "object" | "array" | "any" | "null")
-    | ("string" | "integer" | "number" | "boolean" | "object" | "array" | "null")[];
-  required?: string[];
   title?: string;
-  description?: string;
+  description?: NonEmptyText;
   readOnly?: boolean;
-  nullable?: boolean;
-  minimum?: number;
-  maximum?: number;
-  default?: JsonValue;
-  const?: JsonValue;
-  format?: string;
-  pattern?: string;
-  enum?: JsonValue[];
-  discriminator?: {
-    propertyName: string;
-  };
   propertyOrder?: PropertyOrder;
-  widget?: string;
-  label?: string;
-  addLabel?: string;
-  removeLabel?: string;
-  placeholder?: string;
+  widget?: NonEmptyText;
+  label?: NonEmptyText;
+  addLabel?: NonEmptyText;
+  removeLabel?: NonEmptyText;
+  placeholder?: NonEmptyText;
   hidden?: boolean;
   showWhen?: ShowWhen;
   layout?: "context" | "input";
@@ -106,10 +63,21 @@ export interface FormSpecWire {
   options?: Options;
   relation?: Relation;
   widgetOptions?: WidgetOptions;
-  minLength?: number;
-  maxLength?: number;
-  minItems?: number;
-  maxItems?: number;
+  type?: FieldType | "any" | FieldType[];
+  required?: string[];
+  nullable?: boolean;
+  minimum?: number;
+  maximum?: number;
+  default?: JsonValue;
+  const?: JsonValue;
+  format?: NonEmptyText;
+  pattern?: string;
+  enum?: JsonValue[];
+  discriminator?: Discriminator;
+  minLength?: NonNegativeInt;
+  maxLength?: NonNegativeInt;
+  minItems?: NonNegativeInt;
+  maxItems?: NonNegativeInt;
   properties?: {
     [k: string]: FormSpecWire;
   };
@@ -133,34 +101,107 @@ export interface FormSpecWire {
 }
 /**
  * Show the field only while the sibling field holds one of the listed values.
+ *
+ * This interface was referenced by `undefined`'s JSON-Schema
+ * via the `definition` "ShowWhen".
  */
 export interface ShowWhen {
-  field: string;
+  field: NonEmptyText;
   /**
    * @minItems 1
    */
   in: [JsonValue, ...JsonValue[]];
 }
 /**
+ * An option whose additional attributes carry JSON extension values.
+ *
+ * This interface was referenced by `undefined`'s JSON-Schema
+ * via the `definition` "Option".
+ */
+export interface Option {
+  value: JsonValue;
+  label: NonEmptyText;
+  disabled?: boolean;
+  [k: string]: JsonValue | NonEmptyText | boolean | undefined;
+}
+/**
  * This interface was referenced by `undefined`'s JSON-Schema
  * via the `definition` "Relation".
  */
 export interface Relation {
-  resource: string;
+  resource: NonEmptyText;
   permission?: string;
-  labelField?: string;
+  labelField?: NonEmptyText;
   filters?: Filter[];
-  create?: {
-    resource: string;
-    defaultValues?: {
-      [k: string]: JsonValue;
-    };
-    actionLabel?: string;
-    title?: string;
+  create?: RelationCreate;
+}
+/**
+ * This interface was referenced by `undefined`'s JSON-Schema
+ * via the `definition` "FilterGroup".
+ */
+export interface FilterGroup {
+  operator: "and" | "or";
+  key?: string;
+  value: Filter[];
+}
+/**
+ * This interface was referenced by `undefined`'s JSON-Schema
+ * via the `definition` "FilterClause".
+ */
+export interface FilterClause {
+  operator:
+    | "eq"
+    | "ne"
+    | "eqs"
+    | "nes"
+    | "lt"
+    | "gt"
+    | "lte"
+    | "gte"
+    | "in"
+    | "nin"
+    | "ina"
+    | "nina"
+    | "contains"
+    | "ncontains"
+    | "containss"
+    | "ncontainss"
+    | "between"
+    | "nbetween"
+    | "null"
+    | "nnull"
+    | "startswith"
+    | "nstartswith"
+    | "startswiths"
+    | "nstartswiths"
+    | "endswith"
+    | "nendswith"
+    | "endswiths"
+    | "nendswiths";
+  field: NonEmptyText;
+  value?: JsonValue;
+}
+/**
+ * This interface was referenced by `undefined`'s JSON-Schema
+ * via the `definition` "RelationCreate".
+ */
+export interface RelationCreate {
+  resource: NonEmptyText;
+  defaultValues?: {
+    [k: string]: JsonValue;
   };
+  actionLabel?: NonEmptyText;
+  title?: NonEmptyText;
 }
 export interface WidgetOptions {
   [k: string]: JsonValue;
+}
+/**
+ * This interface was referenced by `undefined`'s JSON-Schema
+ * via the `definition` "Discriminator".
+ */
+export interface Discriminator {
+  propertyName: NonEmptyText;
 }
 /**
  * This interface was referenced by `undefined`'s JSON-Schema
@@ -168,14 +209,14 @@ export interface WidgetOptions {
  */
 export interface Annotations {
   title?: string;
-  description?: string;
+  description?: NonEmptyText;
   readOnly?: boolean;
   propertyOrder?: PropertyOrder;
-  widget?: string;
-  label?: string;
-  addLabel?: string;
-  removeLabel?: string;
-  placeholder?: string;
+  widget?: NonEmptyText;
+  label?: NonEmptyText;
+  addLabel?: NonEmptyText;
+  removeLabel?: NonEmptyText;
+  placeholder?: NonEmptyText;
   hidden?: boolean;
   showWhen?: ShowWhen;
   layout?: "context" | "input";

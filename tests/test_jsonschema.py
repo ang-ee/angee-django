@@ -9,11 +9,18 @@ from typing import Any
 import pytest
 from django.core.exceptions import ValidationError
 
-from angee.base.schemas.forms import materialize_schema, relation_positions
-from angee.base.schemas.references import LocalSchemaReferences, schema_assignable, schemas_match
 from angee.base.serialization import MAX_JSON_DEPTH, MAX_JSON_MEMBERS
-from angee.base.validators import check_schema, validate, validation_issues, validator
-from angee.workflows.schemas import embed_schema, schema_at, union_schema, unmatched_properties
+from angee.base.validators import (
+    LocalSchemaReferences,
+    check_schema,
+    materialize_schema,
+    relation_positions,
+    schemas_match,
+    validate,
+    validation_issues,
+    validator,
+)
+from angee.workflows.schemas import embed_schema, schema_assignable, schema_at, union_schema, unmatched_properties
 
 
 @pytest.mark.parametrize("choice", ["anyOf", "oneOf"])
@@ -514,7 +521,7 @@ def test_a_form_spec_is_the_same_bytes_whatever_the_hash_seed():
     """A field's constraints keep one order, so the spec a process emits never depends on its string hashing."""
     program = (
         "import json\n"
-        "from angee.base.schemas.forms import config_form_spec\n"
+        "from angee.base.implementations import config_form_spec\n"
         "schema = {'type': 'object', 'required': ['name'], 'properties': {\n"
         "    'name': {'type': 'string', 'minLength': 1, 'maxLength': 64},\n"
         "    'count': {'type': 'integer', 'minimum': 0, 'maximum': 9},\n"

@@ -1,7 +1,7 @@
 """Translate typed declaration validation into Django's field error contract."""
 
 import copy
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from functools import cache
 from typing import Annotated, Any, TypeGuard, get_args
 
@@ -13,9 +13,9 @@ from jsonschema._utils import find_additional_properties
 from pydantic import AfterValidator, BaseModel, InstanceOf, TypeAdapter, ValidationInfo
 from pydantic import ValidationError as PydanticValidationError
 from referencing import Registry
-from referencing.jsonschema import UnknownDialect
+from referencing.exceptions import Unresolvable
+from referencing.jsonschema import DRAFT202012, UnknownDialect
 
-from angee.base.schemas.references import LocalSchemaReferences, schema_nodes
 from angee.base.serialization import canonical_json, json_bound_violation
 
 HEX_COLOR_VALIDATOR = RegexValidator(r"^#[0-9a-fA-F]{6}$", "Enter a colour as #rrggbb.")
@@ -96,6 +96,104 @@ def validate_config_aliases(
         for nested in _pydantic_models_in(field.annotation):
             validate_config_aliases(nested, owner=owner, path=field_path, seen=seen | {model})
 
+
+SCHEMA_ANNOTATIONS = frozenset({"title", "description", "default", "examples"})
+
+class LocalSchemaReferences:
+    """Resolve root pointers and anchors; remote and nested resource scopes are unsupported."""
+
+    def __init__(self, root: Any) -> None:
+        self.root = root
+        self.resolver = Registry().resolver_with_root(DRAFT202012.create_resource(root))
+
+    def resolve(self, reference: Any) -> Any:
+        """Return a root-local target, or None for unresolved/unsupported pointers.
+
+        Native pointer traversal can raise ValueError for a nonnumeric array
+        index and TypeError for traversal into a scalar, besides Unresolvable.
+        These are malformed declarations, not value-validation failures.
+        """
+        if isinstance(reference, str) and reference.startswith("#"):
+            try:
+                resolved = self.resolver.lookup(reference)
+                if resolved.resolver.lookup("#").contents is self.root:
+                    return resolved.contents
+            except (Unresolvable, ValueError, TypeError):
+                pass
+        return None
+
+
+def schema_nodes(schema: Any) -> Iterator[dict[str, Any]]:
+    """Visit native schema locations, leaving literal and extension data intact."""
+    if isinstance(schema, dict):
+        yield schema
+        children = DRAFT202012.create_resource(schema).subresources()
+        for resource in sorted(children, key=lambda child: canonical_json(child.contents)):
+            yield from schema_nodes(resource.contents)
+
+
+def schema_intersection(parts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Combine compatible keys, retaining conflicting assertions through allOf."""
+    combined: dict[str, Any] = {}
+    for part in parts:
+        for key, value in part.items():
+            if key in combined and key in SCHEMA_ANNOTATIONS:
+                continue
+            if key in combined and canonical_json(combined[key]) != canonical_json(value):
+                if key == "properties" and schemas_match(
+                    {"properties": combined[key]}, {"properties": value},
+                ):
+                    continue
+                return {"allOf": parts}
+            combined[key] = value
+    return combined
+
+
+def schemas_match(source: dict[str, Any], target: dict[str, Any]) -> bool:
+    """Prove structural equality, ignoring presentation/default annotations.
+
+    Native schema locations distinguish annotations from literal object keys.
+    Assertion siblings of references remain constraints. Dynamic scope and
+    references into literal data are not proven by this bounded algebra, even
+    when two declarations look alike.
+    """
+    def normalize(root: dict[str, Any]) -> Any:
+        nodes = list(schema_nodes(root))
+        if any("$dynamicRef" in node or "$dynamicAnchor" in node for node in nodes):
+            return None
+        identities = {id(node) for node in nodes}
+        references = LocalSchemaReferences(root)
+        if any(
+            "$ref" in node and isinstance(resolved := references.resolve(node["$ref"]), dict)
+            and id(resolved) not in identities
+            for node in nodes
+        ):
+            return None
+
+        def visit(value: Any, active: frozenset[str]) -> Any:
+            if isinstance(value, list):
+                return [visit(item, active) for item in value]
+            if not isinstance(value, dict):
+                return value
+            is_schema = id(value) in identities
+            result = {
+                key: visit(item, active)
+                for key, item in value.items()
+                if not is_schema or key not in SCHEMA_ANNOTATIONS | {"$defs", "$ref"}
+            }
+            if is_schema and "$ref" in value:
+                reference = value["$ref"]
+                resolved = references.resolve(reference)
+                if resolved is None:
+                    raise ValidationError(f"Unresolved or non-local JSON Schema reference {reference!r}.")
+                target = {"$ref": reference} if reference in active else visit(resolved, active | {reference})
+                return {"allOf": [target, result]} if result else target
+            return result
+
+        return visit(root, frozenset())
+
+    left, right = normalize(source), normalize(target)
+    return left is not None and right is not None and canonical_json(left) == canonical_json(right)
 
 def check_schema(schema: dict[str, Any] | bool) -> None:
     """Check a declaration and every local reference, including unused definitions.
@@ -197,3 +295,81 @@ def validation_issues(
         for parts in fields:
             issues.setdefault(".".join(map(str, parts)) or "__all__", []).append(error.message)
     return issues
+
+
+def materialize_schema(
+    schema: dict[str, Any], *, annotations: frozenset[str] = SCHEMA_ANNOTATIONS,
+) -> dict[str, Any]:
+    """Copy a finite schema with local references inlined and unused definitions removed.
+
+    Assertions beside a reference remain constraints; local annotations take
+    precedence for presentation. Recursive references cannot be materialized.
+    Literal JSON values and extension metadata remain untouched.
+    """
+    check_schema(schema)
+    if any("$dynamicRef" in node or "$dynamicAnchor" in node for node in schema_nodes(schema)):
+        raise ValidationError("Materialized schemas do not support dynamic scope.")
+    references = LocalSchemaReferences(schema)
+
+    def expand(current: Any, active: frozenset[str]) -> Any:
+        if not isinstance(current, dict):
+            return current
+        result = copy.deepcopy(current)
+        if "$ref" in result:
+            reference = result.pop("$ref")
+            if reference in active:
+                raise ValidationError("Materialized schemas require finite local references.")
+            target = expand(references.resolve(reference), active | {reference})
+            if target is False:
+                return False
+            metadata = {key: result.pop(key) for key in list(result) if key in annotations}
+            result = schema_intersection([target, result]) if isinstance(target, dict) else result
+            result.update(metadata)
+        result.pop("$defs", None)
+        for child in DRAFT202012.create_resource(result).subresources():
+            if isinstance(child.contents, dict):
+                expanded = expand(child.contents, active)
+                child.contents.clear()
+                child.contents.update(expanded if isinstance(expanded, dict) else {"not": {}})
+        return result
+
+    materialized = expand(schema, frozenset())
+    return materialized if isinstance(materialized, dict) else {"not": {}}
+
+
+def relation_positions(
+    schema: dict[str, Any], value: Any,
+) -> Iterator[tuple[tuple[str | int, ...], dict[str, Any], str]]:
+    """Locate string values at declared relation positions in a finite schema.
+
+    Local references and allOf contribute together; anyOf/oneOf contribute only
+    branches valid for the original value. Literal strings outside those
+    positions carry no relation intent.
+    """
+    if not any(node.get("relation") for node in schema_nodes(schema)):
+        return
+    schema = materialize_schema(schema, annotations=SCHEMA_ANNOTATIONS | {"relation"})
+
+    def visit(
+        node: Any, item: Any, path: tuple[str | int, ...],
+    ) -> Iterator[tuple[tuple[str | int, ...], dict[str, Any], str]]:
+        if not isinstance(node, dict) or item is None:
+            return
+        if (relation := node.get("relation")) and isinstance(item, str):
+            yield path, relation, item
+        if isinstance(item, dict):
+            for name, child in node.get("properties", {}).items():
+                if name in item:
+                    yield from visit(child, item[name], (*path, name))
+        elif isinstance(item, list):
+            prefix = node.get("prefixItems", ())
+            for index, element in enumerate(item):
+                yield from visit(prefix[index] if index < len(prefix) else node.get("items"), element, (*path, index))
+        for child in node.get("allOf", ()):
+            yield from visit(child, item, path)
+        for choice in ("anyOf", "oneOf"):
+            for child in node.get(choice, ()):
+                if validator(child).is_valid(item):
+                    yield from visit(child, item, path)
+
+    yield from visit(schema, value, ())

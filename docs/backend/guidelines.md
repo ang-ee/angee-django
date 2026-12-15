@@ -598,7 +598,7 @@ Use these owners instead of maintaining another contract in an addon:
 - **Pydantic declarations own implementation config defaults.**
   [`ImplBase.config_defaults()`](../../src/angee/base/implementations.py) reads static input
   suggestions from Pydantic's validation JSON Schema independently of FormSpec
-  support; [`angee.base.schemas.forms`](../../src/angee/base/schemas/forms.py) projects the
+  support; [`ImplBase.config_form_spec()`](../../src/angee/base/implementations.py) projects the
   same declaration for transport-neutral forms. Dynamic factories
   resolve through `parse_config()` at runtime; `normalize_config()` serializes
   that parsed model with its wire aliases. Typed implementation values share
@@ -706,13 +706,13 @@ Use these owners instead of maintaining another contract in an addon:
 - **JSON Schema concerns have explicit owners.**
   [`angee.base.validators`](../../src/angee/base/validators.py) validates declarations
   and values through the native JSON Schema libraries and translates Django errors.
-  [`base.schemas.references`](../../src/angee/base/schemas/references.py) owns
-  bounded local-reference operations. Workflow-specific schema composition stays
+  The same owner handles bounded local-reference operations. Workflow-specific
+  schema composition and compatibility checks stay
   in [`workflows.schemas`](../../src/angee/workflows/schemas.py).
-  [`FormSpec`](../../src/angee/base/schemas/form_spec.schema.json) is the one
+  The Python [FormSpec declarations](../../src/angee/base/form_spec.py) are the one
   contract for Python projection, generated TypeScript types and UI validation;
   messaging composes it with its own public-form admission policy. The spec
-  [`config_form_spec`](../../src/angee/base/schemas/forms.py) projects from a
+  [`config_form_spec`](../../src/angee/base/implementations.py) projects from a
   typed model keeps a date member's `format` as the value's declared type; no
   validator is handed that spec, so nothing asserts it and typed parsing
   validates the value. A raw schema read as a form, such as a workflow's

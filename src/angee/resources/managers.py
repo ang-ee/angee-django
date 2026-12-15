@@ -26,7 +26,6 @@ from angee.base.models.base import AngeeModel
 from angee.base.models.identity import SqidMixin, public_id_of
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.querysets import AngeeQuerySet
-from angee.base.schemas.forms import relation_positions
 from angee.base.serialization import ASCII_JSON, canonical_json_sha256
 from angee.resources.entries import (
     GRANT_KIND,
@@ -202,7 +201,8 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
         return resolve_xref(handle, self.model, aliases, model=model, queryset=queryset)
 
     def resolve_config_references(
-        self, value: Any, *, schema: dict[str, Any], addon_aliases: Mapping[str, str] | None = None,
+        self, value: Any, *, references: Iterable[tuple[tuple[str | int, ...], dict[str, Any], str]],
+        addon_aliases: Mapping[str, str] | None = None,
     ) -> Any:
         """Resolve dotted xrefs only at schema-declared relation positions.
 
@@ -212,7 +212,7 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
         """
 
         resolved = copy.deepcopy(value)
-        for path, relation, item in relation_positions(schema, value):
+        for path, relation, item in references:
             public_id = self.resolve_config_reference(item, relation=relation, addon_aliases=addon_aliases)
             if not path:
                 resolved = public_id

@@ -1,18 +1,19 @@
+import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import Ajv2020 from "ajv/dist/2020.js";
 import standaloneCode from "ajv/dist/standalone/index.js";
 import { build } from "esbuild";
 import { compile } from "json-schema-to-typescript";
 
-// Repository tooling supplies the canonical schema explicitly. Package builds
-// consume committed outputs and never inspect an installed Python addon.
-const sourceArgument = process.argv.indexOf("--schema");
+// Repository tooling supplies the Python owner explicitly. Package builds
+// consume committed outputs without running Python.
+const sourceArgument = process.argv.indexOf("--schema-script");
 if (sourceArgument < 0 || !process.argv[sourceArgument + 1]) {
-  throw new Error("Supply --schema <canonical FormSpec JSON Schema path>.");
+  throw new Error("Supply --schema-script <Python FormSpec module path>.");
 }
-const source = pathToFileURL(resolve(process.argv[sourceArgument + 1]));
+const source = resolve(process.argv[sourceArgument + 1]);
 const checking = process.argv.includes("--check");
 async function emit(name, contents) {
   const target = new URL(name, destination);
@@ -23,8 +24,9 @@ async function emit(name, contents) {
   }
 }
 const destination = new URL("../src/views/form/", import.meta.url);
-const schema = JSON.parse(await readFile(source, "utf8"));
-const banner = "/* Generated from src/angee/base/schemas/form_spec.schema.json. Do not edit. */";
+const python = process.env.ANGEE_FORM_SPEC_PYTHON || "python3";
+const schema = JSON.parse(execFileSync(python, ["-P", source], { encoding: "utf8" }));
+const banner = "/* Generated from src/angee/base/form_spec.py. Do not edit. */";
 const types = await compile(schema, "FormSpecDocument", {
   bannerComment: banner,
   unreachableDefinitions: true,

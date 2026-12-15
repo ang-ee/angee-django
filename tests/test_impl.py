@@ -31,12 +31,12 @@ from angee.base.implementations import (
     ImplBase,
     ImplChoice,
     check_impl_registry,
+    config_form_spec,
     impl_choices,
     resolve_all_impl_classes,
     resolve_impl_class,
 )
 from angee.base.models.implementations import ImplDefaultsMixin
-from angee.base.schemas.forms import config_form_spec
 from angee.base.testing.implementations import BaseImplementation as _BaseImpl
 from angee.base.testing.implementations import TypedImplementation as _TypedConfigImpl
 from angee.base.testing.implementations import assert_selector_repair
@@ -1462,7 +1462,7 @@ def test_json_fallback_never_hides_nested_form_annotation_errors(annotation, mon
         assert [error.id for error in check_impl_registry(_BaseImpl)] == ["angee.E005"]
 
 def test_relation_annotation_errors_retain_the_native_location():
-    from angee.base.schemas.forms import check_form_annotations
+    from angee.base.implementations import check_form_annotations
 
     relation = {"resource": "demo.Target", "create": {"resource": 0}}
     with pytest.raises(ValidationError, match="invalid relation at create.resource"):

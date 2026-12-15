@@ -20,10 +20,8 @@ from angee.base.fields.text import ModelLabelField
 from angee.base.implementations import impl_registry
 from angee.base.models.base import AngeeModel
 from angee.base.refs import generic_pointer_model
-from angee.base.schemas.forms import materialize_schema, relation_positions
-from angee.base.schemas.references import schema_assignable, schema_nodes
 from angee.base.serialization import canonical_json, canonical_json_sha256
-from angee.base.validators import validate, validator
+from angee.base.validators import materialize_schema, relation_positions, schema_nodes, validate, validator
 from angee.provenance.evidence import EvidenceReference
 from angee.workflows.bindings import (
     InputBinding,
@@ -38,7 +36,14 @@ from angee.workflows.graph import StepRow as StepRow
 from angee.workflows.graph import declared_node_key as declared_node_key
 from angee.workflows.graph import map_body_key as map_body_key
 from angee.workflows.maps import Map
-from angee.workflows.schemas import compose_schema, embed_schema, schema_at, union_schema, unmatched_properties
+from angee.workflows.schemas import (
+    compose_schema,
+    embed_schema,
+    schema_assignable,
+    schema_at,
+    union_schema,
+    unmatched_properties,
+)
 from angee.workflows.states import (
     CANCELED_OUTCOME,
     DONE_OUTCOME,
@@ -320,6 +325,14 @@ class Body(BodyDeclaration):
     def implementation(self) -> type[Step[Any, Any, Any]]:
         """Resolve this declaration's implementation once for all its contracts."""
         return resolve_step(self.step, validate_deployment=False)
+
+    def config_references(self) -> Iterator[tuple[tuple[str | int, ...], dict[str, Any], str]]:
+        """Read declared relations from this node's configuration before parsing it."""
+        try:
+            implementation = self.implementation
+        except ImproperlyConfigured:
+            return iter(())  # Definition.issues owns unknown-step diagnostics.
+        return implementation.config_references(self.config)
 
     @cached_property
     def parsed_config(self) -> Any:
@@ -1602,15 +1615,8 @@ class Definition(WorkflowGraph[Node]):
     def config_references(self) -> Iterator[tuple[str, tuple[str | int, ...], dict[str, Any], str]]:
         """Locate only schema-declared configuration relations, including map bodies."""
         for key, node, path in self.declarations():
-            try:
-                step = self.step(key)
-            except ImproperlyConfigured:
-                continue  # Definition.issues owns unknown-step diagnostics.
-            if step.config_model is not None:
-                for nested, relation, item in relation_positions(
-                    step.config_model.model_json_schema(by_alias=True), node.config,
-                ):
-                    yield key, (*path, "config", *nested), relation, item
+            for nested, relation, item in node.config_references():
+                yield key, (*path, "config", *nested), relation, item
 
     def input_references(self, value: Any) -> tuple[tuple[tuple[str | int, ...], EvidenceReference], ...]:
         """Locate the declared record references in the admitted run input."""

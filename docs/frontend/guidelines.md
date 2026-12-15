@@ -306,7 +306,7 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   An opaque `JSON`-scalar value is parsed at its domain owner with its declared
   schema, never asserted into an application shape. Resource metadata uses
   Valibot `safeParse`; FormSpec uses the standalone Ajv validator generated from
-  its shared [JSON Schema](../../src/angee/base/schemas/form_spec.schema.json).
+  its shared [Python contract](../../src/angee/base/form_spec.py).
   Reuse the existing contract and validator instead of maintaining another schema.
 - **Eligible ActionResult mutations are derived, not authored.** Codegen in
   the shared `@angee/app` generator derives mutations with at least one
