@@ -344,10 +344,12 @@ protocol collisions, and owns async lifespan teardown. GraphQL contributes its C
 WebSocket protocol and a lifespan that warms the console's REBAC read scopes; MCP
 contributes its HTTP mount and fresh native lifespan.
 The rendered `manage.py` calls [`angee.server.management.execute`](../src/angee/server/management/__init__.py),
-which passes a `ManagementUtility` subclass to django-compose's launcher. It
-enters the `ANGEE_SERVER_COMMAND_CONTEXT` factories IAM and provenance contribute
-after Django parses the winning command. Importing an app or its settings starts
-no server or background task.
+which passes a `ManagementUtility` subclass to django-compose's launcher. The
+launcher enters the configured addon contexts after Django parses the winning
+command. Invoking `manage.py` is trusted system access for administrative work,
+including Django's native fixture loader. Startup and migration commands can run
+before the audit table exists. Servers, workers and tests establish context for
+individual requests, tasks and tests.
 
 ## Example Project Shape
 

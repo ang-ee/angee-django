@@ -39,9 +39,13 @@ def second(command, argv, options):
     finally: print("second-exit")
 ''')
     (commands / "probe.py").write_text('''from django.core.management.base import BaseCommand
+from rebac.actors import current_sudo_reason
+
 class Command(BaseCommand):
     requires_system_checks = []
-    def handle(self, *args, **options): print("dispatched")
+    def handle(self, *args, **options):
+        assert current_sudo_reason() == "manage.py"
+        print("dispatched")
 ''')
     (root / "alternate.py").write_text('''SECRET_KEY = "test"
 INSTALLED_APPS = ["plain"]
@@ -82,6 +86,33 @@ def test_server_launcher_help_skips_contexts(tmp_path: Path) -> None:
     result = _invoke(tmp_path, "probe", "--settings=alternate", f"--pythonpath={tmp_path}", "--help")
     assert result.returncode == 0, result.stderr
     assert "first-enter" not in result.stdout
+
+
+def test_native_fixture_loader_runs_as_system(tmp_path: Path) -> None:
+    _project(tmp_path)
+    settings = tmp_path / "alternate.py"
+    with settings.open("a") as file:
+        file.write('DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": "db.sqlite3"}}\n')
+    models = tmp_path / "plain" / "models.py"
+    with models.open("a") as file:
+        file.write('''
+from django.db.models.signals import pre_save
+from django.dispatch import receiver
+from rebac.actors import current_sudo_reason
+
+@receiver(pre_save, sender=Record)
+def verify_fixture_scope(raw, **kwargs):
+    if raw:
+        assert current_sudo_reason() == "manage.py"
+''')
+    options = ("--settings=alternate", f"--pythonpath={tmp_path}")
+    migrated = _invoke(tmp_path, "migrate", "--run-syncdb", *options)
+    assert migrated.returncode == 0, migrated.stderr
+    fixture = tmp_path / "records.json"
+    fixture.write_text('[{"model": "plain.record", "pk": 123, "fields": {}}]')
+    loaded = _invoke(tmp_path, "loaddata", str(fixture), *options)
+    assert loaded.returncode == 0, loaded.stderr
+    assert "Installed 1 object(s) from 1 fixture(s)" in loaded.stdout
 
 
 def test_server_launcher_failed_runserver_setup_skips_context(tmp_path: Path) -> None:

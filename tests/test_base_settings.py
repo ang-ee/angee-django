@@ -82,6 +82,27 @@ assert namespace['CSRF_TRUSTED_ORIGINS'] == []
 ''', tmp_path)
 
 
+def test_operator_database_secret_supplies_the_host_url(tmp_path: Path) -> None:
+    _probe(_SEAM + r'''
+(root / '.env').write_text(
+    'ANGEE_SECRET_DJANGO_DATABASE="postgres://user:pass@127.0.0.1:5433/example"\n'
+    'ANGEE_SECRET_SECRET_KEY="operator-test-key"\n'
+)
+source = {'__name__': 'settings', '__file__': str(root / 'settings.py')}
+namespace = source.copy()
+configure(namespace)
+database = namespace['DATABASES']['default']
+assert (database['HOST'], database['PORT'], database['NAME']) == ('127.0.0.1', 5433, 'example')
+assert namespace['SECRET_KEY'] == 'operator-test-key'
+os.environ['DATABASE_URL'] = 'sqlite:///override.sqlite3'
+os.environ['YAMLCONF_SECRET_KEY'] = 'process-test-key'
+namespace = source.copy()
+configure(namespace)
+assert namespace['DATABASES']['default']['NAME'] == 'override.sqlite3'
+assert namespace['SECRET_KEY'] == 'process-test-key'
+''', tmp_path)
+
+
 def test_postgresql_sessions_run_without_jit_unless_the_url_sets_it(tmp_path: Path) -> None:
     # PostgreSQL applies the last setting it is given, so a URL's own options follow
     # `-c jit=off` untouched: an explicit `jit` wins, and any other setting (one whose

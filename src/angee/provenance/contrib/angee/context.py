@@ -10,17 +10,7 @@ from django.db import models
 
 from angee.provenance.context import ChangesetContext, changeset, current_changeset
 from angee.provenance.querysets import model_history
-
-SERVER_COMMANDS = frozenset({"celery", "runserver", "serve", "test"})
-"""Commands whose units of work own their boundaries instead of the process.
-
-``serve`` and ``runserver`` run the composed ASGI application: the request
-middleware, the WebSocket scope middleware and Celery tasks attribute each unit of
-work, and a process-wide changeset would merge every request of a one-worker
-server into one row. ``celery`` lets each task own its boundary; ``test`` lets each
-test own its boundary. Everything else, interactive shells included, is one
-logical write and keeps the command boundary.
-"""
+from angee.server.management import PROCESS_COMMANDS as SERVER_COMMANDS
 
 
 def management_context(

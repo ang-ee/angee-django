@@ -272,6 +272,14 @@ password reaches the secrets backend through stdin and no environment. For
 automation, pipe it from a secrets tool:
 `<secrets tool> | angee --root <root> secret set db-password --stdin`.
 
+For host-side `manage.py`, store the complete URL for a PostgreSQL endpoint
+reachable from the host with `angee --root <root> secret set django-database --stdin`.
+The operator writes `ANGEE_SECRET_DJANGO_DATABASE` to the stack's `.env`.
+Angee settings use it when `DATABASE_URL` is absent. Containers use their
+operator-provided `DATABASE_URL`, which can point to a different address.
+The same `.env` supplies the stack's Django secret key so host commands and
+services can read the same encrypted fields.
+
 To convert an existing bundled stack:
 
 1. Stop it with `angee down`.

@@ -48,6 +48,8 @@ def configure(namespace: MutableMapping[str, Any], *, settings_file: str | os.Pa
         )
     if env_file.is_file():
         env.read_env(env_file)
+    if "ANGEE_SECRET_SECRET_KEY" in os.environ:
+        os.environ.setdefault("YAMLCONF_SECRET_KEY", os.environ["ANGEE_SECRET_SECRET_KEY"])
     target = ModuleType(str(namespace.get("__name__", "settings")))
     target.__dict__.update({
         name: deepcopy(value) if _is_setting_name(name) and isinstance(value, dict) else value
@@ -170,8 +172,9 @@ def _deployment_urls(namespace: MutableMapping[str, Any], env: environ.Env) -> N
     ``ANGEE_DB_PREPARED_STATEMENTS`` applies to a PostgreSQL ``DATABASE_URL`` and
     refuses a URL that names the options it sets.
     """
-    if "DATABASE_URL" in os.environ:
-        database = env.db()
+    database_url = "DATABASE_URL" if "DATABASE_URL" in os.environ else "ANGEE_SECRET_DJANGO_DATABASE"
+    if database_url in os.environ:
+        database = env.db(database_url)
         disable_jit(database)
         if database.get("ENGINE") in _POSTGRESQL_ENGINES:
             options = database.setdefault("OPTIONS", {})

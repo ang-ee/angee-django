@@ -114,14 +114,14 @@ class PersistenceRulesMixin(models.Model):
     system_written: ClassVar[tuple[str, ...]] = ()
     system_fields: ClassVar[tuple[str, ...]] = ()
     system_write_reasons: ClassVar[tuple[str, ...]] = (
-        "fixtures.load", "resources.import", "resources.load", "resources.validate", "delete.retain",
+        "manage.py", "fixtures.load", "resources.import", "resources.load", "resources.validate", "delete.retain",
     )
     system_field_reasons: ClassVar[Mapping[str, tuple[str, ...]]] = {}
     immutable_write_reasons: ClassVar[Mapping[str, tuple[str, ...]]] = {}
     binding_fields: ClassVar[tuple[str, ...]] = ()
     binding_move_reasons: ClassVar[tuple[str, ...]] = ()
     initialized_fields: ClassVar[tuple[str, ...]] = ()
-    raw_save_reasons: ClassVar[tuple[str, ...]] = ("fixtures.load", "resources.import")
+    raw_save_reasons: ClassVar[tuple[str, ...]] = ("manage.py", "fixtures.load", "resources.import")
 
     class Meta:
         abstract = True

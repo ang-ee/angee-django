@@ -80,6 +80,9 @@ secrets:
   # in .env, so a re-render keeps the key stable.
   secret-key: { generated: true, length: 50 }
   operator-token: { generated: true, length: 32 }
+  # Optional connection URL for manage.py on the host. The operator stores it
+  # as ANGEE_SECRET_DJANGO_DATABASE in .env when supplied.
+  django-database: {}
 {% if bootstrap_admin %}
   # First-admin password. Generated into .env and consumed through YAMLCONF so the
   # IAM bootstrap reads the same declarative surface as any operator override.

@@ -12,7 +12,6 @@ from django.conf import settings as django_settings
 _Settings = TypedDict(
     "_Settings",
     {
-        "ANGEE_SERVER_COMMAND_CONTEXT:append": list[str],
         "AUTH_USER_MODEL": str,
         "ANGEE_IAM_INITIAL_GUESTS": list[str],
         "REBAC_UNIVERSAL_ADMIN_ROLE": str,
@@ -28,7 +27,6 @@ _Settings = TypedDict(
 )
 
 SETTINGS: _Settings = {
-    "ANGEE_SERVER_COMMAND_CONTEXT:append": ["angee.iam.context.command_context"],
     "AUTH_USER_MODEL": "iam.User",
     # Only these explicitly approved legacy usernames stay guests in the R1 upgrade.
     "ANGEE_IAM_INITIAL_GUESTS": [],

@@ -1540,8 +1540,9 @@ those models ([shared test graph](../../tests/models.py)).
   collector paths. System-written operations require an audited reason on the
   model's explicit allow-list (including its inherited loader reasons);
   binding keys additionally require their declared move reason. Raw fixture
-  and import writes require an allow-listed loader scope and still obey
-  structural invariants. Native deserialization retains its row locks through
+  and import writes require an allow-listed scope and still obey structural
+  invariants. Native `loaddata` obtains that scope from the project launcher.
+  Native deserialization retains its row locks through
   the loader's outer transaction, as Django's `loaddata` does. Conflict updates
   of protected fields must use checked instance saves. Initialize-once parents and root admission must both hold
   `lock_binding_targets` on the same target through their check and write.
