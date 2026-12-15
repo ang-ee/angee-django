@@ -89,8 +89,9 @@ the session for the next turn.
 A proposal announces a tool. Before sending it, the runtime commits a new
 opening against the live claim and consumes that invocation's admission
 once, after checking access. The worker checks the governor and claim again
-at dispatch and before each model request. The [Pydantic AI runner](../agents_runtime_pydantic/README.md#trust-boundary)
-owns its capabilities and output forms.
+at dispatch and before each model request. The [Pydantic AI runner's extension hooks](../agents_runtime_pydantic/README.md#trust-boundary)
+accept trusted capabilities and output tools. Callable output tools run outside
+function tool admission.
 A skipped application function cannot count as a completed call.
 Native MCP mutations resolve deferred references before
 locking the claimed turn without waiting and checking its deadline.

@@ -10,6 +10,10 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- [`PydanticAISessionRunner`](src/angee/agents_runtime_pydantic/README.md#trust-boundary)
+  restores the two hooks that #775 removed. `agent_capabilities()` and
+  `agent_output_type()` are trusted extension points. No migration or stack re-render.
+
 - **A check-logic version rechecks open records; sweeps start a bounded number
   of runs.** A result stays current while its record's content token is
   unchanged, so a fix to a check's rule left recorded results in place. Each
@@ -93,9 +97,6 @@ live in code docstrings.
   redirects the call. Registration checks include
   hidden and middleware-injected writers. Writers must retain both FastMCP's
   `_run` and the compiler's `run`.
-  Removed `PydanticAISessionRunner.agent_capabilities()` and
-  `agent_output_type()`. The [runner](src/angee/agents_runtime_pydantic/README.md)
-  owns its capabilities and data-only outputs.
   Workflow output validation preserves commit evidence.
   A saved but unreadable result and an unconfirmed effect carry different advice. ACP, GraphQL,
   specialist results, workflows and chat use effective outcomes, including

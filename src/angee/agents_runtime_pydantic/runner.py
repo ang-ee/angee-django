@@ -34,6 +34,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models import Model, ModelRequestContext
+from pydantic_ai.output import OutputSpec
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RunUsage, UsageLimits
 from rebac import system_context
@@ -75,7 +76,24 @@ type SessionOutput = str | dict[str, Any] | DeferredToolRequests
 
 
 class PydanticAISessionRunner(SessionRunner):
-    """Execute one bounded turn with pydantic-ai and return neutral state."""
+    """Execute one bounded turn with pydantic-ai and return neutral state.
+
+    Capabilities and output tools supplied by subclasses are trusted deployment
+    code outside the runner's tool admission and result guarantees.
+    """
+
+    def agent_capabilities(self) -> tuple[AbstractCapability[Any], ...]:
+        """Return additional native capabilities for this run before the deployment check."""
+
+        return ()
+
+    def agent_output_type(self) -> tuple[OutputSpec[SessionOutput], ...]:
+        """Return the output forms for this run. A schema replaces only ``str``.
+
+        Callable output tools run without tool admission and must return a ``SessionOutput``.
+        """
+
+        return (str, DeferredToolRequests)
 
     def run_turn(
         self,
@@ -158,7 +176,7 @@ class PydanticAISessionRunner(SessionRunner):
                 emit.require_live()
                 model = await stack.enter_async_context(turn.inference_model)
                 emit.require_live()
-                outcome = await turn.run(model, emit)
+                outcome = await turn.run(model, emit, runner=self)
             if turn.bounded and outcome.kind == "completed":
                 for update in updates_for_part(TextPart(outcome.text)):
                     await sync_to_async(emit, thread_sensitive=True)(update)
@@ -182,15 +200,18 @@ class _PreparedTurn:
     bounded: bool = False
     deployment_check: _DeploymentCheck | None = None
 
-    async def run(self, model: Model, emit: SessionUpdateSink) -> TurnOutcome:
+    async def run(self, model: Model, emit: SessionUpdateSink, *, runner: PydanticAISessionRunner) -> TurnOutcome:
         updates = TrackedToolUpdates(emit)
         project = ToolEvents(self.deferred)
         publish = sync_to_async(updates, thread_sensitive=True)
-        capabilities: list[AbstractCapability[Any]] = [ToolEvidence(updates)]
+        capabilities: list[AbstractCapability[Any]] = [ToolEvidence(updates), *runner.agent_capabilities()]
         if self.deployment_check is not None:
             capabilities.append(self.deployment_check)
         capabilities.append(TurnCheckpoint(emit))
-        answer_type = str if self.output_schema is None else StructuredDict(self.output_schema, name="answer")
+        output_type = runner.agent_output_type()
+        if self.output_schema is not None:
+            answer_type = StructuredDict(self.output_schema, name="answer")
+            output_type = tuple(answer_type if kind is str else kind for kind in output_type)
         agent: Agent[None, SessionOutput] = Agent(
             model=model,
             model_settings=self.model_settings,
@@ -200,7 +221,7 @@ class _PreparedTurn:
                 for tools in self.toolsets
             ],
             capabilities=capabilities,
-            output_type=(answer_type, DeferredToolRequests),
+            output_type=output_type,
         )
         if self.output_schema is not None:
             agent.output_validator(_matching(self.output_schema))
@@ -264,6 +285,8 @@ class _PreparedTurn:
         answer = None
         if isinstance(output, dict):
             answer, output = output, json.dumps(output, indent=2, ensure_ascii=False)
+        elif not isinstance(output, str):
+            raise TypeError("Pydantic AI session output must be text, an object or a deferred tool request.")
         if self.bounded and not output.strip():
             return TurnOutcome(
                 kind="failed",
@@ -313,7 +336,8 @@ class _DeploymentCheck(AbstractCapability[None]):
         with system_context(reason="agents.inference.recheck_deployment"):
             fresh = type(self.session).system_queryset().select_related("agent").filter(pk=self.session.pk).first()
             if (
-                fresh is None or str(fresh.agent.runtime_class) != self.runtime_class
+                fresh is None
+                or str(fresh.agent.runtime_class) != self.runtime_class
                 or fresh.agent.chat_runtime_blocker() is not None
             ):
                 raise PermissionDenied("The inference runtime changed during this turn.")
@@ -371,14 +395,18 @@ class _RestrictedRequestTooLarge(UsageLimitExceeded):
 
 
 def _bounded_history(
-    messages: Sequence[ModelMessage], *, budget: int, compact_latest: bool = False,
+    messages: Sequence[ModelMessage],
+    *,
+    budget: int,
+    compact_latest: bool = False,
 ) -> list[ModelMessage]:
     """Keep the newest whole turns within the serialized byte budget."""
 
     if len(ModelMessagesTypeAdapter.dump_json(list(messages))) <= budget:
         return list(messages)
     starts = [
-        index for index, message in enumerate(messages)
+        index
+        for index, message in enumerate(messages)
         if isinstance(message, ModelRequest)
         and any(isinstance(part, UserPromptPart) for part in message.parts)
         and not any(isinstance(part, ToolReturnPart) for part in message.parts)
@@ -398,11 +426,17 @@ def _compact_completed_turn(messages: list[ModelMessage], budget: int) -> list[M
     """Omit ordinary tool contents while preserving typed tool results and paired IDs."""
 
     compact = [
-        dataclasses.replace(message, parts=[
-            dataclasses.replace(cast(ToolReturnPart[Any], part), content=_TOOL_RESULT_OMITTED, metadata=None)
-            if type(part) is ToolReturnPart else part
-            for part in message.parts
-        ]) if isinstance(message, ModelRequest) else message
+        dataclasses.replace(
+            message,
+            parts=[
+                dataclasses.replace(cast(ToolReturnPart[Any], part), content=_TOOL_RESULT_OMITTED, metadata=None)
+                if type(part) is ToolReturnPart
+                else part
+                for part in message.parts
+            ],
+        )
+        if isinstance(message, ModelRequest)
+        else message
         for message in messages
     ]
     if len(ModelMessagesTypeAdapter.dump_json(compact)) <= budget:
@@ -411,10 +445,12 @@ def _compact_completed_turn(messages: list[ModelMessage], budget: int) -> list[M
     # If the remaining turn is oversized, keep the dialogue in native message
     # roles and omit tool calls and results together.
     prompt = ModelRequest(parts=[part for part in messages[0].parts if isinstance(part, UserPromptPart)])
-    answer = ModelResponse(parts=[
-        TextPart(_TURN_DETAILS_OMITTED),
-        *(part for part in messages[-1].parts if isinstance(part, TextPart)),
-    ])
+    answer = ModelResponse(
+        parts=[
+            TextPart(_TURN_DETAILS_OMITTED),
+            *(part for part in messages[-1].parts if isinstance(part, TextPart)),
+        ]
+    )
     dialogue: list[ModelMessage] = [prompt, answer]
     if len(ModelMessagesTypeAdapter.dump_json(dialogue)) > budget:
         dialogue[0] = ModelRequest.user_text_prompt(_QUESTION_OMITTED)
