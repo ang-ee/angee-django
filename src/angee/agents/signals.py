@@ -21,6 +21,7 @@ from angee.base.signals import (
     record_access_revoked,
     starts_delete,
 )
+from angee.jobs import drain
 
 turn_admission = Signal()
 """Ask the concrete governor model whether work bound at a generation may still start or act.
@@ -39,11 +40,16 @@ def govern_turns(receiver: Callable[..., bool | None], *, sender: type[models.Mo
     turn_admission.connect(receiver, sender=sender, dispatch_uid=dispatch_uid, weak=False)
 
 
+def _enable_keeper(**kwargs: object) -> None:
+    keeper.enable()
+    drain.on_drain(keeper.drain, dispatch_uid="agents.turn_keeper")
+
+
 def connect() -> None:
     """Wire lifecycle receivers to concrete agents, sessions, and turns."""
 
-    worker_init.connect(keeper.enable)
-    worker_process_init.connect(keeper.enable)
+    worker_init.connect(_enable_keeper)
+    worker_process_init.connect(_enable_keeper)
     connect_for_models(
         pre_delete, refuse_agent_delete, applies=lambda model: issubclass(model, Agent),
         dispatch_uid="angee.agents.agent.delete_blocker",

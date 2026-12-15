@@ -7,7 +7,6 @@ import threading
 from typing import Any
 
 from celery import shared_task
-from celery.signals import worker_shutting_down
 from django.apps import apps
 from rebac import system_context
 
@@ -18,12 +17,14 @@ from angee.integrate.models import Bridge
 from angee.integrate.registry import models_with
 from angee.integrate.session_runner import run_bridge_session_job
 from angee.integrate.sync_runner import run_bridge_sync_job
+from angee.jobs.drain import on_shutdown_requested
 from angee.jobs.scheduler import periodic_now
 
 logger = logging.getLogger(__name__)
 
 _shutdown = threading.Event()
 """Set on worker shutdown so every live session exits within one wake."""
+on_shutdown_requested(_shutdown.set, dispatch_uid="integrate.live.shutdown")
 
 
 @shared_task(name=DISCOVERY_TASK, expires=DISCOVERY_TASK_EXPIRES)
@@ -36,11 +37,6 @@ def discover_connection(integration_pk: int, credential_pk: int | None, generati
         if integration is None:
             return {"ok": False, "reason": "missing"}
         return integration.run_discovery(credential_pk=credential_pk, generation=generation)
-
-
-@worker_shutting_down.connect
-def _flag_shutdown(**_kwargs: Any) -> None:
-    _shutdown.set()
 
 
 @shared_task(

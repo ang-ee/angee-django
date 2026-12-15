@@ -12,7 +12,8 @@ from celery import Celery
 from celery.signals import worker_init
 from django.conf import settings
 
-from angee.jobs.bootsteps import RequireProvisioned
+from angee.jobs import drain
+from angee.jobs.bootsteps import DrainStep, RequireProvisioned
 
 if TYPE_CHECKING:
     from celery.worker import WorkController
@@ -25,7 +26,7 @@ app.config_from_object("django.conf:settings", namespace="CELERY")
 app.autodiscover_tasks()
 
 # __init__ gates the entire blueprint; start-order dependencies cannot provide that guarantee.
-app.steps["worker"].add(RequireProvisioned)
+app.steps["worker"].update({RequireProvisioned, DrainStep})
 
 
 @worker_init.connect
@@ -33,6 +34,7 @@ def _prepare_spawn(sender: WorkController, **kwargs: object) -> None:
     """Prepare this worker's children before any blueprint step starts."""
     if sender.app is not app:
         return
+    drain.prepare()
     # Use the project directory Celery's Django fixup adds to sys.path. Otherwise
     # billiard's legacy layout probe reads __file__ on a namespace package.
     os.environ.setdefault("DJANGO_PROJECT_DIR", os.getcwd())

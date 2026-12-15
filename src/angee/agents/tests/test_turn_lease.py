@@ -36,6 +36,7 @@ from angee.agents.testing.drivers import runner as runner  # noqa: F401
 from angee.base import transactions
 from angee.base.testing.queries import statement_body
 from angee.graphql import publishing
+from angee.jobs.testing import run_worker
 
 pytestmark = pytest.mark.django_db(transaction=True)
 AgentTurn = apps.get_model("agents", "AgentTurn")
@@ -635,6 +636,139 @@ def test_unregister_runs_on_every_exit_after_register(session, runner, mode):
         registered[0].require_live()
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "pool,method,delay", [("threads", "fork", 10), ("prefork", "fork", 10), ("prefork", "spawn", 0)]
+)
+def test_warm_shutdown_keeps_renewing(session, pool, method, delay, tmp_path):
+    turn = session.post("Drain")
+    module = f"""
+import os, signal, time
+from pathlib import Path
+from unittest.mock import patch
+from celery import shared_task
+from celery.signals import worker_ready
+from angee.agents import sessions
+from angee.agents.testing import drivers
+from angee.jobs.drain import on_shutdown_requested
+
+marker = Path("warm")
+on_shutdown_requested(marker.touch, dispatch_uid="test.warm")
+
+def during_turn(active, running, emit):
+    os.kill(int(os.environ["PROBE_PARENT"]), signal.SIGTERM)
+    until = time.monotonic() + 2
+    while not marker.exists():
+        assert time.monotonic() < until
+        time.sleep(0.01)
+    time.sleep(0.9)
+    emit.require_live()
+
+@shared_task
+def trial():
+    sessions.keeper.renew = 0.1
+    runner = drivers.FakeRunner()
+    runner.during_turn = during_turn
+    with drivers.short_turn_lease(1.6), patch.object(drivers.PydanticAIRuntime, "session_runner", return_value=runner):
+        sessions.run_next_turn({session.pk})
+
+@worker_ready.connect
+def ready(**kwargs):
+    trial.delay()
+"""
+    output = run_worker(tmp_path, module, pool=pool, method=method, delay=delay)
+    assert (tmp_path / "warm").exists() and "WorkerLostError" not in output, output
+    turn.refresh_from_db()
+    if delay:
+        assert turn.status == TurnStatus.COMPLETED, output
+    else:
+        assert (turn.status, turn.error) == (TurnStatus.FAILED, protocol.TURN_SHUTDOWN_MESSAGE), output
+    assert turn.deadline_at - turn.started_at > timedelta(seconds=2.2)
+
+
+def test_drain_interrupts_outside_lock_and_renews_through_settlement(claim):
+    keeper = lease_keeper.TurnKeeper()
+    interrupted = []
+
+    class Observed(sessions.TurnExecution):
+        def interrupt(self, reason):
+            assert not keeper.lock.locked()
+            interrupted.append(self)
+            super().interrupt(reason)
+
+    first = Observed(claim, started=monotonic())
+    late = Observed(replace(claim, turn_id=claim.turn_id + 1), started=monotonic())
+    with drivers.registered(keeper, first):
+        keeper.drain()
+        assert interrupted == [first]
+        with drivers.registered(keeper, late), pytest.raises(TurnStopped, match="shutdown"):
+            late.require_live()
+        assert interrupted == [first, late]
+        assert first.finish().stopped.reason == "shutdown"
+        assert drivers.lease_round(keeper).renewed == 1
+        assert deadline(claim) > claim.turn.deadline_at
+    assert drivers.lease_round(keeper).claims == 0
+
+
+def test_registration_between_drain_flag_and_snapshot_interrupts(claim, monkeypatch):
+    keeper = lease_keeper.TurnKeeper()
+    monkeypatch.setattr("angee.jobs.drain.draining", lambda: True)
+    sink = sessions.TurnExecution(claim, started=monotonic())
+    with drivers.registered(keeper, sink), pytest.raises(TurnStopped, match="shutdown"):
+        sink.require_live()
+
+
+@pytest.mark.parametrize("stopping", [False, True])
+def test_shutdown_settles_journal_usage_and_dispatches_only_the_next_turn(session, runner, stopping, capture_tasks):
+    first = session.post("Interrupted")
+    second = session.post("Next")
+    capture_tasks.clear()
+    update = drivers.update_chunk("Saved")
+    interrupted = []
+
+    def interrupt(active, running, emit):
+        emit(update)
+        if stopping:
+            active.stop_turns([running.pk], actor=session.user)
+        sessions.keeper.drain()
+        interrupted.append(running.pk)
+        emit.require_live()
+
+    runner.during_turn = interrupt
+    with drivers.live_keeper(renew=5):
+        sessions.run_next_turn(session.pk)
+    first.refresh_from_db()
+    session.refresh_from_db()
+    assert interrupted == [first.pk]
+    if stopping:
+        assert first.status == TurnStatus.CANCELED and not first.error
+    else:
+        assert first.status == TurnStatus.FAILED and first.error == protocol.TURN_SHUTDOWN_MESSAGE
+        assert "server restarted" in first.error and "Check the conversation" in first.error
+        assert "send your message again if" in first.error
+    assert first.updates == [update] and first.usage == session.usage == runner.outcome.usage
+    assert not first.text and not session.replay_state
+    assert [options["kwargs"]["turn_id"] for _, options in capture_tasks] == [second.pk]
+
+
+@pytest.mark.parametrize("cause", ["shutdown", "horizon", "expiry"])
+def test_governed_turn_points_to_workflow_step(session, cause):
+    binding = models.AdmissionBinding(session.agent, 1, timezone.now() + timedelta(minutes=1))
+    turn = session.post("Workflow prompt", admission=binding)
+    with drivers.governor(True):
+        claim = drivers.claim(session)
+    if cause == "expiry":
+        drivers.expire(turn)
+        assert drivers.sweep()["expired"] == 1
+    else:
+        session.settle_turn(claim, stopped=TurnStopped(cause))
+    turn.refresh_from_db()
+    assert turn.status == TurnStatus.FAILED
+    assert ("server restarted" in turn.error) == (cause == "shutdown")
+    assert ("stopped responding" in turn.error) == (cause != "shutdown")
+    assert "workflow step" in turn.error and "send your message again" not in turn.error
+
+
 @pytest.mark.parametrize("signal", ["worker_init", "worker_process_init"])
 def test_keeper_thread_runs_only_in_workers(claim, signal, monkeypatch):
     keeper = lease_keeper.TurnKeeper(renew=0.05)
@@ -651,7 +785,9 @@ def test_keeper_thread_runs_only_in_workers(claim, signal, monkeypatch):
         keeper.unregister(duplicate)
         assert list(keeper.executions.values()) == [first]
         assert keeper.thread is None
-    getattr(signals, signal).send(sender=None)
+    with patch("angee.jobs.drain.on_drain") as register:
+        getattr(signals, signal).send(sender=None)
+    assert register.call_args.args == (keeper.drain,)
     assert keeper.enabled and keeper.thread is None
     try:
         with drivers.registered(keeper, sessions.TurnExecution(claim, started=monotonic())):

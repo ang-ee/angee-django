@@ -250,6 +250,16 @@ A live acknowledgement settles the turn as canceled with verified updates
 and confirmed usage, leaving the answer and replay history alone. An already
 committed result stands.
 
+During a [worker drain](../jobs/README.md#graceful-stop), a turn already
+in `STOPPING` still ends `CANCELED`. A live attempt that settles a shutdown
+interruption ends `FAILED` with a restart message. Access denial takes
+precedence, followed by journal failure, even if shutdown interrupted
+an append. Expiry or a lost lease horizon reports that the agent stopped
+responding. Check the conversation for actions already taken before
+resending your own message. For a workflow prompt, check the workflow
+step first. A step retry can post the prompt again. The turn executor
+never replays a failed turn automatically.
+
 ### Turn leases
 
 A [claim](models.py) gets 60 seconds from its database start, capped by
@@ -259,6 +269,12 @@ connection. Prefork children renew independently. A threads pool shares
 one keeper. It starts with the first turn, continues during warm shutdown
 and closes its connection when idle. Shell, eager and web executions get
 no renewal and reach their local horizon after about 59 seconds.
+
+After the drain delay the keeper interrupts running turns and keeps
+renewing their leases through settlement. A claim checks for drain after
+the last lock wait. Unclaimed work stays `PENDING` without spending an
+attempt, available for queue repair. A turn claimed just before the drain
+is interrupted when it registers with the keeper.
 
 The keeper renews exact running attempts every 5 seconds in batches of
 up to 100. A locked live row makes the next round due in 1 second. Repeated

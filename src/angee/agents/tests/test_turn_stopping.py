@@ -230,6 +230,8 @@ def test_sweep_fails_a_dead_workers_turn_on_control(session, capture_tasks):
     assert tasks.sweep_turns.run() == {"expired": 1, "sent": 0}
     session.cancel_turn(turn)
     assert turn.status == TurnStatus.FAILED and turn.error == protocol.TURN_LOST_MESSAGE
+    assert "restarted" not in turn.error
+    assert "Check the conversation" in turn.error and "send your message again if" in turn.error
     assert session.status == SessionStatus.ERROR and session.last_error == turn.error
     assert _deliveries(capture_tasks) == [pending.pk]
     assert capture_tasks[0][1]["retry"] is False

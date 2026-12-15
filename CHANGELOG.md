@@ -10,6 +10,27 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A subject's owner may let its statements leave with it.** Statements stay
+  retained by default, and a subject carrying them still cannot be deleted. A
+  subject owner whose own hard deletion is admitted overrides
+  `StatementsMixin.statement_purge_blocker()`, which refuses by default; then
+  `subject.purge_statements(actor=actor)` deletes the subject's own statement
+  rows and its own withdrawn, unapplied claims on other records, so nothing is
+  left citing it, records each deletion in the statement history, and the caller
+  deletes the subject in the same transaction. The actor needs `delete` on the
+  subject. A claim the subject still holds on another record
+  (`holds_live_claims()`), or a statement of another source that names, pairs or
+  cites the subject (`cited_by_statements()`), refuses the purge. No migration or
+  stack re-render.
+- **[Celery workers drain on warm parent SIGTERM](src/angee/jobs/README.md#graceful-stop).**
+  Leave `REMAP_SIGTERM` unset. Workers validate `ANGEE_JOBS_DRAIN_DELAY`
+  at startup and retry marker creation on failure. Children require a working
+  watcher. Live bridges wake immediately. After 10 seconds by default, turns
+  are interrupted and workflow IO can yield at safe checkpoints. Access denial
+  and journal failure take precedence over restart advice. Workflow prompts
+  direct readers to check the step. Failed turns never replay automatically.
+  Existing group stops or short grace periods can still force recovery.
+  No migration or stack re-render (`angee stack update`) is required.
 - **Celery services get role-specific shutdown grace in both runtimes.**
   Local services signal only the parent. Upgrade angee-operator to
   **v0.30.0 or later** before `angee stack update --template`. Quiesce fully

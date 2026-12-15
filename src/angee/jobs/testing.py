@@ -1,11 +1,18 @@
-"""Test helpers for committed Celery task transport."""
+"""Test helpers for committed Celery task transport and worker lifecycle."""
 
+import os
+import signal
+import subprocess
+import sys
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
+from django.db import connection
 
 
 @contextmanager
@@ -45,3 +52,76 @@ def capture_tasks() -> Iterator[list[tuple[str, dict[str, Any]]]]:
 
     with capture_task_sends() as sent:
         yield sent
+
+
+def run_worker(
+    tmp_path: Path,
+    tasks: str,
+    *,
+    pool: str = "prefork",
+    method: str = "spawn",
+    broker: str = "memory://",
+    delay: float = 0,
+    recycle: bool = False,
+) -> str:
+    """Run an importable task module on the test host in a private process group.
+
+    The module submits work on worker_ready and terminates its own worker.
+    A spawned child also needs the pytest database name, including any parallel suffix.
+    """
+    (tmp_path / "worker_probe.py").write_text(tasks)
+    (tmp_path / "worker_settings.py").write_text(
+        f"from {os.environ['DJANGO_SETTINGS_MODULE']} import *\n"
+        f"DATABASES['default']['NAME'] = {connection.settings_dict['NAME']!r}\n"
+        f"ANGEE_JOBS_DRAIN_DELAY = {delay!r}\n"
+        f"CELERY_BROKER_TRANSPORT_OPTIONS = dict(CELERY_BROKER_TRANSPORT_OPTIONS, global_keyprefix='test-{uuid4()}:')\n"
+        "CELERY_WORKER_ENABLE_REMOTE_CONTROL = False\n"
+        "CELERY_WORKER_PROC_ALIVE_TIMEOUT = 30\n"
+        "CELERY_WORKER_LOST_WAIT = 1\n"
+    )
+    launcher = """
+import os, sys
+import billiard, django
+from django.db import connections
+
+pool, method, recycle = sys.argv[1:]
+billiard.set_start_method(method, force=True)
+os.environ["PROBE_PARENT"] = str(os.getpid())
+django.setup()
+from angee.jobs.celery import app
+from angee.jobs.bootsteps import RequireProvisioned
+
+# pytest builds tables without migrations or a deployment provision receipt.
+app.steps["worker"].remove(RequireProvisioned)
+connections.close_all()
+worker = app.Worker(pool=pool, pool_start_method=method, concurrency=1, include=["worker_probe"],
+                    max_tasks_per_child=1 if recycle == "True" else None,
+                    without_gossip=True, without_mingle=True, without_heartbeat=True, loglevel="INFO")
+worker.start()
+sys.exit(worker.exitcode)
+"""
+    environment = dict(
+        os.environ,
+        CELERY_BROKER_URL=broker,
+        DJANGO_SETTINGS_MODULE="worker_settings",
+        PYTHONPATH=os.pathsep.join((str(tmp_path), os.environ["PYTHONPATH"])),
+        TMPDIR=str(tmp_path),
+    )
+    with subprocess.Popen(
+        [sys.executable, "-c", launcher, pool, method, str(recycle)],
+        cwd=tmp_path,
+        env=environment,
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    ) as worker:
+        try:
+            output, _ = worker.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            with suppress(ProcessLookupError):
+                os.killpg(worker.pid, signal.SIGKILL)
+            output, _ = worker.communicate()
+            pytest.fail(f"Worker timed out\n{output}")
+        assert worker.returncode == 0, output
+        return output
