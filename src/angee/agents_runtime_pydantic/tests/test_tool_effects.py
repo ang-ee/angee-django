@@ -34,8 +34,9 @@ from angee.agents.runners import TurnStopped
 from angee.agents.testing.drivers import RecordingSink, ready_agent
 from angee.agents.testing.drivers import session as session  # noqa: F401
 from angee.agents_runtime_pydantic import runner, toolsets
-from angee.agents_runtime_pydantic.runner import PydanticAISessionRunner, _DeploymentCheck, _usage_limits
+from angee.agents_runtime_pydantic.runner import _DeploymentCheck, _usage_limits
 from angee.agents_runtime_pydantic.runtime import PydanticAIRuntime
+from angee.agents_runtime_pydantic.tests.drivers import run_prepared
 from angee.graphql.actions import ActionResult
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.schemas import schema_addon
@@ -48,7 +49,7 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 
 def run(sink, tools, *, bounded=False, model=None, check=None):
-    return async_to_sync(PydanticAISessionRunner()._run_async)(
+    return async_to_sync(run_prepared)(
         prompt="Call the tool.",
         history=[],
         deferred=None,

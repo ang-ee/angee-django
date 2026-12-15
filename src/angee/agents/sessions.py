@@ -10,27 +10,30 @@ import asyncio
 import logging
 import threading
 import time
-from collections.abc import AsyncIterator, Mapping
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import dataclass
-from datetime import timedelta
+from collections.abc import AsyncIterator, Iterator, Mapping
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager, suppress
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from enum import Enum, auto
 from time import monotonic
 from typing import Any
 
+from anyio import CancelScope, fail_after
 from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.db import InterfaceError, OperationalError, close_old_connections, connection, transaction
-from django.db.models import BooleanField, ExpressionWrapper
 from fastmcp.exceptions import ToolError
 from rebac import actor_context, system_context
 
+from angee.agents.keeper import keeper
+from angee.agents.keeper import logger as lease_logger
 from angee.agents.models import (
     PERMANENT_DATA_ERRORS,
     AgentSession,
     JournalBatch,
     JournalResult,
     OpeningCommitUnconfirmed,
+    Renewal,
     SettleResult,
     TurnClaim,
     TurnStatus,
@@ -46,7 +49,7 @@ from angee.agents.protocol import (
     TURN_PROGRESS_UNSAVED_MESSAGE,
     TURN_RUNTIME_FAILURE_MESSAGE,
 )
-from angee.agents.runners import StopReason, ToolAdmission, TurnOutcome, TurnStopped, bounded_runner
+from angee.agents.runners import StopReason, ToolAdmission, TurnOutcome, TurnStopped
 from angee.base.querysets import row_lock_paths
 from angee.base.serialization import canonical_json, json_safe, storable_json
 from angee.base.transactions import database_timeout, is_lock_timeout
@@ -54,6 +57,10 @@ from angee.jobs.timeouts import TASK_SETTLEMENT_RESERVE_SECONDS, task_time_budge
 from angee.mcp.graphql import independent_mutations
 
 logger = logging.getLogger(__name__)
+
+HORIZON_MARGIN_SECONDS = 1
+RUNNER_CLEANUP_SECONDS = 5
+RUNNER_EXIT_SECONDS = 15
 
 SESSION_UPDATE_FLUSH_SECONDS = 0.25
 """Minimum interval between streamed transcript saves."""
@@ -128,10 +135,18 @@ def _freeze(update: dict[str, Any]) -> str:
     return canonical_json(storable_json(update))
 
 
+class _JournalRace(RuntimeError):
+    """Finalization overlapped a journal write. Only the frozen cause and usage are safe."""
+
+
 class TurnExecution:
     """Single writer and admission authority for one claim. Never hold the local lock across I/O."""
 
-    def __init__(self, claim: TurnClaim) -> None:
+    def __init__(self, claim: TurnClaim, *, started: float) -> None:
+        assert claim.turn.deadline_at is not None and claim.turn.started_at is not None
+        lease = claim.turn.deadline_at - claim.turn.started_at
+        self._started = started
+        self._horizon = started + lease.total_seconds() - HORIZON_MARGIN_SECONDS
         self.claim = claim
         self._lock = threading.Lock()
         self._usage: dict[str, int] = {}
@@ -139,26 +154,124 @@ class TurnExecution:
         self._stored = claim.journal_start
         self._flushing = False
         self._closed = False
-        self._attached = False
+        self._frozen: Finish | None = None
+        self._task: asyncio.Task[Any] | None = None
+        self._work: asyncio.Timeout | None = None
+        self._work_deadline: float | None = None
+        self._backstop: CancelScope | None = None
+        self._timer: asyncio.TimerHandle | None = None
+        self._runner_done = threading.Event()
+        self._cancel_requested = False
         self._ended = False
         self._calls: dict[str, _Invocation] = {}
         self._stopped: TurnStopped | None = None
         self._last_flush = monotonic()
 
-    def _liveness_locked(self) -> Liveness:
-        return Liveness(TurnStopped("lost") if self._ended else self._stopped, False)
+    @contextmanager
+    def _transition(self) -> Iterator[None]:
+        """Report the first loss after unlocking, even when the transition raises."""
+        first = None
+        try:
+            with self._lock:
+                before = self._stopped
+                try:
+                    yield
+                finally:
+                    if before is None:
+                        first = self._stopped
+        finally:
+            if first is not None:
+                lease_logger.info(
+                    "Agent turn %s attempt %s ended locally (%s).", self.claim.turn_id, self.claim.attempt, first.reason
+                )
+
+    def _liveness_locked(self, *, finishing: bool = False) -> Liveness:
+        if self._frozen is not None:
+            return Liveness(TurnStopped("lost"), False)
+        if self._stopped is not None:
+            return Liveness(self._stopped, False)
+        if self._ended and not finishing:
+            return Liveness(TurnStopped("lost"), False)
+        if self.claim.expired:
+            first = self._lose_locked("lost")
+            return Liveness(self._stopped, first)
+        first = monotonic() >= self._horizon and self._lose_locked("horizon")
+        return Liveness(self._stopped, first)
 
     def require_live(self) -> None:
-        with self._lock:
-            live = self._liveness_locked()
-        if live.cause:
-            raise live.cause
+        with self._transition():
+            if cause := self._liveness_locked().cause:
+                raise cause
+            # A thread-sensitive setup call can return after its awaiting task has timed out.
+            if self._work_deadline is not None and monotonic() >= self._work_deadline:
+                raise TimeoutError
+
+    def _request_cancel_locked(self) -> None:
+        if self._task is not None and not self._cancel_requested:
+            with suppress(RuntimeError):  # The runner loop may already be closed.
+                loop = self._task.get_loop()
+                loop.call_soon_threadsafe(self._cancel_work, loop.time() + RUNNER_CLEANUP_SECONDS)
+            self._cancel_requested = True
+
+    def _shorten_backstop(self, cleanup: float) -> None:
+        backstop = self._backstop
+        if backstop is not None and cleanup < backstop.deadline:
+            backstop.deadline = cleanup
+
+    def _cancel_work(self, cleanup: float) -> None:
+        # Runs on the runner loop. Share the deadline's single cancellation and protect teardown.
+        work = self._work
+        if work is not None and not work.expired():
+            work.reschedule(asyncio.get_running_loop().time())
+        self._shorten_backstop(cleanup)
 
     def _lose_locked(self, reason: StopReason) -> bool:
-        if self._stopped is not None:
+        if self._stopped is not None or self._frozen is not None:
             return False
         self._stopped = TurnStopped(reason)
+        self._request_cancel_locked()
         return True
+
+    def renewal_claim(self, began: float) -> TurnClaim:
+        """A shorter bound is binding even if the database commits and loses its reply."""
+        start = self.claim.turn.started_at
+        assert start is not None
+        floor = start + timedelta(seconds=began - self._started)
+
+        def observe_deadline(deadline: datetime, remaining: timedelta) -> timedelta:
+            remaining = max(timedelta(), min(remaining, deadline - floor))
+            with self._lock:
+                if self._frozen is None:
+                    self._set_horizon_locked(began, remaining, committed=False)
+            return remaining
+
+        return replace(self.claim, observe_deadline=observe_deadline)
+
+    def _set_horizon_locked(self, began: float, remaining: timedelta, *, committed: bool) -> None:
+        horizon = began + remaining.total_seconds() - HORIZON_MARGIN_SECONDS
+        if horizon < self._horizon:
+            self._horizon = horizon
+            if self._task is not None:
+                with suppress(RuntimeError):
+                    self._task.get_loop().call_soon_threadsafe(self._watchdog)
+        elif committed:
+            self._horizon = horizon
+
+    def apply_renewal(self, result: Renewal | None, remaining: timedelta | None, *, began: float) -> None:
+        """Only a witnessed renewal can advance the horizon. Expiry outlives frozen runner evidence."""
+        if result is Renewal.EXPIRED:
+            self.claim.observe_liveness(live=False)
+        with self._transition():
+            if self._frozen is not None or self._liveness_locked().cause:
+                return
+            if result is Renewal.RENEWED:
+                assert remaining is not None
+                self._set_horizon_locked(began, remaining, committed=True)
+                self._liveness_locked()
+            elif result is Renewal.STOP_REQUESTED:
+                self._lose_locked("stop")
+            elif result not in (None, Renewal.BUSY):
+                self._lose_locked("lost")
 
     def _refuse_locked(self, reason: StopReason, *, withdraw: _Invocation | None = None) -> TurnStopped:
         if withdraw is not None:
@@ -170,24 +283,73 @@ class TurnExecution:
         return self._stopped
 
     def _lose(self, reason: StopReason, *, withdraw: _Invocation | None = None) -> TurnStopped:
-        with self._lock:
+        with self._transition():
             return self._refuse_locked(reason, withdraw=withdraw)
+
+    def _watchdog(self) -> None:
+        with self._transition():
+            if self._task is not None and not self._liveness_locked().cause:
+                self._arm_locked()
+
+    def _arm_locked(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+        self._timer = asyncio.get_running_loop().call_later(self._horizon - monotonic(), self._watchdog)
+
+    @contextmanager
+    def _preserve_cause(self) -> Iterator[None]:
+        """The timeouts deliver cancellation. Preserve the execution's first cause through unwinding."""
+        try:
+            yield
+        except TimeoutError as error:
+            with self._lock:
+                stopped = self._stopped
+            if stopped is not None:
+                raise stopped from error
+            raise
+
+    @asynccontextmanager
+    async def _work_scope(self, deadline: float) -> AsyncIterator[None]:
+        try:
+            with self._preserve_cause():
+                async with asyncio.timeout(deadline - monotonic()) as work:
+                    with self._transition():
+                        if cause := self._liveness_locked().cause:
+                            raise cause
+                        self._work = work
+                        self._work_deadline = deadline
+                    yield
+        finally:
+            with self._lock:
+                self._work = None
+            self._shorten_backstop(asyncio.get_running_loop().time() + RUNNER_CLEANUP_SECONDS)
 
     @asynccontextmanager
     async def runner(self, deadline: float) -> AsyncIterator[AbstractAsyncContextManager[None]]:
         """Tie work to this execution so an interrupted sync bridge cannot settle ahead of it."""
-        with self._lock:
+        task = asyncio.current_task()
+        assert task is not None
+        with self._transition():
             if cause := self._liveness_locked().cause:
                 raise cause
-            if self._attached:
+            if self._task is not None:
                 raise self._refuse_locked("invalid")
-            self._attached = True
+            self._task = task
+            self._runner_done.clear()
+            self._arm_locked()
         try:
-            async with bounded_runner(deadline) as work:
-                yield work
+            # Work gets one cancellation. At the cleanup cutoff every subsequent await must also stop.
+            with self._preserve_cause(), fail_after(deadline - monotonic() + RUNNER_CLEANUP_SECONDS) as backstop:
+                self._backstop = backstop
+                yield self._work_scope(deadline)
         finally:
             with self._lock:
-                self._attached = False
+                if self._timer is not None:
+                    self._timer.cancel()
+                    self._timer = None
+                self._backstop = None
+                self._task = None
+                self._runner_done.set()
 
     def record_usage(self, usage: Mapping[str, int]) -> None:
         """Keep confirmed counters independently of the provider until settlement."""
@@ -195,8 +357,15 @@ class TurnExecution:
             if not self._ended:
                 self._usage = dict(usage)
 
+    def _require_open_locked(self) -> None:
+        if self._closed:
+            raise RuntimeError("Cannot emit to a closed journal.")
+        if cause := self._liveness_locked().cause:
+            raise cause
+
     def __call__(self, update: dict[str, Any]) -> None:
-        self.require_live()
+        with self._transition():
+            self._require_open_locked()
         kind = update.get("sessionUpdate")
         ident = update.get("toolCallId")
         title = update.get("title")
@@ -242,9 +411,8 @@ class TurnExecution:
         except PERMANENT_DATA_ERRORS:
             logger.exception("Agent turn %s emitted an unstorable update.", self.claim.turn_id)
             raise self._lose("unsaved") from None
-        with self._lock:
-            if cause := self._liveness_locked().cause:
-                raise cause
+        with self._transition():
+            self._require_open_locked()
             if kind in ("tool_call", "tool_call_update"):
                 assert isinstance(ident, str)
                 call = self._calls.get(ident)
@@ -289,7 +457,7 @@ class TurnExecution:
         except OperationalError, InterfaceError:
             close_old_connections()
             raise self._lose("uncertain") from None
-        with self._lock:
+        with self._transition():
             if cause := self._liveness_locked().cause:
                 raise cause
             if self._closed or self._flushing:
@@ -308,7 +476,7 @@ class TurnExecution:
         if self._flush(start, items, opening=call_id) is None:
             raise self._lose("uncertain")
         reason = self._decide_fresh()
-        with self._lock:
+        with self._transition():
             if cause := self._liveness_locked().cause:
                 raise cause
             if reason:
@@ -332,25 +500,19 @@ class TurnExecution:
                 logger.exception("Could not verify the governor for agent turn %s.", claim.turn_id)
                 close_old_connections()
                 return "uncertain"
-        model = type(claim.turn)
         try:
-            row = (
-                model._base_manager.filter(claim.identity())
-                .annotate(live=ExpressionWrapper(model.live_q(), output_field=BooleanField()))
-                .values_list("status", "live")
-                .first()
-            )
+            status = type(claim.turn).live_claim_status(claim)
         except OperationalError, InterfaceError:
             close_old_connections()
             return "uncertain"
-        if row == (TurnStatus.RUNNING, True):
+        if status == TurnStatus.RUNNING:
             return None
-        return "stop" if row and row[0] == TurnStatus.STOPPING else "lost"
+        return "stop" if status == TurnStatus.STOPPING else "lost"
 
     def checkpoint(self) -> None:
         self.require_live()
         reason = self._decide_fresh()
-        with self._lock:
+        with self._transition():
             if cause := self._liveness_locked().cause:
                 raise cause
             if reason:
@@ -363,7 +525,7 @@ class TurnExecution:
             key = canonical_json(json_safe(args))
         except PERMANENT_DATA_ERRORS:
             raise self._lose("invalid") from None
-        with self._lock:
+        with self._transition():
             call = self._calls.get(call_id)
             if cause := self._liveness_locked().cause:
                 if call and call.state is _State.ADMITTED and admission is call.handle:
@@ -380,7 +542,7 @@ class TurnExecution:
             ):
                 raise self._refuse_locked("invalid")
         reason = self._decide_fresh()
-        with self._lock:
+        with self._transition():
             cause = self._liveness_locked().cause
             if call.state is not _State.ADMITTED:
                 raise self._refuse_locked("invalid")
@@ -392,7 +554,7 @@ class TurnExecution:
 
     def guard_mutation(self, *, admission: ToolAdmission) -> None:
         """Take only the turn lock, without waiting, until the caller commits the mutation."""
-        with self._lock:
+        with self._transition():
             call = self._calls.get(admission.call_id)
             cause = self._liveness_locked().cause
             if call is None or call.handle is not admission or call.state is not _State.DISPATCHED:
@@ -412,7 +574,7 @@ class TurnExecution:
                 raise ToolError(TOOL_BUSY) from error
             raise
         live = model.claim_is_live(self.claim)
-        with self._lock:
+        with self._transition():
             cause = self._liveness_locked().cause
             if call.state is not _State.DISPATCHED:
                 raise self._refuse_locked("invalid")
@@ -430,7 +592,7 @@ class TurnExecution:
         except OperationalError, InterfaceError:
             close_old_connections()
         finally:
-            with self._lock:
+            with self._transition():
                 self._flushing = False
                 self._last_flush = monotonic()
                 if result in (JournalResult.RUNNING, JournalResult.STOPPED):
@@ -467,25 +629,35 @@ class TurnExecution:
                 call.state = _State.SETTLED
         return JournalBatch(self._stored, tuple(self._pending)) if self._pending else None
 
-    def _end_locked(self) -> TurnStopped | None:
+    def _end_locked(self) -> None:
         self._ended = True
-        return self._stopped
+        self._request_cancel_locked()
 
     def end(self) -> None:
         """Fence runner work immediately, keeping the first stop cause for settlement."""
         with self._lock:
             self._end_locked()
 
-    def finish(self) -> Finish | None:
-        """Freeze the final evidence once. Leave an attached runner's claim for expiry."""
+    abandon = end
+
+    def finish(self, *, wait: float = RUNNER_EXIT_SECONDS, usage: dict[str, int] | None = None) -> Finish | None:
+        """Confirm runner exit before freezing evidence. An unconfirmed exit leaves the claim for expiry."""
         with self._lock:
-            stopped = self._end_locked()
-            if self._attached:
-                return None
+            self._end_locked()
+            attached = self._task is not None
+        if attached and not self._runner_done.wait(wait):
+            return None
+        with self._transition():
+            if self._frozen is not None:
+                return self._frozen
+            self._liveness_locked(finishing=True)
             journal = self._finalize_locked()
             if self._flushing:
-                stopped = stopped or TurnStopped("unsaved")
-            return Finish(journal, stopped, self._usage.copy())
+                self._lose_locked("unsaved")
+            self._frozen = Finish(journal, self._stopped, (usage or self._usage).copy())
+            if self._flushing:
+                raise _JournalRace("Cannot race finalization against a journal flush.")
+            return self._frozen
 
 
 @independent_mutations()
@@ -504,59 +676,74 @@ def run_next_turn(session_id: int, turn_id: int | None = None) -> None:
         if claim is None:
             return
 
-    execution = TurnExecution(claim)
+    execution = TurnExecution(claim, started=started)
     deadline = started + task_time_budget().total_seconds()
     outcome: TurnOutcome | None = None
     stopped: TurnStopped | None = None
     approval_bound = False
     try:
-        with system_context(reason="agents.session.principal"):
-            agent = session.agent
-            approval_bound = agent.runtime_backend.inference_approval_role is not None
-        with actor_context(claim.principal):
-            try:
-                outcome = agent.runtime_backend.session_runner().run_turn(
-                    session,
-                    claim.turn,
-                    deferred_results=[],
-                    emit=execution,
-                    deadline=deadline,
-                )
-            finally:
-                execution.end()
-    except TurnStopped as error:
-        stopped = error
-    except TimeoutError, SoftTimeLimitExceeded:
-        logger.warning("Agent turn %s exceeded its time limit.", claim.turn_id)
-        outcome = TurnOutcome(kind="failed", error="The agent turn exceeded its time limit.")
-    except asyncio.CancelledError:
-        logger.warning("Agent turn %s was interrupted.", claim.turn_id)
-        outcome = TurnOutcome(kind="failed", error=TURN_INTERRUPTED_MESSAGE)
-    except Exception as error:  # noqa: BLE001 - runtime failures settle this turn without retry.
-        if not approval_bound:
-            logger.exception("Agent turn %s failed.", claim.turn_id)
-        else:
-            logger.warning("Approval-bound agent turn %s failed (%s).", claim.turn_id, type(error).__name__)
-        outcome = TurnOutcome(kind="failed", error=TURN_RUNTIME_FAILURE_MESSAGE)
+        interrupted = False
+        try:
+            keeper.register(execution)
+            with system_context(reason="agents.session.principal"):
+                agent = session.agent
+                approval_bound = agent.runtime_backend.inference_approval_role is not None
+            with actor_context(claim.principal):
+                runner = agent.runtime_backend.session_runner()
+                execution.require_live()
+                try:
+                    outcome = runner.run_turn(
+                        session,
+                        claim.turn,
+                        deferred_results=[],
+                        emit=execution,
+                        deadline=deadline,
+                    )
+                finally:
+                    execution.end()
+        except TurnStopped as error:
+            stopped = error
+        except TimeoutError, SoftTimeLimitExceeded:
+            logger.warning("Agent turn %s exceeded its time limit.", claim.turn_id)
+            outcome = TurnOutcome(kind="failed", error="The agent turn exceeded its time limit.")
+        except asyncio.CancelledError:
+            interrupted = True
+            outcome = TurnOutcome(kind="failed", error=TURN_INTERRUPTED_MESSAGE)
+        except Exception as error:  # noqa: BLE001 - runtime failures settle this turn without retry.
+            if not approval_bound:
+                logger.exception("Agent turn %s failed.", claim.turn_id)
+            else:
+                logger.warning("Approval-bound agent turn %s failed (%s).", claim.turn_id, type(error).__name__)
+            outcome = TurnOutcome(kind="failed", error=TURN_RUNTIME_FAILURE_MESSAGE)
 
-    close_old_connections()
-    finish = execution.finish()
-    if finish is None:
-        logger.warning("Agent turn %s returned with its runner still attached. Leaving it for expiry.", claim.turn_id)
-        return
-    stopped = finish.stopped or stopped
-    if stopped is not None and stopped.reason == "lost":
-        logger.info("Agent turn %s attempt %s lost its claim.", claim.turn_id, claim.attempt)
-        return
-    _settle(
-        session,
-        claim,
-        outcome=outcome,
-        stopped=stopped,
-        journal=finish.journal,
-        usage=outcome.usage if outcome is not None and outcome.usage else finish.usage,
-        until=deadline + TASK_SETTLEMENT_RESERVE_SECONDS,
-    )
+        try:
+            finish = execution.finish(wait=RUNNER_EXIT_SECONDS, usage=outcome.usage if outcome is not None else None)
+        except _JournalRace:
+            logger.warning("Agent turn %s finished during a journal flush.", claim.turn_id)
+            finish = execution.finish(wait=0)
+        if finish is None:
+            logger.warning(
+                "Agent turn %s returned with its runner still attached. Leaving it for expiry.", claim.turn_id
+            )
+            return
+        close_old_connections()
+        stopped = finish.stopped or stopped
+        if interrupted and stopped is None:
+            logger.warning("Agent turn %s was interrupted.", claim.turn_id)
+        if stopped is not None and stopped.reason == "lost":
+            logger.info("Agent turn %s attempt %s lost its claim.", claim.turn_id, claim.attempt)
+            return
+        _settle(
+            session,
+            claim,
+            outcome=outcome,
+            stopped=stopped,
+            journal=finish.journal,
+            usage=finish.usage,
+            until=deadline + TASK_SETTLEMENT_RESERVE_SECONDS,
+        )
+    finally:
+        keeper.unregister(execution)
 
 
 def _settle_once(
