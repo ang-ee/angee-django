@@ -12,13 +12,14 @@ from typing import Any
 
 import msgpack
 import pytest
+from acp.exceptions import RequestError
 from channels.db import database_sync_to_async
 from channels.testing import WebsocketCommunicator
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import connection, transaction
+from django.db import OperationalError, connection, transaction
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
@@ -33,10 +34,11 @@ from rebac import (
     to_subject_ref,
     write_relationships,
 )
+from rebac.roles import grant as grant_role
 
 from angee.agents import acp_server
 from angee.agents.acp_server import SessionAgent
-from angee.agents.consumers import WebsocketTransport
+from angee.agents.consumers import AgentACPConsumer, WebsocketTransport
 from angee.agents.context import render_view_context
 from angee.agents.models import AgentSessionManager, JournalBatch, JournalResult, TurnStatus
 from angee.agents.protocol import (
@@ -106,6 +108,7 @@ class Peer:
     """Keep interleaved replies and updates while driving a real communicator."""
 
     def __init__(self, application: Any, agent: Any, cookie: bytes, version: int) -> None:
+        self.connection_args = application, agent, cookie, version
         self.socket = WebsocketCommunicator(
             application,
             f"{ACP_PATH}{agent.sqid}/",
@@ -135,6 +138,13 @@ class Peer:
         )
         return await self.request("initialize", params)
 
+    async def reconnect_after_reset(self) -> Peer:
+        assert await self.socket.receive_output(timeout=5) == {"type": "websocket.close", "code": 1011}
+        await self.socket.disconnect()
+        fresh = Peer(*self.connection_args)
+        await fresh.connect()
+        return fresh
+
     async def send(self, method: str, params: dict[str, Any], *, binary: bool = False) -> int:
         self.next_id += 1
         payload = json.dumps({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}) + "\n"
@@ -158,22 +168,35 @@ class Peer:
             await self.receive()
         return self.responses.pop(request_id)
 
-    async def request(self, method: str, params: dict[str, Any], *, binary: bool = False) -> dict[str, Any]:
-        payload = await self.response(await self.send(method, params, binary=binary))
+    async def result(self, request_id: int) -> dict[str, Any]:
+        payload = await self.response(request_id)
         assert "error" not in payload, payload
         return payload["result"]
+
+    async def request(self, method: str, params: dict[str, Any], *, binary: bool = False) -> dict[str, Any]:
+        return await self.result(await self.send(method, params, binary=binary))
 
     async def new(self, **kwargs: Any) -> str:
         return (await self.request("session/new", {"cwd": "/ignored", "mcpServers": [], **kwargs}))["sessionId"]
 
-    async def prompt(self, session_id: str, text: str) -> int:
-        return await self.send("session/prompt", {"sessionId": session_id, "prompt": [{"type": "text", "text": text}]})
+    async def prompt(self, session_id: str, text: str, *, meta: dict[str, Any] | None = None) -> int:
+        return await self.send(
+            "session/prompt",
+            {
+                "sessionId": session_id,
+                "prompt": [{"type": "text", "text": text}],
+                **({"_meta": meta} if meta is not None else {}),
+            },
+        )
 
-    async def resume(self, session_id: str, *, replay: bool = True) -> dict[str, Any]:
+    async def send_resume(self, session_id: str, *, replay: bool = True) -> int:
         params: dict[str, Any] = {"sessionId": session_id, "cwd": "/ignored", "mcpServers": []}
         if self.version == 2 and replay:
             params["replayFrom"] = {"type": "start"}
-        return await self.request("session/resume" if self.version == 2 else "session/load", params)
+        return await self.send("session/resume" if self.version == 2 else "session/load", params)
+
+    async def resume(self, session_id: str, *, replay: bool = True) -> dict[str, Any]:
+        return await self.result(await self.send_resume(session_id, replay=replay))
 
     async def state(self, state: str, stop: str | None = None) -> dict[str, Any]:
         def found() -> dict[str, Any] | None:
@@ -190,14 +213,21 @@ class Peer:
             await self.receive()
         return found()  # type: ignore[return-value]
 
-    async def cancel(self, session_id: str) -> None:
-        await self.socket.send_json_to(
-            {"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session_id}}
-        )
+    async def cancel(self, session_id: str, *, meta: dict[str, Any] | None = None) -> None:
+        params = {"sessionId": session_id, **({"_meta": meta} if meta is not None else {})}
+        await self.socket.send_json_to({"jsonrpc": "2.0", "method": "session/cancel", "params": params})
 
     async def settlements(self, count: int) -> None:
         while len([u for u in self.updates if "stopReason" in u]) < count:
             await self.receive()
+
+
+def _target(turn: Any) -> dict[str, Any]:
+    return {"angee": {"turnId": str(turn.sqid)}}
+
+
+def _running(turn: Any) -> dict[str, Any]:
+    return {"sessionUpdate": "state_update", "state": "running", "_meta": _target(turn)}
 
 
 async def _row(session_id: str, owner: Any) -> Any:
@@ -418,9 +448,9 @@ def test_stop_keeps_the_bracket_running_until_acknowledged(chat: Any, version: i
         assert any(
             u["sessionUpdate"] == ("user_message" if version == 2 else "user_message_chunk") for u in second.updates
         )
-        if version == 2:
-            assert second.updates[-1] == {"sessionUpdate": "state_update", "state": "running"}
         claim = await database_sync_to_async(drivers.claim)(session)
+        if version == 2:
+            assert second.updates[-1] == _running(claim.turn)
         if version == 2:
             await first.state("running")
             await second.state("running")
@@ -489,7 +519,8 @@ def test_disconnect_resume_running_turn_and_other_tab_cancel(
                 u.get("status") == "pending" for u in second.updates
             )
             if version == 2:
-                assert second.updates[1] == {"sessionUpdate": "state_update", "state": "running"}
+                turn = await database_sync_to_async(lambda: session.turns.get())()
+                assert second.updates[1] == _running(turn)
                 assert not any(u.get("state") == "idle" for u in second.updates)
             third = Peer(application, agent, cookie, version)
             await third.connect()
@@ -500,7 +531,7 @@ def test_disconnect_resume_running_turn_and_other_tab_cancel(
                     for u in third.updates
                 )
             if cancel:
-                await third.cancel(session_id)
+                await third.cancel(session_id, meta=_target(turn) if version == 2 else None)
                 await _wait_stopping(session)
             release.set()
             if cancel and version == 2:
@@ -542,7 +573,7 @@ def test_disconnect_resume_running_turn_and_other_tab_cancel(
             if version == 2:
                 assert completed.updates[-1]["stopReason"] == ("cancelled" if cancel else "end_turn")
                 assert completed.updates[0]["sessionUpdate"] == "user_message"
-                assert completed.updates[1] == {"sessionUpdate": "state_update", "state": "running"}
+                assert completed.updates[1] == _running(turn)
                 assert len([u for u in completed.updates if u.get("state") == "idle"]) == 1
                 assert [
                     u["content"]["text"] for u in completed.updates if u["sessionUpdate"] == "agent_message_chunk"
@@ -807,7 +838,7 @@ def test_cancel_close_and_live_updates_reach_every_attached_connection(chat: Any
         assert [u for u in first.updates if u["sessionUpdate"] == "agent_message_chunk"] == [
             u for u in second.updates if u["sessionUpdate"] == "agent_message_chunk"
         ]
-        await second.cancel(session_id)
+        await second.cancel(session_id, meta=_target(claim.turn) if version == 2 else None)
         await _wait_stopping(session)
         assert not any(u.get("stopReason") for u in first.updates)
         assert request_id not in first.responses
@@ -1396,7 +1427,7 @@ def test_v2_ordinary_participant_sees_public_tool_activity_and_settled_text(chat
             u for u in peer.updates if u["sessionUpdate"] != "state_update"
         ]
         assert [u for u in replay.updates if u["sessionUpdate"] == "state_update"] == [
-            {"sessionUpdate": "state_update", "state": "running"},
+            _running(turn),
             {"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"},
         ]
         await database_sync_to_async(source.revoke_record_access)("viewer", owner)
@@ -1481,6 +1512,7 @@ def test_v2_queued_turns_bracket_on_both_connections_before_next_claim(
                 "user_message",
             ]
         session = await _row(sid, owner)
+        queued = await database_sync_to_async(lambda: session.turns.order_by("index").last())()
         await _worker(session)
         for peer in peers:
             while len([u for u in peer.updates if u.get("state") == "running"]) < 2:
@@ -1491,9 +1523,8 @@ def test_v2_queued_turns_bracket_on_both_connections_before_next_claim(
                     "state": "idle",
                     "stopReason": TURN_FAILED_STOP_REASON if fail_first else "end_turn",
                 },
-                {"sessionUpdate": "state_update", "state": "running"},
+                _running(queued),
             ]
-        queued = await database_sync_to_async(lambda: session.turns.order_by("index").last())()
         assert queued.status == TurnStatus.PENDING
         runner.error = None
         runner.during_turn = None
@@ -1894,6 +1925,44 @@ def test_session_list_pages_are_bounded_and_scoped(chat: Any, monkeypatch: pytes
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("direction", ["receive", "send"])
+def test_session_validation_error_requires_reconnect(
+    chat: Any, monkeypatch: pytest.MonkeyPatch, direction: str
+) -> None:
+    agent, owner, application, _ = chat
+    cookie = _cookie(owner)
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    sid = str(session.sqid)
+    meta = {"angee": {"idempotencyKey": "once"}}
+    validate = AgentACPConsumer.validate_session
+    remaining = 1 if direction == "receive" else 2
+
+    async def fail_once(consumer: AgentACPConsumer) -> bool:
+        nonlocal remaining
+        remaining -= 1
+        if remaining == 0:
+            raise OperationalError("Session store unavailable")
+        return await validate(consumer)
+
+    async def scenario() -> None:
+        peer = Peer(application, agent, cookie, 2)
+        await peer.connect()
+        try:
+            monkeypatch.setattr(AgentACPConsumer, "validate_session", fail_once)
+            await peer.prompt(sid, "Once", meta=meta)
+            peer = await peer.reconnect_after_reset()
+            assert await database_sync_to_async(session.turns.exists)() == (direction == "send")
+            await peer.resume(sid)
+            retry = await peer.result(await peer.prompt(sid, "Once", meta=meta))
+            running = await peer.state("running")
+            assert retry == {"messageId": running["_meta"]["angee"]["turnId"] + ":user"}
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+    assert session.turns.count() == 1
+
+
 @pytest.mark.parametrize("version", [1, 2])
 @pytest.mark.parametrize("invalidated", ["logout", "inactive"])
 def test_requests_revalidate_cookie_and_active_user(chat: Any, version: int, invalidated: str) -> None:
@@ -2081,8 +2150,8 @@ def test_follower_failure_logs_closes_and_fails_waiters(
             if event["type"] == "websocket.close":
                 assert event["code"] == 1011
                 break
-        for _, waiter in waiters:
-            assert waiter.done() and waiter.exception().code == -32603
+        for waiter in waiters:
+            assert waiter.future.done() and waiter.future.exception().code == -32603
         assert "ACP change follower failed" in caplog.text
         assert "Private changed_turn diagnostics" not in caplog.text
         await peer.socket.disconnect()
@@ -2221,7 +2290,7 @@ def test_resume_awaiting_approval_is_idle_without_a_stop_reason(chat: Any, repla
     agent, owner, application, _ = chat
     cookie = _cookie(owner)
     session = AgentSession.objects.start(agent, user=owner, context={})
-    session.post("Suspended")
+    turn = session.post("Suspended")
     drivers.make_parked(drivers.claim(session).turn)
 
     async def scenario() -> None:
@@ -2229,7 +2298,7 @@ def test_resume_awaiting_approval_is_idle_without_a_stop_reason(chat: Any, repla
         await peer.connect()
         await peer.resume(str(session.sqid), replay=replay)
         assert [u for u in peer.updates if u["sessionUpdate"] == "state_update"] == [
-            {"sessionUpdate": "state_update", "state": "running"},
+            _running(turn),
             {"sessionUpdate": "state_update", "state": "idle"},
         ]
         await peer.socket.disconnect()
@@ -2256,7 +2325,7 @@ def test_a_record_nested_past_the_document_bound_is_skipped_as_invalid_json(capl
 @pytest.mark.parametrize("version", [1, 2], ids=["v1", "v2"])
 @pytest.mark.parametrize("path", ["timer", "reload", "delete", "reload_deleted", "projection"])
 def test_pending_reconciliation(chat: Any, version: int, path: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A missed terminal event or a deleted row must leave an attached, usable session."""
+    """Recover missed endings. A deleted v2 echo requires a fresh transcript."""
     agent, owner, application, _ = chat
     cookie = _cookie(owner)
     if path in ("timer", "projection"):
@@ -2294,6 +2363,13 @@ def test_pending_reconciliation(chat: Any, version: int, path: str, monkeypatch:
                 await database_sync_to_async(remove)()
             else:
                 await database_sync_to_async(session.cancel_turn)(turn, actor=owner)
+            if version == 2 and deleted:
+                if path == "reload_deleted":
+                    await peer.send_resume(sid, replay=False)
+                peer = await peer.reconnect_after_reset()
+                await peer.resume(sid)
+                assert peer.updates == [{"sessionUpdate": "state_update", "state": "idle"}]
+                return
             if path.startswith("reload"):
                 await peer.resume(sid, replay=False)
             if version == 1:
@@ -2304,7 +2380,7 @@ def test_pending_reconciliation(chat: Any, version: int, path: str, monkeypatch:
                     assert reply["result"] == {"stopReason": "cancelled"}
             else:
                 idle = await peer.state("idle")
-                assert idle.get("stopReason") == (None if deleted else "cancelled")
+                assert idle["stopReason"] == "cancelled"
             assert not any("revoked" in str(note) for note in peer.notifications)
             await peer.resume(sid, replay=False)
         finally:
@@ -2329,17 +2405,19 @@ def test_lost_terminal_event_is_reconciled_before_the_next_bracket(chat: Any, de
             session = await _row(sid, owner)
             turn = await database_sync_to_async(lambda: session.turns.with_actor(owner).get())()
             if deleted_on_resume:
-                await database_sync_to_async(session.post)("Second", actor=owner)
+                second = await database_sync_to_async(session.post)("Second", actor=owner)
                 await database_sync_to_async(turn.delete)()
-                await peer.resume(sid, replay=False)
+                await peer.send_resume(sid, replay=False)
+                peer = await peer.reconnect_after_reset()
+                await peer.resume(sid)
+                assert [u.get("messageId") or u for u in peer.updates] == [f"{second.sqid}:user", _running(second)]
             else:
                 await database_sync_to_async(session.cancel_turn)(turn, actor=owner)
                 await peer.response(await peer.prompt(sid, "Second"))
-            while sum(u.get("state") == "running" for u in peer.updates) < 2:
-                await peer.receive()
-            assert [u["state"] for u in peer.updates if "state" in u] == ["running", "idle", "running"]
-            idle = await peer.state("idle")
-            assert idle.get("stopReason") == (None if deleted_on_resume else "cancelled")
+                while sum(u.get("state") == "running" for u in peer.updates) < 2:
+                    await peer.receive()
+                assert [u["state"] for u in peer.updates if "state" in u] == ["running", "idle", "running"]
+                assert (await peer.state("idle"))["stopReason"] == "cancelled"
         finally:
             await peer.socket.disconnect()
 
@@ -2391,5 +2469,1138 @@ def test_unknown_marker_and_advice_reach_acp_clients(chat, runner, version, admi
         await replay.resume(sid)
         check(replay.updates)
         await replay.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.fixture
+def posted(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Observe both posts before allowing settlement, even when v1 still owes both replies."""
+    turns: asyncio.Queue[Any] = asyncio.Queue()
+    original = SessionAgent._db
+
+    async def observe(adapter: Any, operation: Any, *args: Any, **kwargs: Any) -> Any:
+        result = await original(adapter, operation, *args, **kwargs)
+        if operation.__name__ == "post":
+            turns.put_nowait(result)
+        return result
+
+    monkeypatch.setattr(SessionAgent, "_db", observe)
+
+    async def next_turn() -> Any:
+        return await asyncio.wait_for(turns.get(), timeout=5)
+
+    return next_turn
+
+
+def test_v2_prompt_with_an_attached_view_and_a_key(chat: Any) -> None:
+    agent, owner, application, _ = chat
+    peer = Peer(application, agent, _cookie(owner), 2)
+    view = {"kind": "list", "type": "agents/agent"}
+
+    async def scenario() -> None:
+        await peer.connect()
+        try:
+            sid = await peer.new()
+            for key, context in (("attached", {"context": view}), ("detached", {})):
+                meta = {"angee": {"idempotencyKey": key, **context}}
+                request = await peer.prompt(sid, "Question", meta=meta)
+                result = (await peer.response(request))["result"]
+                replay = await peer.prompt(sid, "Question", meta=meta)
+                assert (await peer.response(replay))["result"] == result
+            session = await _row(sid, owner)
+            assert await database_sync_to_async(
+                lambda: [turn.context for turn in session.turns.with_actor(owner).order_by("index")]
+            )() == [view, {}]
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("stage", ["pending", "running", "finished", "failed"])
+def test_keyed_prompt_replay_returns_its_turn(chat: Any, posted: Any, version: int, stage: str) -> None:
+    agent, owner, application, _ = chat
+    peer = Peer(application, agent, _cookie(owner), version)
+    meta = {"angee": {"idempotencyKey": "retry"}}
+    failed = stage == "failed"
+    ended = stage in ("finished", "failed")
+    outcome = TurnOutcome(kind="failed", error="Refused") if failed else TurnOutcome(kind="completed", text="Reply")
+
+    async def scenario() -> None:
+        await peer.connect()
+        try:
+            sid = await peer.new()
+            first = await peer.prompt(sid, "Once", meta=meta)
+            turn = await posted()
+            result = {"messageId": f"{turn.sqid}:user"}
+            if version == 2:
+                assert (await peer.response(first))["result"] == result
+                await peer.state("running")
+            session = await _row(sid, owner)
+            claim = await database_sync_to_async(drivers.claim)(session) if stage != "pending" else None
+            if ended:
+                await database_sync_to_async(session.settle_turn)(claim, outcome)
+                if version == 2:
+                    await peer.settlements(1)
+                else:
+                    original = await peer.response(first)
+            retry = await peer.prompt(sid, "Once", meta=meta)
+            assert (await posted()).pk == turn.pk
+            if version == 2:
+                if ended:
+                    result["_meta"] = {"angee": {"settled": TURN_FAILED_STOP_REASON if failed else "end_turn"}}
+                assert (await peer.response(retry))["result"] == result
+                assert sum(u["sessionUpdate"] == "user_message" for u in peer.updates) == 1
+            if not ended:
+                assert not any(u.get("stopReason") for u in peer.updates)
+                claim = claim or await database_sync_to_async(drivers.claim)(session)
+                await database_sync_to_async(session.settle_turn)(claim, outcome)
+                if version == 1:
+                    original = await peer.response(first)
+                else:
+                    await peer.state("idle", "end_turn")
+            if version == 1:
+                answer = await peer.response(retry)
+                if failed:
+                    assert answer["error"] == original["error"]
+                    assert answer["error"]["data"]["code"] == TURN_FAILURE_CODE
+                else:
+                    assert answer["result"] == original["result"] == {"stopReason": "end_turn"}
+            if not failed:
+                assert sum("Reply" in str(update) for update in peer.updates) == 1
+            assert await database_sync_to_async(session.turns.count)() == 1
+            conflict = await peer.prompt(sid, "Edited", meta=meta)
+            error = (await peer.response(conflict))["error"]
+            assert error["code"] == -32000 and error["data"]["code"] == "CREATION_KEY_CONFLICT"
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("failed", [False, True])
+def test_terminal_replay_waits_for_ordered_delivery(chat: Any, posted: Any, version: int, failed: bool) -> None:
+    agent, owner, application, _ = chat
+    cookie = _cookie(owner)
+    meta = {"angee": {"idempotencyKey": "lost-publication"}}
+
+    async def scenario() -> None:
+        first = Peer(application, agent, cookie, version)
+        await first.connect()
+        sid = await first.new()
+        await first.prompt(sid, "Act", meta=meta)
+        turn = await posted()
+        await first.socket.disconnect()
+        session = await _row(sid, owner)
+        claim = await database_sync_to_async(drivers.claim)(session)
+        opened, progress, _ = drivers.tool_call_updates("write", "one")
+        await database_sync_to_async(drivers.append)(claim, opened)
+
+        def settle() -> None:
+            outcome = (
+                TurnOutcome(kind="failed", error="Refused") if failed else TurnOutcome(kind="completed", text="Done")
+            )
+            with drivers.drop_commit_callbacks():
+                session.settle_turn(claim, outcome, journal=JournalBatch(1, (canonical_json(progress),)))
+
+        peer = Peer(application, agent, cookie, version)
+        await peer.connect()
+        try:
+            await peer.resume(sid)
+            assert peer.updates[-1]["status"] == "pending"
+            peer.events.clear()
+            peer.updates.clear()
+            await database_sync_to_async(settle)()
+            request = await peer.prompt(sid, "Act", meta=meta)
+            assert (await posted()).pk == turn.pk
+            response = await peer.response(request)
+            if version == 1:
+                assert peer.events[-1] == response
+                if failed:
+                    assert response["error"]["data"]["code"] == TURN_FAILURE_CODE
+                else:
+                    assert response["result"] == {"stopReason": "end_turn"}
+                    assert peer.updates[-1]["content"]["text"] == "\n\n" + TURN_EFFECT_UNKNOWN_NOTE
+            else:
+                assert response["result"] == {"messageId": f"{turn.sqid}:user"}
+                assert peer.events == [response]
+                await peer.state("idle", TURN_FAILED_STOP_REASON if failed else "end_turn")
+                assert peer.updates[-2]["messageId"] == f"{turn.sqid}:{'error' if failed else 'notice'}"
+            assert [u["status"] for u in peer.updates if "toolCallId" in u] == ["in_progress", "failed"]
+            assert str(peer.events).count(TURN_EFFECT_UNKNOWN_NOTE) == 1
+            assert str(peer.events).count("Refused") == int(failed)
+            if not failed:
+                assert peer.updates[2]["content"]["text"] == "Done"
+            delivered = peer.updates.copy()
+            await peer.request("session/list", {})
+            assert peer.updates == delivered
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_keyed_prompt_after_a_lost_response_on_a_new_socket(chat: Any, posted: Any, version: int) -> None:
+    agent, owner, application, _ = chat
+    cookie = _cookie(owner)
+    meta = {"angee": {"idempotencyKey": "lost"}}
+
+    async def scenario() -> None:
+        first = Peer(application, agent, cookie, version)
+        await first.connect()
+        sid = await first.new()
+        await first.prompt(sid, "Once", meta=meta)
+        turn = await posted()
+        await first.socket.disconnect()
+        session = await _row(sid, owner)
+        claim = await database_sync_to_async(drivers.claim)(session)
+        await database_sync_to_async(session.settle_turn)(claim, TurnOutcome(kind="completed", text="Reply"))
+        peer = Peer(application, agent, cookie, version)
+        await peer.connect()
+        try:
+            await peer.resume(sid)
+            history = peer.updates.copy()
+            assert sum("Once" in str(update) for update in history) == 1
+            assert sum("Reply" in str(update) for update in history) == 1
+            request = await peer.prompt(sid, "Once", meta=meta)
+            assert (await posted()).pk == turn.pk
+            result = (await peer.response(request))["result"]
+            if version == 1:
+                assert result == {"stopReason": "end_turn"}
+            else:
+                assert result == {"messageId": f"{turn.sqid}:user", "_meta": {"angee": {"settled": "end_turn"}}}
+            assert peer.updates == history
+            assert await database_sync_to_async(session.turns.count)() == 1
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+def test_v1_replay_keeps_the_delivery_cursor(chat: Any, posted: Any) -> None:
+    agent, owner, application, _ = chat
+    peer = Peer(application, agent, _cookie(owner), 1)
+    meta = {"angee": {"idempotencyKey": "cursor"}}
+
+    async def scenario() -> None:
+        await peer.connect()
+        try:
+            sid = await peer.new()
+            first = await peer.prompt(sid, "Once", meta=meta)
+            turn = await posted()
+            session = await _row(sid, owner)
+            claim = await database_sync_to_async(drivers.claim)(session)
+            opened, progress, finished = drivers.tool_call_updates("read", "one")
+            await database_sync_to_async(drivers.append)(claim, opened)
+            while not any(u.get("status") == "pending" for u in peer.updates):
+                await peer.receive()
+            retry = await peer.prompt(sid, "Once", meta=meta)
+            assert (await posted()).pk == turn.pk
+            await database_sync_to_async(drivers.append)(claim, progress, finished)
+            await database_sync_to_async(session.settle_turn)(claim, TurnOutcome(kind="completed"))
+            for request in (first, retry):
+                assert (await peer.response(request))["result"] == {"stopReason": "end_turn"}
+            assert [u["status"] for u in peer.updates if "toolCallId" in u] == ["pending", "in_progress", "completed"]
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+def test_v1_shared_waiter_survives_one_cancelled_request(chat: Any) -> None:
+    agent, owner, _, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    turn = session.post("Once")
+    sid = str(session.sqid)
+
+    async def scenario() -> None:
+        adapter = acp_server.V1SessionAgent(None, owner, agent, None)
+        adapter.attachments[sid] = acp_server._Attachment(session, True)
+        first, second = [await adapter._accepted(sid, turn) for _ in range(2)]
+        tasks = [asyncio.create_task(adapter._acknowledge(turn, entry)) for entry in (first, second)]
+        await asyncio.sleep(0)
+        tasks[0].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tasks[0]
+        assert first is second and first.count == 1 and not first.future.done()
+        assert adapter._waiting(session.pk) == {str(turn.sqid): turn.pk}
+        await database_sync_to_async(session.cancel_turn)(turn, actor=owner)
+        await adapter._status_changed(sid, turn, None)
+        assert (await asyncio.wait_for(tasks[1], timeout=1)).stop_reason == "cancelled"
+        assert not adapter.waiters and first.count == 0
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("key", [17, None, "", " ", "k" * 129], ids=["integer", "null", "empty", "blank", "long"])
+def test_keyed_prompt_invalid_keys(chat: Any, version: int, key: Any) -> None:
+    agent, owner, application, _ = chat
+    peer = Peer(application, agent, _cookie(owner), version)
+
+    async def scenario() -> None:
+        await peer.connect()
+        try:
+            sid = await peer.new()
+            request = await peer.prompt(sid, "Bad", meta={"angee": {"idempotencyKey": key}})
+            assert (await peer.response(request))["error"]["code"] == -32602
+            session = await _row(sid, owner)
+            assert not await database_sync_to_async(session.turns.exists)()
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+def test_v2_running_state_names_its_turn(chat: Any, posted: Any) -> None:
+    agent, owner, application, _ = chat
+    cookie = _cookie(owner)
+
+    async def scenario() -> None:
+        peer = Peer(application, agent, cookie, 2)
+        await peer.connect()
+        sid = await peer.new()
+        try:
+            await peer.response(await peer.prompt(sid, "First"))
+            turn = await posted()
+            assert await peer.state("running") == _running(turn)
+            await peer.response(await peer.prompt(sid, "Queued"))
+            assert [u["sessionUpdate"] for u in peer.updates] == ["user_message", "state_update", "user_message"]
+            assert "_meta" not in peer.updates[0] and "_meta" not in peer.updates[2]
+        finally:
+            await peer.socket.disconnect()
+        for replay in (False, True):
+            resumed = Peer(application, agent, cookie, 2)
+            await resumed.connect()
+            try:
+                await resumed.resume(sid, replay=replay)
+                assert [u for u in resumed.updates if "state" in u] == [_running(turn)]
+                assert all("_meta" not in u for u in resumed.updates if u["sessionUpdate"] == "user_message")
+            finally:
+                await resumed.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.fixture
+def stop_handled(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
+    """A notification has no response. Wait for the handler even on an intentional miss."""
+    done = asyncio.Event()
+    cancel = acp_server.V2SessionAgent.cancel_session
+
+    async def observe(adapter: Any, **kwargs: Any) -> None:
+        await cancel(adapter, **kwargs)
+        done.set()
+
+    monkeypatch.setattr(acp_server.V2SessionAgent, "cancel_session", observe)
+    return done
+
+
+@pytest.mark.parametrize("target", ["pending", "running", "ended", "unknown", "foreign"])
+def test_v2_named_stop(chat: Any, stop_handled: asyncio.Event, target: str) -> None:
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    sid = str(session.sqid)
+    previous = session.post("Ended")
+    session.cancel_turn(previous)
+    current = session.post("Current")
+    if target != "pending":
+        drivers.claim(session)
+    other = AgentSession.objects.start(agent, user=owner, context={}).post("Other session")
+    meta = {"ended": _target(previous), "foreign": _target(other), "unknown": {"angee": {"turnId": "unknown"}}}
+    peer = Peer(application, agent, _cookie(owner), 2)
+
+    async def scenario() -> None:
+        await peer.connect()
+        try:
+            await peer.resume(sid)
+            await peer.cancel(sid, meta=meta.get(target, _target(current)))
+            await asyncio.wait_for(stop_handled.wait(), timeout=5)
+            assert peer.updates[-1] == _running(current)
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+    current.refresh_from_db()
+    other.refresh_from_db()
+    assert other.status == TurnStatus.PENDING
+    assert current.status == {"pending": TurnStatus.CANCELED, "running": TurnStatus.STOPPING}.get(
+        target,
+        TurnStatus.RUNNING,
+    )
+
+
+def test_v2_named_stop_rejects_non_string_targets(chat: Any) -> None:
+    agent, owner, _, _ = chat
+    adapter = acp_server.V2SessionAgent(None, owner, agent, None)
+    with pytest.raises(RequestError) as refused:
+        asyncio.run(adapter.cancel_session("unknown", angee={"turnId": None}))
+    assert refused.value.code == -32602
+
+
+def test_v2_unnamed_stop_acts_only_on_the_first_bracket(chat: Any, stop_handled: asyncio.Event) -> None:
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    sid = str(session.sqid)
+    session.cancel_turn(session.post("Historical"))
+    first = session.post("First live")
+    second = session.post("Next")
+    peer = Peer(application, agent, _cookie(owner), 2)
+
+    async def scenario() -> None:
+        await peer.connect()
+        try:
+            await peer.resume(sid)
+            await peer.cancel(sid)
+            await asyncio.wait_for(stop_handled.wait(), timeout=5)
+            await database_sync_to_async(first.refresh_from_db)()
+            assert first.status == TurnStatus.CANCELED
+            while sum(u.get("state") == "running" for u in peer.updates) < 3:
+                await peer.receive()
+            assert peer.updates[-1] == _running(second)
+            await database_sync_to_async(drivers.claim)(session)
+            stop_handled.clear()
+            await peer.cancel(sid)
+            await asyncio.wait_for(stop_handled.wait(), timeout=5)
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+    second.refresh_from_db()
+    assert second.status == TurnStatus.RUNNING
+
+
+@pytest.mark.parametrize("target", ["named", "first", "none"])
+def test_v2_stop_snapshot_precedes_the_database(
+    chat: Any,
+    stop_handled: asyncio.Event,
+    monkeypatch: pytest.MonkeyPatch,
+    target: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    sid = str(session.sqid)
+    if target != "none":
+        first, second = session.post("First"), session.post("Next")
+    else:
+        caplog.set_level("INFO", logger=acp_server.__name__)
+    peer = Peer(application, agent, _cookie(owner), 2)
+    entered, resume = asyncio.Event(), asyncio.Event()
+    original = SessionAgent._db
+
+    async def delay_session(adapter: Any, operation: Any, *args: Any, **kwargs: Any) -> Any:
+        if operation == adapter._session and not entered.is_set():
+            entered.set()
+            await resume.wait()
+        return await original(adapter, operation, *args, **kwargs)
+
+    async def scenario() -> None:
+        await peer.connect()
+        try:
+            await peer.resume(sid)
+            monkeypatch.setattr(SessionAgent, "_db", delay_session)
+            if target == "none":
+                # A correct miss returns immediately. A late reader enters the DB gate instead.
+                await peer.cancel(sid)
+                async with asyncio.timeout(5):
+                    while not (entered.is_set() or stop_handled.is_set()):
+                        await asyncio.sleep(0)
+                current = await database_sync_to_async(session.post)("First", actor=owner)
+                assert await peer.state("running") == _running(current)
+                resume.set()
+                await asyncio.wait_for(stop_handled.wait(), timeout=5)
+                await database_sync_to_async(current.refresh_from_db)()
+                assert current.status == TurnStatus.PENDING
+                assert f"ambiguous Stop ignored for session {sid}" in caplog.messages
+                return
+            await peer.cancel(sid, meta=_target(first) if target == "named" else None)
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            await database_sync_to_async(session.cancel_turn)(first, actor=owner)
+            await database_sync_to_async(drivers.claim)(session)
+            while sum(u.get("state") == "running" for u in peer.updates) < 2:
+                await peer.receive()
+            resume.set()
+            await asyncio.wait_for(stop_handled.wait(), timeout=5)
+        finally:
+            resume.set()
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+    if target != "none":
+        second.refresh_from_db()
+        assert second.status == TurnStatus.RUNNING
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_direct_retry_delivers_skipped_history_once(chat: Any, version: int) -> None:
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    sid = str(session.sqid)
+    session.post("Unrelated")
+    session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text="Old"))
+    turn = session.post("Once", idempotency_key="direct")
+    session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text="Answer"))
+    peer = Peer(application, agent, _cookie(owner), version)
+    meta = {"angee": {"idempotencyKey": "direct"}}
+
+    async def scenario() -> None:
+        await peer.connect()
+        try:
+            answer = await peer.response(await peer.prompt(sid, "Once", meta=meta))
+            if version == 1:
+                assert answer["result"] == {"stopReason": "end_turn"}
+                assert peer.updates == [_chunk("Answer")]
+            else:
+                assert answer["result"] == {"messageId": f"{turn.sqid}:user"}
+                assert [u["sessionUpdate"] for u in peer.updates] == ["user_message"]
+                await peer.settlements(1)
+                assert peer.updates[1] == _running(turn)
+                assert peer.updates[2]["content"]["text"] == "Answer"
+                assert peer.updates[3]["stopReason"] == "end_turn"
+            delivered = peer.updates.copy()
+            again = await peer.response(await peer.prompt(sid, "Once", meta=meta))
+            if version == 2:
+                assert again["result"]["_meta"] == {"angee": {"settled": "end_turn"}}
+            assert peer.updates == delivered
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_v1_loaded_retry_never_reprojects_history(chat: Any, monkeypatch: pytest.MonkeyPatch, failed: bool) -> None:
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    sid = str(session.sqid)
+    session.post("Once", idempotency_key="loaded")
+    outcome = (
+        TurnOutcome(kind="failed", error="Detailed failure") if failed else TurnOutcome(kind="completed", text="Done")
+    )
+    session.settle_turn(drivers.claim(session), outcome)
+    peer = Peer(application, agent, _cookie(owner), 1)
+    operations: list[str] = []
+    original = SessionAgent._db
+
+    async def observe(adapter: Any, operation: Any, *args: Any, **kwargs: Any) -> Any:
+        operations.append(operation.__name__)
+        return await original(adapter, operation, *args, **kwargs)
+
+    async def scenario() -> None:
+        await peer.connect()
+        try:
+            await peer.resume(sid)
+            monkeypatch.setattr(SessionAgent, "_db", observe)
+            reply = await peer.response(await peer.prompt(sid, "Once", meta={"angee": {"idempotencyKey": "loaded"}}))
+            if failed:
+                assert reply["error"]["data"]["code"] == TURN_FAILURE_CODE
+                assert str(peer.events).count("Detailed failure") == 1
+            else:
+                assert reply["result"] == {"stopReason": "end_turn"}
+            assert "acp_projection" not in operations
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("error", [RuntimeError, asyncio.CancelledError])
+def test_v1_accept_failure_releases_waiter(chat: Any, error: type[BaseException]) -> None:
+    agent, owner, _, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    sid = str(session.sqid)
+    turn = session.post("Once")
+    session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text="Answer"))
+    turn.refresh_from_db()
+
+    class BrokenConnection:
+        async def session_update(self, **kwargs: Any) -> None:
+            raise error()
+
+    async def scenario() -> None:
+        adapter = acp_server.V1SessionAgent(BrokenConnection(), owner, agent, None)
+        adapter.attachments[sid] = acp_server._Attachment(session, True)
+        with pytest.raises(error):
+            await adapter._accepted(sid, turn)
+        assert not adapter._waiting(session.pk)
+        assert not adapter.waiters
+
+    asyncio.run(scenario())
+
+
+def test_v2_missed_admission_precedes_later_echo_and_output(chat: Any, posted: Any) -> None:
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    sid = str(session.sqid)
+    peer = Peer(application, agent, _cookie(owner), 2)
+    disconnect_publishers(AgentTurn)
+
+    async def scenario() -> None:
+        await peer.connect()
+        try:
+            await peer.resume(sid)
+            peer.updates.clear()
+            first = await database_sync_to_async(session.post)("A", actor=owner, idempotency_key="a")
+            await peer.response(await peer.prompt(sid, "B"))
+            second = await posted()
+            await peer.state("running")
+            await peer.response(await peer.prompt(sid, "A", meta={"angee": {"idempotencyKey": "a"}}))
+            assert (await posted()).pk == first.pk
+            for text in ("Answer A", "Answer B"):
+                claim = await database_sync_to_async(drivers.claim)(session)
+                await database_sync_to_async(session.settle_turn)(claim, TurnOutcome(kind="completed", text=text))
+            await peer.response(await peer.prompt(sid, "A", meta={"angee": {"idempotencyKey": "a"}}))
+            await peer.settlements(2)
+            assert [u["messageId"] for u in peer.updates if u["sessionUpdate"] == "user_message"] == [
+                f"{first.sqid}:user",
+                f"{second.sqid}:user",
+            ]
+            assert [
+                u if u.get("state") == "running" else u.get("state") or u["content"]["text"]
+                for u in peer.updates
+                if u["sessionUpdate"] != "user_message"
+            ] == [_running(first), "Answer A", "idle", _running(second), "Answer B", "idle"]
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.fixture
+def held_responses(monkeypatch: pytest.MonkeyPatch) -> asyncio.Queue[asyncio.Event]:
+    """Expose each response at the SDK transport, before the peer can receive it."""
+    pending: asyncio.Queue[asyncio.Event] = asyncio.Queue()
+    send = WebsocketTransport.send
+
+    async def hold(transport: WebsocketTransport, message: dict[str, Any]) -> None:
+        if "messageId" in message.get("result", {}):
+            release = asyncio.Event()
+            pending.put_nowait(release)
+            await release.wait()
+        await send(transport, message)
+
+    monkeypatch.setattr(WebsocketTransport, "send", hold)
+    return pending
+
+
+def test_v2_overlapping_retries_wait_for_both_sends(
+    chat: Any,
+    held_responses: asyncio.Queue[asyncio.Event],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    sid = str(session.sqid)
+    turn = session.post("Once", idempotency_key="twice")
+    peer = Peer(application, agent, _cookie(owner), 2)
+    meta = {"angee": {"idempotencyKey": "twice"}}
+    observed = asyncio.Event()
+    observe = acp_server.V2SessionAgent.observe_stream
+
+    async def after_send(adapter: Any, event: Any) -> None:
+        await observe(adapter, event)
+        if "messageId" in event.message.get("result", {}):
+            observed.set()
+
+    def finish() -> None:
+        with drivers.drop_commit_callbacks():
+            session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text="Answer"))
+
+    async def scenario() -> None:
+        await peer.connect()
+        try:
+            await peer.resume(sid)
+            await database_sync_to_async(finish)()
+            peer.events.clear()
+            monkeypatch.setattr(acp_server.V2SessionAgent, "observe_stream", after_send)
+            first = await peer.prompt(sid, "Once", meta=meta)
+            release_first = await asyncio.wait_for(held_responses.get(), timeout=5)
+            second = await peer.prompt(sid, "Once", meta=meta)
+            release_second = await asyncio.wait_for(held_responses.get(), timeout=5)
+            release_first.set()
+            await asyncio.wait_for(observed.wait(), timeout=5)
+            release_second.set()
+            for request in (first, second):
+                assert (await peer.response(request))["result"] == {"messageId": f"{turn.sqid}:user"}
+            await peer.settlements(1)
+            assert [event.get("id") for event in peer.events] == [first, second, None, None]
+            assert peer.updates[-2]["content"]["text"] == "Answer"
+            assert peer.updates[-1]["stopReason"] == "end_turn"
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+def test_v2_first_live_turn_ends_before_transport(
+    chat: Any,
+    held_responses: asyncio.Queue[asyncio.Event],
+    stop_handled: asyncio.Event,
+) -> None:
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    sid = str(session.sqid)
+    peer = Peer(application, agent, _cookie(owner), 2)
+
+    async def scenario() -> None:
+        await peer.connect()
+        try:
+            first = await peer.prompt(sid, "Fast")
+            release = await asyncio.wait_for(held_responses.get(), timeout=5)
+            claim = await database_sync_to_async(drivers.claim)(session)
+            await database_sync_to_async(session.settle_turn)(claim, TurnOutcome(kind="completed", text="Answer"))
+            release.set()
+            await peer.response(first)
+            await peer.settlements(1)
+            assert _running(claim.turn) in peer.updates
+            second = await peer.prompt(sid, "Next")
+            (await asyncio.wait_for(held_responses.get(), timeout=5)).set()
+            await peer.response(second)
+            while sum(u.get("state") == "running" for u in peer.updates) < 2:
+                await peer.receive()
+            await peer.cancel(sid)
+            await asyncio.wait_for(stop_handled.wait(), timeout=5)
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+    assert session.turns.get(prompt="Next").status == TurnStatus.PENDING
+
+
+@pytest.mark.parametrize("phase", ["during", "after"])
+def test_v2_first_stop_survives_resume(
+    chat: Any,
+    stop_handled: asyncio.Event,
+    monkeypatch: pytest.MonkeyPatch,
+    phase: str,
+) -> None:
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    sid = str(session.sqid)
+    first = session.post("Still open")
+    peer = Peer(application, agent, _cookie(owner), 2)
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = SessionAgent._db
+
+    async def gate(adapter: Any, operation: Any, *args: Any, **kwargs: Any) -> Any:
+        if operation != adapter._session and adapter.lock.locked() and not entered.is_set():
+            entered.set()
+            await release.wait()
+        return await original(adapter, operation, *args, **kwargs)
+
+    async def scenario() -> None:
+        await peer.connect()
+        try:
+            await peer.resume(sid)
+            assert peer.updates[-1] == _running(first)
+            if phase == "during":
+                monkeypatch.setattr(SessionAgent, "_db", gate)
+                request = await peer.send("session/resume", {"sessionId": sid, "cwd": "/", "mcpServers": []})
+                await asyncio.wait_for(entered.wait(), timeout=5)
+            else:
+                await peer.resume(sid)
+            await peer.cancel(sid)
+            await asyncio.wait_for(stop_handled.wait(), timeout=5)
+            if phase == "during":
+                release.set()
+                assert "error" not in await peer.response(request)
+        finally:
+            release.set()
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+    first.refresh_from_db()
+    assert first.status == TurnStatus.CANCELED
+
+
+def test_invalid_angee_envelope_has_one_error(chat: Any) -> None:
+    agent, owner, _, _ = chat
+    adapter = acp_server.V2SessionAgent(None, owner, agent, None)
+    for method, args in (
+        (adapter.new_session, ("/",)),
+        (adapter.prompt, ("invalid", [])),
+        (adapter.cancel_session, ("invalid",)),
+    ):
+        with pytest.raises(RequestError) as refused:
+            asyncio.run(method(*args, angee=[]))
+        assert refused.value.code == -32602
+        assert str(refused.value) == "_meta.angee must be an object."
+
+
+def test_v2_skipped_retry_waits_for_the_open_foreground(chat: Any) -> None:
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    sid = str(session.sqid)
+    old = session.post("Old", idempotency_key="old")
+    session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text="History"))
+    live = session.post("Current")
+    peer = Peer(application, agent, _cookie(owner), 2)
+
+    async def scenario() -> None:
+        await peer.connect()
+        try:
+            await peer.resume(sid, replay=False)
+            assert peer.updates[-1] == _running(live)
+            response = await peer.response(await peer.prompt(sid, "Old", meta={"angee": {"idempotencyKey": "old"}}))
+            assert response["result"] == {"messageId": f"{old.sqid}:user"}
+            claim = await database_sync_to_async(drivers.claim)(session)
+            await database_sync_to_async(session.settle_turn)(claim, TurnOutcome(kind="completed", text="Live"))
+            await peer.settlements(2)
+            assert [
+                u.get("state") or u["content"]["text"] for u in peer.updates if u["sessionUpdate"] != "user_message"
+            ] == [
+                "running",
+                "Live",
+                "idle",
+                "running",
+                "History",
+                "idle",
+            ]
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("during_echo", [False, True])
+def test_v2_direct_live_retry_gates_progress_on_the_response(
+    chat: Any, monkeypatch: pytest.MonkeyPatch, during_echo: bool
+) -> None:
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    turn = session.post("Current", idempotency_key="current")
+    claim = drivers.claim(session)
+    progress = drivers.tool_call_updates("read", "one")[0]
+    if during_echo:
+        queued = asyncio.Event()
+        subscribe = acp_server.subscribe
+        send = WebsocketTransport.send
+
+        async def observe(model: Any, **kwargs: Any) -> AsyncIterator[Any]:
+            async for payload in subscribe(model, **kwargs):
+                if model is AgentTurn:
+                    queued.set()
+                yield payload
+
+        async def publish(transport: WebsocketTransport, message: dict[str, Any]) -> None:
+            await send(transport, message)
+            if message.get("params", {}).get("update", {}).get("sessionUpdate") == "user_message":
+                await database_sync_to_async(drivers.append)(claim, progress)
+                # The follower has the event and is waiting for the attachment lock.
+                await asyncio.wait_for(queued.wait(), timeout=5)
+
+        monkeypatch.setattr(acp_server, "subscribe", observe)
+        monkeypatch.setattr(WebsocketTransport, "send", publish)
+    else:
+        drivers.append(claim, progress)
+    peer = Peer(application, agent, _cookie(owner), 2)
+
+    async def scenario() -> None:
+        await peer.connect()
+        try:
+            retry = await peer.prompt(str(session.sqid), "Current", meta={"angee": {"idempotencyKey": "current"}})
+            assert (await peer.response(retry))["result"] == {"messageId": f"{turn.sqid}:user"}
+            assert [u["sessionUpdate"] for u in peer.updates] == ["user_message"]
+            assert await peer.state("running") == _running(turn)
+            await peer.receive()
+            assert peer.updates[-1]["status"] == "pending"
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failure", ["response", "answer"])
+def test_v2_failed_send_requires_reconnect(chat: Any, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    sid = str(session.sqid)
+    turn = session.post("Once", idempotency_key="once")
+    session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text="Answer"))
+    cookie = _cookie(owner)
+    meta = {"angee": {"idempotencyKey": "once"}}
+    failed = asyncio.Event()
+    send = AgentACPConsumer.send
+
+    async def fail_once(consumer: Any, *, text_data: str) -> None:
+        message = json.loads(text_data)
+        update = message.get("params", {}).get("update", {})
+        if not failed.is_set() and (
+            (failure == "response" and "messageId" in message.get("result", {}))
+            or (failure == "answer" and update.get("sessionUpdate") == "agent_message_chunk")
+        ):
+            failed.set()
+            raise ConnectionError("Ambiguous WebSocket send")
+        await send(consumer, text_data=text_data)
+
+    monkeypatch.setattr(AgentACPConsumer, "send", fail_once)
+
+    async def scenario() -> None:
+        peer = Peer(application, agent, cookie, 2)
+        await peer.connect()
+        try:
+            request = await peer.prompt(sid, "Once", meta=meta)
+            await peer.receive()
+            assert peer.updates[0]["sessionUpdate"] == "user_message"
+            if failure == "answer":
+                await peer.response(request)
+                assert await peer.state("running") == _running(turn)
+            await asyncio.wait_for(failed.wait(), timeout=5)
+            # Even a retry already on the wire cannot release output or claim settlement here.
+            await peer.prompt(sid, "Once", meta=meta)
+            assert await peer.socket.receive_output(timeout=5) == {"type": "websocket.close", "code": 1011}
+        finally:
+            await peer.socket.disconnect()
+        fresh = Peer(application, agent, cookie, 2)
+        await fresh.connect()
+        try:
+            await fresh.resume(sid)
+            assert [u.get("state") or u["sessionUpdate"] for u in fresh.updates] == [
+                "user_message",
+                "running",
+                "agent_message_chunk",
+                "idle",
+            ]
+            assert fresh.updates[2]["content"]["text"] == "Answer"
+            retry = await fresh.response(await fresh.prompt(sid, "Once", meta=meta))
+            assert retry["result"] == {"messageId": f"{turn.sqid}:user", "_meta": {"angee": {"settled": "end_turn"}}}
+        finally:
+            await fresh.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+def test_v2_missed_admission_at_a_reused_index_precedes_the_next_bracket(chat: Any) -> None:
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    sid = str(session.sqid)
+    old = session.post("Old")
+    session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text="Old answer"))
+    peer = Peer(application, agent, _cookie(owner), 2)
+
+    def replace() -> Any:
+        with drivers.drop_commit_callbacks():
+            old.delete()
+            session.post("X", actor=owner)
+            return drivers.claim(session)
+
+    async def scenario() -> None:
+        await peer.connect()
+        try:
+            await peer.resume(sid)
+            assert peer.updates[-1]["stopReason"] == "end_turn"
+            peer.updates.clear()
+            current = await database_sync_to_async(replace)()
+            later = await peer.response(await peer.prompt(sid, "Y"))
+            assert await peer.state("running") == _running(current.turn)
+            assert [u["messageId"] for u in peer.updates if u["sessionUpdate"] == "user_message"] == [
+                f"{current.turn.sqid}:user",
+                later["result"]["messageId"],
+            ]
+            await database_sync_to_async(session.settle_turn)(current, TurnOutcome(kind="completed", text="Answer X"))
+            await peer.settlements(1)
+            assert peer.updates[-2]["content"]["text"] == "Answer X"
+            await peer.receive()
+            assert peer.updates[-1]["_meta"]["angee"]["turnId"] + ":user" == later["result"]["messageId"]
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("queued", [False, True], ids=["foreground", "queued"])
+def test_v2_deleted_echo_requires_replay_after_index_reuse(chat: Any, queued: bool) -> None:
+    agent, owner, application, _ = chat
+    cookie = _cookie(owner)
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    sid = str(session.sqid)
+    first = session.post("First") if queued else None
+    old = session.post("Old")
+
+    def replace() -> Any:
+        with drivers.drop_commit_callbacks():
+            if first:
+                session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text="Answer First"))
+            session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text="Answer Old"))
+            old.delete()
+            current = session.post("X", actor=owner)
+            assert current.index == old.index
+            return current
+
+    async def scenario() -> None:
+        peer = Peer(application, agent, cookie, 2)
+        await peer.connect()
+        try:
+            await peer.resume(sid)
+            assert await peer.state("running") == _running(first or old)
+            assert any(u.get("messageId") == f"{old.sqid}:user" for u in peer.updates)
+            current = await database_sync_to_async(replace)()
+            later = await peer.result(await peer.prompt(sid, "Y"))
+            peer = await peer.reconnect_after_reset()
+            for text in ("Answer X", "Answer Y"):
+                claim = await database_sync_to_async(drivers.claim)(session)
+                await database_sync_to_async(session.settle_turn)(claim, TurnOutcome(kind="completed", text=text))
+            await peer.resume(sid)
+            turns = [(f"{current.sqid}:user", "X"), (later["messageId"], "Y")]
+            if first:
+                turns.insert(0, (f"{first.sqid}:user", "First"))
+            assert [u.get("state") or u["sessionUpdate"] for u in peer.updates] == [
+                "user_message",
+                "running",
+                "agent_message_chunk",
+                "idle",
+            ] * len(turns)
+            for i, (message_id, prompt) in enumerate(turns):
+                echo, running, answer, idle = peer.updates[4 * i : 4 * i + 4]
+                assert echo["messageId"] == message_id == running["_meta"]["angee"]["turnId"] + ":user"
+                assert echo["content"][0]["text"] == prompt
+                assert answer["content"]["text"] == f"Answer {prompt}"
+                assert idle["stopReason"] == "end_turn"
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+def test_v2_retry_responses_survive_revocation_and_reattachment(
+    chat: Any, held_responses: asyncio.Queue[asyncio.Event]
+) -> None:
+    agent, owner, application, _ = chat
+    participant = get_user_model().objects.create_user(username="retrying-participant")
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    other = AgentSession.objects.start(agent, user=owner, context={})
+    other.grant_record_access("viewer", participant)
+    session.grant_record_access("commenter", participant)
+    turn = session.post("Once", actor=participant, idempotency_key="once")
+    claim = drivers.claim(session)
+    sid = str(session.sqid)
+    meta = {"angee": {"idempotencyKey": "once"}}
+    peer = Peer(application, agent, _cookie(participant), 2)
+
+    def progress() -> None:
+        with drivers.drop_commit_callbacks():
+            drivers.append(claim, drivers.tool_call_updates("read", "one")[0])
+
+    async def scenario() -> None:
+        await peer.connect()
+        try:
+            await peer.resume(str(other.sqid), replay=False)
+            await peer.resume(sid)
+            first = await peer.prompt(sid, "Once", meta=meta)
+            release_first = await asyncio.wait_for(held_responses.get(), timeout=5)
+            await database_sync_to_async(session.revoke_record_access)("commenter", participant)
+            while not any(u.get("_meta", {}).get("angee", {}).get("access") == "revoked" for u in peer.updates):
+                await peer.receive()
+            await database_sync_to_async(session.grant_record_access)("commenter", participant)
+            second = await peer.prompt(sid, "Once", meta=meta)
+            release_second = await asyncio.wait_for(held_responses.get(), timeout=5)
+            await database_sync_to_async(progress)()
+            release_first.set()
+            expected = {"messageId": f"{turn.sqid}:user"}
+            assert await peer.result(first) == expected
+            # Another request must still see the newer response blocking delivery.
+            await peer.resume(sid, replay=False)
+            assert not any(u["sessionUpdate"] == "tool_call_update" for u in peer.updates)
+            release_second.set()
+            assert await peer.result(second) == expected
+            assert not any(u["sessionUpdate"] == "tool_call_update" for u in peer.updates)
+            await peer.receive()
+            assert peer.updates[-1] == _running(turn)
+            await peer.receive()
+            assert peer.updates[-1]["sessionUpdate"] == "tool_call_update"
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+def test_v2_unnamed_stop_after_revocation_cannot_target_a_successor(chat: Any, stop_handled: asyncio.Event) -> None:
+    agent, owner, application, _ = chat
+    participant = get_user_model().objects.create_user(username="returning-participant")
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    sid = str(session.sqid)
+    other = AgentSession.objects.start(agent, user=owner, context={})
+    for row in (session, other):
+        row.grant_record_access("viewer", participant)
+    first = session.post("A")
+    peer = Peer(application, agent, _cookie(participant), 2)
+
+    def return_with_write_access() -> Any:
+        session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text="Done"))
+        second = session.post("B", actor=owner)
+        with system_context(reason="test restored session write access"):
+            grant_role(actor=participant, role="angee/role:admin")
+        return second
+
+    async def scenario() -> None:
+        await peer.connect()
+        try:
+            await peer.resume(str(other.sqid), replay=False)
+            await peer.resume(sid, replay=False)
+            assert peer.updates[-1] == _running(first)
+            await database_sync_to_async(session.revoke_record_access)("viewer", participant)
+            while not any(u.get("_meta", {}).get("angee", {}).get("access") == "revoked" for u in peer.updates):
+                await peer.receive()
+            second = await database_sync_to_async(return_with_write_access)()
+            await peer.resume(sid, replay=False)
+            assert peer.updates[-1] == _running(second)
+            await peer.cancel(sid)
+            await asyncio.wait_for(stop_handled.wait(), timeout=5)
+            await database_sync_to_async(second.refresh_from_db)()
+            assert second.status == TurnStatus.PENDING
+            stop_handled.clear()
+            await peer.cancel(sid, meta=_target(second))
+            await asyncio.wait_for(stop_handled.wait(), timeout=5)
+            await database_sync_to_async(second.refresh_from_db)()
+            assert second.status == TurnStatus.CANCELED
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+def test_v2_no_replay_resume_keeps_unrelated_history_skipped(
+    chat: Any, held_responses: asyncio.Queue[asyncio.Event]
+) -> None:
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    sid = str(session.sqid)
+    for text in ("A", "B"):
+        session.post(text, idempotency_key=text)
+        session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text=f"Answer {text}"))
+    peer = Peer(application, agent, _cookie(owner), 2)
+
+    async def scenario() -> None:
+        await peer.connect()
+        try:
+            await peer.resume(sid, replay=False)
+            peer.updates.clear()
+            retry = await peer.prompt(sid, "A", meta={"angee": {"idempotencyKey": "A"}})
+            release = await asyncio.wait_for(held_responses.get(), timeout=5)
+            await peer.resume(sid, replay=False)
+            release.set()
+            await peer.response(retry)
+            await peer.settlements(1)
+            await peer.resume(sid, replay=False)
+            assert [u.get("state") or u["sessionUpdate"] for u in peer.updates] == [
+                "user_message",
+                "running",
+                "agent_message_chunk",
+                "idle",
+            ]
+            assert peer.updates[2]["content"]["text"] == "Answer A"
+            peer.updates.clear()
+            await peer.resume(sid)
+            assert [u["content"]["text"] for u in peer.updates if u["sessionUpdate"] == "agent_message_chunk"] == [
+                "Answer A",
+                "Answer B",
+            ]
+        finally:
+            await peer.socket.disconnect()
 
     asyncio.run(scenario())

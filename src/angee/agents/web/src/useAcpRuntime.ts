@@ -6,10 +6,10 @@ import { holdsPermission, refineResourceName, useModelMetadata, type Row } from 
 import { useOne, type BaseRecord } from "@refinedev/core";
 import * as v from "valibot";
 import { failedWriteOutcome, invalidateAuthoredQueries, refineFieldsFromPaths, stableKey, useActiveDataProviderName, useAuthoredMutation, useInfiniteQuery, useQueryClient, type AuthoredMutate } from "@angee/refine";
-import { useLatestRef, useRuntimeViewAs } from "@angee/ui";
+import { useIdempotencyDraftOwner, useIdempotencyKeys, useLatestRef, useRuntimeViewAs } from "@angee/ui";
 import type { DocumentType } from "@angee/gql/console";
 
-import { ACP_META_NAMESPACE, configSelectChoices, connectAcp, isAcpResourceNotFound, isSessionToolOption, selectSessionModel, sessionModelOption, type AcpClient, type AcpNotification, type AcpPermissionRequest } from "./acp-client";
+import { ACP_META_NAMESPACE, configSelectChoices, connectAcp, isAcpKeyConflict, isAcpResourceNotFound, isSessionToolOption, selectSessionModel, sessionModelOption, type AcpClient, type AcpNotification, type AcpPermissionRequest } from "./acp-client";
 import { convertLog, foldIntoLog, reconcileUserMessage, settleLog, type ChatMessage, type ChatPart } from "./acp-log";
 import { DEFAULT_CWD, emptySession, foldIntoSession, sessionAccessChange, type AcpSession, type AcpSessionCreation, type AcpSessionNavigation } from "./acp-session";
 import { openAcpTransport, type AcpTransport } from "./acp-transport";
@@ -44,8 +44,15 @@ interface SessionOperation {
   interrupt?: () => void;
   newSessionUpdates?: AcpNotification[];
 }
+
+function chatDraftScope(surface: string, sessionId: string): string {
+  return `agents/chat/${surface}/${sessionId}`;
+}
+
 export interface AcpRuntimeOptions {
   agentId: string;
+  /** Stable across reconnects and remounts, distinct for independent composers. */
+  draftSurface: string;
   view?: AgentChatView;
   /** Explicit saved session or local draft (null) at bind time, ahead of discovery. */
   knownSessionId?: string | null;
@@ -105,11 +112,11 @@ export interface AcpRuntime {
  * attached, on each prompt as _meta.angee.context. V1 renders prompt context.
  * Both versions auto-attach a view differing from the last locally sent context,
  * consume it on send, and allow a manual override until the view changes.
- * Reloaded replay has no normalized envelope: treat it as not yet sent. V2
- * reconnect preserves locally known sent envelopes by native message identity.
+ * V2 reconnect restores known sent envelopes by message identity. Replay alone
+ * lacks them. An uncertain draft retains its choice whenever the same view returns.
  */
 export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
-  const { agentId, view, protocolVersion, showSessions = false } = options;
+  const { agentId, draftSurface, view, protocolVersion, showSessions = false } = options;
   const t = useAgentsT();
   const preview = useRuntimeViewAs();
   const readOnly = Boolean(preview.pending || preview.viewAs);
@@ -141,6 +148,9 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const [endpoint, setEndpoint] = React.useState<AgentChatEndpoint | null>(null);
   const [session, setSession] = React.useState<AcpSession>(emptySession);
   const [activeSessionId, setActiveSessionId] = React.useState<string | null>(null);
+  const keys = useIdempotencyKeys();
+  const draftScope = endpoint?.protocol_version === 2 && activeSessionId ? chatDraftScope(draftSurface, activeSessionId) : null;
+  useIdempotencyDraftOwner(draftScope, draftSurface);
   const [checkingSession, setCheckingSession] = React.useState<string | null>(null);
   const accessRefresh = React.useRef<Promise<unknown> | null>(null);
   const nativeSession = endpoint?.session_bootstrap != null;
@@ -162,7 +172,8 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const sessionClosed = sessionStatus === "CLOSED";
   const openSession = sessionStatus !== null && !sessionClosed;
   const canPost = activeSessionId === null ? canStart : ready && (!nativeSession || (openSession && holdsPermission(sessionRecord, "comment")));
-  const canCancel = ready && activeSessionId !== null && (!nativeSession || (openSession && holdsPermission(sessionRecord, "write")));
+  const canCancel = ready && activeSessionId !== null && (client?.protocolVersion !== 2 || Boolean(session.foregroundTurnId))
+    && (!nativeSession || (openSession && holdsPermission(sessionRecord, "write")));
   const canClose = ready && openSession && holdsPermission(sessionRecord, "write");
   const canInspect = ready && (!nativeSession || holdsPermission(sessionRecord, "manage"));
   const running = !readOnly && (client?.protocolVersion === 2
@@ -184,11 +195,26 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const viewKey = viewInput && stableKey(viewInput);
   const contextScope = canInspect && viewKey !== undefined ? stableKey([agentId, activeSessionId, viewKey]) : undefined;
   if (recordOverride !== null && recordOverride.viewKey !== viewKey) setRecordOverride(null);
+  // Render and queued sends see the same choice even when the view arrives after reconnect.
+  const isRecordAttached = React.useCallback((log: ChatMessage[], sessionId: string | null, key: string, override: RecordOverride) => {
+    if (override?.viewKey === key) return override.attached;
+    if (endpoint?.protocol_version === 2 && sessionId) {
+      const retry = keys.retryChoice(chatDraftScope(draftSurface, sessionId), key);
+      if (retry !== undefined) return retry;
+    }
+    const last = log.findLast((message) => message.role === "user" && message.sentContext?.sessionId === sessionId && !message.deliveryFailed);
+    return last?.sentContext === undefined || stableKey(last.sentContext.view) !== key;
+  }, [draftSurface, endpoint?.protocol_version, keys]);
   const recordAttached = viewKey !== undefined && isRecordAttached(messages, activeSessionId, viewKey, recordOverride);
   const [permissions, setPermissions] = React.useState<AcpPermission[]>([]);
   const connectionRef = React.useRef<AcpClient | null>(null);
   const endpointRef = React.useRef<AgentChatEndpoint | null>(null);
   const sessionRef = React.useRef(emptySession);
+  // Notifications can advance sessionRef before the person sees the next Stop target.
+  const committedForeground = React.useRef<string | undefined>(undefined);
+  React.useLayoutEffect(() => {
+    committedForeground.current = session.foregroundTurnId;
+  }, [session.foregroundTurnId]);
   const bindingRef = React.useRef<SessionBinding | null>(null);
   const operationRef = React.useRef<SessionOperation | null>(null);
   const optionsRef = useLatestRef(options);
@@ -648,13 +674,14 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     setError(null);
     let sent = false;
     let consumedOverride: RecordOverride | undefined;
-    const failDelivery = () => {
-      setMessages((log) => log.map((entry) => entry.id === optimisticId ? { ...entry, optimistic: false, deliveryFailed: true } : entry));
+    const failDelivery = (conflict = false) => {
+      setMessages((log) => conflict ? reconcileUserMessage(log, optimisticId, null)
+        : log.map((entry) => entry.id === optimisticId ? { ...entry, optimistic: false, deliveryFailed: true } : entry));
       const currentView = viewRef.current;
       if (consumedOverride !== undefined && recordOverrideRef.current === consumedOverride && promptViewKey !== undefined && currentView && stableKey(currentView) === promptViewKey) {
         setRecordOverride({ viewKey: promptViewKey, attached: true });
       }
-      setError(t(sent ? "chat.responseFailed" : "chat.messageNotSent"));
+      setError(t(conflict ? "chat.messageAlreadySent" : sent ? "chat.responseFailed" : "chat.messageNotSent"));
       restoreComposer();
       if (sessionRef.current.state === "idle") setPendingTurn(false);
       if (connection.protocolVersion === 1) setV1Running(false);
@@ -677,10 +704,24 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       if (connection.protocolVersion === 1) setV1Running(true);
       else setPendingTurn(true);
       sent = true;
-      const response = connection.prompt({
-        sessionId, prompt: buildPromptBlocks(context, userText, connection.promptCapabilities, blocks),
-        ...(connection.protocolVersion === 2 && promptContext ? { _meta: { [ACP_META_NAMESPACE]: { context: promptContext } } } : {}),
-      });
+      const request = { sessionId, prompt: buildPromptBlocks(context, userText, connection.promptCapabilities, blocks) };
+      const response = connection.protocolVersion === 1 ? connection.prompt(request) : keys.send(
+        chatDraftScope(draftSurface, sessionId),
+        async (key) => {
+          setMessages((log) => log.map((entry) => entry.id === optimisticId ? { ...entry, draftKey: key } : entry));
+          try {
+            return await connection.prompt({
+              ...request,
+              _meta: { [ACP_META_NAMESPACE]: { idempotencyKey: key, ...(promptContext ? { context: promptContext } : {}) } },
+            });
+          } catch (error) {
+            if (isAcpKeyConflict(error)) return { conflict: true };
+            throw error;
+          }
+        },
+        (answer) => "conflict" in answer ? "conflict" : null,
+        promptViewKey === undefined ? undefined : { name: promptViewKey, enabled: promptContext !== undefined },
+      );
       // V1 slash commands and empty renders omit the carrier but consume the badge.
       if (promptContext && promptViewKey !== undefined) {
         const carriesContext = connection.protocolVersion === 2 || (context !== "" && !userText.startsWith("/"));
@@ -692,8 +733,17 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       }
       const result = await response;
       if (!operationIsCurrent(operation)) return;
+      if ("conflict" in result) {
+        failDelivery(true);
+        return;
+      }
       if (result.messageId !== undefined) {
-        setMessages((log) => reconcileUserMessage(log, optimisticId, result.messageId));
+        const { messageId, settled } = result;
+        if (settled) setPendingTurn(false);
+        setMessages((log) => {
+          const accepted = reconcileUserMessage(log, optimisticId, messageId);
+          return settled ? settleLog(accepted, settled, t("chat.turnFailed"), t("chat.turnStopped"), messageId) : accepted;
+        });
         // The server titles a session from its first prompt: refresh only while the listed row is untitled.
         const listed = queryClient.getQueryData<{ pages: SessionListPage[] }>(queryKey)?.pages
           .flatMap((page) => page.sessions).find((item) => item.sessionId === sessionId);
@@ -708,14 +758,16 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
         if (connection.protocolVersion === 1) { setV1Running(false); dismissPermissions(); refreshRef.current(); }
       }
     }
-  }, [actionsRef, agentId, beginOperation, createSession, dismissPermissions, finishOperation, operationIsCurrent, optionsRef, publishCreated, queryClient, queryKey, readOnlyRef, refreshRef, renderPrompt, setMessages, setRecordOverride, t, viewRef]);
+  }, [actionsRef, agentId, beginOperation, createSession, dismissPermissions, draftSurface, finishOperation, isRecordAttached, keys, operationIsCurrent, optionsRef, publishCreated, queryClient, queryKey, readOnlyRef, refreshRef, renderPrompt, setMessages, setRecordOverride, t, viewRef]);
   const onCancel = React.useCallback(async (): Promise<void> => {
     const connection = connectionRef.current;
     const binding = bindingRef.current;
     if (!connection || !binding?.sessionId || !actionsRef.current.canCancel || binding.agentId !== optionsRef.current.agentId) return;
+    const turnId = committedForeground.current;
+    if (connection.protocolVersion === 2 && (!turnId || turnId !== sessionRef.current.foregroundTurnId)) return;
     try {
-      await connection.cancel(binding.sessionId);
-      if (connectionRef.current === connection && bindingRef.current === binding && connection.protocolVersion === 1) { setV1Running(false); dismissPermissions(); }
+      await connection.cancel(binding.sessionId, turnId);
+      if (connectionRef.current === connection && bindingRef.current === binding && connection.protocolVersion === 1) dismissPermissions();
     } catch {
       if (connectionRef.current === connection && bindingRef.current === binding && !readOnlyRef.current) setError(t("chat.responseFailed"));
     }
@@ -851,13 +903,6 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     availableCommands: session.availableCommands, imageSupported, recordAttached,
     attachRecord, clearRecord, contextScope, dataAccessSessionId, dataAccessSessionPending, renderContext, permissions, answerPermission, sessions,
   };
-}
-
-/** One attach/consume/toggle rule for both protocol carriers and queued sends. */
-function isRecordAttached(log: ChatMessage[], sessionId: string | null, viewKey: string, override: RecordOverride): boolean {
-  if (override?.viewKey === viewKey) return override.attached;
-  const last = log.findLast((message) => message.role === "user" && message.sentContext?.sessionId === sessionId && !message.deliveryFailed);
-  return last?.sentContext === undefined || stableKey(last.sentContext.view) !== viewKey;
 }
 
 function parseEndpoint(data: DocumentType<typeof AgentChatEndpointMutation> | undefined, unsupported: string, invalid: string, explicit?: 1 | 2): AgentChatEndpoint {
