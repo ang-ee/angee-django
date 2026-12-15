@@ -23,6 +23,10 @@ live in code docstrings.
   cites the subject (`cited_by_statements()`), refuses the purge. No migration or
   stack re-render.
 
+- [`PydanticAISessionRunner`](src/angee/agents_runtime_pydantic/README.md#trust-boundary)
+  restores the two hooks that #775 removed. `agent_capabilities()` and
+  `agent_output_type()` are trusted extension points. No migration or stack re-render.
+
 - **A check-logic version rechecks open records; sweeps start a bounded number
   of runs.** A result stays current while its record's content token is
   unchanged, so a fix to a check's rule left recorded results in place. Each
@@ -49,6 +53,27 @@ live in code docstrings.
   and consumers that expect an exact output shape. Existing rows stay
   unchanged. No migration, schema regeneration, stack re-render or
   compatibility shim.
+- **ACP delivery and recovery.** A failed send, a session validation
+  exception or deletion of an unsettled v2 echo closes the socket with
+  1011 so clients can [rebuild the transcript from history](src/angee/agents/README.md#acp-prompts).
+  V2 preserves outstanding response counts and the unnamed Stop target
+  across access changes. Retries stay ordered after index reuse and leave
+  unrelated skipped history alone. Web retries keep the attachment choice
+  even if another attempt fails before Current view returns.
+  No migration or stack re-render is required.
+- **ACP prompt retries and targeted Stop.** ACP v1 and v2 accept
+  `_meta.angee.idempotencyKey` on prompts. A v2 retry returns the original
+  message ID and adds `settled` after the connection has delivered the ending.
+  Running updates supply `turnId` for v2 Stop, which can cancel a pending
+  turn before a worker claims it. **Client compatibility change.** An unnamed
+  v2 Stop works only during the first live turn per session on a connection.
+  Name later turns or reconnect. Web v2 Stop targets the displayed turn
+  and ignores a click if the stream has advanced. Dashboard widgets retry
+  independently and keep their view attachment choice across remounts.
+  Web v1 keeps showing work until the prompt resolves.
+  [Upgrade or roll back the server and bundle together](src/angee/agents/README.md#deploying-or-rolling-back-acp-prompts).
+  No migration or stack re-render is required.
+
 - **Renewable agent turn leases and a breaking runtime contract.** Celery
   workers renew 60-second database leases. Stop normally reaches silent work
   within 5 seconds and the control sweep recovers a crashed worker's turn in
@@ -85,9 +110,6 @@ live in code docstrings.
   redirects the call. Registration checks include
   hidden and middleware-injected writers. Writers must retain both FastMCP's
   `_run` and the compiler's `run`.
-  Removed `PydanticAISessionRunner.agent_capabilities()` and
-  `agent_output_type()`. The [runner](src/angee/agents_runtime_pydantic/README.md)
-  owns its capabilities and data-only outputs.
   Workflow output validation preserves commit evidence.
   A saved but unreadable result and an unconfirmed effect carry different advice. ACP, GraphQL,
   specialist results, workflows and chat use effective outcomes, including
@@ -174,6 +196,12 @@ live in code docstrings.
   `discard_exact`'s lock, manage authority and native protection. The kept
   revision and older ones stay unchanged; the next retention allocates the
   revision after it. `discard_exact` still takes only complete lineages.
+- **Removed the parent permission width check.** Permissions with more than six
+  `parent__*` arrows no longer require `ParentAccessMixin`. Adding the mixin
+  left the SQL for unbounded reads unchanged because `parent_filter` delegates
+  them to the native policy compiler. This is the second retirement of
+  `angee.E054`. The width check reused the ID after messaging retired its
+  webform migration check. Never reuse this ID.
 - **A Slack conversation the token cannot read no longer fails the sync.**
   `conversations.history`, `conversations.replies` or `conversations.members`
   refusing one conversation (`channel_not_found`, `not_in_channel`,

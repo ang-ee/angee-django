@@ -3610,6 +3610,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         actor: Any = None,
         admission: AdmissionBinding | None = None,
         output_schema: Mapping[str, Any] | None = None,
+        idempotency_key: str | None = None,
     ) -> Any:
         """Queue a prompt with this message's view context under the posting actor.
 
@@ -3619,18 +3620,41 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         Context must be an object; omission retains no view context and never
         inherits the session's starting view. Broker failure leaves the turn pending.
         An admission binding restricts when this turn may start. It never grants access.
+        A keyed user prompt owns a fresh creation receipt for this user and session.
+        Replays require the original author's current read access and leave the queue alone.
         """
 
         actor = actor or instance_actor(self)
+        if idempotency_key is not None:
+            user_id = actor_user_id(to_subject_ref(actor)) if actor is not None else None
+            if user_id is None:
+                raise PermissionDenied("A keyed prompt requires a user.")
+            if admission is not None:
+                raise ValueError("A keyed prompt cannot have a workflow admission binding.")
         if not isinstance(context, Mapping):
             raise ValidationError({"context": "Message context must be an object."})
-        prompt = text.strip()
-        if not prompt:
-            raise ValidationError({"text": "A message is required."})
-        object_schema = isinstance(output_schema, Mapping) and output_schema.get("type") == "object"
-        if output_schema is not None and not object_schema:
-            raise ValidationError({"output_schema": "The output schema must be a JSON schema of type object."})
-        with transaction.atomic():
+        with (
+            actor_context(actor) if idempotency_key is not None else nullcontext(),
+            changeset(fresh=True) if idempotency_key is not None else nullcontext(),
+            transaction.atomic(),
+        ):
+            if idempotency_key is not None:
+                existing = changeset_model().objects.claim_created(
+                    f"agents.prompt:{user_id}:{self.pk}",
+                    idempotency_key,
+                    values={"text": text, "context": dict(context), "output_schema": output_schema},
+                    model=self.turn_model(),
+                    unavailable=ValidationError({"idempotency_key": "The submitted message is unavailable."}),
+                )
+                if existing is not None:
+                    existing.require_author(actor)
+                    return existing
+            prompt = text.strip()
+            if not prompt:
+                raise ValidationError({"text": "A message is required."})
+            object_schema = isinstance(output_schema, Mapping) and output_schema.get("type") == "object"
+            if output_schema is not None and not object_schema:
+                raise ValidationError({"output_schema": "The output schema must be a JSON schema of type object."})
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
             actor = locked.require_access('comment', actor)
             if session_blocker := SESSION_POST_BLOCKERS.get(locked.status):
@@ -3657,6 +3681,8 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
                 locked.sudo(reason="agents.session.first_title").save(update_fields=["title", "updated_at"])
             locked._reconcile_queue()
             self.refresh_from_db()
+            if idempotency_key is not None:
+                require_changeset().record_created(turn)
         return turn
 
     def close(self, *, actor: Any = None) -> None:
@@ -3708,18 +3734,6 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         """Request Stop for one turn. Already issued tools cannot be recalled."""
         self.stop_turns([turn.pk], actor=actor)
         turn.refresh_from_db()
-
-    def cancel_active_turn(self, *, actor: Any = None) -> None:
-        """Select and stop the active turn while holding the session lock."""
-
-        actor = actor or instance_actor(self)
-        with transaction.atomic():
-            locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
-            actor = copy(locked).require_access("write", actor)
-            turn = locked.turns.with_actor(actor).active().order_by("index").first()
-            if turn is not None:
-                locked.stop_turns([turn.pk], actor=actor)
-            self.refresh_from_db()
 
     def claim_turn(self, *, expected_turn_id: int | None = None) -> TurnClaim | None:
         """Claim the same head after locking its governor, then this session, then the turn."""

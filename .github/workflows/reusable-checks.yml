@@ -115,7 +115,7 @@ env:
     tests/test_agent_stack_root_policy.py tests/test_agent_work_state_policy.py
   FRAMEWORK_QUALITY_TESTS: >-
     tests/test_patch_targets.py tests/test_runtime_image.py tests/test_messaging_system_mail_callers.py tests/test_packaging.py
-    tests/test_stack.py tests/test_layering.py tests/test_resource_fixtures.py
+    tests/test_stack.py tests/test_layering.py tests/test_rebac_boundary.py tests/test_resource_fixtures.py
   FRAMEWORK_TEMPLATE_METADATA_NODES: >-
     tests/test_addon_templates.py::test_repository_template_renders_a_consumer_addon_root
     tests/test_stack_templates.py::test_every_stack_renders_shared_root_agent_instructions

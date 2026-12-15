@@ -25,7 +25,6 @@ from rebac.schema import (
     Relation,
     Schema,
 )
-from rebac.schema.introspection import permission_sources
 from rebac.schema.parser import parse_zed
 from rebac.schema.rendering import render_zed
 from rebac.schema.walker import find_permission
@@ -112,7 +111,7 @@ def check_parent_permissions(
     app_configs: Sequence[AppConfig] | None = None,
     **kwargs: object,
 ) -> list[checks.CheckMessage]:
-    """Wide polymorphic permissions require the shared parent-read owner."""
+    """Require closed permission names on parent access models."""
 
     del kwargs
     models_by_type = {
@@ -125,20 +124,10 @@ def check_parent_permissions(
             continue
         for definition in schema.definitions:
             model = models_by_type.get(definition.resource_type)
-            registered = model is not None and issubclass(model, ParentAccessMixin)
+            if model is None or not issubclass(model, ParentAccessMixin):
+                continue
             for permission in definition.permissions:
-                arms = permission_sources(schema, definition.resource_type, permission.name).arrows
-                width = sum(via.startswith("parent__") for via, _target in arms)
-                if width > 6 and not registered:
-                    errors.append(
-                        checks.Error(
-                            f"{definition.resource_type}#{permission.name} expands to {width} parent arms.",
-                            hint="Compose ParentAccessMixin and route production reads through its parent owner.",
-                            obj=model or config,
-                            id="angee.E054",
-                        )
-                    )
-                if registered and not closed_permission_name(permission.name):
+                if not closed_permission_name(permission.name):
                     errors.append(checks.Error(
                         f"{definition.resource_type}#{permission.name} is not a closed permission name.",
                         hint="Use a closed verb or <closed verb>__<qualifier>.",

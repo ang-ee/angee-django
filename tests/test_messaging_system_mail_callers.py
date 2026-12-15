@@ -2,7 +2,7 @@
 
 ``MessageManager.compose_as_system`` writes system mail as named system work and
 consults no send right: the caller's own permission decided the send. So each
-module under ``src`` and ``examples`` that refers to it is a key of ``CALLERS``,
+production module under ``src`` and ``examples`` that refers to it is a key of ``CALLERS``,
 mapped to that permission; a new caller adds its module and says what decides it.
 The private writer both writers share, ``MessageManager._write_outgoing``, writes
 with no grant consulted when given no actor, so only its own file refers to it
@@ -26,6 +26,8 @@ from functools import cache
 from pathlib import Path
 
 import pytest
+
+from angee.base.testing.sources import production_sources
 
 ROOT = Path(__file__).resolve().parents[1]
 WRITER = "compose_as_system"
@@ -65,12 +67,12 @@ SHARED_STEP_CALLERS: frozenset[Path] = frozenset({Path("src/angee/messaging_temp
 
 @cache
 def _caller_sources() -> Mapping[Path, ast.Module]:
-    """Parse source callers under ``src`` and ``examples``, outside addon test suites."""
+    """Parse production callers under ``src`` and ``examples`` once for all writer checks."""
 
     return {
-        relative: ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for top in ("src", "examples") for path in sorted((ROOT / top).rglob("*.py"))
-        if (relative := path.relative_to(ROOT)).parts[:2] != ("src", "angee") or relative.parts[3:4] != ("tests",)
+        path.relative_to(ROOT): tree
+        for top in ("src", "examples")
+        for path, tree in production_sources(ROOT / top)
     }
 
 

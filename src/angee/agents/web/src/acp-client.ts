@@ -12,7 +12,7 @@ export const ACP_META_NAMESPACE = "angee";
 export const ACP_TURN_FAILED = "_angee/failed";
 
 export type AcpPromptResult =
-  | { messageId: string; stopReason?: never; failureMessage?: never }
+  | { messageId: string; settled?: string; stopReason?: never; failureMessage?: never }
   | { stopReason: v1.StopReason; messageId?: never; failureMessage?: never }
   | { stopReason: typeof ACP_TURN_FAILED; messageId?: never; failureMessage: string };
 
@@ -27,7 +27,7 @@ export interface AcpClient {
   restoreSession: (request: v1.LoadSessionRequest) => Promise<Pick<v1.LoadSessionResponse, "configOptions">>;
   listSessions: (cursor?: string, signal?: AbortSignal) => Promise<v1.ListSessionsResponse>;
   prompt: (request: v1.PromptRequest) => Promise<AcpPromptResult>;
-  cancel: (sessionId: string) => Promise<void>;
+  cancel: (sessionId: string, turnId?: string) => Promise<void>;
   setSessionConfigOption: (request: v1.SetSessionConfigOptionRequest) => Promise<v1.SetSessionConfigOptionResponse>;
   close: () => void;
 }
@@ -71,8 +71,14 @@ export async function connectAcp(
         return { configOptions: result.configOptions && v2ConfigOptions(result.configOptions) };
       },
       listSessions: (cursor, signal) => connection.agent.request(v2.methods.agent.session.list, { cursor }, { cancellationSignal: signal }),
-      prompt: async (request) => ({ messageId: (await connection.agent.request(v2.methods.agent.session.prompt, request)).messageId }),
-      cancel: (sessionId) => connection.agent.notify(v2.methods.agent.session.cancel, { sessionId }),
+      prompt: async (request) => {
+        const { messageId, _meta } = await connection.agent.request(v2.methods.agent.session.prompt, request);
+        const settled = jsonObjectFromUnknown(_meta?.[ACP_META_NAMESPACE])?.settled;
+        return typeof settled === "string" ? { messageId, settled } : { messageId };
+      },
+      cancel: (sessionId, turnId) => connection.agent.notify(v2.methods.agent.session.cancel, {
+        sessionId, ...(turnId !== undefined ? { _meta: { [ACP_META_NAMESPACE]: { turnId } } } : {}),
+      }),
       setSessionConfigOption: async (request) => {
         const result = await connection.agent.request(v2.methods.agent.session.setConfigOption, {
           ...request, type: typeof request.value === "boolean" ? "boolean" : "id",
@@ -119,6 +125,11 @@ export async function connectAcp(
     setSessionConfigOption: (request) => connection.agent.request(v1.methods.agent.session.setConfigOption, request),
     close: () => connection.close(),
   };
+}
+
+/** The server has a receipt for different content under this draft key. */
+export function isAcpKeyConflict(error: unknown): boolean {
+  return error instanceof v2.RequestError && jsonObjectFromUnknown(error.data)?.code === "CREATION_KEY_CONFLICT";
 }
 
 /** The native restore error covers both missing and inaccessible sessions. */

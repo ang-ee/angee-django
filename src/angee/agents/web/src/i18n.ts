@@ -118,6 +118,7 @@ export const enAgentsMessages: Record<string, string> = {
   "chat.waitingFor": "Waiting {seconds}s",
   "chat.turnStalled": "No reply yet. The agent may be queued behind other work. Keep waiting, press Stop, or Reconnect from the menu.",
   "chat.turnStopped": "The agent stopped before completing this turn. You can send another message.",
+  "chat.messageAlreadySent": "Your earlier message was delivered. These changes were not sent. Send again to post a new message.",
   "chat.messageNotSent": "Your message was not sent. Try again when the agent is connected.",
   "chat.modelUnavailable": "The selected model {model} is unavailable in this session.",
   "permission.title": "Tool permission",
