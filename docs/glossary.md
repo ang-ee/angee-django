@@ -538,9 +538,18 @@ evidence link are readable to the reader, signed in or anonymous; deleting an
 evidence record deletes the results it supports.
 
 **Content token** — the opaque string a checklist type declares through
-`checklist_revision_expression()`. A passed result recorded against another
+`checklist_revision_expression()`, covering the content its checks read and
+their check-logic versions. A passed result recorded against another
 token reads unresolved: at once in the record's own assessment, and in a kept
 checklist state once the refresh reaches the change.
+
+**Check-logic version** — the number an addon declares for the rules it
+contributes to a checklist, under its app label
+(`Checklist.extend(logic_versions=...)`), and bumps when it changes one. The
+content token covers the digest of every declared version
+(`Checklist.logic_digest`), so a bump makes each open record's results stale
+and the refresh or sweep that reaches it checks them again, keeping the earlier
+results.
 
 **Checklist state** — the status rule's stored answer for one record and one
 checklist model (`ChecklistState`), at the content token it was assessed at,

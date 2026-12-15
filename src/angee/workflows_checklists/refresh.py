@@ -86,6 +86,13 @@ def _acts(record: Any) -> bool:
     return any(other != token for other in opened) or (token not in opened and not record.complete)
 
 
+def _running(model: type[Any]) -> int:
+    """How many of the model's check runs are running: items at work, not only waiting on a person."""
+    return int(apps.get_model("workflows", "WorkflowRun")._base_manager.filter(
+        version__workflow__key=model.checklist_workflow_key, parent_step__isnull=True, status=RunStatus.RUNNING,
+    ).count())
+
+
 def sweep_records(model: type[Any], *, until: float) -> bool:
     """Refresh every record of ``model`` whose checklist is out of date; false while another sweep of it runs.
 
@@ -93,14 +100,18 @@ def sweep_records(model: type[Any], *, until: float) -> bool:
     selected, so whatever is committed from then on belongs to the next sweep;
     a sweep that finds no mark returns at once, because the sweep that cleared
     it began after this one was asked for. The records are refreshed here, one
-    after another: sent as one task each, a record still waiting for its
-    worker would be sent again by every sweep that follows. One record's
-    failure is logged and the others go on, and a record whose earlier run is
-    still at work is taken again by the next sweep. The records outside the
-    reach of the check workflow's user are counted and said in one line. At
-    ``until``, a :func:`time.monotonic` instant, the sweep stops and asks for
-    another; the checklist owner's refresh stops its batches of states there too,
-    each batch kept once assessed.
+    after another, the newest first: sent as one task each, a record still
+    waiting for its worker would be sent again by every sweep that follows.
+    One record's failure is logged and the others go on, and a record whose
+    earlier run is still at work is taken again by the next sweep. The records
+    outside the reach of the check workflow's user are counted and said in one
+    line. While ``ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY`` check runs of
+    the model are running, counting each record this sweep refreshed within
+    that reach, it refreshes no more: the next sweep, the scheduled one at the
+    latest, takes the rest, so a change of every record's token is checked a
+    few records at a time. At ``until``, a :func:`time.monotonic` instant, the
+    sweep stops and asks for another; the checklist owner's refresh stops its
+    batches of states there too, each batch kept once assessed.
     """
 
     with task_lock(LockKey("workflows_checklists", ("sweep", model._meta.label_lower))) as acquired:
@@ -117,18 +128,30 @@ def sweep_records(model: type[Any], *, until: float) -> bool:
             until=until,
         )
         outside = 0
-        for pk in records_to_refresh(offered, until=until):
+        due = sorted(records_to_refresh(offered, until=until), reverse=True)
+        room = settings.ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY - _running(model)
+        for index, pk in enumerate(due):
             if monotonic() >= until:
+                break
+            if room <= 0:
+                logger.info(
+                    "%d %s record(s) wait for the running checks of workflow %s; the next sweep takes them.",
+                    len(due) - index, model._meta.label, model.checklist_workflow_key,
+                )
                 break
             record = model._base_manager.filter(pk=pk).first()
             if record is None:
                 continue
             try:
-                outside += not refresh_record(record)
+                within = refresh_record(record)
             except ChecklistRunBusy:
-                continue
+                # The rest of its refresh went on, a new run's start included.
+                within = True
             except Exception:
                 logger.exception("Could not refresh the checklist of %s %s.", model._meta.label, pk)
+                continue
+            outside += not within
+            room -= within
         if outside:
             logger.warning(
                 "%d %s record(s) are outside the reach of workflow %s's user and were not checked.",
