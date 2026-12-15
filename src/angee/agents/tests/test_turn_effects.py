@@ -370,21 +370,29 @@ def test_interrupted_bridge_is_left_to_expiry(session, runner, monkeypatch):
     monkeypatch.setattr(sessions, "RUNNER_EXIT_SECONDS", 0.05)
     turn = session.post("Worker interrupted")
     loop = asyncio.new_event_loop()
+    release = asyncio.Event()
 
     def interrupted(active, running, emit):
         handle = admit(emit)
         send(emit, handle)
         second = admit(emit, "c2")
-        scope = emit.runner(monotonic() + 30)
-        loop.run_until_complete(scope.__aenter__())
-        orphan.extend([emit, scope, handle, second])
+
+        async def attached():
+            async with emit.runner(monotonic() + 30):
+                entered.set()
+                await release.wait()
+
+        entered = asyncio.Event()
+        task = loop.create_task(attached())
+        loop.run_until_complete(asyncio.wait_for(entered.wait(), timeout=1))
+        orphan.extend([emit, task, handle, second])
         raise TimeoutError
 
     orphan = []
     runner.during_turn = interrupted
     try:
         sessions.run_next_turn(session.pk)
-        emit, scope, handle, second = orphan
+        emit, task, handle, second = orphan
         turn.refresh_from_db()
         assert turn.status == TurnStatus.RUNNING
         for attempt in (
@@ -396,7 +404,8 @@ def test_interrupted_bridge_is_left_to_expiry(session, runner, monkeypatch):
         ):
             with pytest.raises(TurnStopped, match="lost"):
                 attempt()
-        loop.run_until_complete(scope.__aexit__(None, None, None))
+        release.set()
+        loop.run_until_complete(task)
     finally:
         loop.close()
     drivers.expire(turn)

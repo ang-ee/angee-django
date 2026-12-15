@@ -192,8 +192,8 @@ class TurnKeeper:
         for batch in batched(snapshot, TURN_LEASE_BATCH):
             began = monotonic()
             try:
-                claims = [execution.renewal_claim(began) for execution in batch]
-                results = type(claims[0].turn).renew_claims(claims)
+                claims = [item.renewal_claim(began) for item in batch if not item.claim.expired]
+                results = type(claims[0].turn).renew_claims(claims) if claims else {}
             except Exception as error:  # noqa: BLE001 - an unconfirmed batch never advances a horizon
                 record.failed_batches += 1
                 if isinstance(error, DatabaseError | InterfaceError) and is_connection_lost(error):
@@ -203,6 +203,8 @@ class TurnKeeper:
             for execution in batch:
                 key = execution.claim.key
                 result, remaining = results.get(key, (None, None))
+                if execution.claim.expired:
+                    self._remove(execution)
                 if result is Renewal.RENEWED:
                     record.renewed += 1
                 elif result is Renewal.BUSY:
@@ -211,8 +213,6 @@ class TurnKeeper:
                 elif result is not None:
                     record.lost += 1
                     self._losses[result.value] += 1
-                    if result is Renewal.EXPIRED:
-                        self._remove(execution)
                 try:
                     execution.apply_renewal(result, remaining, began=began)
                 except Exception:  # noqa: BLE001 - one runner cannot stop the process's renewals

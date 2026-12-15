@@ -25,6 +25,7 @@ from enum import StrEnum
 from functools import reduce
 from itertools import groupby, islice
 from operator import or_
+from threading import Event
 from time import monotonic
 from types import MappingProxyType
 from typing import (
@@ -574,8 +575,10 @@ class TurnClaim:
     principal: SubjectRef
     journal_start: int
     turn: AgentTurn = field(compare=False, repr=False)
-    renewal_floor: datetime | None = field(default=None, compare=False, repr=False)
-    """Database start projected to the keeper's batch sample, independent of later clock steps."""
+    _expired: Event = field(default_factory=Event, compare=False, repr=False)
+    """One-way database expiry shared by the task and every keeper sample of this attempt."""
+    observe_deadline: Callable[[datetime, timedelta], timedelta] | None = field(default=None, compare=False, repr=False)
+    """Let the execution constrain a deadline before the renewal can commit."""
 
     def __post_init__(self) -> None:
         if self.attempt < 1 or not isinstance(self.token, UUID):
@@ -585,6 +588,17 @@ class TurnClaim:
     def key(self) -> tuple[int, int]:
         """Process-local registration key. Database ownership additionally requires the token."""
         return self.turn_id, self.attempt
+
+    @property
+    def expired(self) -> bool:
+        """Whether any observer of this attempt has confirmed database expiry."""
+        return self._expired.is_set()
+
+    def observe_liveness(self, *, live: bool) -> bool:
+        """Record the result of an exact claimed-row read. Clock corrections cannot undo expiry."""
+        if not live:
+            self._expired.set()
+        return not self.expired
 
     def identity(self) -> models.Q:
         """Select only this execution, even if a turn id is reused."""
@@ -601,28 +615,27 @@ class TurnClaim:
         *,
         locked: bool,
     ) -> tuple[Renewal, timedelta | None]:
-        """Classify the committed observation, including changes that raced a skipped lock."""
+        """Classify the database observation, including changes that raced a skipped lock."""
         if row is None:
             return Renewal.DELETED, None
         attempt, token, status, deadline, now, live = row
         if (attempt, token) != (self.attempt, self.token):
             return Renewal.SUPERSEDED, None
+        if status not in CLAIMED_TURN_STATUSES:
+            return Renewal.ENDED, None
+        live = self.observe_liveness(live=live)
         if status == TurnStatus.STOPPING:
             return Renewal.STOP_REQUESTED, None
-        if status != TurnStatus.RUNNING:
-            return Renewal.ENDED, None
         if not live:
             return Renewal.EXPIRED, None
-        if not locked:
-            return Renewal.BUSY, None
         assert deadline is not None
         remaining = deadline - now
-        if not timedelta() < remaining <= TURN_LEASE:
+        if locked and not timedelta() < remaining <= TURN_LEASE:
             raise RuntimeError(f"Impossible remaining turn lease: {remaining}.")
-        if self.renewal_floor is not None:
-            # A step before the UPDATE can move the deadline earlier even when the
-            # classification still sees a full lease. Only the local budget shrinks.
-            remaining = max(timedelta(), deadline - max(now, self.renewal_floor))
+        if self.observe_deadline is not None:
+            remaining = self.observe_deadline(deadline, remaining)
+        if not locked:
+            return Renewal.BUSY, None
         return Renewal.RENEWED, remaining
 
 
@@ -4182,11 +4195,24 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         return models.Q(GreaterThan(ComparableInstant("deadline_at"), ComparableInstant(now)))
 
     @classmethod
+    def live_claim_status(cls, claim: TurnClaim) -> str | None:
+        """Read the exact claim and remember expiry even if the database clock later steps back."""
+        row = (
+            cls._base_manager.filter(claim.identity(), status__in=CLAIMED_TURN_STATUSES)
+            .annotate(live=models.ExpressionWrapper(cls.live_q(), output_field=models.BooleanField()))
+            .order_by("pk")
+            .values_list("status", "live")
+            .first()
+        )
+        if row is None:
+            return None
+        status, live = row
+        return status if claim.observe_liveness(live=live) else None
+
+    @classmethod
     def claim_is_live(cls, claim: TurnClaim) -> bool:
-        """Check database time in a fresh statement after acquiring the identity locks."""
-        return cls._base_manager.filter(
-            claim.identity(), cls.live_q(), status__in=CLAIMED_TURN_STATUSES,
-        ).exists()
+        """Check database time and prior expiry after acquiring the identity locks."""
+        return cls.live_claim_status(claim) is not None
 
     @property
     def governed(self) -> bool:
@@ -4258,6 +4284,8 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             locked = set(
                 running.order_by("pk").lock_if_supported(skip_locked=True, no_key=True).values_list("pk", flat=True)
             )
+            # A checkpoint or a settlement probe can retire an attempt after the keeper took its snapshot.
+            locked.difference_update(claim.turn_id for claim in claims if claim.expired)
             if locked:
                 running.filter(pk__in=locked).owner_update(
                     deadline_at=Least(Now() + TURN_LEASE, models.F("started_at") + task_claim_lease())

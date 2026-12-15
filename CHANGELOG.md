@@ -16,9 +16,11 @@ live in code docstrings.
   about 75 seconds. SQLite compares deadlines at millisecond precision.
   Runtimes enter `SessionUpdateSink.runner(deadline)` first, delegate through
   wrappers and call `require_live()` between blocking setup phases inside
-  the work scope. Stop and lease loss immediately bound cleanup. Only
-  committed renewals can extend work, and confirmed expiry retires the
-  registration across database clock corrections. Remove independent
+  the work scope. Stop during a credential read prevents OAuth refresh.
+  All cleanup steps share one cutoff. An earlier database deadline applies
+  before commit. Only a confirmed commit extends work. Confirmed expiry
+  prevents renewal and publication on settlement retries even after a
+  database clock correction. Remove independent
   runner timeouts and publish buffered answers only after teardown. After
   verifying 4d, drain pending deliveries or fence claims before the
   [chained restart and direction-specific checks](src/angee/agents/README.md#deploying-or-rolling-back-turn-leases).

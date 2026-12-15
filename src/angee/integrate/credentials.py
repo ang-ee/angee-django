@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import base64
 import logging
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 from typing import Any, ClassVar
 
@@ -22,6 +23,9 @@ from angee.integrate.oauth.client import jwt_bearer_grant
 from angee.integrate.oauth.errors import ENDPOINT_NOT_ALLOWED, TOKEN_EXCHANGE_FAILED, OAuthFlowError
 
 logger = logging.getLogger(__name__)
+
+credential_liveness: ContextVar[Callable[[], None] | None] = ContextVar("credential_liveness", default=None)
+"""A caller may refuse a pending refresh after a blocking wait or before provider I/O."""
 
 
 class CredentialKind(models.TextChoices):

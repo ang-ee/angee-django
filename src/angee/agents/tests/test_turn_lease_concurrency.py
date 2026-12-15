@@ -414,7 +414,8 @@ app.Worker(pool=pool, concurrency=1, without_gossip=True, without_mingle=True, w
         [sys.executable, "-c", script, pool, connection.settings_dict["NAME"], str(session.pk), str(marker)],
         env=dict(os.environ, CELERY_BROKER_URL="memory://"),
         capture_output=True,
-        timeout=9,
+        # Cold subprocesses took 8.1 s (threads) and 10.2 s (prefork). Allow twice the slower run, rounded up.
+        timeout=25,
         check=False,
     )
     assert run.returncode == 0 and marker.exists(), (run.stdout, run.stderr)

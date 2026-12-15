@@ -13,15 +13,15 @@ import time
 from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from enum import Enum, auto
 from time import monotonic
 from typing import Any
 
+from anyio import CancelScope, fail_after
 from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.db import InterfaceError, OperationalError, close_old_connections, connection, transaction
-from django.db.models import BooleanField, ExpressionWrapper
 from fastmcp.exceptions import ToolError
 from rebac import actor_context, system_context
 
@@ -158,7 +158,7 @@ class TurnExecution:
         self._task: asyncio.Task[Any] | None = None
         self._work: asyncio.Timeout | None = None
         self._work_deadline: float | None = None
-        self._backstop: asyncio.Timeout | None = None
+        self._backstop: CancelScope | None = None
         self._timer: asyncio.TimerHandle | None = None
         self._runner_done = threading.Event()
         self._cancel_requested = False
@@ -192,6 +192,9 @@ class TurnExecution:
             return Liveness(self._stopped, False)
         if self._ended and not finishing:
             return Liveness(TurnStopped("lost"), False)
+        if self.claim.expired:
+            first = self._lose_locked("lost")
+            return Liveness(self._stopped, first)
         first = monotonic() >= self._horizon and self._lose_locked("horizon")
         return Liveness(self._stopped, first)
 
@@ -212,8 +215,8 @@ class TurnExecution:
 
     def _shorten_backstop(self, cleanup: float) -> None:
         backstop = self._backstop
-        if backstop is not None and not backstop.expired() and (when := backstop.when()) is not None and cleanup < when:
-            backstop.reschedule(cleanup)
+        if backstop is not None and cleanup < backstop.deadline:
+            backstop.deadline = cleanup
 
     def _cancel_work(self, cleanup: float) -> None:
         # Runs on the runner loop. Share the deadline's single cancellation and protect teardown.
@@ -230,23 +233,41 @@ class TurnExecution:
         return True
 
     def renewal_claim(self, began: float) -> TurnClaim:
-        """Pair the exact claim with the database time implied by elapsed monotonic time."""
+        """A shorter bound is binding even if the database commits and loses its reply."""
         start = self.claim.turn.started_at
         assert start is not None
-        return replace(self.claim, renewal_floor=start + timedelta(seconds=began - self._started))
+        floor = start + timedelta(seconds=began - self._started)
+
+        def observe_deadline(deadline: datetime, remaining: timedelta) -> timedelta:
+            remaining = max(timedelta(), min(remaining, deadline - floor))
+            with self._lock:
+                if self._frozen is None:
+                    self._set_horizon_locked(began, remaining, committed=False)
+            return remaining
+
+        return replace(self.claim, observe_deadline=observe_deadline)
+
+    def _set_horizon_locked(self, began: float, remaining: timedelta, *, committed: bool) -> None:
+        horizon = began + remaining.total_seconds() - HORIZON_MARGIN_SECONDS
+        if horizon < self._horizon:
+            self._horizon = horizon
+            if self._task is not None:
+                with suppress(RuntimeError):
+                    self._task.get_loop().call_soon_threadsafe(self._watchdog)
+        elif committed:
+            self._horizon = horizon
 
     def apply_renewal(self, result: Renewal | None, remaining: timedelta | None, *, began: float) -> None:
-        """Reconcile a live horizon with the latest committed proof, even when it moved earlier."""
+        """Only a witnessed renewal can advance the horizon. Expiry outlives frozen runner evidence."""
+        if result is Renewal.EXPIRED:
+            self.claim.observe_liveness(live=False)
         with self._transition():
             if self._frozen is not None or self._liveness_locked().cause:
                 return
             if result is Renewal.RENEWED:
                 assert remaining is not None
-                previous = self._horizon
-                self._horizon = began + remaining.total_seconds() - HORIZON_MARGIN_SECONDS
-                if self._horizon < previous and not self._liveness_locked().cause and self._task is not None:
-                    with suppress(RuntimeError):
-                        self._task.get_loop().call_soon_threadsafe(self._watchdog)
+                self._set_horizon_locked(began, remaining, committed=True)
+                self._liveness_locked()
             elif result is Renewal.STOP_REQUESTED:
                 self._lose_locked("stop")
             elif result not in (None, Renewal.BUSY):
@@ -275,12 +296,11 @@ class TurnExecution:
             self._timer.cancel()
         self._timer = asyncio.get_running_loop().call_later(self._horizon - monotonic(), self._watchdog)
 
-    @asynccontextmanager
-    async def _timeout(self, seconds: float) -> AsyncIterator[asyncio.Timeout]:
+    @contextmanager
+    def _preserve_cause(self) -> Iterator[None]:
         """The timeouts deliver cancellation. Preserve the execution's first cause through unwinding."""
         try:
-            async with asyncio.timeout(seconds) as timeout:
-                yield timeout
+            yield
         except TimeoutError as error:
             with self._lock:
                 stopped = self._stopped
@@ -291,13 +311,14 @@ class TurnExecution:
     @asynccontextmanager
     async def _work_scope(self, deadline: float) -> AsyncIterator[None]:
         try:
-            async with self._timeout(deadline - monotonic()) as work:
-                with self._transition():
-                    if cause := self._liveness_locked().cause:
-                        raise cause
-                    self._work = work
-                    self._work_deadline = deadline
-                yield
+            with self._preserve_cause():
+                async with asyncio.timeout(deadline - monotonic()) as work:
+                    with self._transition():
+                        if cause := self._liveness_locked().cause:
+                            raise cause
+                        self._work = work
+                        self._work_deadline = deadline
+                    yield
         finally:
             with self._lock:
                 self._work = None
@@ -317,7 +338,8 @@ class TurnExecution:
             self._runner_done.clear()
             self._arm_locked()
         try:
-            async with self._timeout(deadline - monotonic() + RUNNER_CLEANUP_SECONDS) as backstop:
+            # Work gets one cancellation. At the cleanup cutoff every subsequent await must also stop.
+            with self._preserve_cause(), fail_after(deadline - monotonic() + RUNNER_CLEANUP_SECONDS) as backstop:
                 self._backstop = backstop
                 yield self._work_scope(deadline)
         finally:
@@ -478,20 +500,14 @@ class TurnExecution:
                 logger.exception("Could not verify the governor for agent turn %s.", claim.turn_id)
                 close_old_connections()
                 return "uncertain"
-        model = type(claim.turn)
         try:
-            row = (
-                model._base_manager.filter(claim.identity())
-                .annotate(live=ExpressionWrapper(model.live_q(), output_field=BooleanField()))
-                .values_list("status", "live")
-                .first()
-            )
+            status = type(claim.turn).live_claim_status(claim)
         except OperationalError, InterfaceError:
             close_old_connections()
             return "uncertain"
-        if row == (TurnStatus.RUNNING, True):
+        if status == TurnStatus.RUNNING:
             return None
-        return "stop" if row and row[0] == TurnStatus.STOPPING else "lost"
+        return "stop" if status == TurnStatus.STOPPING else "lost"
 
     def checkpoint(self) -> None:
         self.require_live()

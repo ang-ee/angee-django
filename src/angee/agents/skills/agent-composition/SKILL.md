@@ -145,8 +145,10 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    `SessionRunner.run_turn`. Enter `async with emit.runner(deadline) as work` first in the runner task.
    Delegate `runner` and `require_live` through sink wrappers. Put catalogue queries, credential refresh,
    model setup and all work inside `async with work`. Call `emit.require_live()` between blocking phases
-   before starting the next external operation. The cleanup budget starts when a terminal cause is recorded.
-   The sink owns the absolute deadline and cooperative cancellation. Use an outer `AsyncExitStack`
+   before starting the next external operation. For model binding that can refresh credentials, use
+   `with credential_liveness.set(emit.require_live)` from `angee.integrate.credentials`.
+   Enter and exit the runner in the same task. The sink starts one cleanup budget for all exits when
+   a terminal cause is recorded and owns cooperative cancellation. Use an outer `AsyncExitStack`
    inside the runner to tear the model down after work. Publish buffered final text only after
    successful teardown, before leaving the runner. See the [runner](../../../agents_runtime_pydantic/runner.py)
    and [turn lease limits](../../README.md#turn-leases).

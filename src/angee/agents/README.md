@@ -151,24 +151,29 @@ no renewal and reach their local horizon after about 59 seconds.
 
 The keeper renews exact running attempts every 5 seconds in batches of
 up to 100. A locked live row makes the next round due in 1 second. Repeated
-contention can still cause expiry. The keeper retires an attempt on confirmed
-expiry even if the database clock later moves back. A purely local loss
-keeps renewal through settlement. Renewal never extends Stop or moves the
-absolute cap. Append and settlement recheck database
-time after locking. Equality is expired. SQLite compares milliseconds and
+contention can still cause expiry. Once the keeper, a checkpoint or a
+locked liveness check observes database expiry, that attempt stays expired
+in the worker even if the database clock moves back. Renewal stops and
+every settlement retry refuses the answer after locking. A purely local
+loss keeps renewal through settlement. Renewal never extends Stop or moves
+the absolute cap. Append and settlement recheck database time after
+locking. Equality is expired. SQLite compares milliseconds and
 can expire a claim up to 0.5 ms early. Watch `angee.agents.lease` for local
 stops, slow or failed rounds and minute summaries. PostgreSQL terminates
 a renewal transaction idle for 2 seconds. The keeper discards a terminated
 connection and reconnects on its next round.
 
 The [execution](sessions.py) keeps a monotonic horizon one second inside
-the confirmed lease. Only committed renewals advance it. An impossible
-remaining duration fails the batch, and an earlier bound moves the watchdog
-forward. Late renewals cannot reopen work. Stop, loss and the runtime
+the confirmed lease. An earlier database deadline shortens the horizon
+and rearms the watchdog before commit. Only a confirmed commit can extend
+it. An impossible remaining duration fails the batch. Late renewals cannot
+reopen work. Stop, loss and the runtime
 deadline share a cooperative cancellation scope that includes catalogue
-queries, credential refresh and model binding. Every terminal cause starts
-the 5-second cleanup budget immediately, including while setup unwinds.
-Leaving work can shorten this budget. A second Stop cannot restart it. An
+queries, credential refresh and model binding. Stop during a credential
+re-read prevents the OAuth exchange. Every terminal cause starts the
+5-second cleanup budget immediately, including while setup unwinds.
+Toolset exits, model exit and subsequent cleanup share one cutoff. Leaving
+work can shorten this budget. A second Stop cannot restart it. An
 interrupted synchronous caller closes admission immediately and waits up to
 15 seconds for runner exit. If it cannot confirm exit it leaves settlement
 to expiry. Otherwise renewal continues while the worker retries settlement.

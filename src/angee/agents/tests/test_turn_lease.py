@@ -169,15 +169,21 @@ def test_renewal_requires_the_lease_scope(claim, django_assert_num_queries):
         AgentTurn.renew_claims([claim])
 
 
+def database_clock(start, monkeypatch):
+    ticks = {"db": 0}
+
+    def now(expression, compiler, connection):
+        return compiler.compile(Value(start + timedelta(seconds=ticks["db"])))
+
+    monkeypatch.setattr(Now, f"as_{connection.vendor}", now)
+    return ticks
+
+
 @pytest.fixture
 def clock(claim, monkeypatch):
     """Step database time independently of the task and keeper's monotonic clock."""
-    ticks = {"db": 0, "local": 0}
-
-    def now(expression, compiler, connection):
-        return compiler.compile(Value(claim.turn.started_at + timedelta(seconds=ticks["db"])))
-
-    monkeypatch.setattr(Now, f"as_{connection.vendor}", now)
+    ticks = database_clock(claim.turn.started_at, monkeypatch)
+    ticks["local"] = 0
     for owner in (sessions, lease_keeper):
         monkeypatch.setattr(owner, "monotonic", lambda: ticks["local"])
     return ticks
@@ -209,7 +215,8 @@ def test_clock_step_after_update_cannot_outlive_the_sweep(claim, clock):
         assert failed.failed_batches == 1 and first == 59
 
 
-def test_earlier_database_deadline_shortens_the_horizon(claim, clock):
+@pytest.mark.parametrize("lost_reply", [False, True], ids=["confirmed", "commit_then_error"])
+def test_earlier_database_deadline_shortens_the_horizon(claim, clock, lost_reply):
     keeper = lease_keeper.TurnKeeper()
     sink = sessions.TurnExecution(claim, started=0)
     with drivers.registered(keeper, sink):
@@ -217,13 +224,65 @@ def test_earlier_database_deadline_shortens_the_horizon(claim, clock):
         assert drivers.lease_round(keeper).renewed == 1
         assert sink._horizon == 94
         clock.update(db=10, local=40)
-        assert drivers.lease_round(keeper).renewed == 1
+        if lost_reply:
+            with (
+                system_context(reason=models.LEASE_REASON),
+                drivers.fail_once(transaction.get_connection(), "commit", OperationalError, after=True),
+            ):
+                assert keeper.round().failed_batches == 1
+        else:
+            assert drivers.lease_round(keeper).renewed == 1
         assert deadline(claim) == claim.turn.started_at + timedelta(seconds=70)
-        assert sink._horizon <= 69
         clock.update(db=71, local=71)
         assert drivers.sweep()["expired"] == 1
         with pytest.raises(TurnStopped, match="horizon"):
             sink.require_live()
+        assert sink._horizon <= 69
+
+
+@pytest.mark.parametrize("observer", ["checkpoint", "liveness", "settlement"])
+def test_expiry_before_clock_correction_prevents_renewal(session, claim, clock, observer):
+    keeper = lease_keeper.TurnKeeper()
+    sink = sessions.TurnExecution(claim, started=0)
+    with drivers.registered(keeper, sink):
+        clock.update(db=60.1, local=1)
+        if observer == "checkpoint":
+            with pytest.raises(TurnStopped, match="lost"):
+                sink.checkpoint()
+        elif observer == "liveness":
+            assert not AgentTurn.claim_is_live(claim)
+        else:
+            assert session.settle_turn(claim) == models.SettleResult.REFUSED
+        clock.update(db=58.1, local=2)
+        assert drivers.lease_round(keeper).renewed == 0
+        assert deadline(claim) == claim.turn.deadline_at
+        assert session.settle_turn(claim) == models.SettleResult.REFUSED
+        clock.update(db=61, local=3)
+        assert drivers.sweep()["expired"] == 1
+
+
+def test_settlement_retry_cannot_publish_after_keeper_confirms_expiry(session, runner, monkeypatch):
+    turn = session.post("Frozen answer")
+
+    def expire_during_backoff(delay):
+        (sink,) = sessions.keeper.executions.values()
+        frozen = sink.finish(wait=0)
+        ticks = database_clock(sink.claim.turn.started_at, monkeypatch)
+        ticks["db"] = 60.1
+        assert drivers.lease_round(sessions.keeper).lost == 1
+        assert sink.finish(wait=0) is frozen and frozen.stopped is None
+        ticks["db"] = 58.1
+
+    with (
+        drivers.fail_once(AgentSession, "settle_turn", OperationalError, after=False),
+        patch.object(sessions, "time") as backoff,
+    ):
+        backoff.sleep.side_effect = expire_during_backoff
+        sessions.run_next_turn(session.pk)
+    backoff.sleep.assert_called_once()
+    turn.refresh_from_db()
+    assert turn.status == TurnStatus.RUNNING
+    assert not turn.text and not turn.updates and not turn.usage
 
 
 @pytest.mark.parametrize("local_loss", [False, True])
@@ -378,21 +437,19 @@ def test_transition_check_and_state_change_share_one_acquisition(claim, phase):
             if phase == "guard":
                 sink.dispatch(handle, call_id="id", tool="write", args={})
         injected = Event()
+        read = AgentTurn.live_claim_status
 
-        def lose(execute, sql, params, many, context):
-            result = execute(sql, params, many, context)
-            if (
-                not injected.is_set()
-                and '"deadline_at"' in sql
-                and sql.startswith("SELECT")
-                and ('AS "live"' in sql or 'AS "a"' in sql and phase == "guard")
-            ):
+        def lose(current):
+            result = read(current)
+            # Admission checks again after committing the opening. Interrupt that decision, not the append.
+            if phase != "admission" or not connection.in_atomic_block:
+                assert result == TurnStatus.RUNNING
                 injected.set()
                 with ThreadPoolExecutor(1) as pool:
                     pool.submit(sink.apply_renewal, models.Renewal.EXPIRED, None, began=monotonic()).result(timeout=1)
             return result
 
-        with connection.execute_wrapper(lose), pytest.raises(TurnStopped, match="lost"):
+        with patch.object(AgentTurn, "live_claim_status", lose), pytest.raises(TurnStopped, match="lost"):
             if phase == "admission":
                 sink.open_call("id", title="write", raw_input={})
             elif phase == "dispatch":

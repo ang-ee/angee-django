@@ -12,8 +12,10 @@ import pytest
 from asgiref.sync import async_to_sync, sync_to_async
 from django.apps import apps
 from django.db import connection
+from django.utils import timezone
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.test import TestModel
+from pydantic_ai.toolsets.function import FunctionToolset
 from rebac import actor_context, system_context
 
 from angee.agents import models, sessions
@@ -22,23 +24,25 @@ from angee.agents.runners import TurnStopped
 from angee.agents.testing import drivers
 from angee.agents.testing.drivers import RecordingSink
 from angee.agents.testing.drivers import session as session  # noqa: F401
+from angee.agents.testing.providers import make_provider
 from angee.agents_runtime_pydantic import runner, toolsets
 from angee.agents_runtime_pydantic.acp import TrackedToolUpdates
 from angee.agents_runtime_pydantic.runner import PydanticAISessionRunner, _usage_limits
 from angee.agents_runtime_pydantic.tests.drivers import run_prepared
+from angee.integrate.oauth.client import OAuthClientProtocol
 
 pytestmark = pytest.mark.django_db(transaction=True)
 AgentSession = apps.get_model("agents", "AgentSession")
 
 
-def buffered(emit, model):
+def buffered(emit, model, *tools):
     return async_to_sync(run_prepared)(
         prompt="Answer",
         history=[],
         deferred=None,
         instructions="",
         inference_model=model,
-        toolsets=[],
+        toolsets=list(tools),
         limits=_usage_limits(bounded=True),
         emit=emit,
         deadline=monotonic() + 2,
@@ -180,6 +184,39 @@ def test_terminal_cause_bounds_cleanup_inside_work(execution, monkeypatch, reaso
     assert raised.value.reason == reason
 
 
+def test_stop_cuts_consecutive_toolset_and_model_exits_at_one_deadline(execution, monkeypatch):
+    monkeypatch.setattr(sessions, "RUNNER_CLEANUP_SECONDS", 0.05)
+    events = []
+    stopped = None
+
+    class SlowToolset(FunctionToolset):
+        async def __aexit__(self, *args):
+            events.append("toolset")
+            await asyncio.sleep(0.3)
+            events.append("toolset overran")
+
+    async def stall(*args):
+        nonlocal stopped
+        stopped = monotonic()
+        execution.apply_renewal(models.Renewal.STOP_REQUESTED, None, began=stopped)
+        await asyncio.Event().wait()
+
+    @asynccontextmanager
+    async def model():
+        try:
+            yield FunctionModel(stall)
+        finally:
+            events.append("model")
+            await asyncio.sleep(0.3)
+            events.append("model overran")
+
+    with pytest.raises(TurnStopped, match="stop"):
+        buffered(execution, model(), SlowToolset())
+    assert events == ["toolset", "model"]
+    assert 0.04 <= monotonic() - stopped < 0.25
+    assert execution.finish(wait=0).stopped.reason == "stop"
+
+
 @pytest.mark.parametrize("reason", ["stop", "lost"])
 def test_terminal_cause_has_no_time_limit_warning(session, caplog, reason):
     caplog.set_level(logging.INFO, logger="angee.agents.lease")
@@ -262,6 +299,43 @@ def test_stop_during_catalogue_read_prevents_transport_and_model_binding(executi
     assert stopped.is_set()
     transport.assert_not_called()
     bind.assert_not_called()
+
+
+def test_stop_during_credential_reread_starts_no_exchange(execution, session):
+    provider = make_provider(
+        "turn-refresh",
+        backend_class="anthropic",
+        kind="oauth",
+        material={"access_token": "old", "refresh_token": "refresh"},
+    )
+    with system_context(reason="fixtures.load"):
+        apps.get_model("agents", "MCPServer").objects.builtin(create=True)
+        credential = provider.credential
+        client_table = credential.oauth_client._meta.db_table
+        credential.expires_at = timezone.now() - timedelta(minutes=1)
+        credential.save(update_fields=["expires_at"])
+        session.agent.model = apps.get_model("agents", "InferenceModel").objects.create(
+            provider=provider, name="test-chat", model_use="chat"
+        )
+    stopped = Event()
+
+    def interrupt(execute, sql, params, many, context):
+        result = execute(sql, params, many, context)
+        if credential._meta.db_table in sql and client_table in sql and not stopped.is_set():
+            stopped.set()
+            execution.apply_renewal(models.Renewal.STOP_REQUESTED, None, began=monotonic())
+        return result
+
+    with (
+        connection.execute_wrapper(interrupt),
+        patch.object(OAuthClientProtocol, "refresh_token", return_value={"access_token": "new"}) as exchange,
+        pytest.raises(TurnStopped, match="stop"),
+    ):
+        PydanticAISessionRunner().run_turn(
+            session, execution.claim.turn, deferred_results=[], emit=execution, deadline=monotonic() + 2
+        )
+    assert stopped.is_set()
+    exchange.assert_not_called()
 
 
 def test_expired_work_during_catalogue_starts_no_model_binding(execution, session):

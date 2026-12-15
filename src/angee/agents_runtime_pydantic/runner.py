@@ -57,6 +57,7 @@ from angee.agents_runtime_pydantic.toolsets import (
     toolsets_for_session,
 )
 from angee.base.validators import validate
+from angee.integrate.credentials import credential_liveness
 
 MAX_RESTRICTED_HISTORY_BYTES = 40_000
 MAX_RESTRICTED_REQUEST_BYTES = 72_000
@@ -115,7 +116,8 @@ class PydanticAISessionRunner(SessionRunner):
         emit.require_live()
         toolsets = toolsets_for_session(session, emit)
         emit.require_live()
-        inference_model = agent.inference_model(model)
+        with credential_liveness.set(emit.require_live):
+            inference_model = agent.inference_model(model)
         emit.require_live()
         model_settings = agent.runtime_backend.model_settings(model) if model is not None else None
         limits = _usage_limits(bounded=bounded)
