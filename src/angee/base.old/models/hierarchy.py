@@ -17,7 +17,6 @@ from django.db.models.functions import Cast, Concat, Substr
 from rebac.managers import RebacQuerySet
 
 from angee.base.fields.ordering import FractionalRankField
-from angee.base.indexes import PatternOpsIndex
 from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.rules import lock_binding_targets, retained_null, system_write_reason
 from angee.base.permissions import instance_actor
@@ -250,6 +249,19 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
         """
 
         return super().update(**kwargs)
+
+
+class PatternOpsIndex(models.Index):
+    """Keep Django's automatic names for inherited PostgreSQL pattern indexes."""
+
+    def __init__(self, *args: Any, opclasses: Sequence[str] = (), **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.opclasses = tuple(opclasses)
+
+    def deconstruct(self):
+        """Preserve the serialized identity of already-migrated indexes."""
+        _, args, kwargs = super().deconstruct()
+        return "angee.base.indexes.PatternOpsIndex", args, kwargs
 
 
 class HierarchyMixin(PersistenceMixin):
