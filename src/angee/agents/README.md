@@ -775,11 +775,18 @@ delivers the next head and ACP refreshes within 30 seconds.
    control. It can consume queued work before beat publishes. From here the
    broker and database must move forward together. Confirm each service
    starts successfully with `angee --root "$ANGEE_ROOT" service list` before
-   proceeding. In steps 7–9 use `start` for process mode and unchanged Docker
-   containers. **For each changed Docker image or configuration substitute
-   `restart` for `start` in place**, for example
-   `angee --root "$ANGEE_ROOT" restart celery-control`. This recreates just
-   that service. Docker `start` would reuse the old container.
+   proceeding. In steps 7–9 use `start` only for a service whose definition
+   is unchanged. **When the stack was re-rendered and a service's image,
+   command or environment changed, substitute `restart` for `start` in place**,
+   for example `angee --root "$ANGEE_ROOT" restart celery-control`. This applies
+   in process mode as well as Docker:
+   - **Process mode:** `start` launches the definition the supervisor loaded
+     before the re-render.
+   - **Docker:** `start` reuses the old container.
+
+   After each restart, confirm that the running process sees the new values,
+   for example that its `DATABASE_URL` carries `connect_timeout=5` after the
+   turn-lease upgrade.
 
    ```sh
    host_psql -c 'SELECT now()'
