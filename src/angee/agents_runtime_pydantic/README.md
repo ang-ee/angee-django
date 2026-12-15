@@ -1,8 +1,14 @@
 # Pydantic AI session runner
 
-The [runner](runner.py) composes `ToolEvidence`, the deployment check when applicable,
-and `TurnCheckpoint`. It accepts text or a schema-validated object as the answer
-and uses `DeferredToolRequests` for approvals.
+Subclasses of [`PydanticAISessionRunner`](runner.py) can extend each run through
+two hooks. Extend the tuple from `super()` to keep the inherited behavior.
+
+- `agent_capabilities()` adds native capabilities after the outermost
+  `ToolEvidence` and before the deployment check. `TurnCheckpoint` stays innermost.
+- `agent_output_type()` supplies the complete set of output forms. The defaults
+  are `str` and `DeferredToolRequests`. A turn's output schema replaces only
+  `str` with the structured answer type, leaving callable output tools available.
+  The runner accepts text, a dictionary or a deferred tool request.
 
 If delivery stops during parallel tool execution, [the checkpoint](acp.py)
 matches captured returns to admissions by SDK run, request position,
@@ -16,7 +22,9 @@ its result reservation before settlement freezes the journal.
 ## Trust boundary
 
 The model, its tool choices and arguments, and remote MCP servers are untrusted.
-The [tool admission and result guarantees](../agents/README.md#tool-effects) cover
-the framework's own composition and this model-controlled surface. Runner subclasses,
-`SessionRunner` implementations, Pydantic AI capabilities and resolvers are trusted
-deployment code. Code that bypasses admission is outside those guarantees.
+The [tool admission and result guarantees](../agents/README.md#tool-effects)
+cover the framework's handling of function tools. Runner subclasses, other
+`SessionRunner` implementations, resolvers and the capabilities and output tools
+supplied through these hooks are trusted deployment code outside those guarantees.
+Pydantic AI calls a callable `ToolOutput` without tool admission. Use an admitted
+function tool for work that requires an access check or a recorded effect.
