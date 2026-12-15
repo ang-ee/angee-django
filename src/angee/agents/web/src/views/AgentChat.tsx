@@ -39,6 +39,7 @@ import { AGENT_SESSION_MODEL, type AgentChatView, type AgentRosterItem, type Mcp
 /** The selected agent, the view it chats about and the chat surface's presentation inputs. */
 export interface AgentChatProps {
   agentId: string;
+  draftSurface: string;
   /** A kept-alive conversation cannot own the visible settings dialog while hidden. */
   active?: boolean;
   agentName?: string;
@@ -77,7 +78,7 @@ export function AgentChat(props: AgentChatProps): React.ReactElement {
 }
 
 function AgentChatRuntime(props: AgentChatProps): React.ReactElement {
-  const runtimeState = useAcpRuntime({ agentId: props.agentId, view: props.view, knownSessionId: props.sessionId, knownSessionCwd: props.sessionCwd,
+  const runtimeState = useAcpRuntime({ agentId: props.agentId, draftSurface: props.draftSurface, view: props.view, knownSessionId: props.sessionId, knownSessionCwd: props.sessionCwd,
     protocolVersion: props.protocolVersion, showSessions: props.renderSessionNavigation !== undefined,
     onSessionCreated: props.onSessionCreated });
   return <AssistantRuntimeProvider runtime={runtimeState.runtime}>

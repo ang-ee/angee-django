@@ -980,8 +980,7 @@ data through REBAC, never a queryset bypass.
   native schema-operation scope and retains any caller-owned evaluator. Owner write
   verbs use `parent_write` with an allow-listed persistence reason, after binding a
   candidate's canonical parent. Keep the full `.zed` rule
-  as the equivalence oracle. More than six `parent__*` arrow arms require
-  this owner (`angee.E054`); qualified permission names use `<closed verb>__<qualifier>`.
+  as the equivalence oracle. Qualified permission names use `<closed verb>__<qualifier>`.
   Extend a verb and its mapped direct permission together when adding a native
   arm. The composed-schema check [`angee.E056`](../../src/angee/base/checks.py)
   requires every verb mapped by `parent_permissions`, `direct_permissions` or
@@ -1400,7 +1399,9 @@ non-ASCII space pads.
 [`ChecklistMixin`](../../src/angee/checklists/models.py) declares a model's checks:
 the `checklist()` classmethod lists ordered categories and items, which composed
 donors extend through `super()`. `checklist_revision_expression()` names the
-record's content token. Results are append-only rows recorded with their evidence
+record's content token, which covers the versions of the check logic each donor
+declares (`Checklist.extend(logic_versions=...)`), bumped with a change of that
+logic. Results are append-only rows recorded with their evidence
 through [`ChecklistResultManager.record`](../../src/angee/checklists/managers.py),
 their one insert path. A checked record never carries a second status field.
 [`ChecklistStatuses`](../../src/angee/checklists/managers.py) is the one status rule.

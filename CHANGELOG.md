@@ -10,6 +10,21 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A check-logic version rechecks open records; sweeps start a bounded number
+  of runs.** A result stays current while its record's content token is
+  unchanged, so a fix to a check's rule left recorded results in place. Each
+  addon that contributes check logic now declares its version under its app
+  label, `Checklist.extend(logic_versions={...})`, and the model's
+  `checklist_revision_expression()` covers `Checklist.logic_digest`: bumping a
+  version makes every open record's results stale, and the refresh or sweep
+  records them again, keeping the earlier results as history. Closed records
+  keep the results they were decided on. `Checklist.digest` leaves the versions
+  out. A bridge sweep starts no run while
+  `ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY` (default 10) check runs of its
+  model are running, newest records first, and leaves the rest to the next
+  sweep, so a token change on every record no longer floods the workflow
+  queue. No migration or stack re-render.
+
 - **Breaking change to `agent_call`: a hook before the request, and kept usage.**
   Override [`AgentCall.before_request(ctx, agent)`](src/angee/workflows_agents/README.md#agent-call)
   to build the prompt or refuse with a fallback or failure. Access and
@@ -21,6 +36,26 @@ live in code docstrings.
   and consumers that expect an exact output shape. Existing rows stay
   unchanged. No migration, schema regeneration, stack re-render or
   compatibility shim.
+- **ACP delivery and recovery.** A failed send, a session validation
+  exception or deletion of an unsettled v2 echo closes the socket with
+  1011 so clients can [rebuild the transcript from history](src/angee/agents/README.md#acp-prompts).
+  V2 preserves outstanding response counts and the unnamed Stop target
+  across access changes. Retries stay ordered after index reuse and leave
+  unrelated skipped history alone. Web retries keep the attachment choice
+  even if another attempt fails before Current view returns.
+  No migration or stack re-render is required.
+- **ACP prompt retries and targeted Stop.** ACP v1 and v2 accept
+  `_meta.angee.idempotencyKey` on prompts. A v2 retry returns the original
+  message ID and adds `settled` after the connection has delivered the ending.
+  Running updates supply `turnId` for v2 Stop, which can cancel a pending
+  turn before a worker claims it. **Client compatibility change.** An unnamed
+  v2 Stop works only during the first live turn per session on a connection.
+  Name later turns or reconnect. Web v2 Stop targets the displayed turn
+  and ignores a click if the stream has advanced. Dashboard widgets retry
+  independently and keep their view attachment choice across remounts.
+  Web v1 keeps showing work until the prompt resolves.
+  [Upgrade or roll back the server and bundle together](src/angee/agents/README.md#deploying-or-rolling-back-acp-prompts).
+  No migration or stack re-render is required.
 - **Agent turn journals are bounded.** [Workers](src/angee/agents/README.md#turn-execution-and-recovery)
   limit journals to 4 MiB and drop excess progress. The payload budget ends
   at 3 MiB of journal use including reservations. Later tool records and
@@ -163,6 +198,12 @@ live in code docstrings.
   `discard_exact`'s lock, manage authority and native protection. The kept
   revision and older ones stay unchanged; the next retention allocates the
   revision after it. `discard_exact` still takes only complete lineages.
+- **Removed the parent permission width check.** Permissions with more than six
+  `parent__*` arrows no longer require `ParentAccessMixin`. Adding the mixin
+  left the SQL for unbounded reads unchanged because `parent_filter` delegates
+  them to the native policy compiler. This is the second retirement of
+  `angee.E054`. The width check reused the ID after messaging retired its
+  webform migration check. Never reuse this ID.
 - **A Slack conversation the token cannot read no longer fails the sync.**
   `conversations.history`, `conversations.replies` or `conversations.members`
   refusing one conversation (`channel_not_found`, `not_in_channel`,

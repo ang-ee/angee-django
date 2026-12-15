@@ -1,0 +1,9 @@
+{
+  "sites": [
+    "src/angee/base/models/parent_access.py:ParentAccessMixin.check_access _validate_consistency",
+    "src/angee/base/models/rules.py:system_write_reason _rebac_sudo_reason",
+    "src/angee/base/querysets.py:AngeeQuerySet._parent_delivery _system_capture",
+    "src/angee/base/querysets.py:_ParentReadIterable.__iter__ _effective_field_mode",
+    "src/angee/provenance/contrib/angee/querysets.py:AngeeHistoryQuerySet.capture_queryset _system_capture"
+  ]
+}

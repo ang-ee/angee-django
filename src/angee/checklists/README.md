@@ -57,8 +57,48 @@ definition checklists/result {
 `ChecklistResult.check` refuses the following:
 - a misplaced mixin (`checklists.E001`);
 - a type without a relation, or a relation without a type (`E002`, `E003`);
-- duplicate keys, unknown or reserved categories, or misdeclared codes (`E004`);
+- duplicate keys, unknown or reserved categories, misdeclared codes, or a
+  logic version that is no positive integer under an app label (`E004`);
 - items without a content token (`E005`).
+
+## Version the check logic
+
+A result is current while the record's token is unchanged, so a fix to a
+check's rule leaves the results it already recorded in place. Each addon that
+contributes check logic to a checklist declares the version of its logic under
+its own app label, and the token covers the declared versions:
+
+```python
+CHECK_LOGIC_VERSION = 1
+"""Bump it when a rule of these checks changes."""
+
+
+class Inspection(ChecklistMixin, AngeeDataModel, concrete=True):
+    @classmethod
+    def checklist(cls) -> Checklist:
+        return super().checklist().extend(..., logic_versions={"inspections": CHECK_LOGIC_VERSION})
+
+    @classmethod
+    def checklist_revision_expression(cls) -> models.Expression:
+        return TextSHA256(Cast(JSONObject(
+            name=F("name"), notes=F("notes"), logic=Value(cls.checklist().logic_digest),
+        ), models.TextField()))
+```
+
+**Bump the version when you change check logic**: what a finding concludes
+from the same facts, an item's rule, its codes' meaning. Every record's token
+then changes, its results read stale, and the refresh that reaches the change
+records them again; the earlier results stay as history. A closed record reads
+its results as recorded, so it is not checked again. Each donor bumps only its
+own number, and `extend` refuses a second declaration under one name. The model
+that owns the token covers `Checklist.logic_digest`, the digest of every
+donor's version, so a donor that bumps its version touches no other addon, and
+no checklist type whose token does not cover it is checked again.
+`Checklist.digest`, which the stored state follows, leaves the versions out. For a model whose checklist runs as
+workflow steps, its sweep checks the open records again a few at a time
+([Sweep a model's records](../workflows_checklists/README.md#sweep-a-models-records)).
+Never delete results to make a record check again: deleting is for a deleted
+record, and it drops the record's check history.
 
 ## Record results
 

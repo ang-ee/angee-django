@@ -24,7 +24,7 @@ async function mount(version: 1 | 2, ask = true, providerOptions: AcpProviderOpt
   transport.open.mockImplementation(agent.open);
   // Under a router, as an app page is: the reason dialog guards route moves while it holds work.
   render(<providers.Provider router><ToastProvider><AppRuntimeProvider runtime={{ widgets: defaultWidgets }}>
-    <AgentChat agentId="agt-1" view={view} />
+    <AgentChat draftSurface="dock" agentId="agt-1" view={view} />
   </AppRuntimeProvider></ToastProvider></providers.Provider>);
   const input = await screen.findByPlaceholderText("Message the agent…");
   fireEvent.change(input, { target: { value: "Use the tool" } });
@@ -113,7 +113,7 @@ test.each(["Stored readable error", null])("v2 marks a failed turn without dupli
 test.each([1, 2] as const)("v%s keeps Current view removable and reattachable for each prompt", async (version) => {
   const agent = await mount(version, false, { renderPrompt: async () => "Rendered view" });
   await waitFor(() => expect(screen.queryByRole("button", { name: "Current view" })).toBeNull());
-  if (version === 2) expect(agent.prompts[0]?._meta).toEqual({ angee: { context: view } });
+  if (version === 2) expect(agent.prompts[0]?._meta).toEqual({ angee: { context: view, idempotencyKey: expect.any(String) } });
   await act(async () => { await agent.finish("s-1"); });
   const attach = screen.getByRole<HTMLButtonElement>("button", { name: "Attach current view" });
   expect(attach.tagName).toBe("BUTTON");
@@ -140,7 +140,7 @@ test.each([1, 2] as const)("v%s keeps Current view removable and reattachable fo
   await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send" }).disabled).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
   await waitFor(() => expect(agent.prompts).toHaveLength(2));
-  expect(agent.prompts[1]?._meta).toBeUndefined();
+  expect(agent.prompts[1]?._meta).toStrictEqual(version === 2 ? { angee: { idempotencyKey: expect.any(String) } } : undefined);
   expect(agent.prompts[1]?.prompt).toEqual([{ type: "text", text: "Without view" }]);
   await act(async () => { await agent.finish("s-1"); });
   fireEvent.click(screen.getByRole("button", { name: "Attach current view" }), { detail: 0 });
@@ -149,7 +149,7 @@ test.each([1, 2] as const)("v%s keeps Current view removable and reattachable fo
   await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send" }).disabled).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
   await waitFor(() => expect(agent.prompts).toHaveLength(3));
-  if (version === 2) expect(agent.prompts[2]?._meta).toEqual({ angee: { context: view } });
+  if (version === 2) expect(agent.prompts[2]?._meta).toEqual({ angee: { context: view, idempotencyKey: expect.any(String) } });
   else expect(agent.prompts[2]?.prompt).toEqual([{ type: "text", text: "Rendered view" }, { type: "text", text: "With view again" }]);
   await waitFor(() => expect(screen.queryByRole("button", { name: "Current view" })).toBeNull());
 });

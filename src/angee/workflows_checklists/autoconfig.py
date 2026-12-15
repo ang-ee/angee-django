@@ -14,6 +14,7 @@ _Settings = TypedDict(
         "ANGEE_WORKFLOW_STEP_CLASSES.checklist_item": str,
         "ANGEE_WORKFLOW_STEP_CLASSES.checklist_unchecked": str,
         "ANGEE_WORKFLOW_CHECKLIST_MAX_ATTEMPTS": int,
+        "ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY": int,
     },
 )
 
@@ -25,6 +26,11 @@ SETTINGS: _Settings = {
     # ``advanced`` since its latest result, and runs that ended at the record's
     # unchanged token.
     "ANGEE_WORKFLOW_CHECKLIST_MAX_ATTEMPTS": 10,
+    # How many check runs of one model may be running, items at work and not
+    # waiting on a person, before a sweep starts no more: the next sweep takes the
+    # rest. A change of every record's token, a new logic version say, is then
+    # checked a few records at a time instead of all at once.
+    "ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY": 10,
 }
 
 

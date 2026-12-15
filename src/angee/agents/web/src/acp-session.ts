@@ -45,6 +45,8 @@ export interface AcpSession {
   configOptions: readonly SessionConfigOption[];
   /** v2 foreground work; v1 work is bound to the prompt response instead. */
   state: "idle" | "running" | "requires_action";
+  /** Public id of the foreground server turn, independent of transcript message ids. */
+  foregroundTurnId?: string;
 }
 
 /** The session state before the agent advertises anything. */
@@ -77,8 +79,11 @@ export function foldIntoSession(session: AcpSession, note: AcpNotification): Acp
     return { ...session, availableCommands: update.availableCommands.map(({ name, description }) => ({ name, description })) };
   }
   if (SessionUpdate.isStateUpdate(update)) {
-    if (StateUpdate.isIdle(update)) return { ...session, state: "idle" };
-    if (StateUpdate.isRunning(update)) return { ...session, state: "running" };
+    if (StateUpdate.isIdle(update)) return { ...session, state: "idle", foregroundTurnId: undefined };
+    if (StateUpdate.isRunning(update)) {
+      const turnId = jsonObjectFromUnknown(update._meta?.[ACP_META_NAMESPACE])?.turnId;
+      return { ...session, state: "running", foregroundTurnId: typeof turnId === "string" ? turnId : undefined };
+    }
     if (StateUpdate.isRequiresAction(update)) return { ...session, state: "requires_action" };
   }
   return session;

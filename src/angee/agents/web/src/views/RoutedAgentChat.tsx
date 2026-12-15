@@ -34,7 +34,7 @@ export function agentSessionSearch(id?: string, cwd?: string) {
   return updateRouteSearch({ [SESSION_SEARCH_KEY]: id, [SESSION_CWD_SEARCH_KEY]: id && cwd !== DEFAULT_CWD ? cwd : undefined });
 }
 
-type RoutedAgentChatProps = Omit<AgentChatProps, "sessionId" | "sessionCwd" | "onSessionCreated" | "renderSessionNavigation"> & {
+type RoutedAgentChatProps = Omit<AgentChatProps, "draftSurface" | "sessionId" | "sessionCwd" | "onSessionCreated" | "renderSessionNavigation"> & {
   roster?: React.ReactNode;
 };
 
@@ -69,6 +69,7 @@ export function RoutedAgentChat({ active = true, roster, ...chat }: RoutedAgentC
   }, [selectedId, writeSession]);
   return <AgentChat
     {...chat}
+    draftSurface="routed"
     active={active}
     sessionId={selectedId}
     sessionCwd={selectedCwd}

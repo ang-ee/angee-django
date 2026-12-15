@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { UpdateSessionNotification } from "@agentclientprotocol/sdk/experimental/v2";
 import type { SessionNotification } from "@agentclientprotocol/sdk";
 
 import { emptySession, foldIntoSession, type AcpSession } from "./acp-session";
@@ -71,6 +72,20 @@ describe("foldIntoSession", () => {
     });
     expect(initial.configOptions).toEqual([{ ...tool, id: "tool:mtl_read" }]);
     expect(updated.configOptions).toEqual([{ ...tool, id: "tool:mtl_read", currentValue: false }]);
+  });
+
+  it("only running supplies a foreground turn and idle or an unnamed running update clears it", () => {
+    const update = (session: AcpSession, update: UpdateSessionNotification["update"]) =>
+      foldIntoSession(session, { protocolVersion: 2, params: { sessionId: "s1", update } });
+    const running = update(emptySession, { sessionUpdate: "state_update", state: "running", _meta: { angee: { turnId: "t1" } } });
+    expect(running.foregroundTurnId).toBe("t1");
+    const queued = update(running, { sessionUpdate: "user_message", messageId: "m2", content: [{ type: "text", text: "Next" }] });
+    expect(queued).toBe(running);
+    const permission = update(queued, { sessionUpdate: "state_update", state: "requires_action" });
+    expect(permission.foregroundTurnId).toBe("t1");
+    expect(update(permission, { sessionUpdate: "state_update", state: "idle" }).foregroundTurnId).toBeUndefined();
+    expect(update(running, { sessionUpdate: "state_update", state: "running" }).foregroundTurnId).toBeUndefined();
+    expect(update(running, { sessionUpdate: "state_update", state: "running", _meta: { angee: { turnId: 7 } } }).foregroundTurnId).toBeUndefined();
   });
 
   it("starts with an empty command list", () => {

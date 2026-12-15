@@ -3,6 +3,7 @@ import { DndContext, useDraggable, type DragEndEvent } from "@dnd-kit/core";
 import { useModelMetadata } from "@angee/metadata";
 import { useAppRuntime, useDashboardRegistry } from "../runtime/runtime";
 import { useDndKitSensors } from "../lib/dnd";
+import { DraftScopeProvider, useDraftScope } from "../lib/idempotency-key";
 import { cn } from "../lib/cn";
 import { Button } from "../ui/button";
 import { Card, CardContent, CardHeader } from "../ui/card";
@@ -245,6 +246,7 @@ type DashboardEditorProps = DashboardSurfaceProps & {
 
 function DashboardEditor({
   registry,
+  target,
   definition,
   committed,
   capabilities,
@@ -261,6 +263,7 @@ function DashboardEditor({
   toolbar,
 }: DashboardEditorProps): React.ReactElement {
   const t = useDashboardT();
+  const scope = useDraftScope(`dashboard/${target.scope}/${encodeURIComponent(target.scope === "personal" ? target.id : target.key)}`);
   const [editing, setEditing] = React.useState(false);
   const [draft, setDraft] = React.useState(committed);
   const [pending, setPending] = React.useState(false);
@@ -334,17 +337,19 @@ function DashboardEditor({
       <PageBody gutter="none" scroll="auto">
         {toolbar}
         <ErrorBanner description={error?.message ?? null} />
-        <DashboardWidgets snapshot={draft} registry={registry} render={(active) => (
-          <DashboardGrid
-            snapshot={draft}
-            active={active}
-            registry={registry}
-            definition={definition}
-            editing={editing}
-            pageScope={pageScope}
-            onWidgetsChange={mutate}
-          />
-        )} />
+        <DraftScopeProvider scope={scope}>
+          <DashboardWidgets snapshot={draft} registry={registry} render={(active) => (
+            <DashboardGrid
+              snapshot={draft}
+              active={active}
+              registry={registry}
+              definition={definition}
+              editing={editing}
+              pageScope={pageScope}
+              onWidgetsChange={mutate}
+            />
+          )} />
+        </DraftScopeProvider>
       </PageBody>
     </section>
   );
