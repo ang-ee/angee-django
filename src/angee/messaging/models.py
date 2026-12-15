@@ -58,8 +58,8 @@ from rebac import (
 from rebac.actors import current_sudo_reason
 from rebac.audit import audit_denials, naming_denial
 
-from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.fields import ModelLabelField
+from angee.base.fields.email import EmailField
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
 from angee.base.locks import task_locks_are_cross_process
@@ -1402,7 +1402,7 @@ def _reply_to_addresses(values: Iterable[str]) -> dict[str, str]:
     addresses: dict[str, str] = {}
     named: set[str] = set()
     for name, address in getaddresses(list(values)):
-        address = address.strip(ADDRESS_WHITESPACE)
+        address = EmailField.trim(address)
         key = Handle.spelling_key_of(Handle.Platform.EMAIL, address)
         if Handle.is_email_address(address) and key not in named:
             named.add(key)
@@ -2008,7 +2008,7 @@ class Message(
         addresses = _reply_to_addresses(values)
         if addresses:
             return ReplyAddressees(addresses=tuple(addresses.items()))
-        if any(value.strip(ADDRESS_WHITESPACE) for value in values):
+        if any(EmailField.trim(value) for value in values):
             raise ValidationError({"reply_to": ValidationError(
                 "The message's Reply-To names no address to answer.", code="reply_to_invalid",
             )})
@@ -3146,7 +3146,7 @@ class Recipient(ThreadParentMixin, AuditMixin, AngeeDataModel, concrete=True):
         """
 
         address, handle, owner = self.address, self.handle, self.addressed_handle
-        if address != address.strip(ADDRESS_WHITESPACE):
+        if address != EmailField.trim(address):
             return False
         if handle.is_spelling_of(address):
             return True

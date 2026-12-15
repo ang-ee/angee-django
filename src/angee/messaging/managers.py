@@ -73,7 +73,7 @@ from rebac.field_visibility import mark_denied_fields
 from rebac.relation_loading import relation_actor
 from rebac.resources import model_resource_type
 
-from angee.base.email_addresses import ADDRESS_WHITESPACE
+from angee.base.fields.email import EmailField
 from angee.base.locks import task_locks_are_cross_process
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.base import AngeeModel
@@ -3580,7 +3580,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
 
         An entry is one recipient: a bare address, read as itself, or one explicit
         ``Name <address>``, trimmed of ASCII whitespace only
-        (``angee.base.email_addresses.ADDRESS_WHITESPACE``): a non-ASCII space is part of
+        (``EmailField.trim``): a non-ASCII space is part of
         the entry, which no address is as written. An entry a mail library would read as another address,
         or as several (a comment, a group, a list, trailing text, ``address
         (Name)``), is refused rather than re-read, and so is one whose name or
@@ -3600,7 +3600,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         """
 
         handle_model = apps.get_model("parties", "Handle")
-        text = str(entry or "").strip(ADDRESS_WHITESPACE)
+        text = EmailField.trim(str(entry or ""))
         parsed = getaddresses([text])
         name, address = parsed[0] if len(parsed) == 1 else ("", "")
         name = name.strip()

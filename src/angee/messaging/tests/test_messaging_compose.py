@@ -1852,7 +1852,7 @@ def test_a_persons_mail_to_a_domain_padded_with_a_non_ascii_space_never_puts_it_
 def test_a_typed_recipient_a_non_ascii_space_pads_is_refused_as_typed_and_ascii_whitespace_still_trims(
     desk: Any, entry: str,
 ) -> None:
-    """The recipient rule trims ASCII whitespace only (``ADDRESS_WHITESPACE``): an entry another space pads is no
+    """The recipient rule trims ASCII whitespace only (``EmailField.trim``): an entry another space pads is no
     address as written, refused ``invalid`` naming the entry as typed."""
 
     with pytest.raises(ValidationError) as refused:
@@ -2019,7 +2019,7 @@ def test_a_persons_recipient_written_past_its_validation_is_mailed_at_its_handle
 def test_an_address_the_transport_cannot_carry_as_given_is_refused_before_anything_is_written(
     desk: Any, given: str, existing: str, queued: bool,
 ) -> None:
-    """A spelling of an ASCII mailbox is ASCII (``normalize_local_part`` keeps a character whose lower case
+    """A spelling of an ASCII mailbox is ASCII (``EmailField.normalize_local_part`` keeps a character whose lower case
     would be ASCII), so only a name part outside ASCII is one no transport here carries. A compose to one, queued or
     held as a draft, is refused under its role as typed before anything is written, whether it would have been a
     handle of its own (the Kelvin sign) or landed on another's (``MÜLLER@`` on ``müller@``'s): no message, no

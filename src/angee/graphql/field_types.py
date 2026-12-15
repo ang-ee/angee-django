@@ -43,6 +43,7 @@ from strawberry.types.field import StrawberryField
 from strawberry_django.fields.field import StrawberryDjangoField
 from strawberry_django.fields.types import field_type_map
 
+from angee.base.fields.email import EmailField
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.ordering import FractionalRankField
 from angee.base.fields.text import ColorField, DiagnosticTextField, ModelLabelField
@@ -76,6 +77,7 @@ def register_field_type(field_class: type[models.Field[Any, Any]], wire_type: ty
 
 register_field_type(FractionalRankField, float)
 register_field_type(DiagnosticTextField, str)
+register_field_type(EmailField, str)
 register_field_type(ModelLabelField, str)
 register_field_type(ColorField, str)
 register_field_type(CreatedAtField, datetime)

@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict
 from pydantic import Field as ConfigField
 from rebac.resources import model_resource_type
 
-from angee.base.email_addresses import ADDRESS_WHITESPACE
+from angee.base.fields.email import EmailField
 from angee.base.lineage import concrete_child
 from angee.base.serialization import canonical_json_sha256
 from angee.integrate.mappings import FieldMapping, MappingProjection, ReplicaPartition
@@ -172,7 +172,7 @@ class PartyFieldMapping(FieldMapping):
                 continue
             if not isinstance(value, str):
                 raise ValueError("A contact point must contain text.")
-            if value := value.strip(ADDRESS_WHITESPACE):
+            if value := EmailField.trim(value):
                 key = handle.spelling_key_of(platform, value) or value
                 by_spelling.setdefault(key, (value, *_CONTACT_SLOTS[slot]))
         return tuple(by_spelling.values())

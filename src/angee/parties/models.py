@@ -50,7 +50,7 @@ from rebac import (
 )
 from rebac.mixins import RebacModelBase
 
-from angee.base.email_addresses import ADDRESS_WHITESPACE, normalize_local_part
+from angee.base.fields.email import EmailField
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
 from angee.base.fields.text import ColorField
@@ -1114,7 +1114,7 @@ class Handle(
     """The version of the normalization rule; bump it whenever the rule returns something else.
 
     The rule is :meth:`spelling_key_of`, :meth:`normalize_value` and
-    :meth:`normalize_email_domain`, with what they read from ``angee.base.email_addresses``
+    :meth:`normalize_email_domain`, with the spelling rules owned by ``EmailField``
     (the trim and the local part's case). ``spelling_key`` and ``normalized_value`` are
     stored, so a changed rule leaves stored keys behind. Each row carries the
     version its keys were computed under (:attr:`normalized_version`), and
@@ -1170,8 +1170,8 @@ class Handle(
     @classmethod
     def spelling_key_of(cls, platform: str, value: str) -> str:
         """Return what makes two spellings one email handle: the address trimmed of ASCII whitespace only
-        (``angee.base.email_addresses.ADDRESS_WHITESPACE``), its local part in one case
-        (``angee.base.email_addresses.normalize_local_part``) and its domain read by :meth:`normalize_email_domain`;
+        (``EmailField.trim``), its local part in one case (``EmailField.normalize_local_part``)
+        and its domain read by :meth:`normalize_email_domain`;
         ``""`` on every other platform, where ``value`` itself is the address, and for a value with no ``@``, which
         is no address and so has no other spelling.
 
@@ -1181,14 +1181,14 @@ class Handle(
         letter of the domain (it reads every character from U+00A1 to U+FFFF as one). A provider's alias (a Gmail
         dot or plus-tag) is an address of its own, which only the person-matching key (:meth:`normalize_value`)
         groups. A live email handle is unique by it (``uq_handle_spelling_key``). The spelling key, and through it
-        the person-matching key and :meth:`is_spelling_of`, read a local part only through ``normalize_local_part``.
+        the person-matching key and :meth:`is_spelling_of`, read a local part through ``EmailField.normalize_local_part``.
         The key is stored: changing what this returns means bumping :attr:`NORMALIZATION_VERSION`.
         """
 
         if platform != cls.Platform.EMAIL:
             return ""
-        local, at, domain = (value or "").strip(ADDRESS_WHITESPACE).rpartition("@")
-        return f"{normalize_local_part(local)}@{cls.normalize_email_domain(domain)}" if at else ""
+        local, at, domain = EmailField.trim(value).rpartition("@")
+        return f"{EmailField.normalize_local_part(local)}@{cls.normalize_email_domain(domain)}" if at else ""
 
     @classmethod
     def domain_of(cls, platform: str, value: str) -> str:
@@ -1282,7 +1282,7 @@ class Handle(
         punycode, so such a name could not be sent as a domain, and a name of
         ligatures that each read as many letters (U+FDFA reads as 18) would
         otherwise outgrow the columns its keys are stored in. A domain is trimmed of
-        ASCII whitespace only (``ADDRESS_WHITESPACE``), as an address is: a non-ASCII
+        ASCII whitespace only (``EmailField.trim``), as an address is: a non-ASCII
         space at either end stays in its label, which the codec reads as IDNA 2003 does
         (NFKC makes most such spaces an ASCII space; one it prohibits keeps the label as
         typed), so a padded domain never keys as the plain one.
@@ -1292,7 +1292,7 @@ class Handle(
         provision repair compares every row with this rule as it is.
         """
 
-        name = (domain or "").strip(ADDRESS_WHITESPACE).lower()
+        name = EmailField.trim(domain).lower()
         labels = []
         for label in name.split("."):
             try:
@@ -1320,7 +1320,7 @@ class Handle(
         """Whether ``value`` can be an email address at all, read as :meth:`normalize_value` reads it.
 
         What cannot be an address is no address; anything else is one, however
-        unusual. Surrounding ASCII whitespace aside (``ADDRESS_WHITESPACE``), the value
+        unusual. Surrounding ASCII whitespace aside (``EmailField.trim``), the value
         has exactly one ``@``, a non-empty name part in any script (``jörg@``, ``peña@``) with no
         whitespace, control or format character (Unicode categories ``Cc`` and
         ``Cf``: a zero-width space, a direction mark), and a domain that passes
@@ -1333,7 +1333,7 @@ class Handle(
 
         column = cls._meta.get_field("value")
         assert isinstance(column, models.Field) and column.max_length is not None
-        address = (value or "").strip(ADDRESS_WHITESPACE)
+        address = EmailField.trim(value)
         if not address or len(address) > min(cls.EMAIL_ADDRESS_LIMIT, column.max_length) or address.count("@") != 1:
             return False
         name, domain = address.split("@")

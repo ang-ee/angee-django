@@ -56,8 +56,8 @@ from rebac.permissions_mixin import RebacPermissionsMixin
 from rebac.resources import model_resource_type
 from rebac.roles import ROLE_RELATION
 
-from angee.base.email_addresses import ADDRESS_WHITESPACE, normalize_local_part, require_unpadded_address
 from angee.base.exceptions import DomainError
+from angee.base.fields.email import EmailField
 from angee.base.fields.state import StateField
 from angee.base.grants import write_grants
 from angee.base.identity import canonical_subject_ref
@@ -461,23 +461,9 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
 
     @classmethod
     def normalize_email(cls, email: str | None) -> str:
-        """Return the account's email key, for every account kind: what is stored, looked up and mailed to.
+        """Return the stored account key. Bulk writers call this before writing email values."""
 
-        The address trimmed of ASCII whitespace only (``angee.base.email_addresses.ADDRESS_WHITESPACE``), its local
-        part in the case a handle's spelling key reads it too (``normalize_local_part`` there: lower-cased, but the
-        Kelvin sign is no ``k`` and ``İ`` stays ``İ``, so no account takes another mailbox's ASCII letter) and its
-        domain lower-cased; a value with no ``@`` is cased as a local part. Unlike Django, which lower-cases only
-        the domain: the platform matches addresses case-insensitively. A non-ASCII space at either end stays, so a
-        value it pads keys as no account's plain address; :meth:`User.save` refuses to store one. The domain is
-        lower-cased, never read through IDNA as a handle's is, so ``bücher.example`` and its punycode are two
-        accounts' domains. The stored email is the key, with no SQL transform; a change of what this returns needs a
-        data step for the stored addresses. ``bulk_create`` and queryset ``update()`` bypass normalization; callers
-        writing emails through them must normalize first.
-        """
-
-        address = (email or "").strip(ADDRESS_WHITESPACE)
-        local, at, domain = address.rpartition("@")
-        return f"{normalize_local_part(local)}@{domain.lower()}" if at else normalize_local_part(address)
+        return EmailField.normalize(email)
 
     def _person_email_matches(self, *emails: str | None, domains: Iterable[str] = ()) -> UserQuerySet[UserT]:
         keys = sorted({key for email in emails if (key := self.normalize_email(email))})
@@ -630,7 +616,7 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
         would otherwise add one of its own.
         """
 
-        require_unpadded_address(self.normalize_email(email), key="email")
+        EmailField.require_unpadded_address(self.normalize_email(email), key="email")
         with transaction.atomic():
             if self._person_email_matches(email).exists():
                 raise AccountExists
@@ -905,7 +891,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
     )
     first_name = models.CharField(max_length=150, blank=True)
     last_name = models.CharField(max_length=150, blank=True)
-    email = models.EmailField(blank=True)
+    email = EmailField(blank=True)
     kind = StateField(choices_enum=UserKind, default=UserKind.PERSON, db_index=True)
     audience = models.CharField(
         max_length=6, choices=UserAudience, default=UserAudience.GUEST, db_default=UserAudience.GUEST, db_index=True,
@@ -952,7 +938,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
 
         super().clean()
         self.email = type(self).objects.normalize_email(self.email)
-        require_unpadded_address(self.email, key="email")
+        EmailField.require_unpadded_address(self.email, key="email")
 
     @classmethod
     def extra_member_only_roles(cls) -> tuple[tuple[ObjectRef, str], ...]:
@@ -1038,7 +1024,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
             kwargs["update_fields"] = update_field_names
         if update_field_names is None or "email" in update_field_names:
             self.email = type(self).objects.normalize_email(self.email)
-            require_unpadded_address(self.email, key="email")
+            EmailField.require_unpadded_address(self.email, key="email")
         if str(self.kind) == str(UserKind.SERVICE) and self.has_usable_password():
             self.set_unusable_password()
             if update_field_names is not None:

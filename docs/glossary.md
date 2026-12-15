@@ -605,7 +605,7 @@ evidence gates.
 
 **Spelling key** — what makes two spellings one handle (`Handle.spelling_key_of`):
 for an email address, the address trimmed of ASCII whitespace only, its local
-part in the one case `angee.base.email_addresses.normalize_local_part` gives
+part in the one case `EmailField.normalize_local_part` gives
 (lower-cased, not case-folded, keeping a non-ASCII character whose lower case
 would be ASCII or of another length, such as the Kelvin sign), and its domain
 in one spelling, each label read through IDNA 2003 into Unicode (the

@@ -6,21 +6,31 @@ from collections.abc import Iterator
 
 import pytest
 from django.core.exceptions import ValidationError
+from django.db import models
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from angee.base.email_addresses import ADDRESS_WHITESPACE, normalize_local_part, require_unpadded_address
+from angee.base.fields.email import EmailField
 
 
 def _every_code_point() -> Iterator[str]:
     return map(chr, range(0x110000))
 
 
+def test_email_field_keeps_djangos_migration_definition() -> None:
+    field = EmailField(blank=True)
+    assert field.deconstruct() == models.EmailField(blank=True).deconstruct()
+    assert isinstance(field.clone(), EmailField)
+    assert field.normalize(" JOSÉ@EXAMPLE.TEST ") == "josé@example.test"
+
+
 def test_an_address_is_trimmed_of_ascii_whitespace_and_no_other() -> None:
     """The ASCII characters ``str.isspace`` holds, derived in the source and pinned here; a non-ASCII space stays."""
 
-    assert ADDRESS_WHITESPACE == "\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f "
-    assert "\u00a0kate@example.test\u3000".strip(ADDRESS_WHITESPACE) == "\u00a0kate@example.test\u3000"
+    assert "".join(char for char in map(chr, range(128)) if not EmailField.trim(char)) == (
+        "\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f "
+    )
+    assert EmailField.trim("\u00a0kate@example.test\u3000") == "\u00a0kate@example.test\u3000"
 
 
 def test_an_address_any_other_space_still_pads_once_trimmed_is_refused_under_the_owners_key() -> None:
@@ -32,11 +42,11 @@ def test_an_address_any_other_space_still_pads_once_trimmed_is_refused_under_the
     for space in spaces:
         for padded in (f"{space}kate@example.test", f"kate@example.test{space}", f" {space}kate@example.test\t"):
             with pytest.raises(ValidationError) as refused:
-                require_unpadded_address(padded, key="value")
+                EmailField.require_unpadded_address(padded, key="value")
             assert refused.value.message_dict == {"value": ["An email address has no space at either end."]}
             assert [error.code for error in refused.value.error_dict["value"]] == ["invalid"]
     for kept in (" \tkate@example.test\n", "kate@example.test", "kate\u3000x@example.test", ""):
-        require_unpadded_address(kept, key="email")
+        EmailField.require_unpadded_address(kept, key="email")
 
 
 def test_the_local_part_keeps_exactly_the_characters_whose_lower_case_would_be_ascii_or_of_another_length() -> None:
@@ -47,7 +57,7 @@ def test_the_local_part_keeps_exactly_the_characters_whose_lower_case_would_be_a
 
     kept = {
         character for character in _every_code_point()
-        if character.lower() != character and normalize_local_part(character) == character
+        if character.lower() != character and EmailField.normalize_local_part(character) == character
     }
     assert kept == {"\u212a", "İ"}
 
@@ -56,18 +66,18 @@ def test_the_local_part_is_lower_cased_run_by_run_so_a_final_sigma_reads_its_nei
     """Each run between kept characters is lower-cased as one string: ``ΟΔΟΣ`` is ``οδος``, as ``str.lower`` gives it,
     and a run that ends at a kept character ends there."""
 
-    assert normalize_local_part("ΟΔΟΣ") == "οδος"
-    assert normalize_local_part("οδος") == "οδος"
-    assert normalize_local_part("οδοσ") == "οδοσ"
-    assert normalize_local_part("ΣΑΣ") == "σας"
-    assert normalize_local_part("ΟΔΟΣ.Χ") == "οδοσ.χ"
-    assert normalize_local_part("ΟΔΟΣ\u212aATE") == "οδος\u212aate"
-    assert normalize_local_part("\u212aATE") == "\u212aate"
-    assert normalize_local_part("İLKER") == "İlker"
-    assert normalize_local_part("JOSÉ") == "josé"
-    assert normalize_local_part("\u212bNGSTRÖM") == "ångström"
-    assert normalize_local_part("\u2126HM") == "ωhm"
-    assert normalize_local_part("STRAẞE") == "straße"
+    assert EmailField.normalize_local_part("ΟΔΟΣ") == "οδος"
+    assert EmailField.normalize_local_part("οδος") == "οδος"
+    assert EmailField.normalize_local_part("οδοσ") == "οδοσ"
+    assert EmailField.normalize_local_part("ΣΑΣ") == "σας"
+    assert EmailField.normalize_local_part("ΟΔΟΣ.Χ") == "οδοσ.χ"
+    assert EmailField.normalize_local_part("ΟΔΟΣ\u212aATE") == "οδος\u212aate"
+    assert EmailField.normalize_local_part("\u212aATE") == "\u212aate"
+    assert EmailField.normalize_local_part("İLKER") == "İlker"
+    assert EmailField.normalize_local_part("JOSÉ") == "josé"
+    assert EmailField.normalize_local_part("\u212bNGSTRÖM") == "ångström"
+    assert EmailField.normalize_local_part("\u2126HM") == "ωhm"
+    assert EmailField.normalize_local_part("STRAẞE") == "straße"
 
 
 def test_every_character_str_lower_returns_is_its_own_key() -> None:
@@ -75,7 +85,7 @@ def test_every_character_str_lower_returns_is_its_own_key() -> None:
     keys unversioned (iam's account email) compose the rule without a data step. A change that breaks it fails here."""
 
     moved = [character for character in _every_code_point()
-             if normalize_local_part(character.lower()) != character.lower()]
+             if EmailField.normalize_local_part(character.lower()) != character.lower()]
     assert moved == []
 
 
@@ -87,6 +97,6 @@ def test_a_value_str_lower_returned_is_its_own_key_and_without_kept_characters_t
     """Over strings: ``str.lower``'s output keys as itself, and a value with no kept character keys as ``str.lower``
     gives it, its final sigmas included."""
 
-    assert normalize_local_part(text.lower()) == text.lower()
+    assert EmailField.normalize_local_part(text.lower()) == text.lower()
     if "\u212a" not in text and "İ" not in text:
-        assert normalize_local_part(text) == text.lower()
+        assert EmailField.normalize_local_part(text) == text.lower()

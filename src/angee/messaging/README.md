@@ -127,8 +127,7 @@ transport here speaks SMTPUTF8, or whose domain is no host name in its IDNA
 form, such as one with a non-ASCII space right after the `@`, or longer than
 `Handle.DOMAIN_NAME_LIMIT`) is refused `cannot_carry` before anything is
 written, for a person's recipient as for a system mail's and a sender. The
-recipient rule trims an entry of ASCII whitespace only (`ADDRESS_WHITESPACE` in
-`angee.base.email_addresses`, the handle owner's trim): an entry a non-ASCII
+recipient rule uses `EmailField.trim` to strip ASCII whitespace. An entry a non-ASCII
 space pads at either end is no address as written and is refused (`invalid`)
 naming it as typed, never trimmed onto the address it pads, and so is a sender
 setting so padded (under `channel`) and a batch Django's mail API hands the

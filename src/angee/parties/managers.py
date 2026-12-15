@@ -66,7 +66,7 @@ from rebac.actors import is_sudo, to_subject_ref
 from rebac.field_visibility import redacted_fields
 from rebac.resources import model_resource_type
 
-from angee.base.email_addresses import ADDRESS_WHITESPACE, require_unpadded_address
+from angee.base.fields.email import EmailField
 from angee.base.fields.identity import SqidField
 from angee.base.hooks import resolve_hooks
 from angee.base.identity import public_data_id_field
@@ -2245,12 +2245,13 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             raise ValidationError({"platform": "Choose email or phone."})
         # An email address is trimmed of ASCII whitespace only, as its handle keys it; a phone number keeps its trim.
         email = normalized_platform == str(handle_model.Platform.EMAIL)
-        contact_value = str(value or "").strip(ADDRESS_WHITESPACE if email else None)
+        contact_value = str(value or "")
+        contact_value = EmailField.trim(contact_value) if email else contact_value.strip()
         if not contact_value:
             raise ValidationError({"value": "Enter an email address or phone number."})
         if email:
             # Never trimmed onto the plain address, nor kept as a padded handle of its own from a paste.
-            require_unpadded_address(contact_value, key="value")
+            EmailField.require_unpadded_address(contact_value, key="value")
         candidate = handle_model(
             platform=normalized_platform,
             value=contact_value,

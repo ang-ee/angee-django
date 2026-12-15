@@ -28,7 +28,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from rebac import actor_context, system_context
 
-from angee.base.email_addresses import ADDRESS_WHITESPACE
+from angee.base.fields.email import EmailField
 from angee.base.models.identity import public_id_of
 from angee.iam.testing import create_platform_admin, create_user
 from angee.integrate.testing.records import make_integration
@@ -753,7 +753,7 @@ Unicode data: a newer one changes keys without a line of this code changing.
 def test_the_rule_was_pinned_under_the_unicode_data_this_interpreter_reads() -> None:
     """An interpreter whose Unicode data differs is a change of the rule: check the sample under it, bump
     ``Handle.NORMALIZATION_VERSION`` so provisioning keys stored handles again, and plan an iam data step for stored
-    account emails (``angee.base.email_addresses``)."""
+    account emails (``EmailField``)."""
 
     version, unicode = Handle.NORMALIZATION_VERSION, unicodedata.unidata_version
     pinned = NORMALIZATION_UNICODE.get(version)
@@ -821,10 +821,10 @@ def test_a_value_padded_with_a_non_ascii_space_is_never_the_plain_address_and_as
             value, label = build(space), (position, f"U+{ord(space):04X}")
             spelling, person = keys_of(value)
             assert spelling != plain_keys[0] and person != plain_keys[1], label
-            domain = value.rpartition("@")[2].strip(ADDRESS_WHITESPACE)
+            domain = EmailField.trim(value.rpartition("@")[2])
             expected = position.startswith("domain") and bool(validate_email.validate_domain_part(domain))
             assert Handle.is_email_address(value) is expected, label
-    for space in ADDRESS_WHITESPACE:
+    for space in (character for character in map(chr, range(128)) if character.isspace()):
         for value in (space + plain, f"kate@{space}example.test", plain + space):
             assert keys_of(value) == plain_keys, f"U+{ord(space):04X}"
 
