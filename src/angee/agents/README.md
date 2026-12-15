@@ -94,7 +94,8 @@ owns its capabilities and output forms.
 A skipped application function cannot count as a completed call.
 Native MCP mutations resolve deferred references before
 locking the claimed turn without waiting and checking its deadline.
-A busy turn refuses the commit. [Provenance](../provenance/README.md#boundaries)
+A busy turn, including a turn locked for renewal, refuses the commit with
+`TOOL_BUSY`. This is a proven rollback. [Provenance](../provenance/README.md#boundaries)
 refuses captured writes and attribution refinements on other connections.
 A committed change survives a later Stop or a failure to read its result.
 
@@ -131,19 +132,53 @@ the current claim to the earlier of its existing deadline and 60 seconds from
 the request. Repeating Stop for the same turn cannot extend that deadline.
 A delayed session-only Stop can still select a successor.
 
-The worker observes Stop at a progress flush, admission, dispatch, model
-checkpoint or native commit guard. A live acknowledgement
-settles the turn as canceled with verified updates and confirmed usage, leaving
-the answer and replay history alone. An already committed result stands.
-Each claim starts with a database deadline set from the worker limits and the
-settlement reserve (930 seconds with the defaults). Append and settlement
-check database time again after locking. Late writes are refused.
+A worker usually sees Stop within one [renewal round](keeper.py), about
+5 seconds, even during silent inference. A progress flush, admission,
+dispatch, model checkpoint or native commit guard can detect it earlier.
+A live acknowledgement settles the turn as canceled with verified updates
+and confirmed usage, leaving the answer and replay history alone. An already
+committed result stands.
 
-The deadline limits claim validity. The slot is released when acknowledgement
-or expiry commits. An unresponsive runner can continue until it reaches a
-checkpoint or a worker limit. If a worker loses its connection to a still
-running coroutine, it closes admission and leaves the claim for expiry.
-Allow the full claim interval plus sweep time. Check [tool effects](#tool-effects)
+### Turn leases
+
+A [claim](models.py) gets 60 seconds from its database start, capped by
+the task limits and reserve (930 seconds in total by default). Each busy
+Celery process has one [keeper](keeper.py) thread and one extra unpooled
+connection. Prefork children renew independently. A threads pool shares
+one keeper. It starts with the first turn, continues during warm shutdown
+and closes its connection when idle. Shell, eager and web executions get
+no renewal and reach their local horizon after about 59 seconds.
+
+The keeper renews exact running attempts every 5 seconds in batches of
+up to 100. A locked live row makes the next round due in 1 second. Repeated
+contention can still cause expiry. The keeper retires an attempt on confirmed
+expiry even if the database clock later moves back. A purely local loss
+keeps renewal through settlement. Renewal never extends Stop or moves the
+absolute cap. Append and settlement recheck database
+time after locking. Equality is expired. SQLite compares milliseconds and
+can expire a claim up to 0.5 ms early. Watch `angee.agents.lease` for local
+stops, slow or failed rounds and minute summaries. PostgreSQL terminates
+a renewal transaction idle for 2 seconds. The keeper discards a terminated
+connection and reconnects on its next round.
+
+The [execution](sessions.py) keeps a monotonic horizon one second inside
+the confirmed lease. Only committed renewals advance it. An impossible
+remaining duration fails the batch, and an earlier bound moves the watchdog
+forward. Late renewals cannot reopen work. Stop, loss and the runtime
+deadline share a cooperative cancellation scope that includes catalogue
+queries, credential refresh and model binding. Every terminal cause starts
+the 5-second cleanup budget immediately, including while setup unwinds.
+Leaving work can shorten this budget. A second Stop cannot restart it. An
+interrupted synchronous caller closes admission immediately and waits up to
+15 seconds for runner exit. If it cannot confirm exit it leaves settlement
+to expiry. Otherwise renewal continues while the worker retries settlement.
+
+Blocking synchronous tools and shielded work can outlast cancellation.
+Only acknowledgement or expiry releases the slot. A dead worker's last
+lease expires within 60 seconds. Allow another 15 seconds for the control
+sweep and up to 4 seconds for its expiry phase on a healthy stack. Downtime,
+contention and database outages add delay. An outage beyond the horizon
+can end work even while a worker is alive. Check [tool effects](#tool-effects)
 before retrying. Wait for active turns to end before deleting a turn, session or agent.
 
 Deleting the creator clears their attribution and keeps the session and its
@@ -230,6 +265,79 @@ a settings query before the limit takes effect, native commit or rollback,
 or the task lock outside the phases. Measure actual durations. Overlapping
 ticks skip a held task lock.
 
+## Deploying or rolling back turn leases
+
+Complete and verify the [coordinated 4d upgrade](#coordinated-upgrade-4d)
+first so every reader understands interrupted effects. Keep those readers
+on rollback. The lease change needs **no migration or immediate stack
+re-render**. The next `angee stack update` adds
+`connect_timeout=5&tcp_user_timeout=10000` to the stack database URL.
+These limit connection setup to 5 seconds and unacknowledged TCP sends to
+10 seconds where supported. They cannot prevent expiry during an outage.
+
+**Before each hold**, in either direction, pause all sources of submissions
+and approval resumptions. Let in-flight writes commit and keep ingress
+closed. Drain pending deliveries with consumers and control running until
+no `TurnStatus.PENDING` row remains. A queued or reserved delivery can still
+claim a pending turn even when there are no running turns. If draining is
+impossible, fence new claims on every consumer and wait for in-flight claim
+transactions to finish before inspecting the remaining work.
+
+By default, accept expiry recovery for interrupted claims. The supervisor
+can kill a busy prefork child after 10 seconds. For uninterrupted work,
+drain fully and wait for this single query to return false while sources
+remain paused.
+
+```python
+AgentTurn._base_manager.filter(status__in=(TurnStatus.PENDING, *CLAIMED_TURN_STATUSES)).exists()
+```
+
+From the controlling stack root, with the target release in place,
+run the same [chained restart](../../../docs/howto/getstarted.md#restart-the-running-stack)
+in either direction.
+
+```sh
+angee --root "$ANGEE_ROOT" job run compose --chained-restart
+```
+
+If dependencies changed, start the chain at the rendered `deps` or
+`py-sync` job. Keep consumers held through compose and provision. Check
+`/health/ready`, confirm every held service and beat are running, and look
+for `angee.agents.sweep` on control every 15 seconds.
+
+| Interrupted claim | Expected recovery |
+|---|---|
+| 4d worker, running | Original deadline, up to 930 seconds, then failed |
+| Renewing worker, running | Up to 60 seconds from last renewal, then failed |
+| Stopping on either release | Existing shortened deadline, then canceled |
+| Short lease surviving rollback | The 4d sweep honors the short deadline |
+| Fresh claim after rollback | The restored worker grants the original long lease |
+
+**Verify forward.** Once old workers cannot claim, capture **all claimed
+attempts**, including short ones. A 4d lease can have only 40 seconds left.
+Record database time, `pk`, `attempt`, `started_at` and `deadline_at`. Keep
+tracking each original identity across polls. A replacement cannot prove
+renewal of its predecessor.
+
+For each attempt require a terminal state, a missing row, or proof of live
+renewal. Only a running attempt with `deadline_at > captured_deadline_at`
+and `Now() < deadline_at` and `deadline_at <= Now() + TURN_LEASE` in the
+same observation proves renewal. Stopping claims must end or disappear.
+Allow 75 seconds from capture for short attempts and through the captured
+deadline plus 15 seconds for longer ones. Fail verification on any unresolved
+attempt at its limit. At the final check, require every current claim to
+be live and within the 60-second lease. An expired row fails even when it
+satisfies the upper bound.
+
+**Verify rollback.** After restoring 4d, capture claimed rows with
+`deadline_at <= Now() + 60 seconds`, recording the same fields. Verify each
+is terminal or missing within 75 seconds of capture. Long leases are
+expected again and are outside this rollback check. In both directions,
+deletion is impossible while claimed. Restore paused sources and release
+any claim fence only on the target workers after the readiness checks.
+The timing assumes a healthy sweep. Account for control holds, restart
+downtime and contention when investigating a late row.
+
 ## Coordinated upgrade (4d)
 
 Upgrade all 4c processes together in a brief maintenance window. This
@@ -238,10 +346,11 @@ complete the [4c upgrade](#turn-admission-upgrade-4c) first. Use the operator
 at the controlling `ANGEE_ROOT`. Keep the operator, database, broker and
 supervisor running. Use the rendered service and job names on each host.
 
-1. Block submissions and drain active turns and workflow IO. Stop beat,
+1. Block submissions and approval resumptions, let in-flight writes commit
+   and drain pending deliveries, active turns and workflow IO. Stop beat,
    web/ASGI, any frontend server and **every** consumer on every replica,
    including control and custom queues. Use the [maintenance window](#maintenance-window)
-   inventory and stop commands. Leave queued messages in the broker.
+   inventory and stop commands. Leave unrelated queued messages in the broker.
 2. Verify in `angee --root "$ANGEE_ROOT" service list` that no old process
    remains. Keep ingress closed. A worker interrupted during shutdown may
    leave a claim for the sweep. Do not replay its tools.

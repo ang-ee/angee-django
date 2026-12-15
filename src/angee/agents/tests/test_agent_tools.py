@@ -1,5 +1,6 @@
 """The MCP collaboration seam over native agent sessions and current actor grants."""
 
+from time import monotonic
 from typing import Any
 
 import pytest
@@ -230,7 +231,7 @@ def test_native_mutation_after_stop_rolls_back(session, tools, capture_tasks):
     target.with_actor(session.user).grant_record_access("commenter", session.agent.user)
     turn = session.post("Ask")
     claim = drivers.claim(session)
-    sink = sessions.TurnExecution(claim)
+    sink = sessions.TurnExecution(claim, started=monotonic())
     args = {"agent_id": str(target.sqid), "text": "Hello", "idempotency_key": "attempt"}
     with actor_context(claim.principal):
         admission = sink.open_call("id", title="message_agent", raw_input=args)

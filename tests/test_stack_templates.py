@@ -1500,7 +1500,10 @@ def test_dev_stack_external_postgres_uses_server_without_stack_resources(
     }
     assert set(database_nodes) == bundled_nodes
     for (section, name), env in database_nodes.items():
-        assert env["DATABASE_URL"] == f"postgres://app_role:${{secret.db-password}}@{host}:{port}/app_db"
+        assert (
+            env["DATABASE_URL"]
+            == f"postgres://app_role:${{secret.db-password}}@{host}:{port}/app_db?connect_timeout=5&tcp_user_timeout=10000"
+        )
         for key in ("REDIS_URL", "CACHE_URL", "CELERY_BROKER_URL"):
             assert env[key] == bundled[section][name]["env"][key]
 
@@ -1522,7 +1525,7 @@ def test_dev_stack_bundled_postgres_custom_role_and_database_agree(runtime_mode:
     }
     address = "127.0.0.1:${ports.postgres}" if runtime_mode == "process" else "postgres:5432"
     assert stack["services"]["django"]["env"]["DATABASE_URL"] == (
-        f"postgres://app_role:${{secret.db-password}}@{address}/app_db"
+        f"postgres://app_role:${{secret.db-password}}@{address}/app_db?connect_timeout=5&tcp_user_timeout=10000"
     )
     assert stack["secrets"]["db-password"] == {"generated": True, "length": 32}
     assert "pgdata" in stack["persist"]
@@ -1594,7 +1597,10 @@ def test_dev_stack_external_postgres_and_redis_together() -> None:
     assert {"postgres", "redis"}.isdisjoint(stack["services"])
     assert {"postgres", "redis"}.isdisjoint(stack["ports"])
     env = stack["services"]["django"]["env"]
-    assert env["DATABASE_URL"] == "postgres://app_role:${secret.db-password}@127.0.0.1:5433/app_db"
+    assert (
+        env["DATABASE_URL"]
+        == "postgres://app_role:${secret.db-password}@127.0.0.1:5433/app_db?connect_timeout=5&tcp_user_timeout=10000"
+    )
     assert env["REDIS_URL"] == "redis://127.0.0.1:6379/6"
     assert env["CELERY_BROKER_URL"] == "redis://127.0.0.1:6379/7"
 
@@ -1937,7 +1943,10 @@ def test_dev_stack_docker_mode_is_containerized_framework_dev() -> None:
     assert stack["jobs"]["provision"]["depends_on"] == ["compose", "makemigrations", "postgres"]
     assert stack["jobs"]["operator-schema"]["depends_on"] == ["operator", "compose"]
     assert "codegen" not in stack["jobs"]
-    assert django["env"]["DATABASE_URL"] == "postgres://angee:${secret.db-password}@postgres:5432/angee"
+    assert (
+        django["env"]["DATABASE_URL"]
+        == "postgres://angee:${secret.db-password}@postgres:5432/angee?connect_timeout=5&tcp_user_timeout=10000"
+    )
     assert django["env"]["ANGEE_OPERATOR_URL"] == "http://operator:9000"
     assert django["ready"] == DJANGO_READY
     assert django["after"] == ["provision"]

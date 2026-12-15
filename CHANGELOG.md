@@ -10,6 +10,21 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Renewable agent turn leases and a breaking runtime contract.** Celery
+  workers renew 60-second database leases. Stop normally reaches silent work
+  within 5 seconds and the control sweep recovers a crashed worker's turn in
+  about 75 seconds. SQLite compares deadlines at millisecond precision.
+  Runtimes enter `SessionUpdateSink.runner(deadline)` first, delegate through
+  wrappers and call `require_live()` between blocking setup phases inside
+  the work scope. Stop and lease loss immediately bound cleanup. Only
+  committed renewals can extend work, and confirmed expiry retires the
+  registration across database clock corrections. Remove independent
+  runner timeouts and publish buffered answers only after teardown. After
+  verifying 4d, drain pending deliveries or fence claims before the
+  [chained restart and direction-specific checks](src/angee/agents/README.md#deploying-or-rolling-back-turn-leases).
+  No migration or immediate re-render is required. The next `angee stack update`
+  applies the PostgreSQL connection and TCP timeouts.
+
 - **Breaking change to agent tools and MCP writes (4d).** Runtimes enter
   `SessionUpdateSink.runner(deadline)`, call `checkpoint()` before model
   requests, obtain a `ToolAdmission` from `open_call`, then `dispatch` once.

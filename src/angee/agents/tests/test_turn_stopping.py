@@ -86,7 +86,7 @@ def test_turn_transition_writes_its_companion_fields_once(session, operation):
     if claimed is not None:
         assert claimed.turn.started_at == turn.started_at
         assert claimed.turn.deadline_at == turn.deadline_at
-        assert turn.deadline_at - turn.started_at == task_claim_lease()
+        assert turn.deadline_at - turn.started_at == min(models.TURN_LEASE, task_claim_lease())
         assert turn.admission_deadline is None or turn.started_at < turn.admission_deadline
     elif operation in ("revoked", "deadline"):
         assert (turn.status, turn.admission_refusal, turn.attempt) == (TurnStatus.CANCELED, operation, 0)

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Any
 
@@ -68,6 +69,12 @@ class TrackedToolUpdates:
     def __init__(self, emit: SessionUpdateSink) -> None:
         self._emit = emit
         self._refused: dict[str, str] = {}
+
+    def runner(self, deadline: float) -> AbstractAsyncContextManager[AbstractAsyncContextManager[None]]:
+        return self._emit.runner(deadline)
+
+    def require_live(self) -> None:
+        self._emit.require_live()
 
     def __call__(self, update: dict[str, Any]) -> None:
         self._emit(update)

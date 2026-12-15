@@ -57,7 +57,7 @@ def execution(session):
     session.post("One attempt")
     claim = drivers.claim(session)
     with actor_context(claim.principal):
-        yield sessions.TurnExecution(claim)
+        yield sessions.TurnExecution(claim, started=monotonic())
 
 
 def test_open_call_commits_the_opening_before_returning(execution):
@@ -309,7 +309,7 @@ def test_admission_flush_failure_keeps_a_recoverable_final_batch(execution, afte
 def test_fresh_decisions_refuse_stale_claims(session, action, ending):
     session.post("Fence")
     claim = drivers.claim(session)
-    sink = sessions.TurnExecution(claim)
+    sink = sessions.TurnExecution(claim, started=monotonic())
     with actor_context(claim.principal):
         if action in ("dispatch", "guard"):
             handle = admit(sink)
@@ -338,7 +338,7 @@ def test_governor_precedes_the_last_claim_read(session, answer):
     session.post("Bound", admission=models.AdmissionBinding(session.agent, 7, timezone.now() + timedelta(minutes=1)))
     with drivers.governor(True):
         claim = drivers.claim(session)
-    sink = sessions.TurnExecution(claim)
+    sink = sessions.TurnExecution(claim, started=monotonic())
 
     def expire():
         drivers.expire(claim.turn)
@@ -366,7 +366,8 @@ def test_live_q_is_shared(execution):
         assert predicate.call_count == 2 and not calls
 
 
-def test_interrupted_bridge_is_left_to_expiry(session, runner):
+def test_interrupted_bridge_is_left_to_expiry(session, runner, monkeypatch):
+    monkeypatch.setattr(sessions, "RUNNER_EXIT_SECONDS", 0.05)
     turn = session.post("Worker interrupted")
     loop = asyncio.new_event_loop()
 
@@ -444,7 +445,9 @@ def test_finish_during_opening_flush_keeps_first_cause(execution, monkeypatch, l
         if latched:
             with pytest.raises(TurnStopped, match="invalid"):
                 execution(OPENING)
-        final = execution.finish()
+        with pytest.raises(RuntimeError, match="race"):
+            execution.finish(wait=0)
+        final = execution.finish(wait=0)
         assert final.journal is None
         assert final.stopped.reason == ("invalid" if latched else "unsaved")
         return append(claim, batch, opening=opening)

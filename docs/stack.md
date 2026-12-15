@@ -264,8 +264,12 @@ free connection before raising a pool timeout error. Confirm the bound under a
 page burst with a live subscription. Size the stack so **`serve_workers ×
 db_pool_max_size + Celery connections + management-job connections ≤ PostgreSQL
 max_connections`**, with headroom for administration. The actual worker count is CPU count when the
-input is zero. Celery and one-shot management jobs have no pool and close
-connections after use; development also has no pool. Django persistent
+input is zero. Include one extra [turn keeper connection](../src/angee/agents/README.md#turn-leases)
+per Celery process executing agent turns, shared by its task threads and
+closed when idle. Before either deployment hold, drain pending deliveries
+or fence new claims. Follow the [forward and rollback checks](../src/angee/agents/README.md#deploying-or-rolling-back-turn-leases)
+for surviving attempts. Celery and one-shot management jobs have no pool
+and close connections after use. Development also has no pool. Django persistent
 connections remain disabled under ASGI. A `DATABASE_URL` that supplies
 non-zero `CONN_MAX_AGE` fails when the pool is enabled; zero is accepted by
 Django's native pool. An explicit `DATABASES` project

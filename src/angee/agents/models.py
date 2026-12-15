@@ -22,7 +22,9 @@ from copy import copy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from functools import reduce
 from itertools import groupby, islice
+from operator import or_
 from time import monotonic
 from types import MappingProxyType
 from typing import (
@@ -49,15 +51,16 @@ from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from django.db import (
+    DatabaseError,
     DataError,
     InterfaceError,
     OperationalError,
-    close_old_connections,
     connection,
     models,
     transaction,
 )
 from django.db.models.functions import Least, Now, TruncSecond
+from django.db.models.lookups import GreaterThan, LessThanOrEqual
 from django.utils.timezone import is_aware
 from django_compose.models import Composable
 from fastmcp.tools import Tool
@@ -81,6 +84,7 @@ from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import RequestUsage, RunUsage
 from pydantic_core import PydanticCustomError
 from rebac import SubjectRef, actor_context, current_actor, generic_target, system_context, to_subject_ref
+from rebac.actors import current_sudo_reason
 from rebac.mixins import RebacModelBase
 
 from angee.agents.backends import InferenceBackend, TransientInferenceError
@@ -108,6 +112,7 @@ from angee.agents.resources import AgentResource
 from angee.agents.runners import TurnOutcome, TurnStopped
 from angee.agents.runtimes import AgentRuntime, operator_secret_ref
 from angee.base.deadlines import bounded_effects, effect_deadline
+from angee.base.expressions import ComparableInstant
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
 from angee.base.fields.text import DiagnosticTextField
@@ -132,6 +137,7 @@ from angee.base.transactions import (
     StatementDeadlineExceeded,
     atomic_with_lock_timeout,
     database_timeout,
+    is_connection_lost,
     is_lock_timeout,
     sqlstate,
     statement_deadline,
@@ -471,6 +477,11 @@ ACTIVE_TURN_DELETE_MESSAGE = (
 )
 
 TURN_ADMISSION_LOCK_TIMEOUT = timedelta(seconds=5)
+LEASE_REASON = "agents.turn.lease"
+TURN_LEASE = timedelta(seconds=60)
+TURN_LEASE_BATCH = 100
+TURN_LEASE_IDLE_TIMEOUT = timedelta(seconds=2)
+TURN_LEASE_STATEMENT_TIMEOUT = timedelta(seconds=2)
 TURN_STOP_GRACE = timedelta(seconds=60)
 TURN_DISPATCH_AGE = timedelta(seconds=60)
 TURN_SWEEP_PAGE = 100
@@ -486,6 +497,18 @@ journal_logger = logging.getLogger("angee.agents.journal")
 
 class OpeningCommitUnconfirmed(Exception):
     """The durable opening exited without running its first commit callback."""
+
+
+class Renewal(StrEnum):
+    """Disposition of one exact attempt at the end of a committed renewal."""
+
+    DELETED = "deleted"
+    SUPERSEDED = "superseded"
+    STOP_REQUESTED = "stop_requested"
+    ENDED = "ended"
+    EXPIRED = "expired"
+    RENEWED = "renewed"
+    BUSY = "busy"
 
 
 class JournalResult(StrEnum):
@@ -551,10 +574,17 @@ class TurnClaim:
     principal: SubjectRef
     journal_start: int
     turn: AgentTurn = field(compare=False, repr=False)
+    renewal_floor: datetime | None = field(default=None, compare=False, repr=False)
+    """Database start projected to the keeper's batch sample, independent of later clock steps."""
 
     def __post_init__(self) -> None:
         if self.attempt < 1 or not isinstance(self.token, UUID):
             raise ValueError("A turn claim needs a positive attempt and a token.")
+
+    @property
+    def key(self) -> tuple[int, int]:
+        """Process-local registration key. Database ownership additionally requires the token."""
+        return self.turn_id, self.attempt
 
     def identity(self) -> models.Q:
         """Select only this execution, even if a turn id is reused."""
@@ -564,6 +594,36 @@ class TurnClaim:
         """Match a locked row by primary key, attempt and token."""
 
         return (turn.pk, turn.attempt, turn.claim_token) == (self.turn_id, self.attempt, self.token)
+
+    def classify_renewal(
+        self,
+        row: tuple[int, UUID | None, str, datetime | None, datetime, bool] | None,
+        *,
+        locked: bool,
+    ) -> tuple[Renewal, timedelta | None]:
+        """Classify the committed observation, including changes that raced a skipped lock."""
+        if row is None:
+            return Renewal.DELETED, None
+        attempt, token, status, deadline, now, live = row
+        if (attempt, token) != (self.attempt, self.token):
+            return Renewal.SUPERSEDED, None
+        if status == TurnStatus.STOPPING:
+            return Renewal.STOP_REQUESTED, None
+        if status != TurnStatus.RUNNING:
+            return Renewal.ENDED, None
+        if not live:
+            return Renewal.EXPIRED, None
+        if not locked:
+            return Renewal.BUSY, None
+        assert deadline is not None
+        remaining = deadline - now
+        if not timedelta() < remaining <= TURN_LEASE:
+            raise RuntimeError(f"Impossible remaining turn lease: {remaining}.")
+        if self.renewal_floor is not None:
+            # A step before the UPDATE can move the deadline earlier even when the
+            # classification still sees a full lease. Only the local budget shrinks.
+            remaining = max(timedelta(), deadline - max(now, self.renewal_floor))
+        return Renewal.RENEWED, remaining
 
 
 @dataclass(frozen=True, slots=True)
@@ -642,6 +702,8 @@ def _decide(
         return TurnStatus.FAILED, TURN_PROGRESS_UNSAVED_MESSAGE
     if reason == "revoked":
         return TurnStatus.FAILED, TURN_REVOKED_MESSAGE
+    if reason == "horizon":
+        return TurnStatus.FAILED, TURN_LOST_MESSAGE
     if reason == "stop":
         logger.error("A stopped agent turn is still running at settlement.")
     if reason is not None or outcome is None:
@@ -3068,17 +3130,6 @@ _CYCLES: dict[str, tuple[int, int | None]] = {"expired": (0, None), "sent": (0, 
 """Last visited and frozen upper pk per phase. The control task lock serializes this process's cycles."""
 
 
-def _connection_lost(error: OperationalError) -> bool:
-    """A new connection would no longer own the advisory task lock."""
-    # A health check would itself issue an unbounded SELECT outside the savepoint.
-    native = connection.connection
-    return (
-        native is None
-        or (sqlstate(error) or "").startswith("08")
-        or (connection.vendor == "postgresql" and native.closed)
-    )
-
-
 class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[SessionT]):
     """Create conversations under the caller's native REBAC create gate."""
 
@@ -3109,9 +3160,9 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
                 except Exception as error:
                     sweep_logger.exception("Agent turn sweep phase %s failed.", name)
                     if isinstance(error, InterfaceError) or (
-                        isinstance(error, OperationalError) and _connection_lost(error)
+                        isinstance(error, DatabaseError) and is_connection_lost(error)
                     ):
-                        close_old_connections()
+                        connection.close()
                         break
         return counts
 
@@ -3174,7 +3225,7 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
                         except StatementDeadlineExceeded, InterfaceError:
                             raise
                         except OperationalError as error:
-                            if _connection_lost(error):
+                            if is_connection_lost(error):
                                 raise
                             if is_lock_timeout(error):
                                 busy += 1
@@ -4008,6 +4059,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
 
     system_written = ('update',)
     system_write_reasons = (
+        LEASE_REASON,
         "agents.turn.runtime",
         "agents.turn.post",
         "agents.session.claim",
@@ -4127,7 +4179,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
     @staticmethod
     def live_q(now: models.Expression = Now()) -> models.Q:
         """The shared database-time deadline predicate for a live claim."""
-        return models.Q(deadline_at__gt=now)
+        return models.Q(GreaterThan(ComparableInstant("deadline_at"), ComparableInstant(now)))
 
     @classmethod
     def claim_is_live(cls, claim: TurnClaim) -> bool:
@@ -4173,14 +4225,78 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         return bool(answers) and all(answer is True for answer in answers)
 
     @staticmethod
-    def expired_q() -> models.Q:
+    def expired_q(now: models.Expression = Now()) -> models.Q:
         """Select claims whose database deadline has elapsed."""
-        return models.Q(status__in=CLAIMED_TURN_STATUSES, deadline_at__lte=Now())
+        return models.Q(
+            LessThanOrEqual(ComparableInstant("deadline_at"), ComparableInstant(now)),
+            status__in=CLAIMED_TURN_STATUSES,
+        )
+
+    @classmethod
+    def renew_claims(cls, claims: Sequence[TurnClaim]) -> dict[tuple[int, int], tuple[Renewal, timedelta | None]]:
+        """Renew an exact batch without waiting for row locks. Return only committed lease observations."""
+        if current_sudo_reason() != LEASE_REASON:
+            raise PermissionDenied("Lease renewal runs only in the turn keeper's system scope.")
+        if len(claims) > TURN_LEASE_BATCH or len({claim.key for claim in claims}) != len(claims):
+            raise ValueError(f"At most {TURN_LEASE_BATCH} distinct (turn, attempt) pairs per renewal.")
+        if not claims:
+            return {}
+        if connection.in_atomic_block or not connection.get_autocommit():
+            raise RuntimeError("Lease renewal must own its transaction in autocommit mode.")
+
+        exact = reduce(or_, (claim.identity() for claim in claims))
+        rows = cls._base_manager
+        running = rows.filter(cls.live_q(), exact, status=TurnStatus.RUNNING)
+        committed: dict[tuple[int, int], tuple[Renewal, timedelta | None]] = {}
+        with (
+            transaction.atomic(durable=True),
+            database_timeout(TURN_LEASE_IDLE_TIMEOUT, setting="idle_in_transaction_session_timeout", restore=False),
+            database_timeout(RECOVERY_LOCK_TIMEOUT, setting="lock_timeout", restore=False),
+            database_timeout(TURN_LEASE_STATEMENT_TIMEOUT, restore=False),
+            transaction.atomic(),
+        ):
+            locked = set(
+                running.order_by("pk").lock_if_supported(skip_locked=True, no_key=True).values_list("pk", flat=True)
+            )
+            if locked:
+                running.filter(pk__in=locked).owner_update(
+                    deadline_at=Least(Now() + TURN_LEASE, models.F("started_at") + task_claim_lease())
+                )
+            current = {
+                pk: (attempt, token, status, deadline, now, live)
+                for pk, attempt, token, status, deadline, now, live in rows.filter(
+                    pk__in={claim.turn_id for claim in claims}
+                )
+                .order_by()
+                .values_list(
+                    "pk",
+                    "attempt",
+                    "claim_token",
+                    "status",
+                    "deadline_at",
+                    Now(),
+                    models.ExpressionWrapper(cls.live_q(), output_field=models.BooleanField()),
+                )
+            }
+            results = {
+                claim.key: claim.classify_renewal(current.get(claim.turn_id), locked=claim.turn_id in locked)
+                for claim in claims
+            }
+            # A rollback-only savepoint can exit without raising. Publish its nonempty batch only on commit.
+            transaction.on_commit(lambda: committed.update(results))
+        if not committed:
+            raise transaction.TransactionManagementError("The turn lease renewal did not commit.")
+        return committed
 
     @staticmethod
     def dispatch_due_q() -> models.Q:
         """Match a missing or overdue head reservation, both at selection and at repair."""
         return models.Q(dispatched_at__isnull=True) | models.Q(dispatched_at__lte=Now() - TURN_DISPATCH_AGE)
+
+    @classmethod
+    def has_persistence_validation(cls, *, reason: str | None) -> bool:
+        """Our additional check only governs inserts. Hydrate updates for any composed validator."""
+        return cls.validate_persistence is not AgentTurn.validate_persistence
 
     def validate_persistence(
         self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
@@ -4600,7 +4716,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         self.claim_token = token
         start = started_at or Now()
         self.started_at = start
-        self.deadline_at = start + task_claim_lease()
+        self.deadline_at = start + min(TURN_LEASE, task_claim_lease())
         self.error = ""
         self.transition_fields = {"error", "attempt", "claim_token", "started_at", "deadline_at"}
 

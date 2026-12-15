@@ -142,7 +142,14 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
 
 8. **Converse over ACP.** `AgentSession`/`AgentTurn` persist the chat; `run_session` (`tasks.py`) calls `run_next_turn`, which
    runs one claimed turn outside the transaction under the agent principal through the runtime's
-   `SessionRunner.run_turn`. Enter `async with emit.runner(deadline) as work, work` in the runner task.
+   `SessionRunner.run_turn`. Enter `async with emit.runner(deadline) as work` first in the runner task.
+   Delegate `runner` and `require_live` through sink wrappers. Put catalogue queries, credential refresh,
+   model setup and all work inside `async with work`. Call `emit.require_live()` between blocking phases
+   before starting the next external operation. The cleanup budget starts when a terminal cause is recorded.
+   The sink owns the absolute deadline and cooperative cancellation. Use an outer `AsyncExitStack`
+   inside the runner to tear the model down after work. Publish buffered final text only after
+   successful teardown, before leaving the runner. See the [runner](../../../agents_runtime_pydantic/runner.py)
+   and [turn lease limits](../../README.md#turn-leases).
    Use the supplied [SessionUpdateSink](../../runners.py) for progress, pending proposals and results.
    Call `emit.checkpoint()` just before each model request. After argument validation call
    `admission = emit.open_call(call_id, title=tool, raw_input=args)`. Only this method records
