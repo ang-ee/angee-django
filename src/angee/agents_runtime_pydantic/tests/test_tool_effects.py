@@ -2,16 +2,18 @@
 
 import asyncio
 import json
+import re
 from contextlib import nullcontext
 from threading import Event
 from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import anyio
 import httpx
 import pytest
 import strawberry
-from asgiref.sync import async_to_sync
+from asgiref.sync import async_to_sync, sync_to_async
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.db import OperationalError, connection, transaction
@@ -19,20 +21,22 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import TypeAdapter
-from pydantic_ai import ModelRetry, Tool
+from pydantic_ai import ModelRetry, RunContext, Tool
 from pydantic_ai.exceptions import RunCancelled, SkipToolExecution, ToolFailed
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.models.test import TestModel
+from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets.function import FunctionToolset
 from pydantic_ai.toolsets.wrapper import WrapperToolset
+from pydantic_ai.usage import RunUsage
 from rebac import SubjectRef, system_context
 
 from angee.agents import models as agent_models
 from angee.agents import protocol, sessions
 from angee.agents.runners import TurnStopped
-from angee.agents.testing.drivers import RecordingSink, ready_agent
+from angee.agents.testing.drivers import RecordingSink, lease_round, ready_agent
 from angee.agents.testing.drivers import session as session  # noqa: F401
 from angee.agents_runtime_pydantic import runner, toolsets
 from angee.agents_runtime_pydantic.runner import _DeploymentCheck, _usage_limits
@@ -168,22 +172,43 @@ def access(sink):
     )
 
 
-def remote(sink, server):
-    wrapped = MCPToolset(server, tool_error_behavior="error")
-    return toolsets.ToolGrantToolset(wrapped, access(sink), "external")
+def remote(sink, server, calls=None):
+    calls = calls or toolsets._MCPCalls()
+    mcp = MCPToolset(server, tool_error_behavior="error", prefer_tasks=False, process_tool_call=calls.tag)
+    return toolsets.ToolGrantToolset(mcp, access(sink), "external", mcp, calls)
 
 
-@pytest.mark.parametrize("bounded", [False, True])
-@pytest.mark.parametrize("status", [307, 308])
-def test_remote_redirect_never_replays_a_dispatched_post(monkeypatch, bounded, status):
-    calls = []
+class MCPWire:
+    """Drive the SDK's independent request tasks and serial notification writer."""
 
-    def respond(request):
-        if request.method != "POST":
+    def __init__(self):
+        self.calls = []
+        self.paths = []
+        self.cancelled = []
+        self.order = []
+        self.arrived = asyncio.Queue()
+        self.busy = asyncio.Event()
+        self.release = asyncio.Event()
+        self.task_support = "forbidden"
+        self.redirect = None
+        self.cancel_status = 202
+        self.stop = None
+        self.finish = False
+        self.hang = False
+
+    async def respond(self, request):
+        if request.method == "GET":
             return httpx.Response(405)
+        if request.method == "DELETE":
+            assert request.headers["mcp-session-id"] == "probe-session"
+            self.order.append("delete")
+            return httpx.Response(204)
+        assert request.method == "POST"
         message = json.loads(request.content)
+        headers = {}
         match message["method"]:
             case "initialize":
+                headers["mcp-session-id"] = "probe-session"
                 result = {
                     "protocolVersion": message["params"]["protocolVersion"],
                     "capabilities": {"tools": {}},
@@ -192,27 +217,308 @@ def test_remote_redirect_never_replays_a_dispatched_post(monkeypatch, bounded, s
             case "notifications/initialized":
                 return httpx.Response(202)
             case "tools/list":
-                result = {"tools": [{"name": "probe", "inputSchema": {"type": "object"}}]}
+                result = {
+                    "tools": [
+                        {
+                            "name": "probe",
+                            "inputSchema": {"type": "object"},
+                            "execution": {"taskSupport": self.task_support},
+                        }
+                    ]
+                }
             case "tools/call":
-                calls.append(request.url.path)
-                if len(calls) == 1:
-                    return httpx.Response(status, headers={"Location": "/replay"})
-                result = {"content": [{"type": "text", "text": "saved twice"}]}
+                assert request.headers["mcp-session-id"] == "probe-session"
+                self.paths.append(request.url.path)
+                self.calls.append(message)
+                self.arrived.put_nowait(message)
+                if self.redirect and len(self.calls) == 1:
+                    return httpx.Response(self.redirect, headers={"Location": "/replay"})
+                if self.stop:
+                    await sync_to_async(self.stop)()
+                if not self.finish:
+                    await asyncio.Event().wait()
+                result = {"content": [{"type": "text", "text": "saved"}]}
+            case "notifications/progress":
+                self.busy.set()
+                await self.release.wait()
+                return httpx.Response(202)
+            case "notifications/cancelled":
+                assert request.headers["mcp-session-id"] == "probe-session"
+                self.cancelled.append(message["params"])
+                self.order.append("post")
+                if self.hang:
+                    await asyncio.Event().wait()
+                await asyncio.sleep(0)
+                self.order.append("response")
+                return httpx.Response(self.cancel_status)
             case _:
                 pytest.fail(message["method"])
-        return httpx.Response(200, json={"jsonrpc": "2.0", "id": message["id"], "result": result})
+        return httpx.Response(200, headers=headers, json={"jsonrpc": "2.0", "id": message["id"], "result": result})
 
-    mock = httpx.MockTransport(respond)
+    async def start(self):
+        ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage(), tool_call_id=f"model-{len(self.calls)}")
+        tool = (await self.grant.get_tools(ctx))["probe"]
+        handle = self.sink.open_call(ctx.tool_call_id, title="probe", raw_input={})
+        with toolsets.current_admission.set(handle):
+            task = asyncio.create_task(self.grant.call_tool("probe", {}, ctx, tool))
+        await asyncio.wait_for(self.arrived.get(), 3)
+        return task
+
+    async def block_writer(self):
+        await self.mcp.client.session.send_progress_notification("other", 1)
+        await asyncio.wait_for(self.busy.wait(), 3)
+
+    async def stop_call(self):
+        async with self.grant:
+            task = await self.start()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+
+@pytest.fixture
+def wire(monkeypatch):
+    server = MCPWire()
+    mock = httpx.MockTransport(server.respond)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", mock.handle_async_request)
+    return server
+
+
+@pytest.fixture
+def external(session, wire, caplog):
+    caplog.set_level("INFO", logger=toolsets.__name__)
+    with system_context(reason="fixtures.load"):
+        apps.get_model("agents", "MCPServer").objects.builtin(create=True)
+        server = apps.get_model("agents", "MCPServer").objects.create(name="remote", url="https://remote.example/mcp")
+        session.agent.mcp_servers.add(server)
+        session.agent.mcp_tools.add(apps.get_model("agents", "MCPTool").objects.create(server=server, name="probe"))
+    wire.sink = RecordingSink()
+    _, wire.grant = toolsets.toolsets_for_session(session, wire.sink)
+    leaves = []
+    wire.grant.apply(leaves.append)
+    [wire.mcp] = leaves
+    return wire
+
+
+@pytest.mark.parametrize("bounded", [False, True])
+@pytest.mark.parametrize("status", [307, 308])
+def test_remote_redirect_never_replays_a_dispatched_post(wire, bounded, status):
+    wire.redirect = status
+    wire.finish = True
     server = SimpleNamespace(resolved_url="https://remote.example/mcp", credential_id=None)
-    transport = toolsets._transport_for(server, None)
+    calls = toolsets._MCPCalls()
+    transport = toolsets._transport_for(server, None, calls)
     sink = RecordingSink()
-    outcome = run(sink, remote(sink, transport), bounded=bounded)
-    assert calls == ["/mcp"]
+    outcome = run(sink, remote(sink, transport, calls), bounded=bounded)
+    assert wire.paths == ["/mcp"]
     assert outcome.kind == "completed"
     assert [u["status"] for u in sink if "status" in u] == ["pending", "in_progress", "failed"]
     assert sink[2]["_meta"] == {"angee/outcome": "unknown"}
     assert sink[2]["rawOutput"] == protocol.TOOL_EFFECT_UNCONFIRMED
+
+
+@pytest.mark.parametrize("status", [202, 503])
+def test_stop_sends_cancelled_for_the_inflight_call(external, session, monkeypatch, status, caplog):
+    async def stream(messages, info):
+        if len(messages) == 1:
+            yield {0: DeltaToolCall(name="search_tools", json_args='{"queries":["probe"]}')}
+        else:
+            yield {0: DeltaToolCall(name="probe", json_args="{}", tool_call_id="model-call")}
+
+    def stop():
+        session.stop_turns([turn.pk], actor=session.user)
+        lease_round(sessions.keeper)
+
+    external.stop = stop
+    external.cancel_status = status
+    configure_runtime(monkeypatch, False, FunctionModel(stream_function=stream))
+    turn = session.post("Run the remote tool")
+    sessions.run_next_turn(session.pk)
+    turn.refresh_from_db()
+    assert turn.status == "canceled", turn.error
+    effective = turn.effective_updates()
+    assert turn.has_unknown_effects(effective)
+    assert effective[-1]["rawOutput"] == protocol.TOOL_RESULT_UNKNOWN
+    assert external.cancelled == [{"requestId": external.calls[0]["id"], "reason": "angee: turn stopped"}]
+    if status == 503:
+        assert "503" in caplog.text and "not confirmed sent" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_delayed_writer_acceptance_within_budget_is_sent(external, monkeypatch):
+    entered = asyncio.Event()
+    cancel = external.mcp.client.cancel
+
+    async def notify(*args, **kwargs):
+        entered.set()
+        await cancel(*args, **kwargs)
+
+    monkeypatch.setattr(external.mcp.client, "cancel", notify)
+    async with external.grant:
+        task = await external.start()
+        await external.block_writer()
+        task.cancel()
+        await asyncio.wait_for(entered.wait(), 1)
+        assert not task.done()
+        external.release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert external.order == ["post", "response", "delete"]
+
+
+@pytest.mark.anyio
+async def test_delayed_writer_acceptance_past_budget_unwinds(external, caplog):
+    async with external.grant:
+        task = await external.start()
+        await external.block_writer()
+        began = monotonic()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
+        assert 0.95 <= monotonic() - began < 1.2
+    assert "not confirmed sent" in caplog.text
+    assert external.order == ["delete"]
+
+
+@pytest.mark.anyio
+async def test_hung_cancellation_post_is_bounded(external, caplog):
+    external.hang = True
+    async with external.grant:
+        first, later = await external.start(), await external.start()
+        began = monotonic()
+        for task in (first, later):
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 2)
+        assert 0.95 <= monotonic() - began < 1.2
+    assert external.order == ["post", "delete"]
+    assert caplog.text.count("not confirmed sent") == 2
+
+
+@pytest.mark.anyio
+async def test_parallel_cancellations_share_one_second(external, monkeypatch):
+    deadlines = []
+    cancel = external.mcp.client.cancel
+
+    async def observe(*args, **kwargs):
+        deadlines.append(anyio.current_effective_deadline())
+        await cancel(*args, **kwargs)
+
+    monkeypatch.setattr(external.mcp.client, "cancel", observe)
+    async with external.grant:
+        first, second = await external.start(), await external.start()
+        began = anyio.current_time()
+        first.cancel()
+        second.cancel()
+        results = await asyncio.gather(first, second, return_exceptions=True)
+        assert all(isinstance(error, asyncio.CancelledError) for error in results)
+        assert anyio.current_time() - began < 1
+    assert sorted(p["requestId"] for p in external.cancelled) == [call["id"] for call in external.calls]
+    assert deadlines[0] == pytest.approx(began + 1, rel=0, abs=0.05)
+    assert deadlines[1] == pytest.approx(deadlines[0], rel=0, abs=0.001)
+
+
+@pytest.mark.anyio
+async def test_cancellation_post_precedes_session_delete(external):
+    await external.stop_call()
+    assert external.order == ["post", "response", "delete"]
+
+
+@pytest.mark.anyio
+async def test_required_task_tool_sends_no_cancelled(external, caplog):
+    external.task_support = "required"
+    await external.stop_call()
+    assert "task" in external.calls[0]["params"]
+    assert external.cancelled == []
+    assert caplog.text.count("task-backed") == 1
+
+
+@pytest.mark.anyio
+async def test_task_flag_alone_excludes_cancellation(external, caplog, monkeypatch):
+    external.task_support = "required"
+    direct = external.mcp.direct_call_tool
+
+    async def plain(name, args, *, metadata=None, use_task=False):
+        assert use_task
+        return await direct(name, args, metadata=metadata, use_task=False)
+
+    monkeypatch.setattr(external.mcp, "direct_call_tool", plain)
+    await external.stop_call()
+    assert "task" not in external.calls[0]["params"]
+    assert external.cancelled == []
+    assert caplog.text.count("task-backed") == 1
+
+
+@pytest.mark.anyio
+async def test_capture_refused_when_params_task_present(external, caplog, monkeypatch):
+    direct = external.mcp.direct_call_tool
+
+    async def augmented(name, args, *, metadata=None, use_task=False):
+        assert not use_task
+        return await direct(name, args, metadata=metadata, use_task=True)
+
+    monkeypatch.setattr(external.mcp, "direct_call_tool", augmented)
+    await external.stop_call()
+    assert "task" in external.calls[0]["params"]
+    assert external.cancelled == []
+    assert caplog.text.count("task-backed") == 1
+
+
+@pytest.mark.anyio
+async def test_finished_call_sends_no_cancel(external, monkeypatch):
+    external.finish = True
+    process = external.mcp.process_tool_call
+
+    assert process is not None
+
+    async def stop_after_result(ctx, call, name, args):
+        assert await process(ctx, call, name, args) == "saved"
+        raise TurnStopped("stop")
+
+    monkeypatch.setattr(external.mcp, "process_tool_call", stop_after_result)
+    async with external.grant:
+        with pytest.raises(TurnStopped):
+            await (await external.start())
+    assert external.cancelled == []
+
+
+@pytest.mark.anyio
+async def test_call_tag_is_opaque(external):
+    external.finish = True
+    async with external.grant:
+        for _ in range(2):
+            await (await external.start())
+    tags = [call["params"]["_meta"]["angee/call"] for call in external.calls]
+    assert tags[0] != tags[1]
+    assert all(re.fullmatch("[0-9a-f]{32}", tag) for tag in tags)
+
+
+@pytest.mark.anyio
+async def test_optional_task_tool_runs_as_a_plain_call(external):
+    external.task_support = "optional"
+    await external.stop_call()
+    assert "task" not in external.calls[0]["params"]
+    assert external.cancelled[0]["requestId"] == external.calls[0]["id"]
+
+
+@pytest.mark.anyio
+async def test_cancel_uses_the_live_toolset_client(external):
+    ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
+    assert await external.mcp.for_run(ctx) is external.mcp
+    assert await external.grant.for_run(ctx) is external.grant
+    with patch.object(external.mcp.client, "cancel", wraps=external.mcp.client.cancel) as cancel:
+        await external.stop_call()
+        cancel.assert_awaited_once_with(external.calls[0]["id"], reason="angee: turn stopped")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("version", ["2026-07-28", 20260728])
+async def test_protocol_newer_than_2025_11_25_sends_nothing(external, version):
+    async with external.grant:
+        external.mcp.client.initialize_result.protocolVersion = version
+        await external.stop_call()
+    assert "angee/call" in external.calls[0]["params"]["_meta"]
+    assert external.cancelled == []
 
 
 def test_uncertainty_text_has_no_retry_advice(caplog):
@@ -259,28 +565,27 @@ def test_remote_parsing_failure_passed_through_is_completed(caplog):
     assert outcome.kind == "completed" and sink[2]["status"] == "completed" and "3" in str(sink[2]["rawOutput"])
 
 
+def failing_remote_call(error):
+    sink = RecordingSink()
+    grant = remote(sink, FastMCP("external"))
+    ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage(), tool_call_id="c")
+    tool = grant.mcp.tool_for_tool_def(ToolDefinition(name="probe"), ctx=ctx)
+    handle = sink.open_call("c", title="probe", raw_input={})
+    with toolsets.current_admission.set(handle), patch.object(grant.mcp, "direct_call_tool", side_effect=error):
+        return handle, async_to_sync(grant.call_tool)("probe", {}, ctx, tool)
+
+
 @pytest.mark.parametrize("error", [ToolError("bad"), ValueError("parse"), ModelRetry("try"), TimeoutError(), OSError()])
 def test_remote_tool_outcomes_are_classified(error):
-    sink = RecordingSink()
-    wrapped = SimpleNamespace(call_tool=AsyncMock(side_effect=error))
-    grant = toolsets.ToolGrantToolset(wrapped, access(sink), "external")
-    ctx = SimpleNamespace(tool_call_id="c", tool_call_approved=False)
-    handle = sink.open_call("c", title="probe", raw_input={})
-    with toolsets.current_admission.set(handle):
-        result = async_to_sync(grant.call_tool)("probe", {}, ctx, None)
+    handle, result = failing_remote_call(error)
     assert handle.dispatched and result.return_value == protocol.TOOL_EFFECT_UNCONFIRMED
     assert result.metadata == {"angee/outcome": "unknown"}
 
 
 @pytest.mark.parametrize("error", [TurnStopped("lost"), asyncio.CancelledError()])
 def test_remote_toolsets_propagate_protocol_errors(error):
-    sink = RecordingSink()
-    wrapped = SimpleNamespace(call_tool=AsyncMock(side_effect=error))
-    grant = toolsets.ToolGrantToolset(wrapped, access(sink), "external")
-    handle = sink.open_call("c", title="probe", raw_input={})
-    ctx = SimpleNamespace(tool_call_id="c", tool_call_approved=False)
-    with toolsets.current_admission.set(handle), pytest.raises(type(error)):
-        async_to_sync(grant.call_tool)("probe", {}, ctx, None)
+    with pytest.raises(type(error)):
+        failing_remote_call(error)
 
 
 @pytest.fixture
@@ -458,7 +763,8 @@ def test_validated_skip_cannot_complete_beside_a_real_call(bounded, retry):
     grants = access(sink)
     grants.advertised_tools.return_value = {"probe": False, "sibling": False}
     grants.check.side_effect = check
-    tools = toolsets.ToolGrantToolset(FunctionToolset([probe, sibling]), grants, "external")
+    wrapped = FunctionToolset([probe, sibling])
+    tools = toolsets.ToolGrantToolset(wrapped, grants, "external", wrapped, toolsets._MCPCalls())
     outcome = run(sink, tools, bounded=bounded, model=model)
     assert outcome.kind == "completed"
     assert executed == ([1, "retried"] if retry else [1])

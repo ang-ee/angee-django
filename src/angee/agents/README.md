@@ -145,7 +145,14 @@ read-only hint. Configure the final MCP endpoint directly. The runner never
 follows redirects and reports a redirected call as unknown after dispatch.
 Remote tools remain available. An unconfirmed result carries
 `angee/outcome: unknown` and never invites an automatic retry. A proven
-refusal can be retried. Stop cannot recall a call already sent.
+refusal can be retried.
+
+Stop asks a remote server to cancel a plain call in flight. The call still
+reads **Result unknown**. The server may have acted already or may ignore
+the request. The runner uses plain calls when tasks are optional. Tools
+that require tasks remain available and receive no cancellation notification.
+For MCP through `2025-11-25`, all plain calls on one toolset share up to
+one second to send cancellation before session teardown.
 
 Use [AgentTurn.effective_updates()](models.py) for outcomes. The stored
 `updates` journal is forensic. An interrupted call with a last status of

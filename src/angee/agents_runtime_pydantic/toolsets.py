@@ -9,14 +9,18 @@ pydantic-ai's toolset contract. Remote servers keep pydantic-ai's MCP transport.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections import defaultdict
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import partial
+from secrets import token_hex
+from time import monotonic
 from typing import Any
 
+import anyio
 import httpx
 from asgiref.sync import sync_to_async
 from django.apps import apps
@@ -28,7 +32,8 @@ from mcp.shared._httpx_utils import create_mcp_http_client
 from mcp.types import TextContent
 from pydantic_ai import RunContext
 from pydantic_ai.exceptions import ModelRetry, RunCancelled, ToolFailed
-from pydantic_ai.mcp import MCPToolset
+from pydantic_ai.mcp import CallToolFunc, MCPToolset
+from pydantic_ai.mcp import ToolResult as MCPToolResult
 from pydantic_ai.messages import ToolReturn
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset, FilteredToolset, ToolsetTool
@@ -78,11 +83,17 @@ def unknown_result(message: str = TOOL_EFFECT_UNCONFIRMED) -> ToolReturn[str]:
 
 
 async def _dispatch(
-    execution: SessionUpdateSink, ctx: RunContext[Any], name: str, args: dict[str, Any],
+    execution: SessionUpdateSink,
+    ctx: RunContext[Any],
+    name: str,
+    args: dict[str, Any],
 ) -> ToolAdmission:
     admission = current_admission.get()
     await sync_to_async(execution.dispatch, thread_sensitive=True)(
-        admission, call_id=ctx.tool_call_id or "", tool=name, args=args,
+        admission,
+        call_id=ctx.tool_call_id or "",
+        tool=name,
+        args=args,
     )
     assert admission is not None
     return admission
@@ -95,7 +106,11 @@ class DispatchedToolset(WrapperToolset[Any]):
     execution: SessionUpdateSink
 
     async def call_tool(
-        self, name: str, tool_args: dict[str, Any], ctx: RunContext[Any], tool: ToolsetTool[Any],
+        self,
+        name: str,
+        tool_args: dict[str, Any],
+        ctx: RunContext[Any],
+        tool: ToolsetTool[Any],
     ) -> Any:
         await _dispatch(self.execution, ctx, name, tool_args)
         try:
@@ -131,8 +146,12 @@ class ToolGrantAccess:
 
         granted = await self.granted_ids()
         return await sync_to_async(allowed_tools, thread_sensitive=True)(
-            self.agent, server_sqid, names, advertised_ids=granted,
-            selected_only=self.selected_only, session=self.session,
+            self.agent,
+            server_sqid,
+            names,
+            advertised_ids=granted,
+            selected_only=self.selected_only,
+            session=self.session,
             allows_approval=not self.selected_only,
         )
 
@@ -148,8 +167,12 @@ class ToolGrantAccess:
                     raise PermissionDenied("The conversation is unavailable.")
                 restricted = restricted or session.agent.runtime_backend.native_read_tools_only
             allowed = allowed_tools(
-                self.agent, server_sqid, (tool_name,), selected_only=restricted,
-                allows_approval=approved and not restricted, session=session,
+                self.agent,
+                server_sqid,
+                (tool_name,),
+                selected_only=restricted,
+                allows_approval=approved and not restricted,
+                session=session,
             )
             if not allowed:
                 raise PermissionDenied(f"Agent may not use tool {tool_name!r}.")
@@ -192,9 +215,7 @@ class AngeeToolset(AbstractToolset[Any]):
                     parameters_json_schema=registered.parameters,
                     return_schema=registered.output_schema,
                     kind="unapproved" if advertised[name] else "function",
-                    defer_loading=(
-                        not self.access.selected_only and ALWAYS_LOADED_TOOL_TAG not in registered.tags
-                    ),
+                    defer_loading=(not self.access.selected_only and ALWAYS_LOADED_TOOL_TAG not in registered.tags),
                     metadata={
                         "annotations": annotations.model_dump(mode="json", by_alias=True, exclude_none=True),
                     },
@@ -262,13 +283,120 @@ class AngeeToolset(AbstractToolset[Any]):
         return value
 
 
+MCP_CANCEL_SEND_SECONDS = 1.0
+"""Total time for a toolset's Stop notifications, including the serial HTTP writer."""
+
+
+@dataclass
+class _MCPCall:
+    task_backed: bool
+    request_id: str | int | None = None
+
+
+_current_call: ContextVar[_MCPCall] = ContextVar("mcp_call")
+
+
+class _MCPCalls:
+    """Join admitted calls to the SDK writer's JSON-RPC ids for one static MCP toolset."""
+
+    def __init__(self) -> None:
+        self.live: dict[str, _MCPCall] = {}
+        self.sending: dict[str | int, asyncio.Event] = {}
+        self.deadline: float | None = None
+
+    async def tag(
+        self,
+        ctx: RunContext[Any],
+        call: CallToolFunc,
+        name: str,
+        args: dict[str, Any],
+    ) -> MCPToolResult:
+        slot = _current_call.get()
+        tag = token_hex(16)
+        self.live[tag] = slot
+        try:
+            result = await call(name, args, metadata={"angee/call": tag})
+            slot.request_id = None  # A later interruption during result processing cannot cancel a finished call.
+            return result
+        finally:
+            del self.live[tag]
+
+    async def request(self, request: httpx.Request) -> None:
+        if request.method != "POST":
+            return
+        try:
+            message = json.loads(request.content)
+        except httpx.RequestNotRead, ValueError, RecursionError:
+            return
+        match message:
+            case {
+                "method": "tools/call",
+                "id": (int() | str()) as request_id,
+                "params": {"_meta": {"angee/call": str() as tag}} as params,
+            }:
+                if slot := self.live.get(tag):
+                    if "task" in params:
+                        slot.task_backed = True
+                    elif not slot.task_backed:
+                        slot.request_id = request_id
+            case {"method": "notifications/cancelled", "params": {"requestId": (int() | str()) as target}}:
+                if target in self.sending:
+                    request.extensions["angee/cancel"] = target
+
+    async def response(self, response: httpx.Response) -> None:
+        target = response.request.extensions.get("angee/cancel")
+        if target is not None and (sent := self.sending.get(target)):
+            sent.set()
+            if not response.is_success:
+                logger.info("MCP cancellation POST returned HTTP %s.", response.status_code)
+
+    async def cancel(self, mcp: MCPToolset[Any], slot: _MCPCall) -> None:
+        if slot.task_backed:
+            logger.info("Skipping MCP cancellation for a task-backed call.")
+            return
+        request_id = slot.request_id
+        if request_id is None:
+            return
+        initialized = mcp.client.initialize_result
+        version = initialized.protocolVersion if initialized is not None else None
+        if not isinstance(version, str) or version > "2025-11-25":
+            return
+
+        if self.deadline is None:
+            self.deadline = monotonic() + MCP_CANCEL_SEND_SECONDS
+        sent = self.sending[request_id] = asyncio.Event()
+        try:
+            remaining = self.deadline - monotonic()
+            if remaining <= 0:
+                return
+            with anyio.move_on_after(remaining, shield=True):
+                await mcp.client.cancel(request_id, reason="angee: turn stopped")
+                # Client.cancel only hands off to the SDK's memory stream.
+                await sent.wait()
+        except Exception:
+            # A closed session must never replace the original interruption.
+            pass
+        finally:
+            del self.sending[request_id]
+            if not sent.is_set():
+                logger.info("MCP cancellation not confirmed sent.")
+
+
 @dataclass
 class ToolGrantToolset(WrapperToolset[Any]):
     """Apply the same REBAC grant gate to an external MCP toolset."""
 
     access: ToolGrantAccess
     server_sqid: str
+    mcp: MCPToolset[Any]
+    calls: _MCPCalls
     _redirect: httpx.HTTPStatusError | None = field(default=None, init=False, repr=False)
+
+    async def for_run(self, ctx: RunContext[Any]) -> ToolGrantToolset:
+        """The static transport and its cancellation target must share one live client."""
+        if await super().for_run(ctx) is not self:
+            raise RuntimeError("Remote tool cancellation requires a static MCP toolset.")
+        return self
 
     async def __aexit__(self, *args: Any) -> bool | None:
         try:
@@ -309,9 +437,12 @@ class ToolGrantToolset(WrapperToolset[Any]):
         except (DjangoPermissionDenied, PermissionDenied) as error:
             raise ToolRefused("You no longer have permission to use this tool.") from error
         await _dispatch(self.access.execution, ctx, name, tool_args)
+        slot = _MCPCall(task_backed=bool((tool.tool_def.metadata or {}).get("task")))
         try:
-            return await self.wrapped.call_tool(name, tool_args, ctx, tool)
+            with _current_call.set(slot):
+                return await self.wrapped.call_tool(name, tool_args, ctx, tool)
         except TurnStopped, asyncio.CancelledError:
+            await self.calls.cancel(self.mcp, slot)
             raise
         except Exception as error:
             if isinstance(error, httpx.HTTPStatusError) and error.response.is_redirect:
@@ -333,17 +464,22 @@ def toolsets_for_session(session: Any, execution: SessionUpdateSink) -> list[Any
         return [native]
 
     selected: dict[Any, set[str]] = defaultdict(set)
-    external = agent.mcp_tools.system_context(reason="agents.runtime.tool_catalogue").filter(enabled=True).exclude(
-        server_id=builtin.pk,
-    ).exclude(pk__in=session.disabled_tool_ids())
+    external = (
+        agent.mcp_tools.system_context(reason="agents.runtime.tool_catalogue")
+        .filter(enabled=True)
+        .exclude(server_id=builtin.pk)
+        .exclude(pk__in=session.disabled_tool_ids())
+    )
     for server_id, name in external.values_list("server_id", "name"):
         selected[server_id].add(name)
 
     execution.require_live()
     toolsets: list[Any] = [native]
-    for server in agent.mcp_servers.system_context(reason="agents.runtime.server_catalogue").select_related(
-        "credential",
-    ).order_by("name"):
+    for server in (
+        agent.mcp_servers.system_context(reason="agents.runtime.server_catalogue")
+        .select_related("credential")
+        .order_by("name")
+    ):
         if server.builtin == BUILTIN_MCP_ANGEE:
             continue
         names = selected.get(server.pk)
@@ -351,12 +487,16 @@ def toolsets_for_session(session: Any, execution: SessionUpdateSink) -> list[Any
             continue
         # Resolving transport authorization may refresh this server's credential.
         execution.require_live()
-        transport = _transport_for(server, agent)
-        toolset: AbstractToolset[Any] = MCPToolset(
-            transport, id=str(server.sqid), tool_error_behavior="error",
-        ).defer_loading()
-        filtered = FilteredToolset(toolset, filter_func=_tool_filter(frozenset(names)))
-        toolsets.append(ToolGrantToolset(filtered, access, str(server.sqid)))
+        calls = _MCPCalls()
+        mcp: MCPToolset[Any] = MCPToolset(
+            _transport_for(server, agent, calls),
+            id=str(server.sqid),
+            tool_error_behavior="error",
+            prefer_tasks=False,
+            process_tool_call=calls.tag,
+        )
+        filtered = FilteredToolset(mcp.defer_loading(), filter_func=_tool_filter(frozenset(names)))
+        toolsets.append(ToolGrantToolset(filtered, access, str(server.sqid), mcp, calls))
     return toolsets
 
 
@@ -385,10 +525,11 @@ def _bounded_tool_result(value: Any, *, writer: bool) -> Any:
     if len(serialized) <= MAX_TOOL_RESULT_CHARS:
         return value
     marker = _WRITE_TRUNCATED if writer else TOOL_RESULT_TRUNCATED
-    return serialized[:MAX_TOOL_RESULT_CHARS - len(marker)] + marker
+    return serialized[: MAX_TOOL_RESULT_CHARS - len(marker)] + marker
 
 
 def _mcp_http_client(
+    calls: _MCPCalls,
     headers: dict[str, str] | None = None,
     timeout: httpx.Timeout | None = None,
     auth: httpx.Auth | None = None,
@@ -398,10 +539,12 @@ def _mcp_http_client(
     client = create_mcp_http_client(headers=headers, timeout=timeout, auth=auth)
     # MCP follows same-origin redirects itself even with HTTPX redirect following off.
     client.max_redirects = 0
+    client.event_hooks["request"].append(calls.request)
+    client.event_hooks["response"].append(calls.response)
     return client
 
 
-def _transport_for(server: Any, agent: Any) -> StreamableHttpTransport:
+def _transport_for(server: Any, agent: Any, calls: _MCPCalls) -> StreamableHttpTransport:
     """Return the owner-native HTTP transport ``agent`` uses for one MCP server row.
 
     The server owns the ``Authorization`` it receives, freshness included
@@ -414,7 +557,7 @@ def _transport_for(server: Any, agent: Any) -> StreamableHttpTransport:
     headers: dict[str, str] | None = None
     if server.credential_id:
         headers = {"Authorization": server.authorization_for(agent)}
-    return StreamableHttpTransport(url, headers=headers, httpx_client_factory=_mcp_http_client)
+    return StreamableHttpTransport(url, headers=headers, httpx_client_factory=partial(_mcp_http_client, calls))
 
 
 def _tool_filter(names: frozenset[str]) -> Callable[[Any, Any], bool]:

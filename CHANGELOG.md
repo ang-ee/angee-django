@@ -10,6 +10,13 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[Stop requests cancellation of remote MCP calls](src/angee/agents/README.md#tool-effects).**
+  Workers send `notifications/cancelled` for plain calls in flight. Tools
+  with optional task support now run as plain calls. Tools that require
+  tasks remain available without wire cancellation. Unconfirmed effects
+  still read **Result unknown**. Old and new workers can run together.
+  No migration or stack re-render is needed.
+
 - **[Stage Celery lanes before routing](docs/howto/getstarted.md#stage-celery-lane-changes).**
   On Step 4 stacks, `angee stack update --template` leaves routing off.
   Verify subscriptions before enabling it. New stacks pass
