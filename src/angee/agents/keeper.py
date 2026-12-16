@@ -1,4 +1,4 @@
-"""Renew registered turns on one independent connection per Celery execution process."""
+"""Renew registered turns and observe Stop on one connection per Celery execution process."""
 
 from __future__ import annotations
 
@@ -16,16 +16,32 @@ from celery.exceptions import SoftTimeLimitExceeded
 from django.db import DatabaseError, InterfaceError, connection
 from rebac import system_context
 
-from angee.agents.models import LEASE_REASON, TURN_LEASE_BATCH, Renewal
+from angee.agents.models import LEASE_REASON, TURN_LEASE_BATCH, TURN_STOP_POLL_TIMEOUT, Renewal
 from angee.base.transactions import is_connection_lost
 from angee.jobs import drain
 
 if TYPE_CHECKING:
+    from angee.agents.runners import StopReason
     from angee.agents.sessions import TurnExecution
 
 TURN_LEASE_RENEW_SECONDS = 5
 TURN_LEASE_BUSY_RETRY_SECONDS = 1
+TURN_STOP_POLL_SECONDS = 1
+# Allow setup time and leave scheduling slack for the last poll before a five-second renewal.
+TURN_STOP_POLL_BUDGET = TURN_STOP_POLL_TIMEOUT.total_seconds() + 0.4
 logger = logging.getLogger("angee.agents.lease")
+
+
+def _close_lost_connection(error: Exception) -> None:
+    if isinstance(error, DatabaseError | InterfaceError) and is_connection_lost(error):
+        connection.close()
+
+
+def _interrupt(execution: TurnExecution, reason: StopReason) -> None:
+    try:
+        execution.interrupt(reason)
+    except Exception:  # noqa: BLE001 - keep interrupting the remaining runners
+        logger.exception("Could not interrupt turn %s attempt %s.", *execution.claim.key)
 
 
 @dataclass
@@ -61,6 +77,9 @@ class TurnKeeper:
         self._draining = False
         self._closing = False
         self._due: float | None = None
+        self._poll_due = 0.0
+        self._poll_failures = 0
+        self._poll_summary_due = 0.0
         self._busy: dict[tuple[int, int], int] = {}
         self._reset_summary()
 
@@ -74,10 +93,7 @@ class TurnKeeper:
             self._draining = True
             snapshot = tuple(self.executions.values())
         for execution in snapshot:
-            try:
-                execution.interrupt("shutdown")
-            except Exception:  # noqa: BLE001 - keep interrupting the remaining runners
-                logger.exception("Could not interrupt turn %s attempt %s.", *execution.claim.key)
+            _interrupt(execution, "shutdown")
 
     def register(self, execution: TurnExecution) -> None:
         key = execution.claim.key
@@ -102,7 +118,9 @@ class TurnKeeper:
                     self.thread = None
                 raise
             if first:
-                self._due = monotonic() + self.renew
+                now = monotonic()
+                self._due = now + self.renew
+                self._poll_due = now + TURN_STOP_POLL_SECONDS
                 self.doorbell.set()
             interrupt = self._draining or drain.draining()
         if interrupt:
@@ -177,18 +195,30 @@ class TurnKeeper:
 
     def _serve(self) -> None:
         while True:
+            poll: tuple[TurnExecution, ...] = ()
             with self.lock:
                 if self._closing:
                     return
                 self.doorbell.clear()
                 idle = not self.executions
                 due = self._due
-                if not idle and (due is None or due <= monotonic()):
-                    self._due = None
-                    due = None
+                now = monotonic()
+                if not idle:
+                    if due is None or due <= now:
+                        # Renewal itself observes Stop, including on a busy retry or wake().
+                        self._due = due = None
+                        self._poll_due = now + TURN_STOP_POLL_SECONDS
+                    elif self._poll_due <= now:
+                        self._poll_due = now + TURN_STOP_POLL_SECONDS
+                        if due - now >= TURN_STOP_POLL_BUDGET:
+                            poll = tuple(self.executions.values())
+                    if due is not None:
+                        due = min(due, self._poll_due)
             if idle:
                 connection.close()
                 self.doorbell.wait()
+            elif poll:
+                self._poll(poll)
             elif due is not None:
                 self.doorbell.wait(max(0, due - monotonic()))
             else:
@@ -197,6 +227,28 @@ class TurnKeeper:
                     # A wake or a new first registration during I/O already set the next time.
                     if self.executions and self._due is None:
                         self._due = monotonic() + delay
+
+    def _poll(self, snapshot: tuple[TurnExecution, ...]) -> None:
+        """Notify only the sampled registrations, even if a key was reused during the read."""
+        try:
+            claims = [execution.claim for execution in snapshot]
+            stopped = type(claims[0].turn).stop_requests(claims)
+        except Exception as error:  # noqa: BLE001 - leave renewal running after a failed read
+            _close_lost_connection(error)
+            self._poll_failures += 1
+            now = monotonic()
+            if self._poll_failures == 1:
+                logger.exception("Turn Stop poll failed.")
+            elif now < self._poll_summary_due:
+                return
+            else:
+                logger.warning("Turn Stop poll still failing.", extra={"poll_failures": self._poll_failures})
+            self._poll_summary_due = now + self.renew
+            return
+        self._poll_failures = 0
+        for execution in snapshot:
+            if execution.claim.key in stopped:
+                _interrupt(execution, "stop")
 
     def round(self) -> _Round:
         """Renew a snapshot, including attempts still settling. Isolate batch and notification failures."""
@@ -212,8 +264,7 @@ class TurnKeeper:
                 results = type(claims[0].turn).renew_claims(claims) if claims else {}
             except Exception as error:  # noqa: BLE001 - an unconfirmed batch never advances a horizon
                 record.failed_batches += 1
-                if isinstance(error, DatabaseError | InterfaceError) and is_connection_lost(error):
-                    connection.close()
+                _close_lost_connection(error)
                 logger.exception("Turn lease renewal failed.")
                 results = {}
             for execution in batch:

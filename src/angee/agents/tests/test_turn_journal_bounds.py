@@ -178,8 +178,9 @@ def test_retained_sources_also_spend_the_payload_budget(execution, monkeypatch):
     result = tool_call_updates("read", "a", output="r" * 3000)[-1]
     execution({**result, "_meta": {protocol.PUBLIC_SOURCES_META: ["s" * 900]}})
     execution(tool_call_updates("read", "b")[0])
-    first, second, _ = map(json.loads, execution.finish().journal.items)
-    assert first == {**result, "rawOutput": protocol.TOOL_PAYLOAD_OMITTED}
+    execution.claim.turn.refresh_from_db()
+    assert execution.claim.turn.updates[-1] == {**result, "rawOutput": protocol.TOOL_PAYLOAD_OMITTED}
+    second, _ = map(json.loads, execution.finish().journal.items)
     assert second["rawInput"] == protocol.TOOL_PAYLOAD_OMITTED
 
 
@@ -234,9 +235,10 @@ def test_only_the_unknown_outcome_is_accepted(execution, bad):
     execution(proposal)
     with pytest.raises(TurnStopped, match="invalid"):
         execution({**result, "_meta": {protocol.TOOL_OUTCOME_META: bad}})
-    items = [json.loads(item) for item in execution.finish().journal.items]
+    execution.claim.turn.refresh_from_db()
+    items = execution.claim.turn.updates
     assert items[1]["_meta"] == {} and items[3]["_meta"] == {protocol.TOOL_OUTCOME_META: "unknown"}
-    assert items[-1]["rawOutput"] == protocol.TOOL_NOT_APPLIED
+    assert json.loads(execution.finish().journal.items[-1])["rawOutput"] == protocol.TOOL_NOT_APPLIED
 
 
 def fill_with_calls(emit, *, last=1825):
@@ -552,14 +554,16 @@ def test_rollback_only_journal_savepoint_never_acknowledges_missing_evidence(ses
             with connection.execute_wrapper(rollback):
                 emit_all(emit, call)
                 dispatched.append(True)
-        else:
-            emit_all(emit, call)
-            armed = True
-            if phase == "capacity":
+        elif phase == "capacity":
+            emit_all(emit, [*call, CHUNK, CHUNK])
+            with connection.execute_wrapper(rollback):
                 emit(CHUNK)
-                with connection.execute_wrapper(rollback):
-                    emit(CHUNK)
-                offsets.append(emit._stored)
+            offsets.append(emit._stored)
+        else:
+            emit_all(emit, call[:2])
+            with drivers.fail_once(AgentTurn, "append_journal", OperationalError, after=False):
+                emit(call[-1])
+            armed = True
 
     if phase == "settlement":
         with connection.execute_wrapper(rollback):
@@ -572,8 +576,8 @@ def test_rollback_only_journal_savepoint_never_acknowledges_missing_evidence(ses
         assert turn.updates[-1]["rawOutput"] == protocol.TOOL_NOT_APPLIED
     else:
         assert turn.status == TurnStatus.COMPLETED
-        assert turn.updates == call + ([CHUNK, CHUNK] if phase == "capacity" else [])
-        assert offsets == ([2] if phase == "capacity" else [])
+        assert turn.updates == call + ([CHUNK] * 3 if phase == "capacity" else [])
+        assert offsets == ([len(call)] if phase == "capacity" else [])
     (settled,) = [r for r in caplog.records if r.message == "Agent turn settlement"]
     assert settled.bytes == stored_size(turn)
 
@@ -676,15 +680,20 @@ def test_soft_limit_at_each_append_step_consumes_reservation_once(execution, mon
             assert not delivered
             break
         assert not sink._flushing and sink._waiting is None
-        assert sink._stored == len(prefix) and sink._stored_bytes == sum(map(batch_size, sent))
-        assert [json.loads(item) for batch in sent for item in batch.items] == prefix
+        expected = [proposal, result] if stage == "result" else prefix
+        assert sink._stored == len(expected) and sink._stored_bytes == sum(map(batch_size, sent))
+        assert [json.loads(item) for batch in sent for item in batch.items] == expected
         assert sink._reserved_bytes == sum(call.reserve for call in sink._calls.values())
         finish = sink._frozen if stage == "closing" else sink.finish()
         frozen = finish.journal
+        if stage == "result":
+            assert frozen is None and sink._reserved_bytes == sink._pending_bytes == 0
+            assert sink._stored_bytes <= cap
+            continue
         assert frozen.start == len(prefix) and len(frozen.items) == 2
         first, last = map(json.loads, frozen.items)
         assert first == proposal and last["status"] == "failed"
-        assert last["rawOutput"] == ("unknown tool" if stage == "result" else protocol.TOOL_NOT_APPLIED)
+        assert last["rawOutput"] == protocol.TOOL_NOT_APPLIED
         assert batch_size(frozen) == sink._pending_bytes <= cap - sink._stored_bytes
         assert sink._reserved_bytes == 0
     assert 1 < stop_at < 99
@@ -718,15 +727,15 @@ def test_soft_limit_during_finalization_settles_confirmed_write(session, runner,
 def test_flush_delivers_changes_after_ownership_release(execution, monkeypatch):
     seen = []
 
-    def send(group, message):
+    def send(group, message, *, deadline=None):
         if message["model"] == AgentTurn._meta.label:
-            seen.append((execution._flushing, execution._stored))
+            seen.append((execution._flushing, execution._stored, deadline.until))
 
     publishing.connect_change_publishers()
     monkeypatch.setattr(publishing, "broadcast_group", send)
     monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 0)
     execution(CHUNK)
-    assert seen == [(False, 1)]
+    assert seen == [(False, 1, float("inf"))]
 
 
 @pytest.mark.parametrize("depth", [475, 550])
@@ -772,7 +781,12 @@ def test_permanently_rejected_record_cannot_erase_confirmed_result(session, runn
         emit_all(emit, prior)
         if where == "flush":
             monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 0)
-        emit(rejected)
+            emit(rejected)
+        elif tool:
+            with drivers.fail_once(AgentTurn, "append_journal", OperationalError, after=False):
+                emit(rejected)
+        else:
+            emit(rejected)
 
     monkeypatch.setattr(AgentTurn, "save", reject)
     turn = run_turn(session, runner, stream)
@@ -796,14 +810,23 @@ def test_first_rejected_payload_keeps_ten_results_and_verified_overlap(session, 
     def stream(active, turn, emit):
         for call in calls:
             emit_all(emit, call[:2])
-        if overlap:
-            emit_all(emit, results[: overlap - 1])
-            with (
-                patch.object(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 0),
-                drivers.fail_once(AgentTurn, "append_journal", OperationalError, after=True),
-            ):
-                emit(results[overlap - 1])
-        emit_all(emit, results[overlap:])
+        # Lose each acknowledgement in the committed prefix, then keep the suffix for settlement.
+        now = monotonic()
+        monkeypatch.setattr(sessions, "monotonic", lambda: now)
+        monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 1)
+        for result in results[:overlap]:
+            with drivers.fail_once(AgentTurn, "append_journal", OperationalError, after=True):
+                emit(result)
+            now += sessions.SESSION_UPDATE_FLUSH_SECONDS
+        append = AgentTurn.append_journal
+
+        def persist(claim, batch, *, opening):
+            # The other nine results must already be queued when rejection stops the runner.
+            emit_all(emit, results[overlap + 1 :])
+            return append(claim, batch, opening=opening)
+
+        with patch.object(AgentTurn, "append_journal", persist):
+            emit(rejected)
 
     monkeypatch.setattr(AgentTurn, "save", reject)
     turn = run_turn(session, runner, stream)
@@ -865,9 +888,11 @@ def test_minimal_result_always_fits_its_reservation(execution, monkeypatch, stat
     outcome = {protocol.TOOL_OUTCOME_META: protocol.TOOL_OUTCOME_UNKNOWN} if unknown else {}
     result = tool_call_updates("read", ident, output="x" * 900, failed=status == "failed")[-1]
     execution({**result, "_meta": {**outcome, protocol.PUBLIC_SOURCES_META: ["source"]}})
-    frozen = execution.finish().journal
-    assert batch_size(frozen) <= reserve and execution._reserved_bytes == 0
-    assert json.loads(frozen.items[0]) == {
+    assert execution.finish().journal is None
+    execution.claim.turn.refresh_from_db()
+    stored = execution.claim.turn.updates[-1]
+    assert serialization.jsonb_text_size([stored]) <= reserve and execution._reserved_bytes == 0
+    assert stored == {
         **result,
         "rawOutput": protocol.TOOL_PAYLOAD_OMITTED,
         **({"_meta": outcome} if outcome else {}),

@@ -18,6 +18,16 @@ live in code docstrings.
   still read **Result unknown**. Old and new workers can run together.
   No migration or stack re-render is needed.
 
+- **[Faster Stop and live tool results](src/angee/agents/README.md#stop-and-acknowledgement).**
+  Healthy workers check for Stop every second during silent inference,
+  save tool results promptly and bound each progress broadcast to one
+  second. Text and thought trigger timed saves at most once per second.
+  After a failed save, progress and tool results wait one second before
+  retrying. Stop polls leave the SQLite writer free and summarize
+  repeated failures once per renewal period.
+  Roll out with a graceful worker restart. Older workers still check at
+  renewal, about every five seconds. No migration or stack re-render.
+
 - **[Stage Celery lanes before routing](docs/howto/getstarted.md#stage-celery-lane-changes).**
   On Step 4 stacks, `angee stack update --template` leaves routing off.
   Verify subscriptions before enabling it. New stacks pass

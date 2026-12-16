@@ -3,6 +3,7 @@
 import asyncio
 import time
 from datetime import timedelta
+from unittest.mock import patch
 
 import pytest
 from django.apps import apps
@@ -236,6 +237,45 @@ def test_sweep_fails_a_dead_workers_turn_on_control(session, capture_tasks):
     assert _deliveries(capture_tasks) == [pending.pk]
     assert capture_tasks[0][1]["retry"] is False
     assert session.settle_turn(claim) is SettleResult.REFUSED
+
+
+@pytest.mark.parametrize("opening", [False, True])
+def test_stalled_channel_layer_bounds_a_progress_flush(session, runner, capture_tasks, monkeypatch, opening):
+    publishing.connect_change_publishers()
+    monkeypatch.setattr(publishing, "CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS", 3)
+    monkeypatch.setattr(sessions, "TURN_BATCH_MAX_BYTES", 1024)
+    monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 3600)
+    first = session.post("Report progress")
+    pending = session.post("Next")
+    capture_tasks.clear()
+    elapsed = []
+
+    def stream(active, turn, emit):
+        call = drivers.tool_call_updates("read", "a", output="r" * 600)
+        if not opening:
+            drivers.emit_all(emit, call[:2])
+        # Force a pre-flush so two committed batches share a broadcast budget.
+        emit(drivers.update_chunk("p" * 800))
+        with (
+            drivers.stalled_channel_layer() as calls,
+            patch.object(publishing, "broadcast_group", wraps=publishing.broadcast_group) as broadcasts,
+        ):
+            start = time.monotonic()
+            if opening:
+                emit.open_call("a", title="read", raw_input={})
+            else:
+                emit(call[-1])
+            elapsed.append(time.monotonic() - start)
+        assert broadcasts.call_count == 2
+        assert len(calls) == 1
+
+    runner.during_turn = stream
+    sessions.run_next_turn(session.pk)
+    first.refresh_from_db()
+    assert 0.9 <= elapsed[0] < 2
+    assert first.status == TurnStatus.COMPLETED
+    assert _deliveries(capture_tasks) == [pending.pk]
+    assert "retry" not in capture_tasks[0][1]
 
 
 def test_stalled_channel_layer_does_not_hold_the_expiry_phase(session, caplog):

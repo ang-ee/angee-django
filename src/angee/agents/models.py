@@ -17,7 +17,7 @@ import json
 import logging
 import math
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
 from copy import copy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -484,6 +484,7 @@ TURN_LEASE = timedelta(seconds=60)
 TURN_LEASE_BATCH = 100
 TURN_LEASE_IDLE_TIMEOUT = timedelta(seconds=2)
 TURN_LEASE_STATEMENT_TIMEOUT = timedelta(seconds=2)
+TURN_STOP_POLL_TIMEOUT = timedelta(milliseconds=500)
 TURN_STOP_GRACE = timedelta(seconds=60)
 TURN_DISPATCH_AGE = timedelta(seconds=60)
 TURN_SWEEP_PAGE = 100
@@ -4295,28 +4296,53 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         )
 
     @classmethod
+    @contextmanager
+    def _keeper_transaction(cls, claims: Sequence[TurnClaim], *, read_only: bool = False) -> Iterator[models.Q]:
+        """Guard exact attempts and own the transaction for writes and local timeouts."""
+        if system_write_reason(cls._base_manager.all()) != LEASE_REASON:
+            raise PermissionDenied("Only the turn keeper's system scope can inspect leases.")
+        if connection.in_atomic_block or not connection.get_autocommit():
+            raise RuntimeError("The turn keeper must own its transaction in autocommit mode.")
+
+        exact = reduce(or_, (claim.identity() for claim in claims))
+        if read_only and connection.vendor == "sqlite":
+            # An explicit transaction would reserve the writer for a single SELECT.
+            yield exact
+            return
+        with (
+            transaction.atomic(durable=True),
+            database_timeout(TURN_LEASE_IDLE_TIMEOUT, setting="idle_in_transaction_session_timeout", restore=False),
+        ):
+            yield exact
+
+    @classmethod
+    def stop_requests(cls, claims: Sequence[TurnClaim]) -> set[tuple[int, int]]:
+        """Read Stop for the sampled attempts without locking rows or changing their deadlines."""
+        if not claims:
+            return set()
+        with (
+            cls._keeper_transaction(claims, read_only=True) as exact,
+            database_timeout(TURN_STOP_POLL_TIMEOUT, restore=False),
+        ):
+            stopped = cls._base_manager.filter(exact, status=TurnStatus.STOPPING)
+            return set(stopped.order_by().values_list("pk", "attempt"))
+
+    @classmethod
     def renew_claims(cls, claims: Sequence[TurnClaim]) -> dict[tuple[int, int], tuple[Renewal, timedelta | None]]:
         """Renew an exact batch without waiting for row locks. Return only committed lease observations."""
-        rows = cls._base_manager.all()
-        if system_write_reason(rows) != LEASE_REASON:
-            raise PermissionDenied("Lease renewal runs only in the turn keeper's system scope.")
         if len(claims) > TURN_LEASE_BATCH or len({claim.key for claim in claims}) != len(claims):
             raise ValueError(f"At most {TURN_LEASE_BATCH} distinct (turn, attempt) pairs per renewal.")
         if not claims:
             return {}
-        if connection.in_atomic_block or not connection.get_autocommit():
-            raise RuntimeError("Lease renewal must own its transaction in autocommit mode.")
-
-        exact = reduce(or_, (claim.identity() for claim in claims))
-        running = rows.filter(cls.live_q(), exact, status=TurnStatus.RUNNING)
+        rows = cls._base_manager.all()
         committed: dict[tuple[int, int], tuple[Renewal, timedelta | None]] = {}
         with (
-            transaction.atomic(durable=True),
-            database_timeout(TURN_LEASE_IDLE_TIMEOUT, setting="idle_in_transaction_session_timeout", restore=False),
+            cls._keeper_transaction(claims) as exact,
             database_timeout(RECOVERY_LOCK_TIMEOUT, setting="lock_timeout", restore=False),
             database_timeout(TURN_LEASE_STATEMENT_TIMEOUT, restore=False),
             transaction.atomic(),
         ):
+            running = rows.filter(cls.live_q(), exact, status=TurnStatus.RUNNING)
             locked = set(
                 running.order_by("pk").lock_if_supported(skip_locked=True, no_key=True).values_list("pk", flat=True)
             )
