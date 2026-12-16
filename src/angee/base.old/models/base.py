@@ -109,12 +109,9 @@ class AngeeModel(
     """
 
     def advisory_lock(self, purpose: str) -> AdvisoryLock:
-        """Name this instance's exclusive work through its model's default manager."""
+        """Name exclusive work on this record without reading it again."""
 
-        manager = self._meta.default_manager
-        if not isinstance(manager, AngeeManager):
-            raise ImproperlyConfigured(f"{self._meta.label} needs an AngeeManager for record advisory locks.")
-        return manager.advisory_lock(self.pk, purpose)
+        return AdvisoryLock.for_record(type(self), self.pk, purpose)
 
     @classmethod
     def validate_reference_permissions(cls, permission: str | None = None, *, schema: Schema | None = None) -> None:

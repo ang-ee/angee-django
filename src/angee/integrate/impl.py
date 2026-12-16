@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from django.apps import apps
@@ -425,12 +425,10 @@ class LiveBridgeImpl(BridgeImpl):
 
         return self.bridge.live_account_lock_key(self.key, self.normalize_account_id(external_id))
 
-    @contextmanager
-    def account_lock(self, external_id: str) -> Iterator[bool]:
+    def account_lock(self, external_id: str) -> AbstractContextManager[bool]:
         """Try to hold the account-scoped ownership lock."""
 
-        with self.account_lock_key(external_id).hold() as acquired:
-            yield acquired
+        return self.account_lock_key(external_id).hold()
 
     def claim_account(self, external_id: str) -> bool:
         """Record ``external_id`` as this bridge's durable account identity.

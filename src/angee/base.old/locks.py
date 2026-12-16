@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import threading
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 
 from django.db import connection, models
@@ -44,8 +44,7 @@ class AdvisoryLock:
         digest = hashlib.sha256(self.name.encode("utf-8")).digest()
         return int.from_bytes(digest[:4], "big") & 0x7FFFFFFF, int.from_bytes(digest[4:8], "big") & 0x7FFFFFFF
 
-    @contextmanager
-    def hold(self, *, blocking: bool = False) -> Iterator[bool]:
+    def hold(self, *, blocking: bool = False) -> AbstractContextManager[bool]:
         """Yield whether this caller acquired the lock and release it on exit.
 
         A busy lock yields false by default. A blocking caller waits for the
@@ -56,8 +55,7 @@ class AdvisoryLock:
         """
 
         hold = self._hold_postgres if connection.vendor == "postgresql" else self._hold_local
-        with hold(blocking=blocking) as acquired:
-            yield acquired
+        return hold(blocking=blocking)
 
     @contextmanager
     def _hold_postgres(self, *, blocking: bool) -> Iterator[bool]:
