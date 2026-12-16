@@ -45,8 +45,8 @@ from strawberry import auto
 from tests.checklistdemo.models import CraneInspection, Inspection, Notice, Report, Shipment
 from tests.mtidemo.models import MtiParent
 
+from angee.base.changes import change_published
 from angee.base.rebac_schema import bind_rebac_schema
-from angee.base.signals import change_published
 from angee.checklists import contracts as checklist_contracts
 from angee.checklists import managers as checklist_managers
 from angee.checklists.contracts import Checklist, ChecklistCategory, ChecklistFinding, ChecklistItem, ChecklistStatus

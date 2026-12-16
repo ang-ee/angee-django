@@ -61,10 +61,10 @@ from angee.base.models.refs import RecordRefMixin
 from angee.base.models.trash import TrashMixin, TrashQuerySet
 from angee.base.preflight import candidate_relationships, require_save_allowed
 from angee.base.querysets import row_lock_paths, row_lock_queryset, scoped_relation_read
-from angee.base.signals import send_created_batch
 from angee.knowledge.markdown import MARKDOWN, wikilink_url
 from angee.knowledge.markdown import parse_wikilinks as parse_wikilinks
 from angee.knowledge.retrieval import MAX_SEARCH_PAGE_SIZE, RetrievalBackend, RetrievalHit, RetrievalResult
+from angee.knowledge.signals import send_created_batch
 from angee.messaging.models import ThreadedModelMixin
 from angee.provenance.context import changeset, changeset_model, require_changeset, write_group
 from angee.provenance.contrib.angee.history import HistoryMixin
@@ -837,9 +837,7 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
             apps.get_model("knowledge", "Link").objects.refresh_targets(copies.values())
             for page in copies.values():
                 page.with_actor(actor)
-            send_created_batch(
-                sender=self.model, instances=copies.values(), using=self.db, knowledge_backlinks_rebuilt=True,
-            )
+            send_created_batch(sender=self.model, instances=copies.values(), using=self.db)
         return copies
 
 
@@ -1495,9 +1493,7 @@ class MarkdownPageManager[MarkdownT: MarkdownPage](_MarkdownPageManager[Markdown
                         body.save_base(raw=True, force_insert=True)
                         body.with_actor(actor)
             apps.get_model("knowledge", "Link").objects.rebuild_many(copies)
-            send_created_batch(
-                sender=self.model, instances=copies, using=self.db, knowledge_backlinks_rebuilt=True,
-            )
+            send_created_batch(sender=self.model, instances=copies, using=self.db)
 
     def titled_in(self, vault: Any, title: str) -> MarkdownT | None:
         """The actor-readable, untrashed markdown page with this title in a vault, if any."""

@@ -8,7 +8,7 @@ from itertools import batched
 from typing import Any, Self, TypeVar, cast, overload
 
 from django.core.exceptions import EmptyResultSet, ImproperlyConfigured
-from django.db import connection, models
+from django.db import connections, models
 from django.db.models.expressions import BaseExpression
 from django.db.models.functions import Coalesce, RowNumber
 from rebac import SubjectRef, current_actor, current_evaluator, evaluator_scope
@@ -124,6 +124,7 @@ def ensure_evaluator_scope() -> Iterator[None]:
 def query_batch_size(queryset: models.QuerySet[Any], *, width: int = 1) -> int:
     """Bound native key batches by this query's remaining database parameters."""
 
+    connection = connections[queryset.db]
     limit = connection.features.max_query_params
     if limit is None:
         return KEY_CHUNK

@@ -14,9 +14,9 @@ from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from rebac import actor_context, system_context
 
+from angee.base.changes import mute_changes, publish_change
 from angee.base.models.identity import public_id_of
 from angee.base.fields.relations import generic_pointer_target
-from angee.base.signals import mute_changes, publish_change
 from angee.graphql.testing import capture_broadcasts
 from angee.iam.testing import create_platform_admin
 from angee.nexus.timeline import CORRESPONDENCE_KIND, CorrespondenceKind

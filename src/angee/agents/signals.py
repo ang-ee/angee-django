@@ -8,7 +8,9 @@ from django.core.exceptions import ValidationError
 from django.db.models.signals import post_delete, pre_delete
 
 from angee.agents.models import ACTIVE_TURN_DELETE_MESSAGE, Agent, AgentSession, AgentTurn
-from angee.base.signals import connect_for_models, publish_change, record_access_granted, record_access_revoked
+from angee.base.changes import publish_change
+from angee.base.models.base import record_access_granted, record_access_revoked
+from angee.base.signals import connect_for_models
 
 
 def connect() -> None:

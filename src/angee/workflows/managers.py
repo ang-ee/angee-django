@@ -33,6 +33,7 @@ from rebac.errors import MissingActorError, NoActorResolvedError
 from rebac.managers import RebacQuerySet
 from rebac.relation_loading import relation_actor
 
+from angee.base.changes import changes_muted, mute_changes, publish_bulk_update
 from angee.base.fields.relations import generic_pointer_model
 from angee.base.fields.text import ModelLabelField
 from angee.base.json import canonical_json_sha256
@@ -49,7 +50,6 @@ from angee.base.querysets import (
     relation_read_queryset,
     row_lock_paths,
 )
-from angee.base.signals import changes_muted, mute_changes, send_bulk_update
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet, AngeeHistoryUnscopedQuerySet
@@ -1376,7 +1376,7 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
             if changed and not changes_muted():
                 rows = self.model._base_manager.defer("input", "output", "state")
                 for batch in by_key(rows, keys):
-                    send_bulk_update(sender=self.model, instances=batch, update_fields=values)
+                    publish_bulk_update(self.model, instances=batch, update_fields=values)
             return changed
 
     def nodes(self) -> Any:
@@ -1587,9 +1587,7 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         ) != 1:
             raise Superseded
         current = self.model._base_manager.defer("input", "output", "state").get(pk=step_run.pk)
-        send_bulk_update(
-            sender=self.model, instances=(current,), update_fields=frozenset(("status", "decision_id")),
-        )
+        publish_bulk_update(self.model, instances=(current,), update_fields=("status", "decision_id"))
 
     def to_succeeded(self, *, output: Any, outcome: str) -> int:
         """Complete selected claims with their validated result and clear their wait."""

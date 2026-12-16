@@ -16,7 +16,8 @@ class MessagingConfig(AppConfig):
     def ready(self) -> None:
         from django.db.models.signals import pre_delete
 
-        from angee.base.signals import connect_for_models, record_access_revoked
+        from angee.base.models.base import record_access_revoked
+        from angee.base.signals import connect_for_models
         from angee.messaging.authorship import invalidate_removed_content
         from angee.messaging.checks import check_error_mail, check_messaging_seals, check_transport_mailer
         from angee.messaging.events import end_unreadable_follows

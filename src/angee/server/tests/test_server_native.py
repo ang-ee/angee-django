@@ -152,6 +152,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from angee.base.changes import change_published
 from angee.base.testing.packages import write_addon_distribution
 from tests.composed_host import boot
 with tempfile.TemporaryDirectory(prefix='native-publisher-artifact-') as temporary:
@@ -193,7 +194,6 @@ import django
 django.setup()
 from django.contrib.auth.models import Group
 from django.db import connection, transaction
-from angee.base.signals import change_published
 assert 'angee.graphql.schema' not in sys.modules
 assert 'publisher_probe.schema' not in sys.modules
 with connection.schema_editor() as editor:

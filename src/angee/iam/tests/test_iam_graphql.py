@@ -38,6 +38,7 @@ from rebac import actor_context, system_context, to_object_ref, to_subject_ref
 from rebac.backends import backend
 from rebac.roles import grant as grant_role
 
+from angee.base.changes import ModelChange
 from angee.base.identity import public_data_id_field
 from angee.base.managers import AngeeManager
 from angee.base.models.identity import instance_from_public_id, public_id_for, public_id_of
@@ -1594,17 +1595,13 @@ def test_public_user_change_subscription_only_yields_the_actor(
     readable_fields = readable_model_field_names(user_resource)
     assert "preferences" in readable_fields
     assert "password" not in readable_fields
-    actor_change = ChangePayload.from_instance(
-        actor,
-        action="update",
-        update_fields=("password", "preferences"),
-        readable_fields=readable_fields,
+    actor_change = ChangePayload.from_change(
+        ModelChange.from_instance(actor, action="update", update_fields=("password", "preferences")),
+        feed=User, readable_fields=readable_fields,
     )
-    other_change = ChangePayload.from_instance(
-        other,
-        action="update",
-        update_fields=("preferences",),
-        readable_fields=readable_fields,
+    other_change = ChangePayload.from_change(
+        ModelChange.from_instance(other, action="update", update_fields=("preferences",)),
+        feed=User, readable_fields=readable_fields,
     )
 
     async def subscribe(model: type[Any]):

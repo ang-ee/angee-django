@@ -1014,7 +1014,7 @@ def test_a_batch_mutes_only_its_own_writes(db: None, django_capture_on_commit_ca
     del db
     import contextvars
 
-    from angee.base.signals import changes_muted, mute_changes
+    from angee.base.changes import changes_muted, mute_changes
     from angee.graphql.testing import capture_broadcasts
 
     with mute_changes():

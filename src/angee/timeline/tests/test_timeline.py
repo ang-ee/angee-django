@@ -12,9 +12,9 @@ from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from rebac import actor_context
 
+from angee.base.changes import mute_changes
 from angee.base.models.identity import public_id_of
 from angee.base.pagination import KeysetOrder, keyset_signer
-from angee.base.signals import mute_changes
 from angee.graphql.testing.documents import GraphQLDocumentRead, measure_graphql_document
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_platform_admin, create_user

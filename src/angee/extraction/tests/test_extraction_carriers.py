@@ -8,7 +8,7 @@ from django.apps import apps
 from django.core.exceptions import ValidationError
 from rebac import actor_context, system_context
 
-from angee.base.signals import mute_changes
+from angee.base.changes import mute_changes
 from angee.extraction.contracts import DocumentPart, ExtractionPartKind, Source
 from angee.extraction.testing.fixtures import evidence as evidence
 from angee.iam.testing import create_platform_admin

@@ -6,7 +6,7 @@ import pytest
 from django.apps import apps
 from rebac import actor_context
 
-from angee.base.signals import mute_changes
+from angee.base.changes import mute_changes
 from angee.iam.testing import create_platform_admin, create_user
 from angee.knowledge.testing import vault_for
 from angee.projects.timeline import ActivityKind

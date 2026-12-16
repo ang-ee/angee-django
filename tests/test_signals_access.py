@@ -26,13 +26,12 @@ from rebac import actor_context, anonymous_actor, system_context
 from strawberry import auto
 from strawberry_django.fields.types import field_type_map
 
-from angee.base import signals
+from angee.base import changes as model_changes
 from angee.base.json import json_safe
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeModel
 from angee.base.models.identity import RecordRef, public_id_for
 from angee.base.models.timestamps import TimestampMixin
-from angee.base.signals import send_created_batch
 from angee.base.testing.packages import write_addon_distribution
 from angee.graphql import access, publishing
 from angee.graphql.access import ChangeReadGate
@@ -45,6 +44,7 @@ from angee.graphql.schema import DEFAULT_SCHEMA_NAME, GraphQLSchemas
 from angee.graphql.subscriptions import changes
 from angee.graphql.testing import capture_broadcasts
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.knowledge.signals import send_created_batch
 from tests.mtidemo.models import MtiChild, MtiParent
 from tests.tables import model_tables
 
@@ -160,12 +160,13 @@ def test_publisher_parent_views_are_explicit(
         )) == frozenset({"name"})
         sent = []
 
-        def observe(sender: type[models.Model], payload: signals.ModelChange, **kwargs: object) -> None:
+        def observe(sender: type[models.Model], payload: model_changes.ModelChange, **kwargs: object) -> None:
             sent.append((sender, payload))
 
         with model_tables((Parent, Child)):
+            model_changes.connect_observers(Child)
             publishing.connect_publishers(Child, readable_fields=("name",), include_parents=include_parents)
-            signals.change_published.connect(observe, weak=False, dispatch_uid="tests.publisher_parent_views")
+            model_changes.change_published.connect(observe, weak=False, dispatch_uid="tests.publisher_parent_views")
             try:
                 child = Child.objects.create(name="Before")
                 assert len(sent) == 1 and sent[0][0] is Child
@@ -202,8 +203,13 @@ def test_publisher_parent_views_are_explicit(
                 assert [(model, event.id, event.action) for model, event in sent] == [
                     (Child, str(row.pk), "create") for row in children
                 ]
+                sent.clear()
+                assert publishing.disconnect_publishers(Child)
+                child.save(update_fields=("name",))
+                assert [sender for sender, _ in sent] == [Child]
+                assert publishing.change_feed(Child) is None
             finally:
-                signals.change_published.disconnect(dispatch_uid="tests.publisher_parent_views")
+                model_changes.change_published.disconnect(dispatch_uid="tests.publisher_parent_views")
                 publishing.disconnect_publishers(Child)
 
 
@@ -216,14 +222,21 @@ def test_a_child_without_a_feed_publishes_on_its_ancestors(monkeypatch: pytest.M
         assert publishing.change_feed(MtiChild) is MtiParent
         with capture_broadcasts() as sent, system_context(reason="test child feed"):
             child = MtiChild.objects.create(title="Before")
+            publishing.connect_publishers(MtiChild)
+            publishing.disconnect_publishers(MtiChild)
+            assert publishing.change_feed(MtiChild) is MtiParent
+            parent = MtiParent.objects.get(pk=child.pk)
+            parent.title = "Parent"
+            parent.save(update_fields=("title",))
             child.title = "After"
             child.save(update_fields=("title",))
             child_id = public_id_for(MtiParent, child.pk)
             child.delete()
         assert [(event["model"], event["id"], event["action"]) for event in sent] == [
-            ("mtidemo.MtiParent", child_id, action) for action in ("create", "update", "delete")
+            ("mtidemo.MtiParent", child_id, action) for action in ("create", "update", "update", "delete")
         ]
-        assert sent[1]["changed_values"] == {"title": "After"}
+        assert sent[1]["changed_values"] == {"title": "Parent"}
+        assert sent[2]["changed_values"] == {"title": "After"}
     finally:
         publishing.disconnect_publishers(MtiParent)
 
@@ -267,7 +280,7 @@ def test_publish_uses_public_id_and_changed_values(
     group = Group(id=7, name="editors")
 
     with capture_broadcasts(observer=broadcast):
-        signals.publish_change(group, action="update", update_fields=("name",))
+        model_changes.publish_change(group, action="update", update_fields=("name",))
 
     assert len(sent) == 1
     occurrence_id = sent[0][1].pop("occurrence_id")
@@ -289,18 +302,18 @@ def test_publish_uses_public_id_and_changed_values(
 def test_observation_without_a_feed_queues_no_transport(monkeypatch: pytest.MonkeyPatch) -> None:
     """Local observers see every owner write; only a declared feed reaches the channel layer."""
 
-    payloads: list[signals.ModelChange] = []
+    payloads: list[model_changes.ModelChange] = []
     callbacks: list[Any] = []
 
-    def receiver(sender: type[models.Model], payload: signals.ModelChange, **kwargs: object) -> None:
+    def receiver(sender: type[models.Model], payload: model_changes.ModelChange, **kwargs: object) -> None:
         payloads.append(payload)
 
     monkeypatch.setattr(publishing.transaction, "on_commit", lambda callback, **kwargs: callbacks.append(callback))
-    signals.change_published.connect(receiver, sender=Group, dispatch_uid="tests.observation_without_a_feed")
+    model_changes.change_published.connect(receiver, sender=Group, dispatch_uid="tests.observation_without_a_feed")
     try:
-        signals.publish_change(Group(id=7, name="local"), action="update", update_fields=("name",))
+        model_changes.publish_change(Group(id=7, name="local"), action="update", update_fields=("name",))
     finally:
-        signals.change_published.disconnect(sender=Group, dispatch_uid="tests.observation_without_a_feed")
+        model_changes.change_published.disconnect(sender=Group, dispatch_uid="tests.observation_without_a_feed")
 
     assert [(payload.model, payload.id, payload.changed_values) for payload in payloads] == [
         ("auth.Group", "7", {"name": "local"}),
@@ -333,18 +346,18 @@ def test_readable_fields_provider_resolves_only_for_observable_partial_updates(
     group_feed(SilentGroup, readable_fields=readable_fields)
     group = Group(id=7, name="editors")
 
-    signals.publish_change(group, action="create", update_fields=None)
-    signals.publish_change(group, action="update", update_fields=None)
-    signals.publish_change(group, action="delete", update_fields=None)
+    model_changes.publish_change(group, action="create", update_fields=None)
+    model_changes.publish_change(group, action="update", update_fields=None)
+    model_changes.publish_change(group, action="delete", update_fields=None)
     post_save.send(sender=Group, instance=group, raw=True, created=False, update_fields=("name",))
-    with signals.mute_changes():
-        signals.publish_change(group, action="update", update_fields=("name",))
-    signals.publish_change(SilentGroup(id=8, name="hidden"), action="update", update_fields=("name",))
+    with model_changes.mute_changes():
+        model_changes.publish_change(group, action="update", update_fields=("name",))
+    model_changes.publish_change(SilentGroup(id=8, name="hidden"), action="update", update_fields=("name",))
 
     assert resolutions == []
     assert len(callbacks) == 3
 
-    signals.publish_change(group, action="update", update_fields=("name",))
+    model_changes.publish_change(group, action="update", update_fields=("name",))
 
     assert resolutions == ["resolved"]
     assert len(callbacks) == 4
@@ -361,7 +374,7 @@ def test_partial_update_payload_is_captured_before_commit(
     group = Group(id=9, name="before")
 
     with capture_broadcasts() as sent:
-        signals.publish_change(group, action="update", update_fields=("name",))
+        model_changes.publish_change(group, action="update", update_fields=("name",))
         group.name = "after"
         assert sent == []
         callbacks[0]()
@@ -374,17 +387,17 @@ def test_local_observer_changes_do_not_leak_into_transport_values(
 ) -> None:
     """Values are captured before local observers run, so their edits never reach the wire."""
 
-    def rename(sender: type[models.Model], payload: signals.ModelChange, **kwargs: object) -> None:
+    def rename(sender: type[models.Model], payload: model_changes.ModelChange, **kwargs: object) -> None:
         payload.instance.name = "renamed by an observer"
 
     monkeypatch.setattr(publishing.transaction, "on_commit", lambda callback, **kwargs: callback())
     group_feed(readable_fields=("name",))
-    signals.change_published.connect(rename, sender=Group, dispatch_uid="tests.local_observer_rename")
+    model_changes.change_published.connect(rename, sender=Group, dispatch_uid="tests.local_observer_rename")
     try:
         with capture_broadcasts() as sent:
-            signals.publish_change(Group(id=9, name="written"), action="update", update_fields=("name",))
+            model_changes.publish_change(Group(id=9, name="written"), action="update", update_fields=("name",))
     finally:
-        signals.change_published.disconnect(sender=Group, dispatch_uid="tests.local_observer_rename")
+        model_changes.change_published.disconnect(sender=Group, dispatch_uid="tests.local_observer_rename")
 
     assert sent[0]["changed_values"] == {"name": "written"}
 
@@ -400,7 +413,7 @@ def test_commit_broadcast_failure_is_logged_without_escaping(
 
     group_feed()
     with capture_broadcasts(observer=fail), transaction.atomic():
-        signals.publish_change(Group(id=9, name="committed"), action="update", update_fields=None)
+        model_changes.publish_change(Group(id=9, name="committed"), action="update", update_fields=None)
     assert "Transport unavailable" in caplog.text
 
 
@@ -412,21 +425,21 @@ def test_local_commit_effects_precede_transport_for_one_occurrence(
 
     order: list[tuple[str, str]] = []
 
-    def receiver(sender: type[models.Model], payload: signals.ModelChange, **kwargs: object) -> None:
+    def receiver(sender: type[models.Model], payload: model_changes.ModelChange, **kwargs: object) -> None:
         assert sender is Group
         transaction.on_commit(lambda: order.append(("local", payload.occurrence_id)))
 
     group_feed(readable_fields=("name",))
-    signals.change_published.connect(receiver, dispatch_uid="tests.local_commit_effects_precede_transport")
+    model_changes.change_published.connect(receiver, dispatch_uid="tests.local_commit_effects_precede_transport")
     try:
         with (
             capture_broadcasts(observer=lambda model, event: order.append(("transport", event["occurrence_id"]))),
             transaction.atomic(),
         ):
-            signals.publish_change(Group(id=8, name="reviewers"), action="update", update_fields=("name",))
+            model_changes.publish_change(Group(id=8, name="reviewers"), action="update", update_fields=("name",))
             assert order == []
     finally:
-        signals.change_published.disconnect(dispatch_uid="tests.local_commit_effects_precede_transport")
+        model_changes.change_published.disconnect(dispatch_uid="tests.local_commit_effects_precede_transport")
 
     assert [stage for stage, _ in order] == ["local", "transport"]
     assert order[0][1] == order[1][1]
@@ -448,24 +461,24 @@ def test_publish_change_keeps_silent_rows_local(
         def broadcasts_changes(self) -> bool:
             return False
 
-    payloads: list[signals.ModelChange] = []
+    payloads: list[model_changes.ModelChange] = []
 
-    def receiver(sender: type[models.Model], payload: signals.ModelChange, **kwargs: object) -> None:
+    def receiver(sender: type[models.Model], payload: model_changes.ModelChange, **kwargs: object) -> None:
         del sender, kwargs
         payloads.append(payload)
 
     monkeypatch.setattr(publishing.transaction, "on_commit", lambda callback, **kwargs: callback())
     publishing.connect_publishers(SilentRow)
-    signals.change_published.connect(
+    model_changes.change_published.connect(
         receiver,
         dispatch_uid="tests.publish_change_suppresses_non_broadcasting_rows",
     )
     try:
         with capture_broadcasts() as broadcasts:
             row = SilentRow(id=1, name="hidden")
-            signals.publish_change(row, action="update", update_fields=("name",))
+            model_changes.publish_change(row, action="update", update_fields=("name",))
     finally:
-        signals.change_published.disconnect(
+        model_changes.change_published.disconnect(
             dispatch_uid="tests.publish_change_suppresses_non_broadcasting_rows",
         )
         publishing.disconnect_publishers(SilentRow)
@@ -500,11 +513,17 @@ def test_related_records_project_without_view_expansion() -> None:
             return (ChangeRelatedRecord(MtiParent._meta.label, "5"),)
 
     with CaptureQueriesContext(connection) as captured:
-        payload = ChangePayload.from_instance(ConcernGroup(id=1, name="concern"), action="update", update_fields=None)
+        change = model_changes.ModelChange.from_instance(
+            ConcernGroup(id=1, name="concern"), action="update", update_fields=None,
+        )
+        payload = ChangePayload.from_change(change, feed=ConcernGroup)
     assert payload.related_records == (ChangeRelatedRecord(MtiParent._meta.label, public_id_for(MtiParent, 5)),)
     assert captured.captured_queries == []
     with pytest.raises(TypeError, match="RecordRef"):
-        ChangePayload.from_instance(WireConcernGroup(id=2, name="wire"), action="update", update_fields=None)
+        change = model_changes.ModelChange.from_instance(
+            WireConcernGroup(id=2, name="wire"), action="update", update_fields=None,
+        )
+        ChangePayload.from_change(change, feed=WireConcernGroup)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -535,33 +554,33 @@ def test_publish_change_robust_receivers_log_and_continue(
 
     calls: list[str] = []
 
-    def failing_receiver(sender: type[models.Model], payload: signals.ModelChange, **kwargs: object) -> None:
+    def failing_receiver(sender: type[models.Model], payload: model_changes.ModelChange, **kwargs: object) -> None:
         del sender, payload, kwargs
         calls.append("failing")
         raise RuntimeError("receiver exploded")
 
-    def later_receiver(sender: type[models.Model], payload: signals.ModelChange, **kwargs: object) -> None:
+    def later_receiver(sender: type[models.Model], payload: model_changes.ModelChange, **kwargs: object) -> None:
         del sender, payload, kwargs
         calls.append("later")
 
-    def adapter(sender: type[models.Model], payload: signals.ModelChange, **kwargs: object) -> None:
+    def adapter(sender: type[models.Model], payload: model_changes.ModelChange, **kwargs: object) -> None:
         del sender, payload, kwargs
         calls.append("adapter")
 
-    signals.change_published.connect(failing_receiver, dispatch_uid="tests.publish_change.failing")
-    signals.change_published.connect(later_receiver, dispatch_uid="tests.publish_change.later")
-    signals.change_observed.connect(adapter, dispatch_uid="tests.publish_change.adapter")
+    model_changes.change_published.connect(failing_receiver, dispatch_uid="tests.publish_change.failing")
+    model_changes.change_published.connect(later_receiver, dispatch_uid="tests.publish_change.later")
+    model_changes.change_observed.connect(adapter, dispatch_uid="tests.publish_change.adapter")
     try:
-        with caplog.at_level(logging.ERROR, logger="angee.base.signals"):
-            signals.publish_change(Group(id=10, name="ops"), action="update", update_fields=("name",))
+        with caplog.at_level(logging.ERROR, logger="django.dispatch"):
+            model_changes.publish_change(Group(id=10, name="ops"), action="update", update_fields=("name",))
     finally:
-        signals.change_published.disconnect(dispatch_uid="tests.publish_change.failing")
-        signals.change_published.disconnect(dispatch_uid="tests.publish_change.later")
-        signals.change_observed.disconnect(dispatch_uid="tests.publish_change.adapter")
+        model_changes.change_published.disconnect(dispatch_uid="tests.publish_change.failing")
+        model_changes.change_published.disconnect(dispatch_uid="tests.publish_change.later")
+        model_changes.change_observed.disconnect(dispatch_uid="tests.publish_change.adapter")
 
     assert calls == ["failing", "later", "adapter"]
-    assert "change_published receiver" in caplog.text
-    assert "receiver exploded" in caplog.text
+    errors = [record for record in caplog.records if "receiver exploded" in record.getMessage()]
+    assert len(errors) == 1 and errors[0].name == "django.dispatch" and errors[0].exc_info
 
 
 @pytest.mark.django_db(transaction=True)
@@ -884,12 +903,8 @@ def test_change_payload_reads_fk_ids_without_fetching_relations() -> None:
     child = EventChild(id=1, parent_id=42)
 
     with CaptureQueriesContext(connection) as captured:
-        payload = ChangePayload.from_instance(
-            child,
-            action="update",
-            update_fields=("parent",),
-            readable_fields=("parent", "parent_id"),
-        )
+        change = model_changes.ModelChange.from_instance(child, action="update", update_fields=("parent",))
+        payload = ChangePayload.from_change(change, feed=EventChild, readable_fields=("parent_id",))
 
     assert len(captured) == 0
     assert payload.changed_fields == ("parent",)

@@ -79,6 +79,7 @@ from angee.agents.reader_role import sync_resource_reader_role
 from angee.agents.resources import AgentResource
 from angee.agents.runners import TurnOutcome
 from angee.agents.runtimes import AgentRuntime, operator_secret_ref
+from angee.base.changes import publish_change
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
 from angee.base.fields.text import DiagnosticTextField
@@ -101,7 +102,6 @@ from angee.base.models.rules import lock_binding_targets
 from angee.base.models.transitions import StateTransitions, save_state, transition
 from angee.base.pagination import KeysetQuerySet
 from angee.base.querysets import AngeeUnscopedQuerySet, ClosedUpdateQuerySet, reader_queryset, require_rebac_queryset
-from angee.base.signals import publish_change
 from angee.iam.identity import user_label
 from angee.iam.models import ServiceUserMixin
 from angee.iam.permissions import is_authenticated

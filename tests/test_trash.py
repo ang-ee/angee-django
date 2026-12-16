@@ -4,8 +4,8 @@ import pytest
 from django.core.exceptions import ValidationError
 from rebac import actor_context
 
+from angee.base.changes import bulk_updated
 from angee.base.models.trash import TRASH_REASON_MAX_LENGTH
-from angee.base.signals import bulk_updated
 from tests.conftest import create_user
 from tests.core_persistence import TrashRow
 

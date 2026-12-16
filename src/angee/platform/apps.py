@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from django.apps import AppConfig
 from django.core import checks
+from django.db.models.signals import post_migrate
 
 
 class PlatformConfig(AppConfig):
@@ -29,4 +30,6 @@ class PlatformConfig(AppConfig):
         from angee.platform.installer import check_installer_backend_selection
 
         checks.register(check_installer_backend_selection)
-        signals.connect()
+        post_migrate.connect(
+            signals.reconcile_addons, sender=self, dispatch_uid="angee.platform.reconcile_addons",
+        )

@@ -56,6 +56,7 @@ from rebac.permissions_mixin import RebacPermissionsMixin
 from rebac.resources import model_resource_type
 from rebac.roles import ROLE_RELATION
 
+from angee.base.changes import publish_change
 from angee.base.exceptions import DomainError
 from angee.base.fields.email import EmailField
 from angee.base.fields.state import StateField
@@ -67,7 +68,6 @@ from angee.base.models.identity import PublicIdentity, instance_from_public_id
 from angee.base.models.locks import OptimisticLockMixin
 from angee.base.models.roles import role_anchor
 from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, by_key
-from angee.base.signals import publish_change
 from angee.iam.events import person_created
 from angee.iam.identity import user_label
 from angee.iam.roles import platform_admin_role, protected_account_holders, require_guest_eligible, subject_has_role

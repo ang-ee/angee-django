@@ -18,7 +18,7 @@ class TagsConfig(AppConfig):
         """Connect the merge judgement after app population."""
 
         super().ready()
-        from angee.base.signals import pre_merge
+        from angee.base.models.merge import pre_merge
         from angee.tags.signals import judge_merged_tags
 
         pre_merge.connect(judge_merged_tags, dispatch_uid="tags.judge_merged_tags")

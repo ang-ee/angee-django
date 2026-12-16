@@ -15,26 +15,30 @@ class TimelineConfig(AppConfig):
     name = "angee.timeline"
 
     def ready(self) -> None:
+        from django.db.models import Model
         from django.db.models.signals import pre_delete, pre_save
 
+        from angee.base.changes import bulk_updated, change_published, connect_observers
         from angee.base.models.base import AngeeModel
-        from angee.base.signals import bulk_updated, change_published, connect_for_models, connect_observers
+        from angee.base.signals import connect_for_models
         from angee.timeline.events import before_delete, before_save, kinds_for, queue_change, queue_updates
 
         checks.register(check_settings, checks.Tags.models)
 
+        def observes_writes(model: type[Model]) -> bool:
+            return any(not kind.explicit_publication for kind in kinds_for(model))
+
         connect_for_models(
             change_published, queue_change, applies=lambda model: bool(kinds_for(model)),
-            prepare=lambda model: connect_observers(model)
-            if any(not kind.explicit_publication for kind in kinds_for(model)) else None,
             dispatch_uid="timeline.invalidate",
         )
-        for signal, receiver in ((pre_save, before_save), (pre_delete, before_delete)):
-            connect_for_models(
-                signal, receiver,
-                applies=lambda model: any(not kind.explicit_publication for kind in kinds_for(model)),
-                dispatch_uid=f"timeline.before.{signal is pre_save}",
-            )
+        connect_for_models(
+            pre_save, before_save, applies=observes_writes, prepare=connect_observers,
+            dispatch_uid="timeline.before_save",
+        )
+        connect_for_models(
+            pre_delete, before_delete, applies=observes_writes, dispatch_uid="timeline.before_delete",
+        )
         connect_for_models(
             bulk_updated, queue_updates,
             applies=lambda model: bool(kinds_for(model))

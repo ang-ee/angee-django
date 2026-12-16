@@ -15,7 +15,7 @@ from django.test.utils import CaptureQueriesContext
 from django.views.debug import ExceptionReporter
 from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
 
-from angee.base.signals import mute_changes
+from angee.base.changes import mute_changes
 from angee.iam.testing import create_user
 from angee.provenance.context import changeset_model
 

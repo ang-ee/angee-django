@@ -11,7 +11,7 @@ from django.db import DataError, OperationalError, connection
 from django.db.models.functions import Now
 from rebac import system_context
 
-from angee.base.signals import change_published
+from angee.base.changes import change_published
 from angee.workflows.managers import StepRunQuerySet, WorkflowRunQuerySet
 from angee.workflows.runner import runner
 from angee.workflows.scheduling import ExecutionLimits

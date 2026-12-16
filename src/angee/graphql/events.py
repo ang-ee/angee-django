@@ -5,18 +5,17 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, cast
-from uuid import uuid4
 
 import strawberry
-from django.core.exceptions import FieldDoesNotExist
 from django.db import models
 from rebac import ObjectRef
 from rebac.resources import model_resource_id, model_resource_type
 from strawberry.scalars import JSON
 
+from angee.base.changes import ModelChange
 from angee.base.json import json_safe
 from angee.base.models.base import AngeeModel
-from angee.base.models.identity import RecordRef, public_id_of
+from angee.base.models.identity import RecordRef
 
 ReadableFields = Iterable[str] | Callable[[], Iterable[str]]
 """Readable model fields, resolved lazily only when building a partial-update payload."""
@@ -64,48 +63,34 @@ class ChangePayload:
     related_records: tuple[ChangeRelatedRecord, ...] = ()
     """Readable parent records whose exact authored reads depend on this change."""
 
-    broadcasts: bool = True
-    """Whether this occurrence is queued for the channel layer; never serialized."""
-
     @classmethod
-    def from_instance(
-        cls,
-        instance: models.Model,
-        *,
-        action: str,
-        update_fields: Iterable[str] | None,
-        readable_fields: ReadableFields = (),
-        broadcasts: bool = True,
-        field_values: Mapping[str, Any] | None = None,
+    def from_change(
+        cls, change: ModelChange, *, feed: type[models.Model], readable_fields: ReadableFields = (),
     ) -> ChangePayload:
-        """Return the channel payload for a saved or deleted model instance.
+        """Project the captured occurrence onto its feed while the row is still live."""
 
-        ``field_values`` are the changed values the write observation captured;
-        without them the instance's current values are read.
-        """
-
-        changed_fields = tuple(sorted(str(field) for field in update_fields)) if update_fields is not None else None
-        changed_values = None
-        if changed_fields is not None:
-            readable = readable_fields() if callable(readable_fields) else readable_fields
-            changed_values = _changed_values(instance, changed_fields, frozenset(readable), field_values)
-        resource_id = None
-        if model_resource_type(type(instance)):
-            resource_id = model_resource_id(instance)
-        read_resource = _change_read_resource(instance) if broadcasts else None
-        related_records = _change_related_records(instance) if broadcasts else ()
+        instance = change.instance
+        values = None
+        if change.changed_values is not None:
+            readable = frozenset(readable_fields() if callable(readable_fields) else readable_fields)
+            values = {}
+            for name, value in change.changed_values.items():
+                # Capture admits only concrete columns. Django resolves both FK names and attnames.
+                field = instance._meta.get_field(name)
+                if isinstance(field, models.Field) and (field.name in readable or field.attname in readable):
+                    values[name] = json_safe(value)
+        read_resource = _change_read_resource(instance)
         return cls(
-            model=instance._meta.label,
-            id=public_id_of(instance),
-            action=action,
-            occurrence_id=uuid4().hex,
-            changed_fields=changed_fields,
-            changed_values=changed_values,
-            resource_id=resource_id,
+            model=feed._meta.label,
+            id=change.id,
+            action=change.action,
+            occurrence_id=change.occurrence_id,
+            changed_fields=change.changed_fields,
+            changed_values=values,
+            resource_id=model_resource_id(instance) if model_resource_type(type(instance)) else None,
             read_resource_type=None if read_resource is None else read_resource.resource_type,
             read_resource_id=None if read_resource is None else read_resource.resource_id,
-            related_records=related_records,
-            broadcasts=broadcasts,
+            related_records=_change_related_records(instance),
         )
 
     @classmethod
@@ -187,24 +172,6 @@ class ChangePayload:
         return replace(self, changed_fields=changed_fields, changed_values=changed_values)
 
 
-def _changed_values(
-    instance: models.Model,
-    changed_fields: tuple[str, ...],
-    readable_fields: frozenset[str],
-    field_values: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Return projected concrete-field values, including inherited columns, without relation fetches."""
-
-    values: dict[str, Any] = {}
-    for name in changed_fields:
-        field = _concrete_field(instance, name)
-        if field is None or not ({name, field.name, field.attname} & readable_fields):
-            continue
-        value = field_values.get(name) if field_values is not None else getattr(instance, field.attname, None)
-        values[name] = json_safe(value)
-    return values
-
-
 def _change_read_resource(instance: models.Model) -> ObjectRef | None:
     """Return an instance-owned change-feed read anchor, if declared.
 
@@ -232,24 +199,6 @@ def _change_related_records(instance: models.Model) -> tuple[ChangeRelatedRecord
     if any(not isinstance(record, RecordRef) for record in records):
         raise TypeError("change_related_records() must return RecordRef values")
     return tuple(ChangeRelatedRecord(record.model_label, record.public_id) for record in records)
-
-
-def _concrete_field(
-    instance: models.Model,
-    name: str,
-) -> models.Field[Any, Any] | None:
-    """Return a concrete field on this row addressed by ``name`` or its attname."""
-
-    field: models.Field[Any, Any] | models.ForeignObjectRel | None
-    try:
-        field = instance._meta.get_field(name)
-    except FieldDoesNotExist:
-        field = next((item for item in instance._meta.concrete_fields if item.attname == name), None)
-    if not isinstance(field, models.Field) or not field.concrete:
-        return None
-    if field not in instance._meta.concrete_fields:
-        return None
-    return field
 
 
 @strawberry.type

@@ -24,7 +24,7 @@ from rebac import (
 )
 from rebac.models import SchemaOverride, SchemaPermission
 
-from angee.base.signals import mute_changes
+from angee.base.changes import mute_changes
 from angee.base.testing.queries import statement_body, statement_startswith
 from angee.graphql.deletion import DeletePreview
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
@@ -3572,12 +3572,12 @@ def test_channel_teardown_mutes_per_row_change_broadcasts(db: None) -> None:
     Fix 1 (the broadcast storm): each channel Message/Thread declares ``changes()``, so a
     naive bulk purge would emit one ``post_delete`` publisher per row — an ``exists()``
     thread probe plus a buffered ``group_send`` apiece. The teardown runs under
-    :func:`~angee.base.signals.mute_changes`, so ``publish_change`` returns before the
+    :func:`~angee.base.changes.mute_changes`, so ``publish_change`` returns before the
     probe and nothing broadcasts. A positive control (an unmuted delete of a sibling row)
     proves the spy and publisher wiring are live, so the muted silence is real.
     """
 
-    from angee.base.signals import change_published
+    from angee.base.changes import change_published
     from angee.graphql.publishing import connect_publishers, disconnect_publishers
 
     channel = make_integration("chan-mute", model=Channel, backend_class="manual")

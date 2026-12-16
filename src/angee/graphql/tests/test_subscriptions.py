@@ -41,8 +41,8 @@ from rebac.roles import revoke as revoke_role
 from strawberry_django.utils.requests import get_request
 from tests.scopedemo.models import FactoryDoc, Scope, ScopedDoc
 
+from angee.base.changes import publish_change
 from angee.base.json import MAX_JSON_DOCUMENT_DEPTH
-from angee.base.signals import publish_change
 from angee.graphql import access, publishing, subscriptions
 from angee.graphql.actions import session_user
 from angee.graphql.consumers import AngeeGraphQLWSConsumer

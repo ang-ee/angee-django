@@ -12,7 +12,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from rebac import actor_context, system_context
 
-from angee.base.signals import mute_changes
+from angee.base.changes import mute_changes
 from angee.messaging import delivery
 from angee.messaging.backends import DeliveryOutcome, ManualChannelBackend
 from angee.messaging.tests.test_messaging import channel as channel

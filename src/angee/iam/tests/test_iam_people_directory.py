@@ -17,6 +17,7 @@ from rebac import (
 )
 from rebac.errors import SchemaError
 
+from angee.base.changes import ModelChange
 from angee.graphql.access import ChangeReadGate
 from angee.graphql.data.metadata import readable_model_field_names
 from angee.graphql.events import ChangePayload
@@ -87,8 +88,9 @@ def test_audience_has_no_public_output(db, audience):
     readable = readable_model_field_names(resource)
     assert "audience" not in readable
     other = User._base_manager.get(username="audience-other")
-    payload = ChangePayload.from_instance(
-        other, action="update", update_fields=("audience", "is_staff"), readable_fields=readable,
+    payload = ChangePayload.from_change(
+        ModelChange.from_instance(other, action="update", update_fields=("audience", "is_staff")),
+        feed=User, readable_fields=readable,
     )
     event = ChangeReadGate(User, to_subject_ref(viewer)).filter(payload)
     assert event is None

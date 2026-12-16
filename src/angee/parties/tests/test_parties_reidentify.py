@@ -58,7 +58,7 @@ def test_handle_reidentify_dry_run_uses_kept_display_carry_without_domain_writes
     from django.db import connection
     from django.test.utils import CaptureQueriesContext
 
-    from angee.base.signals import pre_merge
+    from angee.base.models.merge import pre_merge
 
     with system_context(reason="test.parties.reidentify_preview"):
         source = Handle.objects.create(platform="email", value="old@example.com", display_name=source_name)

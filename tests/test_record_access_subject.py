@@ -9,7 +9,7 @@ from rebac.errors import PermissionDenied
 from rebac.models import PermissionAuditEvent, active_relationship_model
 
 from angee.base.exceptions import DomainError, RecordAccessSubjectRefused
-from angee.base.signals import record_access_granted, record_access_revoked
+from angee.base.models.base import record_access_granted, record_access_revoked
 from angee.base.testing.queries import statement_startswith
 from tests.conftest import create_user
 from tests.core_persistence import OwnedRow, ownership_tables  # noqa: F401

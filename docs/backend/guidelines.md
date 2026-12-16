@@ -2213,12 +2213,15 @@ open fresh evaluator scopes for authorization and change-feed reads.
   queryset. There is no event projection table or backfill requirement. Folding
   hides a child only when a readable parent target occurs on the same record;
   counts and attention use that same scope, independent of the page's filters.
-  [`publish_change` / `change_published`](../../src/angee/base/signals.py)
-  delivers owner observations inside the transaction; transport adapters such
-  as [GraphQL's change feeds](../../src/angee/graphql/publishing.py) project them
-  on `change_observed`, after every local observer, so local commit effects
-  precede transport. A local observer's failure is logged; an adapter's
-  projection failure fails the write. A model's `change_related_records()` returns `RecordRef`
+  [Base observation](../../src/angee/base/changes.py) captures one `ModelChange`
+  per observed row before calling local `change_published` receivers. Adapters
+  such as [GraphQL's change feeds](../../src/angee/graphql/publishing.py) project
+  the same occurrence on `change_observed` so local commit effects precede
+  transport. Native save and delete observation is additive. Retiring a feed
+  leaves other consumers connected. Django logs local receiver failures and
+  continues. Projection errors propagate to the writer, including during bulk
+  writes. Delivery runs robustly on commit.
+  A model's `change_related_records()` returns `RecordRef`
   values, widened to inherited views only where the model calls
   `RecordRef.inherited_views`. The
   [timeline observer](../../src/angee/timeline/events.py) captures affected
@@ -2229,13 +2232,14 @@ open fresh evaluator scopes for authorization and change-feed reads.
   callback queue owns rollback; no projection queue or source-row lock is needed.
   Observation never enables a private source's transport feed. Kinds name the
   source fields they read, so unrelated partial saves skip dependency discovery;
-  inherited sources and the core's bounded `bulk_updated` batches use the same
-  seam. A verb completing a conditional or bulk write publishes after its
-  related rows are ready. `change_batch_targets` may coalesce publications;
-  local observers still receive original bulk batches where needed. A verb that
-  mutes a long block (`mute_changes`) publishes its own summary after it, or
-  collects what the block wrote (`collect=MutedChanges()`) and observes each
-  committed row once with `publish()`, after the outermost commit.
+  inherited sources use the same seam. After related rows are ready, a writer
+  calls `publish_change` for a single row or `publish_bulk_update` for a bounded
+  batch. Local `bulk_updated` receivers get the original rows before
+  `change_batch_targets` coalesces publication. Use `mute_changes()` when the
+  writer publishes its own summary. Use `collect_changes()` to observe each
+  surviving row once after successful exit and the outermost database commit.
+  Rolled-back writes, local-only changes and nested ordinary mutes contribute
+  no keys.
 - **Publisher wiring reads prebuilt server metadata.** The ready-phase
   [schema integration](../../src/angee/graphql/sdl.py) emits `schemas/publishers.json`
   from finalized resources: published model labels and readable concrete fields,

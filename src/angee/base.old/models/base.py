@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, Self, TypeVar, cast
 from django.core import checks
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, ValidationError
 from django.db import models, transaction
+from django.dispatch import Signal
 from django.utils.text import capfirst
 from django_compose.models import Composable
 from rebac import (
@@ -47,10 +48,25 @@ from angee.base.models.timestamps import TimestampMixin
 from angee.base.models.transitions import StateTransitionsMixin
 from angee.base.querysets import row_lock_paths
 from angee.base.rebac_schema import declared_rebac_definition, effective_rebac_definition
-from angee.base.signals import record_access_granted, record_access_revoked
 
 if TYPE_CHECKING:
     from rebac import ObjectRef
+
+
+record_access_granted = Signal()
+"""A direct record relation was granted (instance, relation, subject, origin).
+
+Receivers run inside the native relationship write transaction. The subject
+is the normalized SubjectRef.
+"""
+
+
+record_access_revoked = Signal()
+"""A direct record relation was revoked (instance, relation, subject, origin).
+
+The subject is the normalized native SubjectRef. Receivers run synchronously
+inside the relationship write transaction, including for an absent tuple.
+"""
 
 
 class RecordGrant(NamedTuple):

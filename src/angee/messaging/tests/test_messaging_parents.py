@@ -25,8 +25,8 @@ from rebac.backends import reset_backend
 from rebac.schema import parse_zed
 from rebac.testing import install_schema
 
+from angee.base.changes import mute_changes
 from angee.base.models.rules import lock_binding_targets
-from angee.base.signals import mute_changes
 from angee.base.testing.permissions import grant_test_relation
 from angee.integrate.testing.records import make_integration
 from angee.messaging.backends import ParsedMessage, ParsedPart

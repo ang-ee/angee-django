@@ -13,7 +13,7 @@ from django.utils import timezone
 from rebac import actor_context, system_context
 
 from angee.agents.backends import TransientInferenceError
-from angee.base.signals import mute_changes, publish_change
+from angee.base.changes import mute_changes, publish_change
 from angee.integrate.testing.records import make_integration
 from angee.knowledge.testing import vault_for
 from angee.knowledge_graph_pgvector import tasks

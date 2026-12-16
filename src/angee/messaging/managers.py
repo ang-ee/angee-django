@@ -74,6 +74,7 @@ from rebac.field_visibility import mark_denied_fields
 from rebac.relation_loading import relation_actor
 from rebac.resources import model_resource_type
 
+from angee.base.changes import mute_changes, publish_change
 from angee.base.expressions import SEARCH_CONFIG, search_vector
 from angee.base.fields.email import EmailField
 from angee.base.fields.text import strip_null_bytes
@@ -101,7 +102,6 @@ from angee.base.querysets import (
     scoped_relation_read,
 )
 from angee.base.fields.relations import generic_pointer_model, generic_pointer_target
-from angee.base.signals import mute_changes, publish_change
 from angee.graphql.actions import ActionResult, ActionSelectionInput, many_actions, validate_action_selection
 from angee.integrate.errors import IntegrationError, doubling_backoff, safe_integration_failure
 from angee.integrate.impl import LiveBridgeImpl
@@ -1465,7 +1465,7 @@ class ThreadManager[ThreadT: Thread](_ThreadManagerBase[ThreadT]):
         teardown paths; ``channel`` is a Channel (an MTI child of Integration whose pk is
         the Integration pk), so :meth:`MessageQuerySet.for_channel` /
         :meth:`ThreadQuerySet.for_channel` resolve against the shared FK. Both deletes run
-        under :func:`~angee.base.signals.mute_changes`: each Message/Thread declares
+        under :func:`~angee.base.changes.mute_changes`: each Message/Thread declares
         ``changes()``, so without muting the ``post_delete`` publisher would fire once per
         row — an ``exists()`` thread probe plus a buffered ``group_send`` for every purged
         row — turning a 90k-message purge into ~180k queries and 90k broadcasts. The single

@@ -11,11 +11,30 @@ from collections.abc import Iterable
 from typing import Any
 
 from django.apps import apps
+from django.db.models import Model
 from django.db.models.signals import post_save
 
-from angee.base.signals import bulk_updated, connect_for_models
+from angee.base.changes import bulk_updated
+from angee.base.signals import connect_for_models
 
 _MARKDOWN_LABEL = "knowledge.markdownpage"
+
+
+def send_created_batch(
+    *, sender: type[Model], instances: Iterable[Model], using: str,
+) -> None:
+    """Send every native creation event, carrying the immutable persisted batch.
+
+    Batch-aware observers act on its final send; all ordinary receivers still
+    receive each instance. Callers finish initialization and actor binding first.
+    """
+
+    rows = tuple(instances)
+    for instance in rows:
+        post_save.send(
+            sender=sender, instance=instance, created=True, raw=False, using=using,
+            update_fields=None, created_batch=rows, knowledge_backlinks_rebuilt=True,
+        )
 
 
 def connect() -> None:

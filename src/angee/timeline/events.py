@@ -10,10 +10,10 @@ from typing import Any
 from django.db import models, transaction
 from rebac import system_context
 
+from angee.base.changes import ModelChange, changes_muted
 from angee.base.models.merge import MergeableMixin
 from angee.base.fields.relations import generic_pointer_model
 from angee.base.models.identity import RecordRef
-from angee.base.signals import ModelChange, changes_muted
 from angee.graphql.publishing import broadcast_group
 from angee.timeline.kinds import TimelineKind, timeline_kinds
 

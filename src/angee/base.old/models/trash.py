@@ -17,12 +17,12 @@ from rebac import (
     current_actor,
 )
 
+from angee.base.changes import publish_bulk_update
 from angee.base.fields.text import strip_null_bytes
 from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.timestamps import auto_now_stamps, update_fields_with_auto_now
 from angee.base.models.identity import actor_user_id, instance_actor
 from angee.base.querysets import CanonicalQuerySet, by_key
-from angee.base.signals import bulk_updated, send_bulk_update
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
 _ArchiveModelT = TypeVar("_ArchiveModelT", bound=models.Model)
@@ -320,9 +320,6 @@ class TrashQuerySet(CanonicalQuerySet[_TrashModelT]):
             if not keys:
                 return 0
             changed = sum(batch.update(**values) for batch in by_key(self, keys))
-            if bulk_updated.has_listeners(self.model):
-                for batch in by_key(self.model._base_manager.all(), keys):
-                    send_bulk_update(
-                        sender=self.model, instances=batch, update_fields=values,
-                    )
+            for batch in by_key(self.model._base_manager.using(self.db), keys):
+                publish_bulk_update(self.model, instances=batch, update_fields=values)
             return changed

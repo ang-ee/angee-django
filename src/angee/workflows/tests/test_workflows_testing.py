@@ -15,9 +15,8 @@ from django.test import override_settings
 from rebac import actor_context, system_context
 from rebac.models import active_relationship_model
 
-from angee.base.signals import change_published
+from angee.base.changes import ModelChange, change_published
 from angee.base.testing.packages import make_addon
-from angee.graphql.events import ChangePayload
 from angee.iam.testing import create_user
 from angee.resources.exceptions import ResourceLoadError
 from angee.workflows.states import RunStatus, StepRunStatus
@@ -37,14 +36,14 @@ pytestmark = pytest.mark.usefixtures("workflow_step_classes")
 def test_observe_scopes_model_and_disconnects_after_exit():
     """Observation only records the chosen sender while the context is active."""
 
-    def change(model: type[Any], row_id: str) -> ChangePayload:
-        return ChangePayload(model=model._meta.label, id=row_id, action="update")
+    def change(row: Any) -> ModelChange:
+        return ModelChange.from_instance(row, action="update", update_fields=None)
 
-    payload = change(Workflow, "wfl_observed")
+    payload = change(Workflow(pk=1))
     with drivers.observe(Workflow) as published:
-        change_published.send(sender=WorkflowVersion, payload=change(WorkflowVersion, "wfv_other"))
+        change_published.send(sender=WorkflowVersion, payload=change(WorkflowVersion(pk=2)))
         change_published.send(sender=Workflow, payload=payload)
-    change_published.send(sender=Workflow, payload=change(Workflow, "wfl_after"))
+    change_published.send(sender=Workflow, payload=change(Workflow(pk=3)))
     assert published == [payload]
 
 

@@ -34,6 +34,7 @@ from rebac.errors import PermissionDenied
 from rebac.resources import model_resource_type
 from rebac.schema.walker import subject_allowed_by_relation
 
+from angee.base.changes import publish_change
 from angee.base.fields.state import StateField
 from angee.base.grants import write_grants
 from angee.base.json import canonical_json, canonical_json_sha256, json_safe
@@ -42,7 +43,6 @@ from angee.base.models.base import AngeeDataModel
 from angee.base.models.identity import SqidMixin, actor_user_id, instance_actor
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.refs import RecordRefMixin
-from angee.base.signals import send_bulk_update
 from angee.provenance.context import changeset, current_changeset
 from angee.provenance.contrib.angee.exceptions import ChangesetRequired
 from angee.provenance.contrib.angee.history import ModelHistory
@@ -298,17 +298,9 @@ class Changeset(Composable, RecordRefMixin, SqidMixin, RebacMixin, concrete=True
         self.state = self.State(self.State.CLOSED)
         self.outcome = self.Outcome(outcome)
         self.touched = sorted(set(self.touched))
-        type(self)._base_manager.filter(pk=self.pk).update(
-            state=self.state,
-            outcome=self.outcome,
-            touched=self.touched,
-            counts=self.counts,
-        )
-        send_bulk_update(
-            sender=type(self),
-            instances=(self,),
-            update_fields=("state", "outcome", "touched", "counts"),
-        )
+        values = {"state": self.state, "outcome": self.outcome, "touched": self.touched, "counts": self.counts}
+        type(self)._base_manager.filter(pk=self.pk).update(**values)
+        publish_change(self, action="update", update_fields=values, broadcast=False)
 
     def history_rows(self) -> Any:
         """Yield touched owners and their native versions in deterministic order."""

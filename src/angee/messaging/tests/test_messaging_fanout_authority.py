@@ -17,7 +17,7 @@ from rebac import (
 )
 from rebac.models import active_relationship_model
 
-from angee.base.signals import mute_changes
+from angee.base.changes import mute_changes
 from angee.base.testing.queries import is_rebac_revision_read, statement_body, statement_startswith
 from angee.messaging.testing.chatter.models import ChatterDoc
 

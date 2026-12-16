@@ -1,36 +1,26 @@
-"""Post-migrate reconcile of the platform ``Addon`` reflection table.
-
-Mirrors Django's content-type / permission sync (``create_contenttypes``): a thin
-``post_migrate`` receiver that delegates the work to ``AddonManager`` once
-:func:`~angee.base.signals.migrated_model` admits the routed, created table.
-(Angee's other derived facts use explicit post-migrate commands; this one
-follows Django's signal pattern because it reflects the same kind of
-composer-derived metadata content types do.)
-"""
-
-from __future__ import annotations
+"""Reconcile the platform catalogue on the connection Django migrated."""
 
 from django.apps import AppConfig
-from django.db.models.signals import post_migrate
+from django.db import connections, router
 from rebac import system_context
 
-from angee.base.signals import migrated_model
 from angee.platform.models import AddonManager
 
 
-def connect() -> None:
-    """Register the addon-reflection receiver once."""
+def reconcile_addons(*, sender: AppConfig, using: str, **kwargs: object) -> None:
+    """Skip other databases and migrations that rolled back past the catalogue table."""
 
-    post_migrate.connect(_reconcile_addons, dispatch_uid="angee.platform.reconcile_addons")
-
-
-def _reconcile_addons(*, app_config: AppConfig, using: str, **kwargs: object) -> None:
-    """Converge the Addon table after migrations create/alter the platform app."""
-
-    addon_model = migrated_model(app_config=app_config, using=using, app_label="platform", model_name="Addon")
-    if addon_model is None:
+    try:
+        model = sender.get_model("Addon")
+    except LookupError:
         return
-    manager = addon_model._default_manager.db_manager(using)
+    if using != router.db_for_write(model) or not router.allow_migrate_model(using, model):
+        return
+    connection = connections[using]
+    with connection.cursor() as cursor:
+        if model._meta.db_table not in connection.introspection.table_names(cursor):
+            return
+    manager = model._default_manager.db_manager(using)
     assert isinstance(manager, AddonManager)
     with system_context(reason="platform.reconcile_addons"):
         manager.reconcile_loaded_registry()

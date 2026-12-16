@@ -11,7 +11,7 @@ from django.db.models import F, Prefetch
 from django.test.utils import CaptureQueriesContext
 from rebac import system_context
 
-from angee.base.signals import mute_changes
+from angee.base.changes import mute_changes
 from angee.messaging.testing.fixtures import attachment_drive as _storage_drive
 from angee.messaging.testing.fixtures import part_tree as part_tree
 

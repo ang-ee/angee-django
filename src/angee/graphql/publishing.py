@@ -1,6 +1,6 @@
 """GraphQL change feeds: the transport adapter over base write observation.
 
-``angee.base.signals`` observes owner writes. This adapter projects each
+``angee.base.changes`` observes owner writes. This adapter projects each
 observation of a declared feed (a model with a ``changes`` subscription) into a
 :class:`ChangePayload` and queues its channel-layer delivery on commit, after
 local observers queued theirs. A model's feed is its own or, for an MTI child
@@ -16,7 +16,6 @@ import json
 import os
 import threading
 from collections.abc import Mapping
-from dataclasses import replace
 from typing import Any
 
 from asgiref.sync import async_to_sync
@@ -27,8 +26,8 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import models, transaction
 from django.utils.module_loading import import_string
 
+from angee.base.changes import ModelChange, change_observed, connect_observers
 from angee.base.lineage import concrete_lineage, nearest_lineage_model
-from angee.base.signals import ModelChange, change_observed, connect_observers, disconnect_observers
 from angee.graphql.constants import CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS
 from angee.graphql.events import ChangePayload, ReadableFields
 from angee.graphql.mixins import ChangeBroadcastMixin
@@ -36,7 +35,6 @@ from angee.graphql.sdl import PUBLISHERS_ARTIFACT
 
 _publisher_fields: dict[type[models.Model], ReadableFields] = {}
 """Declared feeds and the fields their partial-update payloads may carry."""
-
 
 
 class _TransportLoop:
@@ -140,26 +138,23 @@ def connect_publishers(
     The adapter projects feeds after every local observer of a write has run.
     """
 
-    disconnect_publishers(model)
     _publisher_fields[model] = readable_fields if callable(readable_fields) else frozenset(readable_fields)
-    change_observed.connect(_on_change_observed, weak=False, dispatch_uid="angee.graphql.changes")
-    connect_observers(model, include_parents=include_parents)
-    for child in _inheriting_children(model):
-        connect_observers(child)
+    for sender in (model, *_inheriting_children(model)):
+        connect_observers(sender, include_parents=sender is model and include_parents)
+        change_observed.connect(_on_change_observed, sender=sender, dispatch_uid="angee.graphql.changes")
 
 
 def disconnect_publishers(model: type[models.Model]) -> bool:
-    """Retire ``model``'s feed and its observation; return whether any was wired.
+    """Remove only this feed. Shared native observation and inherited feeds stay active."""
 
-    The public inverse of :func:`connect_publishers`: a test that wires a lone
-    feed restores prior state through this seam.
-    """
-
-    children = _inheriting_children(model) if model in _publisher_fields else ()
-    _publisher_fields.pop(model, None)
-    for child in children:
-        disconnect_observers(child)
-    return disconnect_observers(model)
+    if model not in _publisher_fields:
+        return False
+    sources = (model, *_inheriting_children(model))
+    del _publisher_fields[model]
+    for sender in sources:
+        if change_feed(sender) is None:
+            change_observed.disconnect(sender=sender, dispatch_uid="angee.graphql.changes")
+    return True
 
 
 def change_channel_layer() -> Any:
@@ -206,32 +201,20 @@ def _on_change_observed(sender: type[models.Model], *, payload: ModelChange, **k
     """
 
     feed = change_feed(sender)
-    if feed is None or not payload.broadcasts or (feed is not sender and payload.action == "delete"):
+    if feed is None or not payload.broadcasts:
+        return
+    # A parent feed already observes its own saves and deletes through the parent row.
+    if feed is not sender and (payload.mirrored or payload.action == "delete"):
         return
     instance = payload.instance
     if isinstance(instance, ChangeBroadcastMixin) and not instance.broadcasts_changes():
         return
-    projected = ChangePayload.from_instance(
-        instance,
-        action=payload.action,
-        update_fields=payload.changed_fields,
-        readable_fields=_publisher_fields[feed],
-        field_values=payload.changed_values,
-    )
-    _queue_transport(
-        feed,
-        replace(projected, model=feed._meta.label, id=payload.id, occurrence_id=payload.occurrence_id),
-    )
+    message = ChangePayload.from_change(payload, feed=feed, readable_fields=_publisher_fields[feed]).as_message()
 
+    def broadcast() -> None:
+        _broadcast(feed, message)
 
-def _queue_transport(model: type[models.Model], payload: ChangePayload) -> None:
-    if payload.broadcasts:
-        message = payload.as_message()
-
-        def broadcast() -> None:
-            _broadcast(model, message)
-
-        transaction.on_commit(broadcast, robust=True)
+    transaction.on_commit(broadcast, using=instance._state.db, robust=True)
 
 
 def _broadcast(model: type[models.Model], payload: dict[str, Any]) -> None:

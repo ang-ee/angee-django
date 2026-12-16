@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from functools import partial
+from collections.abc import Callable
+from functools import partial, update_wrapper
 from typing import TYPE_CHECKING, Any
 
 from django.apps import apps
@@ -12,8 +13,8 @@ from django.db import DEFAULT_DB_ALIAS, DatabaseError, connections, models, tran
 from django.db.models.signals import pre_delete, pre_save
 from rebac import system_context
 
+from angee.base.changes import ModelChange, change_published, changes_muted, connect_observers
 from angee.base.querysets import by_key
-from angee.base.signals import ModelChange, change_published, changes_muted, connect_observers
 from angee.jobs.enqueue import enqueue_task
 from angee.knowledge_graph_pgvector.checks import require_database
 from angee.knowledge_graph_pgvector.constants import EMBED_SOURCE_TASK, RECONCILE_SECONDS, RECONCILE_TASK
@@ -50,20 +51,25 @@ def prepare_vector_extension(sender: Any, using: str, **kwargs: Any) -> None:
 def connect() -> None:
     """Observe source views, their write parents, selection owners and native Parts."""
 
-    models = tuple(apps.get_models())
+    senders = tuple(apps.get_models())
+
+    def observe(
+        model: type[models.Model], receiver: Callable[..., None], label: str, watched: frozenset[str],
+        *, citation: type[models.Model] | None = None,
+    ) -> None:
+        # Django names the receiver by __qualname__ when logging a robust dispatch failure.
+        bound = update_wrapper(partial(receiver, label=label, watched=watched), receiver)
+        for sender in senders:
+            if sender is citation or issubclass(sender, model):
+                connect_observers(sender, include_parents=sender is model)
+                change_published.connect(
+                    bound, sender=sender, weak=False, dispatch_uid=(receiver.__module__, receiver.__name__, label),
+                )
+
     namespaces: dict[str, set[str]] = defaultdict(set)
     for label, source in source_models().items():
         citation = apps.get_model(source.search_source.citation_model)
-        watched = source.search_watches()
-        for sender in models:
-            if sender is citation or issubclass(sender, source):
-                connect_observers(sender, include_parents=sender is source)
-                change_published.connect(
-                    partial(observe_source_change, label=label, watched=watched),
-                    sender=sender,
-                    weak=False,
-                    dispatch_uid=("knowledge_graph_pgvector.source_change", label),
-                )
+        observe(source, observe_source_change, label, source.search_watches(), citation=citation)
         if source.search_namespace_model != label:
             namespaces[source.search_namespace_model].update(source.search_namespace_watches())
 
@@ -71,16 +77,7 @@ def connect() -> None:
         namespace = apps.get_model(label)
         if not issubclass(namespace, SearchSelection):
             raise ImproperlyConfigured(f"{label} does not declare a passage search selection.")
-        watched = frozenset(fields)
-        for sender in models:
-            if issubclass(sender, namespace):
-                connect_observers(sender, include_parents=sender is namespace)
-                change_published.connect(
-                    partial(observe_namespace_change, label=label, watched=watched),
-                    sender=sender,
-                    weak=False,
-                    dispatch_uid=("knowledge_graph_pgvector.namespace_change", label),
-                )
+        observe(namespace, observe_namespace_change, label, frozenset(fields))
 
     part = apps.get_model("messaging", "Part")
     connect_observers(part)

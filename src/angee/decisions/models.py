@@ -24,6 +24,7 @@ from pydantic import JsonValue, TypeAdapter
 from rebac import actor_context, current_actor, generic_target, system_context, to_subject_ref
 from rebac.actors import is_sudo
 
+from angee.base.changes import publish_change
 from angee.base.models.append_only import AppendOnlyModel
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.derived import DerivedFrom
@@ -32,7 +33,6 @@ from angee.base.models.ownership import OwnerMixin
 from angee.base.models.identity import RecordRef, actor_user_id
 from angee.base.querysets import reader_queryset, require_rebac_queryset
 from angee.base.prefetch import ReaderBatch, ReaderMemo
-from angee.base.signals import publish_change
 from angee.decisions.contracts import (
     DecisionContext,
     DecisionFact,

@@ -12,7 +12,7 @@ from django.db.models.functions import Now
 from rebac import actor_context, current_actor, current_evaluator, evaluator_scope, system_context, to_subject_ref
 from rebac.actors import is_sudo
 
-from angee.base.signals import change_observed, change_published
+from angee.base.changes import change_observed, change_published
 from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
 from angee.workflows import models as models_module

@@ -53,6 +53,7 @@ from rebac.managers import RebacQuerySet
 from rebac.relation_loading import relation_actor
 from rebac.schema.cache import schema_operation
 
+from angee.base.changes import publish_bulk_update
 from angee.base.expressions import JSONArraySubquery
 from angee.base.managers import AngeeManager
 from angee.base.models.append_only import AppendOnlyQuerySet
@@ -60,7 +61,6 @@ from angee.base.models.identity import public_id_for
 from angee.base.models.persistence import lock_subject_of
 from angee.base.preflight import candidate_relationships
 from angee.base.querysets import AngeeQuerySet, require_rebac_queryset
-from angee.base.signals import send_bulk_update
 from angee.checklists.contracts import (
     ATTENTION_STATUSES,
     PASSING_STATUSES,
@@ -1768,7 +1768,7 @@ class ChecklistStateManager[StateT: ChecklistState](AngeeManager[StateT]):
             if gone := [row.pk for pk, row in locked.items() if pk not in assessed]:
                 self.model._base_manager.filter(pk__in=gone).delete()
             if publish and shown:
-                send_bulk_update(sender=self.model, instances=shown, update_fields=SHOWN_FIELDS)
+                publish_bulk_update(self.model, instances=shown, update_fields=SHOWN_FIELDS)
         return {pk: fields for pk, fields in assessed.items() if pk in locked}
 
     @staticmethod

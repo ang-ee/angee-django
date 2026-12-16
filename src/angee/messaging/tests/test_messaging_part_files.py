@@ -11,8 +11,8 @@ from django.db.models import Prefetch
 from django.test.utils import CaptureQueriesContext
 from rebac import actor_context, system_context
 
+from angee.base.changes import mute_changes
 from angee.base.querysets import reader_queryset
-from angee.base.signals import mute_changes
 from angee.base.testing.permissions import grant_test_relation
 from angee.iam.testing import create_user
 from angee.messaging.testing.fixtures import attachment_drive

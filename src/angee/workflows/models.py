@@ -24,6 +24,7 @@ from django_compose.models import Composable
 from rebac import system_context, to_subject_ref
 from rebac.models import active_relationship_model
 
+from angee.base.changes import publish_change
 from angee.base.exceptions import exception_text
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.relations import RetainedGenericRelation, generic_pointer_model
@@ -41,7 +42,6 @@ from angee.base.models.roles import role_anchor
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.prefetch import InstancePrefetch, ReaderBatch, ReaderMemo
 from angee.base.querysets import require_rebac_queryset, row_lock_paths
-from angee.base.signals import publish_change
 from angee.graphql.mixins import ImplementationChoicesMixin
 from angee.graphql.schema import GraphQLSchemas
 from angee.iam.models import ServiceUserMixin, UserKind

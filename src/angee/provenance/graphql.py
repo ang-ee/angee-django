@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable, Iterator
-from functools import partial
 from typing import Any
 
 import strawberry
@@ -15,12 +14,10 @@ from strawberry.extensions import SchemaExtension
 from strawberry_django_hasura import WriteBackend
 
 from angee.base.querysets import require_rebac_queryset
-from angee.base.signals import bulk_updated, connect_for_models, publish_bulk_update
 from angee.graphql.data.hasura import AngeeHasuraWriteBackend, CreationClaim
 from angee.provenance.context import (
     changeset,
     changeset_model,
-    changeset_model_label,
     require_changeset,
 )
 
@@ -154,13 +151,3 @@ def schema_extension(*, sync: bool) -> type[SchemaExtension]:
     """Select the native operation hook for Strawberry's execution mode."""
 
     return ChangesetExtension if sync else AsyncChangesetExtension
-
-
-def setup_graphql() -> None:
-    """Bind changeset closure publication without changing storage behavior."""
-
-    connect_for_models(
-        bulk_updated, partial(publish_bulk_update, broadcast=False),
-        applies=lambda model: model._meta.label_lower == changeset_model_label().lower(),
-        dispatch_uid="provenance.changeset_closed",
-    )

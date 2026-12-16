@@ -40,6 +40,7 @@ from rebac import (
     write_relationships,
 )
 
+from angee.base.changes import ModelChange
 from angee.base.fields.text import strip_null_bytes
 from angee.base.testing.queries import statement_startswith
 from angee.graphql import publishing
@@ -2839,7 +2840,9 @@ def test_broadcasting_room_creator_socket_gated_by_membership(db: None) -> None:
         assert thread.owner_id is None
         assert thread.created_by_id == creator.pk
 
-        change = ChangePayload.from_instance(thread, action="update", update_fields=None)
+        change = ChangePayload.from_change(
+            ModelChange.from_instance(thread, action="update", update_fields=None), feed=Thread,
+        )
         creator_subject = to_subject_ref(creator)
 
         # Not a member: the socket is dark despite having created the room.

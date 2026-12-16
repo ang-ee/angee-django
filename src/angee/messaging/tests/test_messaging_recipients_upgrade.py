@@ -30,8 +30,8 @@ from django.utils import timezone
 from django_compose.migrations import DropGuardAutodetector
 from rebac import system_context
 
+from angee.base.changes import mute_changes
 from angee.base.fields.state import StateField
-from angee.base.signals import mute_changes
 from angee.base.testing.migrations import INITIAL, project_history
 from angee.messaging.compose_migrations.messaging import participants_to_recipients as template
 

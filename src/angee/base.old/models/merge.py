@@ -54,6 +54,7 @@ from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models import ProtectedError, Q, RestrictedError
 from django.db.models.functions import Coalesce
+from django.dispatch import Signal
 from rebac import PermissionDenied, actor_context, system_context
 from rebac.actors import is_sudo
 
@@ -64,9 +65,15 @@ from angee.base.models.identity import instance_actor, instances_from_public_ids
 from angee.base.models.merge_references import MergePolicy, Reference, named_in_relationships, references
 from angee.base.models.trash import TrashMixin
 from angee.base.querysets import AngeeUnscopedQuerySet, CanonicalQuerySet
-from angee.base.signals import pre_merge
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
+
+pre_merge = Signal()
+"""Enter addon-owned contexts around one record fold (survivor, join, contexts).
+
+``contexts`` is the fold's ExitStack. Receivers may enter a context there;
+its cleanup runs after the fold, including when validation or a write fails.
+"""
 
 MERGE_REASON = "merge"
 """The system-context reason a merge's moves record."""

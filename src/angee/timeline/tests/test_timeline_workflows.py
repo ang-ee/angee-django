@@ -21,8 +21,8 @@ from rebac import (
 )
 from tests.mtidemo.models import MtiChild, MtiParent
 
+from angee.base.changes import bulk_updated, change_published
 from angee.base.models.identity import public_id_of
-from angee.base.signals import bulk_updated, change_published
 from angee.base.testing.queries import capture_planner_memory, statement_startswith, supports_planner_memory
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.iam.testing import create_user

@@ -22,7 +22,7 @@ from django.db.migrations.recorder import MigrationRecorder
 from django.db.migrations.state import ProjectState
 from rebac import system_context
 
-from angee.base.signals import mute_changes
+from angee.base.changes import mute_changes
 from angee.base.testing.migrations import INITIAL, project_history
 from angee.workflows.compose_migrations.workflows import step_notes_to_attempts as template
 from angee.workflows.testing.drivers import load_workflow, run_until, start_run

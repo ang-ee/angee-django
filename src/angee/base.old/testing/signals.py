@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from angee.base.signals import change_published
+from angee.base.changes import change_published
 
 
 @contextmanager

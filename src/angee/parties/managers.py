@@ -66,6 +66,7 @@ from rebac.actors import is_sudo, to_subject_ref
 from rebac.field_visibility import redacted_fields
 from rebac.resources import model_resource_type
 
+from angee.base.changes import collect_changes, publish_change
 from angee.base.fields.email import EmailField
 from angee.base.fields.identity import SqidField
 from angee.base.hooks import resolve_hooks
@@ -79,7 +80,6 @@ from angee.base.models.trash import ArchiveQuerySet
 from angee.base.pagination import clamp_page_size
 from angee.base.querysets import MergeableQuerySet, by_key, query_batch_size, reader_queryset, row_lock_queryset
 from angee.base.fields.relations import generic_pointer_model
-from angee.base.signals import MutedChanges, mute_changes, publish_change
 from angee.integrate.errors import IntegrationError
 from angee.integrate.models import IntegrationLifecycle, IntegrationManager
 from angee.integrate.states import LinkStatus, StreamDirection, StreamKind
@@ -3398,8 +3398,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         # Each set's own writes would publish row by row as it ran, a stream of changes every viewer refetches on.
         # The request's sets merge muted, collecting what they wrote, and every row a committed set wrote (its
         # records, and what their merge re-pointed) is published once after the last, each through its own gate.
-        written = MutedChanges()
-        with mute_changes(collect=written):
+        with collect_changes():
             for index, ids in enumerate(confirmed):
                 if refusal := self._admission(ids, readable, permitted):
                     outcomes.append(DuplicateSetOutcome(ids, DuplicateMergeOutcome.REFUSED, reason=refusal))
@@ -3443,7 +3442,6 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                         )
                 else:
                     outcomes.append(DuplicateSetOutcome(ids, DuplicateMergeOutcome.MERGED, survivor=kept))
-        written.publish()
         return outcomes
 
     def _readable_members(
@@ -4270,7 +4268,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         earlier, never later and never past now (:meth:`Party.backdate_creation`,
         the instance form, calls it). A tracked update of the canonical row compared
         in SQL, under the caller's changeset: history records one version, the
-        change feed publishes the party (or collects it under ``mute_changes``), and
+        change feed publishes the party (or collects it under ``collect_changes``), and
         ``updated_at`` is stamped. A party already as old costs one read and writes
         nothing: no version, no event. ``None`` when ``at`` is ``None`` or nothing
         moved.

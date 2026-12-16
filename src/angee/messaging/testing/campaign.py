@@ -8,7 +8,7 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from rebac import system_context
 
-from angee.base.signals import mute_changes
+from angee.base.changes import mute_changes
 from angee.base.testing.permissions import grant_test_relation as grant
 
 __all__ = ["add_member", "audience_record", "comment_record", "fanout", "grant", "make_user"]
