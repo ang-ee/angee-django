@@ -1,4 +1,4 @@
-"""Slack poll bridge tests: identity, paging, media, ingest policy, and connect."""
+"""Slack bridge tests: identity, paging, media, ingest policy, the live session, and connect."""
 
 from __future__ import annotations
 
@@ -1236,3 +1236,304 @@ def test_mpim_title_falls_back_to_slack_handle_without_named_members() -> None:
     )
     assert message is not None and message.thread is not None
     assert message.thread.title == "mpdm-a--b-1"
+
+
+def test_a_sender_email_is_kept_on_their_handle() -> None:
+    """``users:read.email`` puts the profile address on the sender handle's evidence."""
+
+    message = parsed_message(
+        {"ts": "1.000001", "user": "U1", "text": "Hi"},
+        conversation={"id": "C1", "name": "general", "is_channel": True},
+        team_id="T1",
+        own_id="U0",
+        users={"U1": {"id": "U1", "name": "linus", "profile": {"display_name": "Linus", "email": "linus@example.com"}}},
+    )
+    assert message is not None and message.sender is not None
+    assert message.sender.metadata == {"email": "linus@example.com"}
+    unlisted = parsed_message(
+        {"ts": "1.000002", "user": "U2", "text": "Hi"},
+        conversation={"id": "C1", "name": "general", "is_channel": True},
+        team_id="T1",
+        own_id="U0",
+        users={},
+    )
+    assert unlisted is not None and unlisted.sender is not None and unlisted.sender.metadata == {}
+
+
+def test_slack_channels_are_live_capable() -> None:
+    """The reconciler hosts a session for every connected Slack channel."""
+
+    assert "slack" in Channel.live_implementation_keys()
+
+
+class FakeSocketModeClient:
+    """In-memory Socket Mode connection: ``connect`` delivers the scripted envelopes."""
+
+    instances: ClassVar[list[FakeSocketModeClient]] = []
+    envelopes: ClassVar[list[dict[str, Any]]] = []
+    on_connect: ClassVar[Any] = None
+
+    def __init__(self, *, app_token: str, auto_reconnect_enabled: bool) -> None:
+        assert app_token == "xapp-app-token"
+        assert auto_reconnect_enabled is True
+        self.socket_mode_request_listeners: list[Any] = []
+        self.acknowledged: list[str] = []
+        self.closed = False
+        self.instances.append(self)
+
+    def connect(self) -> None:
+        from slack_sdk.socket_mode.request import SocketModeRequest
+
+        for envelope in self.envelopes:
+            request = SocketModeRequest(**envelope)
+            for listener in self.socket_mode_request_listeners:
+                listener(self, request)
+        if self.on_connect is not None:
+            self.on_connect()
+
+    def send_socket_mode_response(self, response: Any) -> None:
+        self.acknowledged.append(response.envelope_id)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _live_slack_channel(slug: str, *, app_token: str = "xapp-app-token") -> Any:
+    material = {"api_key": "xoxp-user-token", **({"app_token": app_token} if app_token else {})}
+    channel = make_integration(
+        slug,
+        kind=CredentialKind.STATIC_TOKEN,
+        material=material,
+        model=Channel,
+        backend_class="slack",
+        lifecycle="connected",
+        subscription_state={"team_id": "T1", "own_id": "U0", "desired": Channel.LiveState.LIVE},
+        # The fixture's messages are from July 2026; the session syncs at the wall clock.
+        config={"backfill_days": 36500},
+    )
+    return channel
+
+
+@pytest.fixture
+def slack_live(
+    settings: Any, tmp_path: Any, monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[type[FakeSocketModeClient]]:
+    """Run Slack sessions against in-memory Web API and Socket Mode clients.
+
+    A test that pairs a session by hand releases the account lock ``run()`` would.
+    """
+
+    from angee.messaging_integrate_slack.session import SlackSession
+
+    sessions: list[Any] = []
+    pair = SlackSession._mark_paired
+
+    def tracked(self: Any, external_id: str) -> bool:
+        sessions.append(self)
+        return pair(self, external_id)
+
+    monkeypatch.setattr(SlackSession, "_mark_paired", tracked)
+    settings.ANGEE_DATA_DIR = str(tmp_path / "data")
+    FakeSocketModeClient.instances = []
+    FakeSocketModeClient.envelopes = []
+    FakeSocketModeClient.on_connect = None
+    IncrementalWebClient.replies = []
+    monkeypatch.setattr(SlackChannelBackend, "client_class", IncrementalWebClient)
+    monkeypatch.setattr(SlackSession, "socket_client_class", FakeSocketModeClient)
+    yield FakeSocketModeClient
+    for session in sessions:
+        session._account_locks.close()
+
+
+def _message_event(ts: str, text: str, **extra: Any) -> dict[str, Any]:
+    return {
+        "type": "events_api",
+        "envelope_id": f"envelope-{ts}",
+        "payload": {"event": {"type": "message", "channel": "C1", "user": "U1", "ts": ts, "text": text, **extra}},
+    }
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_pushed_message_is_acknowledged_and_lands(slack_live: type[FakeSocketModeClient]) -> None:
+    """Socket Mode delivers a message: the envelope is acknowledged and the message lands at once."""
+
+    import threading
+
+    from angee.messaging_integrate_slack.session import SlackSession
+
+    channel = _live_slack_channel("slack-live-push")
+    stop_event = threading.Event()
+    slack_live.envelopes = [
+        _message_event("1784700005.000001", "Pushed <@U2>"),
+        {"type": "hello", "envelope_id": "hello-1", "payload": {}},
+    ]
+    # The first drained event after the push ends the session, before any timed sync runs.
+    slack_live.on_connect = stop_event.set
+    session = SlackSession(channel, stop_event=stop_event)
+    with system_context(reason="test slack live push"), channel.sync_lock() as acquired:
+        assert acquired
+        session.run()
+
+    (client,) = slack_live.instances
+    assert client.acknowledged == ["envelope-1784700005.000001", "hello-1"]
+    assert client.closed is True
+    pushed = Message._base_manager.get(external_id="C1/1784700005.000001")
+    assert pushed.thread.external_id == f"chat:{channel.pk}:C1"
+    assert Part._base_manager.get(message=pushed, role=Part.PartRole.BODY).fragment.text == "Pushed @Grace"
+    assert session.landed == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_the_timed_sync_runs_inside_the_session_and_keeps_its_pairing(
+    slack_live: type[FakeSocketModeClient],
+) -> None:
+    """Without an app token the session only runs the stream sync, then reports itself paired again."""
+
+    import threading
+
+    from angee.messaging_integrate_slack.session import SlackSession
+
+    channel = _live_slack_channel("slack-live-poll", app_token="")
+    session = SlackSession(channel, stop_event=threading.Event())
+    with system_context(reason="test slack live poll"), channel.sync_lock() as acquired:
+        assert acquired
+        assert session._build_client(Any) is None
+        assert session._mark_paired("U0") is True
+        assert session._handle("poll", None) is True
+
+    assert set(Message._base_manager.values_list("external_id", flat=True)) == {
+        "C1/1784700000.000001",
+        "C1/1784700002.000001",
+    }
+    channel.refresh_from_db()
+    assert channel.next_sync_at is None
+    assert channel.sync_progress["details"]["pairing"]["state"] == PairingState.PAIRED
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("code", "ends"), [("invalid_auth", True), ("ratelimited", False)])
+def test_a_refused_timed_sync_ends_the_session_only_when_permanent(
+    slack_live: type[FakeSocketModeClient], monkeypatch: pytest.MonkeyPatch, code: str, ends: bool,
+) -> None:
+    """A token refusal ends the session with an operator error; a rate limit waits for the next interval."""
+
+    import threading
+
+    from angee.integrate.errors import IntegrationError
+    from angee.messaging_integrate_slack.session import SlackSession, SlackSyncFailed
+
+    def refuse(_self: Any, **_kwargs: Any) -> dict[str, Any]:
+        if code == "ratelimited":
+            raise SlackRateLimitError("Slack rate-limit retry budget exhausted; resume on the next poll.")
+        raise _slack_refusal(code)
+
+    monkeypatch.setattr(IncrementalWebClient, "users_conversations", refuse)
+    channel = _live_slack_channel(f"slack-live-refused-{code}", app_token="")
+    session = SlackSession(channel, stop_event=threading.Event())
+    with system_context(reason="test slack live refused"), channel.sync_lock() as acquired:
+        assert acquired
+        assert session._mark_paired("U0") is True
+        if ends:
+            with pytest.raises(SlackSyncFailed) as raised:
+                session._handle("poll", None)
+            assert isinstance(raised.value, IntegrationError) and not raised.value.transient
+        else:
+            assert session._handle("poll", None) is True
+    channel.refresh_from_db()
+    assert channel.sync_progress["details"]["pairing"]["state"] == PairingState.PAIRED
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_unreadable_pushed_event_is_left_to_the_timed_sync(
+    slack_live: type[FakeSocketModeClient], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pushed message whose conversation Slack will not list is skipped without ending the session."""
+
+    import threading
+
+    from angee.messaging_integrate_slack.session import SlackSession
+
+    channel = _live_slack_channel("slack-live-unknown")
+    session = SlackSession(channel, stop_event=threading.Event())
+    event = {"type": "message", "channel": "C404", "user": "U1", "ts": "1784700009.000001", "text": "Elsewhere"}
+    with system_context(reason="test slack live unknown"), channel.sync_lock() as acquired:
+        assert acquired
+        assert session._mark_paired("U0") is True
+        assert session._handle("slack_message", event) is True
+        def unreachable(_self: Any, **_kwargs: Any) -> dict[str, Any]:
+            raise OSError("Slack is unreachable.")
+
+        monkeypatch.setattr(IncrementalWebClient, "users_list", unreachable)
+        assert session._handle("slack_message", {**event, "channel": "C1"}) is True
+    assert Message._base_manager.count() == 0
+
+
+class AppTokenProbeClient:
+    """Web API fake answering ``auth.test`` for the user token and ``apps.connections.open`` for the app token."""
+
+    refused: ClassVar[bool] = False
+
+    def __init__(self, *, token: str, retry_handlers: list[RetryHandler] | None = None) -> None:
+        self.token = token
+
+    def auth_test(self) -> dict[str, Any]:
+        assert self.token == "xoxp-valid"
+        return {"ok": True, "team_id": "T123", "user_id": "U123", "team": "Verified Workspace"}
+
+    def apps_connections_open(self, *, app_token: str) -> dict[str, Any]:
+        assert self.token == app_token
+        if self.refused:
+            raise _slack_refusal("invalid_auth")
+        return {"ok": True, "url": "wss://wss-primary.slack.com/link"}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_connect_keeps_a_verified_app_token_and_refuses_a_bad_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The optional app token is probed before anything is stored."""
+
+    from angee.messaging_integrate_slack.connect import create_slack_channel
+
+    admin = _platform_admin("msg-slack-app-token-admin")
+    with system_context(reason="test slack vendor seed"):
+        Vendor.objects.create(slug="slack", display_name="Slack")
+    monkeypatch.setattr(SlackChannelBackend, "client_class", AppTokenProbeClient)
+    monkeypatch.setattr(SlackChannelBackend, "start_live", lambda _self: None)
+    before = Credential._base_manager.count()
+
+    with pytest.raises(ValueError, match="starts with xapp-"):
+        create_slack_channel(admin, name="Acme", token="xoxp-valid", app_token="xoxb-wrong-kind")
+    AppTokenProbeClient.refused = True
+    try:
+        with pytest.raises(ValueError, match="rejected the app-level token"):
+            create_slack_channel(admin, name="Acme", token="xoxp-valid", app_token="xapp-refused")
+    finally:
+        AppTokenProbeClient.refused = False
+    assert Credential._base_manager.count() == before
+
+    channel = create_slack_channel(admin, name="Acme", token="xoxp-valid", app_token=" xapp-good ")
+    channel.refresh_from_db()
+    assert channel.credential.secret_value() == "xoxp-valid"
+    assert channel.credential.reveal()["app_token"] == "xapp-good"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_setting_the_app_token_restarts_a_live_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new or cleared app token is stored and the running session restarts to pick it up."""
+
+    from angee.integrate.impl import LiveBridgeImpl
+    from angee.messaging_integrate_slack.connect import set_slack_app_token
+
+    starts: list[Any] = []
+    monkeypatch.setattr(SlackChannelBackend, "client_class", AppTokenProbeClient)
+    monkeypatch.setattr(LiveBridgeImpl, "start_live", lambda self: starts.append(self.bridge.pk))
+    channel = _live_slack_channel("slack-set-app-token", app_token="")
+
+    set_slack_app_token(channel, app_token="xapp-new")
+    assert channel.fresh_credential().reveal()["app_token"] == "xapp-new"
+    assert starts == [channel.pk]
+
+    set_slack_app_token(channel, app_token="")
+    assert "app_token" not in channel.fresh_credential().reveal()
+    assert starts == [channel.pk, channel.pk]
+    channel.refresh_from_db()
+    assert channel.subscription_state["desired"] == Channel.LiveState.LIVE
