@@ -7,7 +7,7 @@ from typing import Any
 from django.core.exceptions import ValidationError
 from jsonpointer import JsonPointer, JsonPointerException
 
-from angee.base.serialization import canonical_json
+from angee.base.json import canonical_json
 from angee.extraction.profiles import EvidenceLayout
 
 JSON_POINTER_MISSING = object()

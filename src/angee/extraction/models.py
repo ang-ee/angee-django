@@ -15,13 +15,13 @@ from rebac import GenericTarget, generic_target
 
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
+from angee.base.json import canonical_json
 from angee.base.models.append_only import AppendOnlyModel
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.derived import DerivedFrom
 from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.identity import RecordRef
-from angee.base.serialization import canonical_json
 from angee.extraction.contracts import (
     DocumentPart,
     DocumentRef,

@@ -62,6 +62,7 @@ from angee.base.fields import ModelLabelField
 from angee.base.fields.email import EmailField
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
+from angee.base.fields.text import strip_null_bytes
 from angee.base.locks import task_locks_are_cross_process
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel, AngeeModel
@@ -75,7 +76,6 @@ from angee.base.models.trash import TrashMixin
 from angee.base.models.identity import RecordRef, user_subject_ref
 from angee.base.querysets import reader_queryset, require_rebac_queryset
 from angee.base.prefetch import ReaderBatch, ReaderMemo, prefetched, prefetched_objects
-from angee.base.serialization import strip_null_bytes
 from angee.graphql.mixins import ChangeBroadcastMixin
 from angee.integrate.errors import IntegrationError
 from angee.integrate.impl import LiveBridgeImpl

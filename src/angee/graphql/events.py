@@ -14,9 +14,9 @@ from rebac import ObjectRef
 from rebac.resources import model_resource_id, model_resource_type
 from strawberry.scalars import JSON
 
+from angee.base.json import json_safe
 from angee.base.models.base import AngeeModel
 from angee.base.models.identity import RecordRef, public_id_of
-from angee.base.serialization import json_safe
 
 ReadableFields = Iterable[str] | Callable[[], Iterable[str]]
 """Readable model fields, resolved lazily only when building a partial-update payload."""

@@ -48,7 +48,7 @@ import httpx2
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 
-from angee.base.serialization import decode_json
+from angee.base.json import decode_json
 
 from .errors import (
     IntegrationError,

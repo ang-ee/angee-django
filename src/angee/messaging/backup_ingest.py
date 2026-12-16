@@ -22,6 +22,7 @@ same owner ingest uses when it lands a chat thread.
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import datetime
@@ -31,7 +32,7 @@ from django.apps import apps
 from django.db.models import Max
 from rebac import system_context
 
-from angee.base.serialization import STRINGIFIED_JSON, canonical_json_sha256
+from angee.base.json import canonical_json_sha256
 from angee.messaging.backends import ParsedMessage, ParsedPart
 
 DEFAULT_MAX_BATCH_BYTES = 64_000_000
@@ -66,7 +67,8 @@ class ContentKeyCounter:
     ) -> str:
         """Return the next deterministic external id for one id-less record."""
 
-        digest = canonical_json_sha256(chunks=(STRINGIFIED_JSON.encode(content),))[:12]
+        encoded = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+        digest = canonical_json_sha256(chunks=(encoded,))[:12]
         identity = (str(thread_key), int(timestamp_ms), str(sender_key), digest)
         occurrence = self._occurrences[identity]
         self._occurrences[identity] += 1

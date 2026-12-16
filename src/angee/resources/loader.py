@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import json
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -21,13 +22,13 @@ from import_export import fields, resources
 from import_export.instance_loaders import BaseInstanceLoader
 from import_export.utils import get_related_model
 
+from angee.base.json import canonical_json_sha256, json_safe
 from angee.base.models.identity import instances_from_public_ids
 from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.models.transitions import StateTransitions
 from angee.base.querysets import ClosedUpdateQuerySet
-from angee.base.serialization import ASCII_JSON, canonical_json_sha256, json_safe
 from angee.resources.entries import ResourceEntry, ResourceGroup, resolve_model
 from angee.resources.exceptions import ResourceLoadError
 from angee.resources.kinds import ResourceKindDeclarations
@@ -45,6 +46,13 @@ from angee.resources.widgets import (
 
 if TYPE_CHECKING:
     from angee.resources.models import Resource
+
+
+def resource_content_hash(payload: dict[str, Any]) -> str:
+    """Hash ledger content using the established compact, ASCII-escaped JSON."""
+
+    content = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return f"sha256:{canonical_json_sha256(chunks=(content,))}"
 
 
 class DryRunRollback(Exception):
@@ -510,8 +518,7 @@ class AngeeResource(resources.ModelResource):
             *self._create_only_columns,
         }
         payload = {key: value for key, value in sorted(row.items()) if key not in excluded}
-        digest = canonical_json_sha256(chunks=(ASCII_JSON.encode(json_safe(payload)),))
-        return f"sha256:{digest}"
+        return resource_content_hash(json_safe(payload))
 
     def _ledger_for_xref(self, xref: str) -> Resource | None:
         """Return this entry's ledger row for ``xref`` if it exists."""

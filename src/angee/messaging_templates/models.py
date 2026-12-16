@@ -70,6 +70,7 @@ from rebac import PermissionDenied, actor_context, current_actor, system_context
 
 from angee.base.expressions import JSONArraySubquery
 from angee.base.fields.state import StateField
+from angee.base.json import canonical_json_sha256
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.rules import system_write_reason
@@ -77,7 +78,6 @@ from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.preflight import require_save_allowed
 from angee.base.prefetch import InstancePrefetch
 from angee.base.querysets import ClosedUpdateQuerySet
-from angee.base.serialization import canonical_json_sha256
 from angee.brandkit.models import BrandKit
 from angee.graphql.capabilities import held_permissions
 from angee.messaging.delivery import DeliveryAdmissionRef

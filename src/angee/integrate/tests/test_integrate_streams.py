@@ -29,8 +29,8 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from rebac import system_context
 
+from angee.base.json import canonical_json
 from angee.base.models.merge_references import has_live_references
-from angee.base.serialization import canonical_json
 from angee.base.testing.locks import submit, wait_for_lock
 from angee.integrate import streams as stream_driver
 from angee.integrate.errors import IntegrationError, IntegrationFailure

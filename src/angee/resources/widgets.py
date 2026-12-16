@@ -13,8 +13,8 @@ from import_export import fields, widgets
 from rebac import GenericTarget, generic_target
 
 from angee.base.fields.text import ModelLabelField
+from angee.base.json import canonical_json
 from angee.base.models.refs import RecordRefMixin
-from angee.base.serialization import canonical_json
 
 if TYPE_CHECKING:
     from angee.resources.models import Resource

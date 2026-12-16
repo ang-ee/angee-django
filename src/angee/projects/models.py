@@ -33,6 +33,7 @@ from rebac.field_backing import canonical_model
 
 from angee.base.fields.ordering import FractionalRankExhausted, FractionalRankField
 from angee.base.fields.state import StateField
+from angee.base.fields.text import strip_null_bytes
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
@@ -47,7 +48,6 @@ from angee.base.models.rules import lock_binding_targets
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.models.trash import TrashMixin, TrashQuerySet
 from angee.base.querysets import MergeableQuerySet, scoped_relation_read
-from angee.base.serialization import strip_null_bytes
 from angee.base.validators import validate_value
 from angee.integrate.mixins import StatedRecordMixin
 from angee.messaging.models import AudienceMember, ThreadedModelMixin

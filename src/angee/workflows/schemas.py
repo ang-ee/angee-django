@@ -10,6 +10,7 @@ from django.core.exceptions import ValidationError
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from pydantic.json_schema import JsonDict
 
+from angee.base.json import canonical_json
 from angee.base.json_schema import (
     SCHEMA_ANNOTATIONS,
     LocalSchemaReferences,
@@ -17,7 +18,6 @@ from angee.base.json_schema import (
     inline_reference,
     schema_nodes,
 )
-from angee.base.serialization import canonical_json
 
 
 def schemas_match(source: dict[str, Any], target: dict[str, Any]) -> bool:

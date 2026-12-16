@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter
 from pydantic import Field as ConfigField
 
 from angee.base.implementations import ImplBase
-from angee.base.serialization import canonical_json
+from angee.base.json import canonical_json
 
 if TYPE_CHECKING:
     from django.db.models import Model

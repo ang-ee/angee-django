@@ -20,7 +20,7 @@ from rebac import evaluator_scope
 from rebac.graphql.strawberry import RebacChannelsConsumerMixin
 
 from angee.agents.acp_server import SessionAgent, V1SessionAgent, V2SessionAgent
-from angee.base.serialization import decode_json
+from angee.base.json import decode_json
 from angee.iam.permissions import is_authenticated
 
 logger = logging.getLogger(__name__)

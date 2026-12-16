@@ -13,8 +13,8 @@ from django.middleware.csrf import get_token
 from django.views.decorators.csrf import ensure_csrf_cookie
 from strawberry.django.views import GraphQLView
 
+from angee.base.json import decode_json
 from angee.base.models.identity import public_id_of
-from angee.base.serialization import decode_json
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.view_as import ViewAs
 from graphql import GraphQLError, get_operation_ast, parse

@@ -38,7 +38,7 @@ from rebac.models import PermissionAuditEvent
 from rebac.roles import revoke as revoke_role
 from rebac.schema.ast import PermArrow, PermBinOp, PermRef
 
-from angee.base.serialization import canonical_json_sha256
+from angee.base.json import canonical_json_sha256
 from angee.base.testing.permissions import grant_test_relation as grant
 from angee.iam.testing import create_platform_admin, create_user
 from angee.jobs.enqueue import celery_app

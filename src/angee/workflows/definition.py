@@ -19,10 +19,10 @@ from rebac.schema import Schema
 from angee.base.fields.text import ModelLabelField
 from angee.base.form_spec import relation_positions
 from angee.base.implementations import impl_registry
+from angee.base.json import canonical_json, canonical_json_sha256
 from angee.base.json_schema import materialize_schema, schema_nodes, validate, validator
 from angee.base.models.base import AngeeModel
 from angee.base.fields.relations import generic_pointer_model
-from angee.base.serialization import canonical_json, canonical_json_sha256
 from angee.provenance.evidence import EvidenceReference
 from angee.workflows.bindings import (
     InputBinding,

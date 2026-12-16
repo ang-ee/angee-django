@@ -23,7 +23,7 @@ from joserfc import jwt
 from joserfc.jwk import ECKey
 from rebac import system_context
 
-from angee.base.serialization import MAX_JSON_DOCUMENT_DEPTH
+from angee.base.json import MAX_JSON_DOCUMENT_DEPTH
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_platform_admin, create_user

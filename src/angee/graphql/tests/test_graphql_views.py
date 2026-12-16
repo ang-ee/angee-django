@@ -13,7 +13,7 @@ from django.test import RequestFactory
 from strawberry.django.views import GraphQLView as SyncGraphQLView
 from strawberry.scalars import JSON
 
-from angee.base.serialization import MAX_JSON_DOCUMENT_DEPTH
+from angee.base.json import MAX_JSON_DOCUMENT_DEPTH
 from angee.graphql import views
 
 

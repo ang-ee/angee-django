@@ -43,9 +43,9 @@ from strawberry_django_hasura import hasura_config
 from angee.base.addons import addon_contribution, addon_facts, is_angee_addon, optional_addon_module
 from angee.base.exceptions import DomainError
 from angee.base.fields.implementation import ImplClassField
+from angee.base.json import json_bound_violation
 from angee.base.models.locks import StaleRevisionError
 from angee.base.querysets import require_rebac_queryset
-from angee.base.serialization import json_bound_violation
 from angee.graphql.data.contracts import DataResourceMetadata
 from angee.graphql.data.metadata import (
     data_resource_contributions,
@@ -149,7 +149,7 @@ JSON_SCALAR: ScalarDefinition = replace(
 """Strawberry's ``JSON`` scalar, its input held to ``MAX_JSON_DEPTH`` and ``MAX_JSON_MEMBERS``.
 
 Every schema ``GraphQLSchemas`` builds maps ``strawberry.scalars.JSON`` to it.
-A variable or literal past either bound (``angee.base.serialization``), and a
+A variable or literal past either bound (``angee.base.json``), and a
 literal that embeds a variable, are refused as ``BAD_USER_INPUT`` while the
 request is validated or coerced, so no resolver, permission check or query runs
 for them; a literal's refusal names its location. Output serialization and the

@@ -65,7 +65,7 @@ from django.db.models import Q
 from django.utils import timezone
 from icalendar import Component, Event
 
-from angee.base.serialization import canonical_json_sha256
+from angee.base.json import canonical_json_sha256
 from angee.calendar.backends import (
     EVENTS_STREAM,
     CalendarBackend,

@@ -40,7 +40,7 @@ from rebac import (
     write_relationships,
 )
 
-from angee.base.serialization import strip_null_bytes
+from angee.base.fields.text import strip_null_bytes
 from angee.base.testing.queries import statement_startswith
 from angee.graphql import publishing
 from angee.graphql.access import ChangeReadGate

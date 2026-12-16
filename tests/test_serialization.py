@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from angee.base.serialization import (
+from angee.base.json import (
     MAX_JSON_DEPTH,
     MAX_JSON_DOCUMENT_DEPTH,
     MAX_JSON_MEMBERS,

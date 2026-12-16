@@ -16,7 +16,7 @@ from rebac import system_context
 from strawberry.scalars import JSON
 
 from angee.agents import schema as agents_schema
-from angee.base.serialization import MAX_JSON_DEPTH, MAX_JSON_MEMBERS, json_bound_violation
+from angee.base.json import MAX_JSON_DEPTH, MAX_JSON_MEMBERS, json_bound_violation
 from angee.graphql import schema as graphql_schema
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema

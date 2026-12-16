@@ -6,7 +6,7 @@ import pytest
 from django.core.cache import cache
 from django.test import RequestFactory
 
-from angee.base.serialization import MAX_JSON_DOCUMENT_DEPTH
+from angee.base.json import MAX_JSON_DOCUMENT_DEPTH
 from angee.server import ingress
 
 

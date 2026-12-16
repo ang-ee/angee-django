@@ -37,7 +37,7 @@ from django.db.models.functions import Coalesce
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic import ValidationError as PydanticValidationError
 
-from angee.base.serialization import canonical_json_sha256
+from angee.base.json import canonical_json_sha256
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.errors import IntegrationError
 from angee.integrate.http import HttpRefusal, RedirectOriginError, same_origin

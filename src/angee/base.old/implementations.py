@@ -19,8 +19,8 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel
 
 from angee.base.form_spec import form_spec_schema, relation_positions
+from angee.base.json import canonical_json
 from angee.base.json_schema import LocalSchemaReferences, schema_nodes, validate, validation_issues, validator
-from angee.base.serialization import canonical_json
 from angee.base.validators import validate_value
 
 

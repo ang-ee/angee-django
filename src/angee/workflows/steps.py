@@ -18,9 +18,10 @@ from django.utils import timezone
 from pydantic import BaseModel, ConfigDict, PydanticInvalidForJsonSchema
 from rebac import system_context
 
+from angee.base.fields.text import strip_null_bytes
 from angee.base.implementations import ImplBase, check_impl_registry, impl_registry, resolve_impl_class
+from angee.base.json import canonical_json
 from angee.base.json_schema import check_schema, validate
-from angee.base.serialization import canonical_json, strip_null_bytes
 from angee.base.validators import get_type_adapter, validate_value
 from angee.decisions.contracts import DecisionRequest
 from angee.workflows.scheduling import ExecutionLimits, get_scheduler

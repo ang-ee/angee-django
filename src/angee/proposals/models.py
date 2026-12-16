@@ -8,6 +8,7 @@ Deliberate shares remain independent of these derived permissions.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -44,6 +45,7 @@ from angee.base.exceptions import RecordAccessSubjectRefused
 from angee.base.fields.ordering import FractionalRankField
 from angee.base.fields.state import StateField
 from angee.base.grants import write_grants
+from angee.base.json import canonical_json_sha256
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
@@ -54,7 +56,6 @@ from angee.base.models.identity import actor_user_id, instance_actor, subject_re
 from angee.base.preflight import candidate_relationships, require_save_allowed
 from angee.base.prefetch import InstancePrefetch, prefetched
 from angee.base.querysets import ClosedUpdateQuerySet
-from angee.base.serialization import STRINGIFIED_JSON, canonical_json_sha256
 from angee.base.validators import validate_value
 from angee.iam.identity import user_label_expression
 from angee.messaging.models import ThreadedModelMixin
@@ -1568,7 +1569,8 @@ class ProposalManager[T: Proposal](_ProposalManagerBase[T]):
             "preview": str(message.preview or ""),
             "metadata": message.metadata if isinstance(message.metadata, Mapping) else {},
         }
-        return canonical_json_sha256(chunks=(STRINGIFIED_JSON.encode(payload),))
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+        return canonical_json_sha256(chunks=(encoded,))
 
 
 class Proposal(

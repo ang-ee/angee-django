@@ -24,6 +24,7 @@ The sync runs under ``system_context``; ``created_by`` is set to the channel own
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 from collections import Counter
@@ -75,6 +76,8 @@ from rebac.resources import model_resource_type
 
 from angee.base.expressions import SEARCH_CONFIG, search_vector
 from angee.base.fields.email import EmailField
+from angee.base.fields.text import strip_null_bytes
+from angee.base.json import canonical_json
 from angee.base.locks import task_locks_are_cross_process
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.base import AngeeModel
@@ -98,7 +101,6 @@ from angee.base.querysets import (
     scoped_relation_read,
 )
 from angee.base.fields.relations import generic_pointer_model, generic_pointer_target
-from angee.base.serialization import STRINGIFIED_JSON, canonical_json, strip_null_bytes
 from angee.base.signals import mute_changes, publish_change
 from angee.graphql.actions import ActionResult, ActionSelectionInput, many_actions, validate_action_selection
 from angee.integrate.errors import IntegrationError, doubling_backoff, safe_integration_failure
@@ -614,8 +616,8 @@ def _bounded_message_metadata(value: dict[str, Any]) -> dict[str, Any]:
     """Return null-safe metadata or reject an envelope above the 512 KiB bound."""
 
     metadata = strip_null_bytes(value)
-    encoded = STRINGIFIED_JSON.encode(metadata).encode("utf-8")
-    if len(encoded) > _MESSAGE_METADATA_MAX_BYTES:
+    encoded = json.dumps(metadata, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    if len(encoded.encode("utf-8")) > _MESSAGE_METADATA_MAX_BYTES:
         raise ValidationError({"metadata": f"message metadata exceeds {_MESSAGE_METADATA_MAX_BYTES} UTF-8 JSON bytes"})
     return cast(dict[str, Any], metadata)
 

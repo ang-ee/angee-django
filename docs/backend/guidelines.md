@@ -2028,7 +2028,7 @@ open fresh evaluator scopes for authorization and change-feed reads.
   [`GraphQLSchemas`](../../src/angee/graphql/schema.py) builds maps Strawberry's
   `JSON` scalar to `JSON_SCALAR`, which holds a `JSON` argument or input field,
   variable or literal, to `MAX_JSON_DEPTH` and `MAX_JSON_MEMBERS`
-  ([`json_bound_violation`](../../src/angee/base/serialization.py)): how many
+  ([`json_bound_violation`](../../src/angee/base/json.py)): how many
   arrays and objects may enclose a member, and how many members it holds as an
   expanding walk counts them, a repeated reference counted each time. A value
   past either is refused as `BAD_USER_INPUT` while the request is coerced, so
@@ -2552,7 +2552,7 @@ idempotent by domain identity, so they never create replica links. Mutable recor
 replicas pin their own applied link history row as the comparison base.
 Adapters provide comparable JSON-native local and remote mapped projections;
 the driver compares each side with that base as a JSON value
-([`json_equal`](../../src/angee/base/serialization.py)), never with Python's `==`,
+([`json_equal`](../../src/angee/base/json.py)), never with Python's `==`,
 for which `False == 0`: a bool is never a number, and a number is the value its
 spelling denotes, so a base read back from `jsonb` compares as it was written.
 `canonical_json_sha256` is the sole

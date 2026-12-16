@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, cast
 
 import strawberry
@@ -14,9 +15,9 @@ from strawberry import auto
 from strawberry.scalars import JSON
 from strawberry_django.utils.requests import get_request
 
+from angee.base.json import canonical_json_sha256
 from angee.base.models.identity import instance_from_public_id
 from angee.base.models.locks import StaleRevisionError
-from angee.base.serialization import ASCII_JSON, canonical_json_sha256
 from angee.dashboards.models import Dashboard as DashboardModel
 from angee.dashboards.models import DashboardConflictError, widget_visibility_answers
 from angee.graphql.actions import session_user
@@ -177,8 +178,8 @@ def _summary_version(user: Any, items: list[DashboardSummaryType]) -> str:
         [str(item.id), item.revision, item.can_edit, item.can_trash]
         for item in sorted(items, key=lambda value: str(value.id))
     ]
-    # The closed payload contains lists/scalars only; key sorting cannot change its bytes.
-    return canonical_json_sha256(chunks=(ASCII_JSON.encode([str(user.pk), fingerprint]),))
+    encoded = json.dumps([str(user.pk), fingerprint], sort_keys=True, separators=(",", ":"))
+    return canonical_json_sha256(chunks=(encoded,))
 
 
 _SUMMARY_CURSOR_SALT = "angee.dashboards.summary-page.v1"

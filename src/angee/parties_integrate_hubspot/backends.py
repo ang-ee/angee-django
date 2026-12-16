@@ -49,7 +49,7 @@ from django.apps import apps
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from angee.base.implementations import ImplBase, resolve_all_impl_classes, resolve_impl_class
-from angee.base.serialization import canonical_json_sha256
+from angee.base.json import canonical_json_sha256
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.discovery import ConnectionDiscovery
 from angee.integrate.states import (

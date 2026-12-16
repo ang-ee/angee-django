@@ -35,7 +35,7 @@ from angee.agents.constants import BUILTIN_MCP_ANGEE
 from angee.agents.grants import accessible_tool_grant_ids, allowed_tools
 from angee.agents.models import SessionStatus
 from angee.agents.protocol import PUBLIC_SOURCES_META
-from angee.base.serialization import canonical_json, json_safe
+from angee.base.json import canonical_json, json_safe
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
 
 MAX_TOOL_RESULT_CHARS = 32_000

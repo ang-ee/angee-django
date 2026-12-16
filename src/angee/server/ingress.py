@@ -20,7 +20,7 @@ from django.core.exceptions import RequestDataTooBig
 from django.http import HttpRequest
 
 from angee.base.cache import increment_window
-from angee.base.serialization import decode_json
+from angee.base.json import decode_json
 
 AnonymousIngressTokenHook = Callable[[HttpRequest, Mapping[str, Any]], bool | None]
 

@@ -34,6 +34,7 @@ from rebac.managers import RebacQuerySet
 from rebac.relation_loading import relation_actor
 
 from angee.base.fields.text import ModelLabelField
+from angee.base.json import canonical_json_sha256
 from angee.base.locks import LockKey
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.append_only import AppendOnlyQuerySet
@@ -48,7 +49,6 @@ from angee.base.querysets import (
     row_lock_paths,
 )
 from angee.base.fields.relations import generic_pointer_model
-from angee.base.serialization import canonical_json_sha256
 from angee.base.signals import changes_muted, mute_changes, send_bulk_update
 from angee.base.validators import validate_value
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict

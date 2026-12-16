@@ -10,7 +10,7 @@ from django.db import models, transaction
 from rebac import actor_context
 
 from angee.base.fields.implementation import ImplClassField
-from angee.base.serialization import json_equal
+from angee.base.json import json_equal
 from angee.integrate.models import Bridge, IntegrationCreateMode
 from angee.integrate.sync import SyncDispatch
 from angee.knowledge_integrate_notion.backend import NotionBackend

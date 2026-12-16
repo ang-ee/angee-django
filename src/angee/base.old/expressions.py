@@ -8,7 +8,7 @@ from django.contrib.postgres.search import SearchVector
 from django.db import models
 from django.db.models.functions import SHA256
 
-from angee.base.serialization import strip_null_bytes
+from angee.base.fields.text import strip_null_bytes
 
 if TYPE_CHECKING:
     from django.db.backends.base.base import BaseDatabaseWrapper

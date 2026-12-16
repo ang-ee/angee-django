@@ -10,7 +10,7 @@ from referencing import Registry
 from referencing.exceptions import Unresolvable
 from referencing.jsonschema import DRAFT202012, UnknownDialect
 
-from angee.base.serialization import canonical_json, json_bound_violation
+from angee.base.json import canonical_json, json_bound_violation
 
 SCHEMA_ANNOTATIONS = frozenset({"title", "description", "default", "examples"})
 

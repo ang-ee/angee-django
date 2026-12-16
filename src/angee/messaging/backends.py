@@ -29,7 +29,8 @@ from django.apps import apps
 from django.core.exceptions import ValidationError
 
 from angee.base.exceptions import DomainError
-from angee.base.serialization import canonical_json_sha256, strip_null_bytes
+from angee.base.fields.text import strip_null_bytes
+from angee.base.json import canonical_json_sha256
 from angee.integrate.errors import IntegrationError
 from angee.integrate.http import HttpClientMixin
 from angee.integrate.impl import BridgeImpl, LiveBridgeImpl

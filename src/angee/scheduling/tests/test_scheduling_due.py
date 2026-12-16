@@ -25,7 +25,7 @@ from django.test.utils import isolate_apps
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from angee.base.serialization import canonical_json
+from angee.base.json import canonical_json
 from angee.graphql.data.resource_fields import resource_field_widget
 from angee.scheduling.due import Align, Anchor, Counter, Due, DueRule, DueStatus, Offset, Repeat, Term
 from angee.scheduling.fields import DueRuleField

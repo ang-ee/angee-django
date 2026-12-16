@@ -18,7 +18,7 @@ from django.test import RequestFactory, override_settings
 from django.urls import resolve
 from rebac import system_context
 
-from angee.base.serialization import MAX_JSON_DEPTH
+from angee.base.json import MAX_JSON_DEPTH
 from angee.webforms import views
 from angee.webforms.urls import PUBLIC_PREFIX
 

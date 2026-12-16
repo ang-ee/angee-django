@@ -5,7 +5,7 @@ from __future__ import annotations
 from rebac.graphql.strawberry import RebacChannelsConsumerMixin
 from strawberry.channels import GraphQLWSConsumer
 
-from angee.base.serialization import decode_json
+from angee.base.json import decode_json
 
 
 class AngeeGraphQLWSConsumer(

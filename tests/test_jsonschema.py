@@ -10,6 +10,7 @@ import pytest
 from django.core.exceptions import ValidationError
 
 from angee.base.form_spec import relation_positions
+from angee.base.json import MAX_JSON_DEPTH, MAX_JSON_MEMBERS
 from angee.base.json_schema import (
     LocalSchemaReferences,
     check_schema,
@@ -18,7 +19,6 @@ from angee.base.json_schema import (
     validation_issues,
     validator,
 )
-from angee.base.serialization import MAX_JSON_DEPTH, MAX_JSON_MEMBERS
 from angee.workflows.schemas import (
     embed_schema,
     schema_assignable,

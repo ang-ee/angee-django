@@ -20,9 +20,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from rebac import actor_context, evaluator_scope, system_context
 
 from angee.base.implementations import resolve_impl_class
+from angee.base.json import canonical_json_sha256, json_equal
 from angee.base.models.merge import MergeableMixin
 from angee.base.models.trash import TrashMixin
-from angee.base.serialization import canonical_json_sha256, json_equal
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.discovery import ConnectionDiscovery
 from angee.integrate.errors import MAPPING_REFUSED, IntegrationError

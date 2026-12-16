@@ -15,7 +15,7 @@ from django.utils import timezone
 from joserfc.errors import JoseError
 from joserfc.jwk import RSAKey
 
-from angee.base.serialization import decode_json
+from angee.base.json import decode_json
 from angee.integrate.errors import IntegrationError, is_transient_failure
 from angee.integrate.net import parse_http_url
 from angee.integrate.oauth.client import jwt_bearer_grant

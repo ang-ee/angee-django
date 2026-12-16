@@ -26,7 +26,6 @@ from angee.base.models.base import AngeeModel
 from angee.base.models.identity import SqidMixin, public_id_of
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.querysets import AngeeQuerySet
-from angee.base.serialization import ASCII_JSON, canonical_json_sha256
 from angee.resources.entries import (
     GRANT_KIND,
     ROW_KIND,
@@ -49,6 +48,7 @@ from angee.resources.loader import (
     DryRunRollback,
     build_resource,
     load_scope,
+    resource_content_hash,
 )
 from angee.resources.mixins import ResourceLoadMixin
 from angee.resources.signals import pre_load
@@ -291,7 +291,7 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
             xref=entry.normalize_xref(xref, 0),
             instance=instance,
             model=type(instance),
-            content_hash=f"sha256:{canonical_json_sha256(chunks=(ASCII_JSON.encode({'identity': identity}),))}",
+            content_hash=resource_content_hash({"identity": identity}),
             replace=replace,
         )
         if ledger.target_id != identity:

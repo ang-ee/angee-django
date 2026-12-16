@@ -53,7 +53,7 @@ from angee.agents.testing.schemas import console_schema
 from angee.agents_runtime_pydantic import runner as pydantic_runner
 from angee.agents_runtime_pydantic.runtime import PydanticAIRuntime
 from angee.base.exceptions import RecordAccessSubjectRefused
-from angee.base.serialization import MAX_JSON_DOCUMENT_DEPTH
+from angee.base.json import MAX_JSON_DOCUMENT_DEPTH
 from angee.graphql import asgi
 from angee.graphql.publishing import connect_publishers, disconnect_publishers
 from angee.graphql.testing.documents import execute_schema, result_data

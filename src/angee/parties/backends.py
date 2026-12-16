@@ -26,7 +26,7 @@ from django.core.exceptions import ImproperlyConfigured, ValidationError
 from pydantic import BaseModel, ConfigDict, Field
 
 from angee.base.implementations import ImplBase, resolve_all_impl_classes
-from angee.base.serialization import canonical_json_sha256
+from angee.base.json import canonical_json_sha256
 from angee.integrate.errors import MAPPING_REFUSED as MAPPING_REFUSED
 from angee.integrate.errors import IntegrationError
 from angee.integrate.http import HttpClientMixin

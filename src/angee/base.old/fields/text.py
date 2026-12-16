@@ -10,7 +10,19 @@ from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
 from django.db import models
 
-from angee.base.serialization import strip_null_bytes
+
+def strip_null_bytes(value: Any) -> Any:
+    """Remove NUL characters from strings and JSON keys before text/JSON storage."""
+
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, dict):
+        return {strip_null_bytes(key): strip_null_bytes(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [strip_null_bytes(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(strip_null_bytes(item) for item in value)
+    return value
 
 
 class DiagnosticTextField(models.TextField):

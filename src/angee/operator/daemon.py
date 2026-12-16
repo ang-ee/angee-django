@@ -18,7 +18,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from graphql import build_client_schema, get_introspection_query, print_schema
 
-from angee.base.serialization import canonical_json_sha256
+from angee.base.json import canonical_json_sha256
 from angee.integrate.errors import RequestNotSentError
 from angee.integrate.http import HttpClient
 from angee.operator.autoconfig import DEFAULT_TOKEN_TTL

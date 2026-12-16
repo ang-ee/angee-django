@@ -30,7 +30,7 @@ from django.core.exceptions import ValidationError
 from django.utils import timezone
 from pydantic import BaseModel
 
-from angee.base.serialization import MAX_JSON_DOCUMENT_DEPTH
+from angee.base.json import MAX_JSON_DOCUMENT_DEPTH
 from angee.integrate.errors import IntegrationError, RequestNotSentError
 from angee.integrate.http import (
     HttpClient,

@@ -22,9 +22,9 @@ from rebac import PermissionDenied, actor_context, generic_target, system_contex
 from rebac.backends import backend
 from rebac.resources import model_resource_type
 
+from angee.base.json import canonical_json_sha256
 from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.querysets import query_batch_size
-from angee.base.serialization import canonical_json_sha256
 from angee.base.testing.permissions import grant_test_relation
 from angee.extraction.acquisition import PageCarrier
 from angee.extraction.testing.fixtures import evidence as evidence

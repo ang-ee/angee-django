@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, model_validator
 from pydantic import Field as ConfigField
 from rebac.resources import model_resource_type
 
-from angee.base.serialization import canonical_json_sha256
+from angee.base.json import canonical_json_sha256
 from angee.integrate.mappings import FieldMapping, MappingProjection, ReplicaPartition
 from angee.scheduling.zones import ZoneName, get_zone_info
 

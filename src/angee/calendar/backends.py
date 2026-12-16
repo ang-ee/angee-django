@@ -43,7 +43,7 @@ from django.apps import apps
 from django.core.exceptions import ValidationError
 from icalendar import Component, vRecur
 
-from angee.base.serialization import canonical_json_sha256
+from angee.base.json import canonical_json_sha256
 from angee.calendar.choices import AttendeeResponse, AttendeeRole, EventStatus
 from angee.integrate.errors import IntegrationError
 from angee.integrate.http import HttpClientMixin
