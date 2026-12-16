@@ -266,7 +266,7 @@ read.
   their run once, in the worker's log, and are not retried. A system channel
   that is missing or not connected (`SYSTEM_CHANNEL_MISSING`,
   `OUTBOUND_EMAIL_CHANNEL_MISSING`) is refused the same way per person, but an
-  operator can restore it while the task waits, so the task is retried 5, 15 and 45
+  operator can restore it while the task waits, so the task is retried 5, 15 and 40
   minutes later (`RETRIED_REFUSALS`, matched on messaging's own refusal classes). A
   database or broker failure is retried on Celery's short backoff.
 - **The task reaches its soft time limit.** Celery's `SoftTimeLimitExceeded` stops the

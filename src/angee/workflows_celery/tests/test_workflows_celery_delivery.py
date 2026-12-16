@@ -17,6 +17,7 @@ from angee.base.testing.locks import submit, wait_for_lock
 from angee.jobs.enqueue import celery_app
 from angee.jobs.scheduler import DatabaseScheduler
 from angee.jobs.testing import capture_task_sends
+from angee.jobs.testing import routed_tasks as routed_tasks
 from angee.workflows.managers import StepRunQuerySet, WorkflowRunManager, WorkflowRunQuerySet
 from angee.workflows.runner import runner
 from angee.workflows.states import RunStatus, StepRunStatus
@@ -24,7 +25,6 @@ from angee.workflows.steps import StepMode, resolve_step
 from angee.workflows.testing.concurrency import in_connection
 from angee.workflows.testing.drivers import load_workflow, observe, run_until
 from angee.workflows.testing.steps import Echo, body_rows, document, start_map
-from angee.workflows_celery import autoconfig
 from angee.workflows_celery.constants import TICK_TASK
 from angee.workflows_celery.delivery import CeleryScheduler
 from angee.workflows_celery.tasks import execute
@@ -97,24 +97,32 @@ def test_workflow_tick_keeps_expiry_after_beat_reload(settings):
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("control", ["", "recovery"])
-def test_beat_publishes_the_persisted_tick_to_the_selected_queue(capture_tasks, control):
-    namespace = {**autoconfig.SETTINGS, "ANGEE_WORKFLOW_QUEUE": "steps", "ANGEE_CONTROL_QUEUE": control}
-    entries = autoconfig.settings(namespace)["CELERY_BEAT_SCHEDULE:append"]
+@pytest.mark.parametrize("control", ["", "control"])
+def test_beat_publishes_the_persisted_tick_to_the_selected_queue(routed_tasks, settings, control):
+    settings.ANGEE_CONTROL_QUEUE = control
+    settings.ANGEE_WORKFLOW_QUEUE = "steps"
     scheduler = DatabaseScheduler(app=celery_app, lazy=True)
+    entries = settings.CELERY_BEAT_SCHEDULE
+    scheduler.update_from_dict({TICK_TASK: {**entries[TICK_TASK], "options": {"queue": "old"}}})
     scheduler.update_from_dict(entries)
-    scheduler.apply_async(scheduler.all_as_schedule()[TICK_TASK], advance=False)
-    [(name, options)] = capture_tasks
-    assert name == TICK_TASK
-    assert options["queue"] == (control or "steps")
-    assert options["expires"] == 45
+    entry = scheduler.all_as_schedule()[TICK_TASK]
+    assert entry.model.queue is None and entry.options["expires"] == 45
+    scheduler.apply_async(entry, advance=False)
+    assert routed_tasks == [(TICK_TASK, control or "celery")]
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("workflow", ["", "steps"])
 @pytest.mark.parametrize("control", ["", "recovery"])
-def test_only_cancellation_uses_control_for_workflow_sends(celery_execution, settings, workflow, control):
-    actor, sent = celery_execution
+def test_only_cancellation_uses_control_for_workflow_sends(
+    celery_scheduler,
+    execution_actor,
+    routed_tasks,
+    settings,
+    workflow,
+    control,
+):
+    actor = execution_actor
     settings.ANGEE_WORKFLOW_QUEUE = workflow
     settings.ANGEE_CONTROL_QUEUE = control
     run = WorkflowRun.objects.start(load_workflow(document("entry"), actor=actor), actor=actor)
@@ -123,13 +131,38 @@ def test_only_cancellation_uses_control_for_workflow_sends(celery_execution, set
     scheduler.wake_run(run.pk)
     scheduler.wake_decisions(1)
     scheduler.wake_records(2, 3)
-    assert [(name, payload["queue"]) for name, payload in sent] == [
-        ("workflows.execute", workflow or None),
-        ("workflows.cancel", control or None),
-        ("workflows.wake_run", workflow or None),
-        ("workflows.wake_decisions", workflow or None),
-        ("workflows.wake_records", workflow or None),
+    assert routed_tasks == [
+        ("workflows.execute", workflow or "celery"),
+        ("workflows.cancel", control or "celery"),
+        ("workflows.wake_run", workflow or "celery"),
+        ("workflows.wake_decisions", workflow or "celery"),
+        ("workflows.wake_records", workflow or "celery"),
     ]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_bulk_override_wins_over_workflow_lane(settings, routed_tasks):
+    settings.ANGEE_WORKFLOW_QUEUE = "steps"
+    CeleryScheduler._enqueue_execute(1, "bulk")
+    assert routed_tasks == [("workflows.execute", "bulk")]
+
+
+def test_retry_keeps_original_queue_after_route_change(settings, routed_tasks):
+    settings.ANGEE_CONTROL_QUEUE = "control"
+    cancel = celery_app.tasks["workflows.cancel"]
+    cancel.push_request(
+        args=(),
+        kwargs={"run_id": 1, "actor": None},
+        id="retry",
+        called_directly=False,
+        delivery_info={"exchange": "", "routing_key": "original"},
+    )
+    try:
+        with pytest.raises(Retry):
+            cancel.retry()
+    finally:
+        cancel.pop_request()
+    assert routed_tasks == [("workflows.cancel", "original")]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -339,12 +372,12 @@ def test_sustained_backlog_retains_the_oldest_delivery_without_an_attempt(celery
 
     copies = [payload for name, payload in sent if name == "workflows.execute"]
     assert len(copies) == 23
-    assert all(payload["queue"] == "workflows" and payload["expires"] is None for payload in copies)
+    assert all(payload["queue"] is None and payload["expires"] is None for payload in copies)
     assert execute(**copies[0]["kwargs"])
     assert not any(execute(**payload["kwargs"]) for payload in copies[1:])
     assert StepAttempt.system_queryset().filter(step_run=step_run).count() == 1
     assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.SUCCEEDED
-    assert next(payload for name, payload in sent if name == "workflows.wake_run")["queue"] == "workflows"
+    assert next(payload for name, payload in sent if name == "workflows.wake_run")["queue"] is None
 
     queued = WorkflowRun.objects.start(workflow, actor=actor)
     queued.cancel_on_commit(actor)

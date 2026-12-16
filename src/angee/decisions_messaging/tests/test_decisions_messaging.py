@@ -1071,7 +1071,7 @@ def test_a_deployment_defect_is_retried_only_when_a_retry_may_cure_it(
         assert isinstance(result.result, refusal)
 
 
-@pytest.mark.parametrize(("retries", "minutes"), [(0, 5), (1, 15), (2, 45)])
+@pytest.mark.parametrize(("retries", "minutes"), [(0, 5), (1, 15), (2, 40)])
 def test_a_channel_refusal_is_retried_minutes_later(
     world: Any, settings: Any, monkeypatch: pytest.MonkeyPatch, retries: int, minutes: int,
 ) -> None:

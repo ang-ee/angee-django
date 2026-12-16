@@ -29,7 +29,7 @@ that owns the state change. Reference examples are `src/angee/parties/tasks.py` 
 | `angee.jobs.timeouts` | `task_time_budget`, `task_claim_lease`, the settlement reserve | `TASK_SETTLEMENT_RESERVE_SECONDS`, `task_time_budget`, `task_claim_lease` in `src/angee/jobs/timeouts.py` |
 | `angee.base.locks` | `LockKey`, `task_lock` (try, or `blocking=True` to wait), `record_lock_key`, `task_locks_are_cross_process` | `task_lock` in `src/angee/base/locks.py` |
 | `angee.jobs.scheduler` | `DatabaseScheduler`: code-declared schedule written to `PeriodicTask` rows, stale rows pruned | `src/angee/jobs/scheduler.py` |
-| `angee.jobs.autoconfig` | Control queue, Redis timeouts, publish retries, worker limits, prefetch, results and beat scheduler | `SETTINGS` and `settings` in `src/angee/jobs/autoconfig.py` |
+| `angee.jobs.autoconfig` | Lane settings, Redis timeouts, publish retries, worker limits, prefetch, results and beat scheduler | `SETTINGS` and `settings` in `src/angee/jobs/autoconfig.py` |
 | `angee.provenance.tasks.Task` | Attribution: a fresh `changeset(activity="system", change_reason="task.<name>")` per run | `src/angee/provenance/tasks.py`, `SETTINGS` in `src/angee/provenance/autoconfig.py` |
 | `manage.py celery`, stack template | Django-loaded Celery CLI, standalone beat, general and control workers, optional queues | `Command` in `src/angee/jobs/management/commands/celery.py`, the `celery-{{ role }}` services in `templates/stacks/_shared/stack-body.yaml.jinja` |
 
@@ -119,11 +119,12 @@ that owns the state change. Reference examples are `src/angee/parties/tasks.py` 
    as `sync_bridge` and [`CeleryScheduler.execution_limits`](../../../workflows_celery/delivery.py) do.
    For a persisted effect claim that must outlive both limits, use `task_claim_lease()` as
    [`claim_delivery`](../../../messaging/managers.py) does.
-   Bounded tasks use the general prefork worker on `celery` by default. Workflows can opt into a dedicated
-   prefork queue for executions and wakes through [`workflow_queue`](../../../workflows_celery/delivery.py).
-   For short recovery tasks, use `control_queue(namespace)` from `angee.jobs.autoconfig` in beat options
-   or `control_queue()` for a runtime send. Bound the work and waits explicitly because the control threads
-   enforce no time limits. Keep long work on its execution queue. See [Jobs routing](../../README.md#workers-and-routing).
+   Leave ordinary work unregistered for the default prefork queue. For a specialized
+   [job kind](../../kinds.py), contribute exact names in `ANGEE_JOB_KINDS:append`
+   from the owning addon. Let the [router](../../lanes.py) choose the lane at publication,
+   including beat and retries. Keep explicit queues for delivery pins, live sessions and
+   bulk overrides. Control tasks must bound work and waits because threads enforce no time
+   limits. See [Jobs routing](../../README.md#workers-and-routing).
    Give live connections a dedicated `session_queue` on the owning implementation and use the
    [three-check wake loop](references/pitfalls.md) in `run_bridge_session` (`src/angee/integrate/tasks.py`).
    The stack runs those queues on the threads pool (`templates/stacks/_shared/stack-body.yaml.jinja`).
@@ -149,7 +150,8 @@ that owns the state change. Reference examples are `src/angee/parties/tasks.py` 
    `transaction.atomic()` (`test_enqueue_task_sends_named_task` in `src/angee/jobs/tests/test_jobs.py`). For attribution, run eagerly with
    `celery_app.task(name=..., lazy=False, shared=False)` and `.apply(task_id=..., throw=True)`
    (`test_celery_task_owns_attribution_and_correlation_on_success_and_failure` in `src/angee/provenance/tests/test_changesets.py`). The bare host sets `CELERY_BROKER_URL = "memory://"`
-   (`tests/settings.py`); no worker runs in tests (`angee-tests`).
+   (`tests/settings.py`). To verify routing use the `routed_tasks` fixture in `src/angee/jobs/testing.py`.
+   It observes publication after routing. Capturing `send_task` stops before Celery chooses a queue.
 
 ## Do not
 
@@ -166,7 +168,7 @@ that owns the state change. Reference examples are `src/angee/parties/tasks.py` 
 
 Done means: the task imports under the bare host, its name appears in `celery_app.tasks` after autodiscovery,
 the dispatch test proves on-commit send with the expected `queue`/`expires`, the beat entry names the task
-(`test_control_queue_routes_only_periodic_recovery` in `tests/test_settings.py`), and the manager verb's own tests cover convergence.
+(`test_job_kinds_register_exact_tasks_without_pinning_periodic_queues` in `tests/test_settings.py`), and the manager verb's own tests cover convergence.
 
 - In a lane (jj workspace: no host, database or JS install): focused pytest (`src/angee/jobs/tests/test_jobs.py`, the addon's
   task tests), ruff and mypy on touched files, `tests/test_layering.py` —
@@ -175,8 +177,8 @@ the dispatch test proves on-commit send with the expected `queue`/`expires`, the
   the operator-started `celery-beat` log showing beat installing the entry (never start a
   worker by hand) — [composition and schema](../../../../../docs/checks.md#composition-and-schema),
   [Run from the root](../../../../../AGENTS.md#run-from-the-root).
-- Loop: `.agents/skills/slice/SKILL.md`. False green: an eager `.apply()` proves attribution, not routing; only
-  the stack worker proves the queue and limits ([what CI actually runs](../../../../../docs/checks.md#what-ci-actually-runs)).
+- Loop: `.agents/skills/slice/SKILL.md`. An eager `.apply()` proves attribution. Verify publication through the router
+  and check real worker subscriptions and limits ([what CI actually runs](../../../../../docs/checks.md#what-ci-actually-runs)).
 
 ## Pitfalls
 

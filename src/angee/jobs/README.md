@@ -23,28 +23,94 @@ delivers it when the outermost section exits. Keep network calls and waits
 for other threads outside. Limit database work to the statements required
 by the transition. Other signal handlers and threads keep their usual behavior.
 
-Use [`enqueue_task`](enqueue.py) to send identifiers after commit. For short
-recovery work, use `angee.jobs.autoconfig.control_queue(namespace)` for a
-beat entry's `options.queue` during settings composition and `control_queue()`
-for a runtime send. Keep the actual work on its execution queue. For example,
-the checklist recovery task asks for per-model sweeps on the general worker.
-The same split keeps message delivery and webform processing off control.
+### Kinds and publication
 
-[Agent turn recovery](../agents/README.md#delivery-and-control) uses one
-serialized `agents.sweep_turns` task for expiry and queue repair on control.
-Inference stays on `celery-worker`. Keep control concurrency (two threads)
-below the host's `CELERY_BROKER_POOL_LIMIT` (default ten) so acquisition has spare capacity.
+Use [`enqueue_task`](enqueue.py) to send identifiers after commit. In the owning
+addon's autoconfig, append exact task names to `ANGEE_JOB_KINDS`, for example
+`"ANGEE_JOB_KINDS:append": {"workflows.tick": "control"}`. Unknown names use
+`default`. The [Celery router](lanes.py) reads settings only. It handles beat,
+ordinary sends and retries. Omit queue options from schedules so a reload clears
+any previous queue on the beat row. Celery honors explicit queues first, including
+the original destination on retry, messaging's prefork pin, a bridge's
+`session_queue` and an execution's bulk override. The
+[`control_queue(namespace)`](autoconfig.py) helper remains available to settings authors.
+
+All prefork work shares the global **840/900 s** soft and hard limits. The
+[contracts](kinds.py) describe the following default budgets. Threads enforce
+neither limit.
+
+| Kind | Setting and permanent queue | Allowed pools | Runtime bound | Minimum stop grace |
+| --- | --- | --- | --- | --- |
+| control | `ANGEE_CONTROL_QUEUE` → `control` | threads, prefork | Tick recovery 10 s, turn sweep phases 4 s, publication limits below | 30 s |
+| default | `celery` | prefork | Global limits | 60 s |
+| workflow | `ANGEE_WORKFLOW_QUEUE` → `workflows` | prefork | Global limits, IO below the 810 s work budget at claim | 60 s |
+| agent | `ANGEE_AGENT_QUEUE` → `agents` | threads, prefork | 810 s work, 930 s absolute cap, 60 s renewable lease | Drain delay + 30 s |
+| bulk | `ANGEE_BULK_QUEUE` → `bulk` | prefork | Global limits, sync budget at most 810 s | 60 s |
+| live | Explicit session queue only | threads | Cooperative wake loop, process isolation where needed | 70 s |
+
+An empty lane setting sends work to `celery`. This includes the workflow tick
+and cancellation when control is unset, even with a dedicated workflow worker.
+The stack sets control for all Python consumers and sets workflows only with
+dedicated capacity. Agent and bulk settings default to empty. Subscribe compatible
+workers and verify `celery inspect active_queues` before enabling any new destination.
+Never rename a queue. Leave consumers in place for old retries.
+
+### Worker checks
+
+[LaneCheck](bootsteps.py) checks the actual subscriptions at startup. Only
+prefork (also `processes`) and threads are supported. The pool must satisfy every
+kind on every consumed queue. The general `celery` queue can receive every kind
+except live, even while dedicated lanes are enabled. Permanent names retain their
+contracts when routing is off. Current custom lane names also carry their kind.
+Live queues come from `ANGEE_JOB_EXPLICIT_QUEUES` providers. Other custom queues
+can use either supported pool. Lane names must be distinct and cannot take
+`celery`, another kind's permanent name or a live queue.
+
+Use `celery_queues` for extra threads queues. The template trims entries and
+rejects empty entries, duplicates and all five reserved queue names. A blank
+list disables this worker. Integrate checks installed live backends against the
+rendered `ANGEE_JOB_QUEUES` subscription list. External hosts that omit the list
+skip this check and must provide a threads consumer for each live backend.
+When `ANGEE_JOBS_STOP_GRACE` is supplied in seconds, a worker that can run turns
+refuses a grace below the effective drain delay plus 30 s. Hosts without that
+setting must verify the supervisor grace themselves.
+
+### Recovery after early acknowledgement
+
+Pool acceptance acknowledges the message. A worker loss after acceptance leaves
+recovery to the following owners.
+
+| Kind | Tasks and recovery |
+| --- | --- |
+| control | The next beat occurrence repeats tick, sweeps, message release and webform redelivery. Deferred cancellation is best effort and can be lost. |
+| workflow | Redispatch READY steps after 60 s and reap RUNNING claims at their deadlines. The tick recovers missed run, decision and record wakes. The same step rules apply to bulk overrides. |
+| agent | The [turn sweep](../agents/README.md#delivery-and-control) resends the PENDING head after 60 s. Expired RUNNING turns fail without replay. |
+| bulk | The integration scheduler recovers stale queued syncs after 300 s. A long adapter call can exceed stop grace. |
+| live | `ensure_bridge_sessions` reconciles desired sessions every 60 s. |
+| default | Delivery lease and release, webform redelivery every 300 s, embedding reconciliation over `index_retry_at`, checklist `sweep_all`, pending discoveries, hourly calendar purge and the next periodic occurrence. Lost asked or reminder decision mail is accepted loss. The daily digest covers open questions. |
+
+| Celery retry owner | Policy |
+| --- | --- |
+| Workflow cancellation | Unlimited backoff retries with a 15 s cap. Workflow execution uses persisted retry policy. Turns and live sessions have no Celery retries. |
+| Decision notices and digests | Autoretry transient failures. Channel refusals wait 5, 15 and 40 minutes. |
+| Source and page embeddings | Three retries at the row's retry time, doubling up to one day. |
+| Checklist sweep and refresh | Sweep retries every 5 s without limit while busy. Refresh waits up to 180 s. |
+| Integration (including sync), calendar, nexus and parties | Up to three autoretries with backoff capped at 600 s. |
+
+Redis visibility is 3,600 s. ETA work stays unacknowledged until pool acceptance.
+Several 900 s jobs can delay even a 40-minute retry past visibility. One-day
+embedding ETAs can be redelivered. The durable rows and reconciliation cover a
+lost retry. Visibility alone provides no worst-case guarantee.
+
+The tick's recovery deadline ends before redispatch. Checklist fan-out, message
+release and webform redelivery have no overall wall-clock bound. Two slow
+publishes can occupy both control threads and delay turn expiry. A thread stuck
+in a tool can remain busy until restart even after the lease fails the turn.
+Keep control concurrency below `CELERY_BROKER_POOL_LIMIT` (default ten).
 Within `bounded_effects`, robust sends capture the phase deadline when registered,
 make one attempt at commit and skip later sends after a failure. Use this only
 where a durable record lets a later tick recover a missed send. Required sends
 and ordinary callers keep the configured broker retry policy.
-
-The stack sets `ANGEE_CONTROL_QUEUE=control` for all Python consumers when
-it renders the control worker. With the setting empty, cancellation and
-ordinary recovery use the default queue and the workflow tick follows
-`ANGEE_WORKFLOW_QUEUE` if set. Keep the queue name in sync with the rendered
-worker's `-Q` and the general worker's `-X`. Changing only the host setting
-can leave messages without a consumer.
 
 ## Graceful stop
 
@@ -96,6 +162,10 @@ For a slower external or TLS endpoint, tune individual host settings such as
 
 ## Upgrading a stack
 
+No migration is needed for job kinds. Re-render with `angee stack update` for
+queue normalization and the live coverage check. Review existing extra queues
+and worker pools before upgrading. Restart beat to replace persisted routes.
+
 Follow the [graceful restart procedure](../../../docs/howto/getstarted.md#graceful-celery-restarts)
 in both runtimes. Upgrade angee-operator to **v0.30.0 or later** before
 re-rendering. Quiesce fully for the first switch because the old shutdown
@@ -133,3 +203,26 @@ strands cancellation retries there. Stop new control publications and drain
 until it drains. Check scheduled countdown retries, reserved messages and
 active tasks as well as broker depth. Stop standalone beat before restarting
 the older worker that runs beat.
+
+### Rolling back to a template without lane coverage
+
+Prefer keeping the current template and expanding general prefork coverage
+before retiring a dedicated worker. If reverting to an older template that
+loses subscriptions, follow the [agent quiescence procedure](../agents/README.md#deploying-or-rolling-back-turn-leases)
+and complete these steps.
+
+1. Disable lane publication on the newer template (`celery_lane_routing=false`
+   where supported, otherwise clear the workflow, agent and bulk settings).
+   Restart every producer, including Django, beat and workers. Retries can
+   still target their original queues.
+2. Keep compatible consumers on `workflows`, `agents` and `bulk`. Verify actual
+   subscriptions on every worker before removing any dedicated capacity.
+3. For each queue losing coverage, check ready lists (`LLEN`, including priority
+   lists), `inspect reserved`, `inspect scheduled`, `inspect active` on every
+   worker and Redis's `unacked` hash. All must be empty for that queue.
+   Check for PENDING turns dispatched before the switch, READY steps reserved
+   before it and QUEUED bridges with older tokens. Wait for each to be claimed
+   or reserved again under the new routing.
+4. Keep fallback consumers while broker restoration and domain sweeps finish,
+   then repeat the checks. Elapsed visibility time alone cannot prove a drain.
+5. Revert the template first, then the code.

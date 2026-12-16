@@ -35,6 +35,7 @@ from angee.integrate.scheduler import enqueue_due_bridges
 from angee.integrate.states import StreamDefinition
 from angee.integrate.sync import current_progress_bridge
 from angee.integrate.testing.records import make_integration
+from angee.jobs.testing import routed_tasks as routed_tasks
 
 Integration = apps.get_model("integrate", "Integration")
 
@@ -732,6 +733,14 @@ def test_run_bridge_sync_job_holds_the_live_lock(db: None) -> None:
     bridge.refresh_from_db()
     assert bridge.sync_streams.model.objects.current_for_bridge(bridge, "records").get().cursor == {"seen": 6}
     assert bridge.sync_stage == Bridge.SyncStage.COMPLETED
+
+
+def test_request_sync_routes_to_bulk(transactional_db, settings, routed_tasks):
+    settings.ANGEE_BULK_QUEUE = "bulk"
+    with system_context(reason="fixtures.load"):
+        bridge = make_integration("routed-bridge", model=SchedulerBridge)
+    assert bridge.request_sync(now=timezone.now())
+    assert ("integrate.sync_bridge_now", "bulk") in routed_tasks
 
 
 def test_request_sync_marks_queued_and_defers_task(

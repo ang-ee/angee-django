@@ -1,0 +1,1 @@
+{% for queue in celery_queues|split:"," %}{% if not forloop.First %},{% endif %}{{ queue|trim|to_json|slice:"1:-1" }}{% endfor %}

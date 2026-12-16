@@ -1319,7 +1319,7 @@ def test_the_scheduled_sweep_asks_for_every_subject_model_whether_or_not_one_was
     assert settings.CELERY_BEAT_SCHEDULE[SWEEP_ALL_TASK] == {
         "task": SWEEP_ALL_TASK,
         "schedule": float(SWEEP_ALL_SECONDS),
-        "options": {"expires": SWEEP_ALL_SECONDS, "queue": None},
+        "options": {"expires": SWEEP_ALL_SECONDS},
     }
     _ask_for_sweep(world)
     assert len(_sweeps_asked(world)) == 2 * len(subjects)

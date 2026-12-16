@@ -45,3 +45,10 @@ def models_with(
             key=lambda model: model._meta.label_lower,
         )
     )
+
+
+def live_session_queues() -> set[str]:
+    """Return dedicated queues from all installed bridge selectors, without loading rows."""
+    from angee.integrate.models import Bridge
+
+    return {impl.session_queue for model in models_with(base=Bridge) for impl in model.live_implementations().values()}

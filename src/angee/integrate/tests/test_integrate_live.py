@@ -13,6 +13,7 @@ from typing import Any, ClassVar
 
 import pytest
 from django.apps import apps
+from django.core.checks import run_checks
 from django.core.exceptions import ImproperlyConfigured
 from django.utils import timezone
 from rebac import system_context
@@ -23,6 +24,7 @@ from angee.integrate.models import Bridge, IntegrationRuntimeStatus
 from angee.integrate.session import PASSWORD_SKIPPED, LiveSession, PasswordSkipped
 from angee.integrate.testing.live import FakeLiveChannelBackend, FakeLiveSession
 from angee.integrate.testing.records import make_integration
+from angee.jobs.testing import routed_tasks as routed_tasks
 from angee.jobs.testing import run_worker
 from angee.messaging.backends import ParsedMessage, ParsedPart, ParsedThread
 
@@ -232,6 +234,27 @@ def test_live_session_lost_lock_exits_for_clean_restart(live_tables: Any, monkey
         assert session.run() == PairingState.STARTING
 
 
+def test_live_queues_cover_each_registered_backend(settings):
+    from angee.integrate.registry import live_session_queues
+
+    assert live_session_queues() == {"fake-live", "test-live"}
+    assert settings.ANGEE_JOB_EXPLICIT_QUEUES == {"live": "angee.integrate.registry.live_session_queues"}
+    for queues, missing in [(None, False), ("celery,fake-live", True), ("fake-live,test-live", False)]:
+        settings.ANGEE_JOB_QUEUES = queues
+        errors = [e for e in run_checks(tags=["jobs"]) if e.id == "integrate.E005"]
+        assert bool(errors) == missing
+        if missing:
+            assert "test-live" in errors[0].msg and "fake-live" not in errors[0].msg
+
+
+@pytest.mark.django_db(transaction=True)
+def test_session_routes_to_explicit_live_queue(live_tables, routed_tasks, settings):
+    settings.ANGEE_BULK_QUEUE = "bulk"
+    channel = _live_channel()
+    channel.backend.start_live()
+    assert ("integrate.run_bridge_session", "fake-live") in routed_tasks
+
+
 @pytest.mark.slow
 def test_worker_notifies_live_sessions_immediately_off_signal_thread(tmp_path):
     module = """
@@ -240,6 +263,7 @@ from pathlib import Path
 from celery import shared_task
 from celery.signals import worker_ready
 from angee.integrate.tasks import _shutdown
+from angee.integrate.testing.live import FakeLiveChannelBackend
 from angee.jobs.drain import draining, on_shutdown_requested
 
 def notified():
@@ -257,9 +281,9 @@ def trial():
 
 @worker_ready.connect
 def submit(**kwargs):
-    trial.delay()
+    trial.apply_async(queue=FakeLiveChannelBackend.session_queue)
 """
-    output = run_worker(tmp_path, module, pool="threads", delay=10)
+    output = run_worker(tmp_path, module, pool="threads", delay=10, queues=[FakeLiveChannelBackend.session_queue])
     assert (tmp_path / "notified").exists() and (tmp_path / "immediate").exists(), output
 
 

@@ -3,12 +3,14 @@
 from typing import Any
 
 import django
-from celery import Celery, bootsteps, concurrency
+from celery import Celery, bootsteps
 from celery.concurrency.prefork import TaskPool as PreforkPool
+from celery.concurrency.thread import TaskPool as ThreadPool
 from celery.worker.components import Pool
 from django_compose.provision import require_provisioned
 
 from angee.jobs import drain
+from angee.jobs.lanes import check_worker
 
 
 def setup_django(app: Celery) -> None:
@@ -28,13 +30,27 @@ class RequireProvisioned(bootsteps.StartStopStep):
         super().__init__(worker, **kwargs)
 
 
+def _pool_name(pool: type) -> str:
+    if pool is PreforkPool:
+        return "prefork"
+    if pool is ThreadPool:
+        return "threads"
+    raise SystemExit(f"Unsupported Celery pool {pool.__module__}.{pool.__qualname__}. Use prefork or threads.")
+
+
+class LaneCheck(bootsteps.StartStopStep):
+    """Check resolved pool identity and subscriptions before any service starts."""
+
+    def __init__(self, worker: Any, **kwargs: Any) -> None:
+        check_worker(_pool_name(worker.pool_cls), worker.app.amqp.queues.consume_from)
+        super().__init__(worker, **kwargs)
+
+
 class DrainStep(bootsteps.StartStopStep):
     """Start after Pool and leave the drain thread running through the pool join."""
 
     requires = (Pool,)
 
     def start(self, worker: Any) -> None:
-        pool = type(worker.pool)
-        target = f"{pool.__module__}:{pool.__qualname__}"
-        kind = next((name for name, path in concurrency.ALIASES.items() if path == target), pool.__name__)
-        drain.start(worker.hostname, kind, in_process=not isinstance(worker.pool, PreforkPool))
+        pool = _pool_name(type(worker.pool))
+        drain.start(worker.hostname, pool, in_process=pool == "threads")

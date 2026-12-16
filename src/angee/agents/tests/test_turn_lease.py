@@ -44,6 +44,13 @@ AgentSession = apps.get_model("agents", "AgentSession")
 LOGGER = "angee.agents.lease"
 
 
+@pytest.mark.parametrize("capture_tasks", [None])  # Let session.post reach Celery's router.
+def test_turn_routes_to_agents(session, settings, routed_tasks):
+    settings.ANGEE_AGENT_QUEUE = "agents"
+    session.post("Routed")
+    assert ("agents.run_session", "agents") in routed_tasks
+
+
 @pytest.fixture
 def claim(session):
     session.post("Hold the slot")
@@ -640,7 +647,8 @@ def test_unregister_runs_on_every_exit_after_register(session, runner, mode):
 @pytest.mark.parametrize(
     "pool,method,delay", [("threads", "fork", 10), ("prefork", "fork", 10), ("prefork", "spawn", 0)]
 )
-def test_warm_shutdown_keeps_renewing(session, pool, method, delay, tmp_path):
+def test_warm_shutdown_keeps_renewing(session, pool, method, delay, tmp_path, monkeypatch):
+    monkeypatch.setenv("ANGEE_AGENT_QUEUE", "agents")
     turn = session.post("Drain")
     module = f"""
 import os, signal, time
@@ -648,6 +656,7 @@ from pathlib import Path
 from unittest.mock import patch
 from celery import shared_task
 from celery.signals import worker_ready
+from django.conf import settings
 from angee.agents import sessions
 from angee.agents.testing import drivers
 from angee.jobs.drain import on_shutdown_requested
@@ -674,9 +683,9 @@ def trial():
 
 @worker_ready.connect
 def ready(**kwargs):
-    trial.delay()
+    trial.apply_async(queue=settings.ANGEE_AGENT_QUEUE)
 """
-    output = run_worker(tmp_path, module, pool=pool, method=method, delay=delay)
+    output = run_worker(tmp_path, module, pool=pool, method=method, delay=delay, queues=["agents"])
     assert (tmp_path / "warm").exists() and "WorkerLostError" not in output, output
     turn.refresh_from_db()
     if delay:

@@ -5,10 +5,11 @@ from django.apps import apps
 
 from angee.agents import sessions
 from angee.agents.autoconfig import TURN_SWEEP_TASK
+from angee.agents.constants import RUN_SESSION_TASK
 from angee.base.locks import LockKey, task_lock
 
 
-@shared_task(name="agents.run_session")
+@shared_task(name=RUN_SESSION_TASK)
 def run_session(session_id: int, turn_id: int | None = None) -> None:
     """Execute one pending turn through the agents session orchestrator."""
 

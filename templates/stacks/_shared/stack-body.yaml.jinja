@@ -516,7 +516,7 @@ services:
       "-X", "{{ control_queue }}{% if workflow_queue %},{{ workflow_queue }}{% endif %}",
 {% elif role == control_queue %}      "-Q", "{{ control_queue }}", "--pool", "threads", "--concurrency", "2", "--disable-prefetch",
 {% elif role == workflow_queue %}      "-Q", "{{ workflow_queue }}", "--pool", "processes", "--concurrency", "{{ celery_workflow_concurrency }}",
-{% else %}      "-Q", {{ celery_queues|to_json }}, "--pool", "threads", "--concurrency", "{{ celery_queues|split:","|length * 8 }}",
+{% else %}      "-Q", "{% include "../_shared/celery-queues.jinja" %}", "--pool", "threads", "--concurrency", "{{ celery_queues|split:","|length * 8 }}",
 {% endif %}      "--hostname", "celery-{{ role }}@%h",
 {% endif %}      "--loglevel=INFO"
     ]

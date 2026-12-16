@@ -99,7 +99,7 @@ from angee.base.serialization import canonical_json, canonical_json_sha256, json
 from angee.graphql.capabilities import held_permissions
 from angee.graphql.mixins import ImplementationChoicesMixin
 from angee.integrate import fields as credential_fields
-from angee.integrate.constants import DISCOVERY_ATTEMPT_LIMIT, DISCOVERY_TASK, DISCOVERY_TASK_EXPIRES
+from angee.integrate.constants import DISCOVERY_ATTEMPT_LIMIT, DISCOVERY_TASK, DISCOVERY_TASK_EXPIRES, SYNC_BRIDGE_TASK
 from angee.integrate.credentials import CredentialKind, CredentialKindHandler, credential_liveness
 from angee.integrate.discovery import ConnectionDiscovery, DerivedCredential
 from angee.integrate.errors import (
@@ -4395,10 +4395,15 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
     def live_implementation_keys(cls) -> tuple[str, ...]:
         """Return the registered implementation keys that can host a live session."""
 
+        return tuple(cls.live_implementations())
+
+    @classmethod
+    def live_implementations(cls) -> dict[str, type[LiveBridgeImpl]]:
+        """Resolve live backends for session scheduling and queue checks without reading rows."""
         field = cls.live_implementation_field()
         if field is None:
-            return ()
-        keys = []
+            return {}
+        implementations = {}
         for key in field.registered_keys():
             try:
                 impl_class = field.resolve_class(key)
@@ -4406,8 +4411,8 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
                 logger.exception("Skipping unresolvable %s live implementation key %r.", cls._meta.label_lower, key)
                 continue
             if issubclass(impl_class, LiveBridgeImpl):
-                keys.append(key)
-        return tuple(keys)
+                implementations[key] = impl_class
+        return implementations
 
     def reconcile_live_session(self, *, cross_process: bool) -> str | None:
         """Dispatch a missing session; return its queue when the queue looks starved.
@@ -4908,7 +4913,7 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
         if persist and not self.mark_sync_queued(now=timestamp):
             return False
         enqueue_task(
-            "integrate.sync_bridge_now",
+            SYNC_BRIDGE_TASK,
             kwargs={
                 "model_label": self._meta.label_lower,
                 "pk": self.pk,

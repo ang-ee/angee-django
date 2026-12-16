@@ -89,7 +89,7 @@ from rebac.mixins import RebacModelBase
 
 from angee.agents.backends import InferenceBackend, TransientInferenceError
 from angee.agents.constants import BUILTIN_MCP_ANGEE as BUILTIN_MCP_ANGEE
-from angee.agents.constants import HOME_AGENT_XREF, InferenceDeploymentApproval
+from angee.agents.constants import HOME_AGENT_XREF, RUN_SESSION_TASK, InferenceDeploymentApproval
 from angee.agents.context import admitted_view_context
 from angee.agents.grants import session_tool_catalogue, sync_resource_reader_grants
 from angee.agents.protocol import (
@@ -4014,7 +4014,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
                 == 1
             )
         if reserved:
-            enqueue_task("agents.run_session", kwargs={"session_id": self.pk, "turn_id": pk}, robust=True)
+            enqueue_task(RUN_SESSION_TASK, kwargs={"session_id": self.pk, "turn_id": pk}, robust=True)
         return reserved
 
     @transition(
