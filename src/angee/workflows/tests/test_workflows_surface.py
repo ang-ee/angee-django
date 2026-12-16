@@ -75,7 +75,7 @@ EXPECTED_TYPES = {
     "scheduling": "ExecutionLimits MissingWorkflowScheduler WorkflowScheduler",
     "steps": (
         "Ask AttemptInterrupted AttemptRecord Done EmptyOutput Fail NextPage RetryPolicy Retryable Settlement "
-        "Step StepMode Superseded Wait"
+        "Step StepMode Superseded Wait Workload"
     ),
 }
 

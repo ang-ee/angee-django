@@ -92,7 +92,8 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
    (5 min default) runs after the claim commits, outside every transaction: key external calls on `ctx.idempotency_key`,
    call `ctx.begin_effect()` before the first effect and `ctx.heartbeat()` during long work, declare `effect_idempotent = True`
    only when a repeat is safe, and set `retry = RetryPolicy(max_attempts=, backoff=)` with `raise Retryable(...)` for
-   transient failures; an IO `timeout` must stay below the selected scheduler's IO budget (`Step.validate_execution_timeout` in `steps.py`). **Owner rule:**
+   transient failures. An IO `timeout` must stay below the selected scheduler's IO budget (`Step.validate_execution_timeout` in `steps.py`).
+   In either mode, declare `workload = Workload.BULK` on the step class to request separate scheduling for expensive work. **Owner rule:**
    [Workflow contracts](../../../../../docs/backend/guidelines.md#workflow-contracts) fixes the boundary: database steps
    keep external I/O out; IO bodies cannot roll back their writes.
 

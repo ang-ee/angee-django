@@ -3,7 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import timedelta
-from threading import Event, Lock, local
+from threading import Event, local
 
 import pytest
 from django.apps import apps
@@ -73,17 +73,13 @@ def test_t2_serialized_branch_settlements_plan_one_join(celery_execution, regist
     assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.SUCCEEDED
 
 
-def test_t15_busy_branch_is_dispatched_on_holder_commit_without_tick(celery_execution, register_step, monkeypatch):
+def test_t15_busy_branch_is_dispatched_on_holder_commit_without_tick(celery_execution, register_step):
     """A busy sibling gets a fresh commit-time send from its successful lock holder."""
-    actor, _ = celery_execution
+    actor, sent = celery_execution
     run = fanout(actor, "prompt_branch")
     left, right = row(run, "left"), row(run, "right")
     entered, release = Event(), Event()
-    sends, mutex = [], Lock()
-
-    def send(name, **kwargs):
-        with mutex:
-            sends.append(kwargs["kwargs"]["step_run_id"])
+    sent.clear()
 
     class BlockingBranch(Echo):
         def run(self, ctx):
@@ -92,7 +88,6 @@ def test_t15_busy_branch_is_dispatched_on_holder_commit_without_tick(celery_exec
                 assert release.wait(10)
             return ctx.done(ctx.input)
 
-    monkeypatch.setattr(celery_app, "send_task", send)
     register_step(BlockingBranch)
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(in_connection, runner.execute, left.pk)
@@ -100,11 +95,11 @@ def test_t15_busy_branch_is_dispatched_on_holder_commit_without_tick(celery_exec
         try:
             dropped = pool.submit(in_connection, runner.execute, right.pk)
             assert dropped.result(timeout=5) is False
-            assert sends == []
+            assert sent == []
         finally:
             release.set()
         assert first.result(timeout=10)
-        assert right.pk in sends, "Holder commit must restore the busy branch's delivery."
+        assert right.pk in [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"]
         second = pool.submit(in_connection, runner.execute, right.pk)
         assert second.result(timeout=5)
     assert row(run, "right").status == StepRunStatus.SUCCEEDED

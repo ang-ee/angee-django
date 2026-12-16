@@ -20,6 +20,16 @@ and the three wakes to `ANGEE_WORKFLOW_QUEUE` and sends tick and deferred
 cancellation to `ANGEE_CONTROL_QUEUE`. Each setting falls back independently
 to `celery`. Keep execution and wakes on prefork.
 
+Set `ANGEE_BULK_QUEUE` to a separate prefork queue to route steps that
+declare `workload = Workload.BULK` there. An empty setting or the same
+queue as `ANGEE_WORKFLOW_QUEUE` skips classification entirely.
+On dispatch and redispatch the scheduler resolves step classes from each
+run's pinned version, including mapped bodies. Execution still validates
+the configuration. A missing version, malformed document, missing node
+or unregistered class sends only the affected steps to the workflow queue.
+If a database read fails during classification, the scheduler rolls back
+to a savepoint and sends the whole batch to the workflow queue.
+
 Deferred cancellation shares the [workflow lock budget](../workflows/README.md)
 through the entire run tree and cleanup. On contention Celery retries with
 the same requester on the same queue, increasing the delay to at most

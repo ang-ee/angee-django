@@ -352,6 +352,8 @@ consent. Any other marked effect waits for a fresh operator confirmation.
 Pass `expected_attempt` to `StepRun.objects.retry_step` when accepting a
 possible duplicate. The locked step must still match that number.
 
+`Step.workload` defaults to `Workload.STANDARD`. Set `workload = Workload.BULK` to flag expensive steps for separate scheduling without changing mode, timeout or retry policy.
+
 `ANGEE_WORKFLOW_SCHEDULER` selects a [scheduler](scheduling.py) for the
 deployment. Workflow core can be installed and composed on its own. To execute
 work, either author a dotted scheduler class in host settings or enable the
