@@ -350,7 +350,10 @@ def _render_item_loops(text: str, variables: dict[str, str]) -> str:
             return "true" if value else ""
         return str(value)
 
-    def render(body: str, name: str, item: Any) -> str:
+    def render(body: str, name: str, item: Any, index: int) -> str:
+        body = body.replace("forloop.First", '"true"' if not index else '""')
+        body = body.replace("forloop.Counter", str(index + 1)).replace("forloop.Parentloop.", "forloop.")
+
         def value_of(key: str | None) -> str:
             return literal(item[key] if key else item)
 
@@ -358,6 +361,11 @@ def _render_item_loops(text: str, variables: dict[str, str]) -> str:
             value = value_of(match.group(1))
             return value.replace(match.group(2), "") if match.group(2) is not None else value
 
+        body = body.replace("{{ " + name + "|trim }}", literal(item).strip())
+        body = body.replace(
+            "{{ " + name + '|trim|to_json|slice:"1:-1" }}',
+            json.dumps(literal(item).strip())[1:-1],
+        )
         body = re.sub(rf'{{{{\s*{name}(?:\.(\w+))?(?:\|cut:"([^"]*)")?\s*}}}}', expression, body)
         return re.sub(
             r"{%.*?%}",
@@ -369,7 +377,7 @@ def _render_item_loops(text: str, variables: dict[str, str]) -> str:
         name, source, separator, body = match.groups()
         raw = variables.get(source, "")
         items: list[Any] = raw.split(separator) if separator is not None else json.loads(raw or "[]")
-        return "".join(render(body, name, item) for item in items)
+        return "".join(render(body, name, item, index) for index, item in enumerate(items))
 
     text, count = _ITEM_LOOP.subn(expand, text)
     while count:
@@ -3484,7 +3492,7 @@ def test_workflow_worker_has_isolated_capacity_and_shares_the_python_lifecycle(r
     "render", [_render_dev_stack, _render_dev_docker_stack, _render_local_stack, _render_staging_stack],
 )
 def test_default_workflow_capacity_preserves_extra_queues(render) -> None:
-    stack = render(celery_queues="reports,workflows")
+    stack = render(celery_queues=" reports , imports ")
     services, jobs = stack["services"], stack["jobs"]
     assert "celery-workflows" not in services
     assert jobs["py-sync"]["holds"] == jobs["compose"]["holds"] == ["django", *CELERY_SERVICES, "celery-queues"]
@@ -3493,11 +3501,11 @@ def test_default_workflow_capacity_preserves_extra_queues(render) -> None:
     assert "ANGEE_WORKFLOW_QUEUE" not in jobs["compose"]["env"]
     command = services["celery-worker"]["command"]
     assert command[command.index("-X") + 1] == "control"
-    assert "-Q reports,workflows --pool threads --concurrency 16" in " ".join(services["celery-queues"]["command"])
+    assert "-Q reports,imports --pool threads --concurrency 16" in " ".join(services["celery-queues"]["command"])
 
 
 @pytest.mark.parametrize("path", [DEV_COPIER, LOCAL_COPIER, STAGING_COPIER])
-def test_workflow_capacity_question_rejects_negative_capacity_and_the_reserved_queue(path: Path) -> None:
+def test_workflow_capacity_question_rejects_invalid_queues(path: Path) -> None:
     question = yaml.safe_load(path.read_text(encoding="utf-8"))["celery_workflow_concurrency"]
     assert (question["type"], question["default"]) == ("int", 0)
     include = _INCLUDE.fullmatch(question["validator"])
@@ -3513,7 +3521,17 @@ def test_workflow_capacity_question_rejects_negative_capacity_and_the_reserved_q
         (True, 2, "workflows,reports", "Remove workflows"),
         (True, 2, "reports, workflows ,imports", "Remove workflows"),
         (True, 2, "reports,workflows-preview", ""),
-        (True, 0, "reports,workflows", ""),
+        (True, 0, "reports,workflows", "Remove workflows"),
+        (True, 0, " celery ", "Remove celery"),
+        (True, 0, "agents", "Remove agents"),
+        (True, 0, "reports, bulk", "Remove bulk"),
+        (True, 0, "reports, reports ", "duplicate"),
+        (True, 0, "reports,more,reports", "duplicate"),
+        (True, 0, "reports, ", "empty"),
+        (True, 0, ",reports", "empty"),
+        (True, 0, "one,,two", "empty"),
+        (True, 0, " ", "empty"),
+        (True, 0, "", ""),
         (False, 2, "reports,workflows", ""),
     ):
         variables = {
@@ -3523,6 +3541,22 @@ def test_workflow_capacity_question_rejects_negative_capacity_and_the_reserved_q
         }
         message = _render_conditionals(_render_item_loops(validator, variables), variables).strip()
         assert error in message if error else not message
+
+
+@pytest.mark.parametrize(
+    "render",
+    [_render_dev_stack, _render_dev_docker_stack, _render_staging_stack, _render_local_stack],
+)
+@pytest.mark.parametrize("capacity", [0, 2])
+def test_job_queues_cover_existing_worker_subscriptions(render, capacity):
+    stack = render(celery_queues=" reports , imports ", celery_workflow_concurrency=capacity)
+    expected = {"celery", "control", "reports", "imports"}
+    if capacity:
+        expected.add("workflows")
+    for node in [*stack["services"].values(), *stack["jobs"].values()]:
+        if "CELERY_BROKER_URL" in node.get("env", {}):
+            assert set(node["env"]["ANGEE_JOB_QUEUES"].split(",")) == expected
+    assert "ANGEE_JOB_QUEUES" not in render(enable_celery=False)["services"]["django"]["env"]
 
 
 def test_production_django_serves_two_workers_unless_cpu_count_is_chosen() -> None:

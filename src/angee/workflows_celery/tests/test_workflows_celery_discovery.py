@@ -16,7 +16,6 @@ FAKE = "angee.workflows.testing.scheduling.FakeScheduler"
 
 def test_celery_workflow_setting_surface() -> None:
     assert {name for name in SETTINGS if name.startswith("ANGEE_WORKFLOW_")} == {
-        "ANGEE_WORKFLOW_QUEUE",
         "ANGEE_WORKFLOW_SCHEDULER",
     }
 
@@ -58,7 +57,7 @@ if sys.argv[1] == "False":
     assert "angee.workflows.tasks" in sys.modules
     assert "angee.workflows_celery.tasks" not in sys.modules
     assert "angee.workflows_celery.delivery" not in sys.modules
-    assert not hasattr(settings, "ANGEE_WORKFLOW_QUEUE")
+    assert settings.ANGEE_WORKFLOW_QUEUE == ""
 else:
     from angee.workflows import delivery, tasks
     from angee.workflows.testing import drivers, fixtures, watches

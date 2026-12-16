@@ -7,6 +7,8 @@ from typing import Annotated, NotRequired, TypedDict
 
 from pydantic import AfterValidator, ConfigDict, StrictStr, with_config
 
+RUN_SESSION_TASK = "agents.run_session"
+
 BUILTIN_MCP_ANGEE = "angee"
 """MCPServer.config.builtin discriminator for this process's tool registry."""
 

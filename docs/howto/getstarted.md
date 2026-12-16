@@ -222,7 +222,7 @@ materializes its framework sources and boots the complete stack.
    slots.
 
 With Celery enabled the stack reserves `control` for recovery and supervises
-one `celery-beat`. Keep `control` out of `celery_queues`. See
+one `celery-beat`. Use `celery_queues` only for extra threads queues. See
 [Jobs](../../src/angee/jobs/README.md#upgrading-a-stack) for the cutover
 from an older stack. For hosts without `angee.jobs` or with separately managed
 workers and beat, `enable_celery=false` omits all Celery services, their
@@ -233,9 +233,9 @@ dependency holds and the queue settings. `INSTALLED_APPS` controls app activatio
 For a stack running [`angee.workflows_celery`](../../src/angee/workflows_celery/README.md)
 and local Celery workers, set `celery_workflow_concurrency` to a positive number
 of dedicated prefork processes.
-With the default of zero, workflow executions use the shared worker. A positive
-value reserves the `workflows` queue for `celery-workflows`, so remove that entry
-from `celery_queues` before enabling it.
+With the default of zero, workflow executions use the shared worker. The `workflows`
+name remains [reserved](../../src/angee/jobs/README.md#worker-checks) even
+when dedicated capacity is disabled.
 
 Pass `--input celery_workflow_concurrency=2` at init, or preview the template
 update on an existing stack:

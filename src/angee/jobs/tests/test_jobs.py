@@ -335,6 +335,7 @@ def test_enqueue_bounds_publish_retries(monkeypatch: pytest.MonkeyPatch) -> None
 def test_job_transport_bounds_redis_io_without_renaming_the_default_queue() -> None:
     assert celery_app.conf.task_default_queue == "celery"
     options = celery_app.conf.broker_transport_options
+    assert options["visibility_timeout"] == 3600
     assert 0 < options["socket_connect_timeout"] <= 2
     assert 0 < options["socket_timeout"] <= 5
     assert options["max_retries"] <= 1

@@ -26,6 +26,7 @@
       CACHE_URL: "{{ redis_url }}"
       CELERY_BROKER_URL: "{{ celery_broker_url }}"
 {% if control_queue %}      ANGEE_CONTROL_QUEUE: "{{ control_queue }}"
+      ANGEE_JOB_QUEUES: "celery,{{ control_queue }}{% if workflow_queue %},{{ workflow_queue }}{% endif %}{% if celery_queues %},{% include "../_shared/celery-queues.jinja" %}{% endif %}"
 {% endif %}{% if workflow_queue %}      ANGEE_WORKFLOW_QUEUE: "{{ workflow_queue }}"
 {% endif %}{% if mailpit_smtp_url %}      ANGEE_MAILPIT_SMTP_URL: "{{ mailpit_smtp_url }}"
 {% endif %}{% if public_origin %}      ANGEE_PUBLIC_ORIGIN: "{{ public_origin }}"

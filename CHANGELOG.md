@@ -18,6 +18,16 @@ live in code docstrings.
   stopping. The next due poll resumes unfinished work, and sync progress records
   the shutdown without a failure. No migration or stack re-render is required.
 
+- **[Jobs routes by kind](src/angee/jobs/README.md#workers-and-routing).**
+  Addons register exact task names. Agent and bulk routing stay off by
+  default. Hosts with a workflow queue and no control lane now receive
+  `workflows.tick` on `celery`. Restart beat to refresh stored routes.
+  Workers refuse unsupported pools, incompatible subscriptions and insufficient
+  declared stop grace for turns. Decision mail's final channel retry waits
+  40 minutes. Redis visibility stays at 3,600 seconds.
+  No migration is required. Run `angee stack update` to trim and validate
+  extra queues and check live backend coverage. Remove reserved names from
+  `celery_queues` before upgrading.
 - **A subject's owner may let its statements leave with it.** Statements stay
   retained by default, and a subject carrying them still cannot be deleted. A
   subject owner whose own hard deletion is admitted overrides

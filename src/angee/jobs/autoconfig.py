@@ -16,6 +16,14 @@ _BROKER_RETRY = {
 
 SETTINGS: dict[str, object] = {
     "ANGEE_CONTROL_QUEUE": "",
+    "ANGEE_WORKFLOW_QUEUE": "",
+    "ANGEE_AGENT_QUEUE": "",
+    "ANGEE_BULK_QUEUE": "",
+    "ANGEE_JOB_KINDS": {},
+    "ANGEE_JOB_EXPLICIT_QUEUES": {},
+    "ANGEE_JOB_QUEUES": None,
+    "ANGEE_JOBS_STOP_GRACE": None,
+    "CELERY_TASK_ROUTES": ("angee.jobs.lanes.route",),
     # On turn workers allow at least another 30 seconds of supervisor grace for settlement.
     "ANGEE_JOBS_DRAIN_DELAY": 10,
     # Beat keeps its schedule in the database (django-celery-beat) while code owns
@@ -27,6 +35,7 @@ SETTINGS: dict[str, object] = {
     # Bound Redis I/O and Kombu's initial connection attempts separately from
     # publication retries. Worker startup retains its own reconnect policy.
     "CELERY_BROKER_TRANSPORT_OPTIONS": {
+        "visibility_timeout": 3600,
         "socket_connect_timeout": 1,
         "socket_timeout": 2,
         **_BROKER_RETRY,

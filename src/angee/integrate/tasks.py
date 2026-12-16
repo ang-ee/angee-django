@@ -12,7 +12,13 @@ from rebac import system_context
 
 from angee.base.locks import task_locks_are_cross_process
 from angee.integrate import scheduler
-from angee.integrate.constants import DISCOVERY_TASK, DISCOVERY_TASK_EXPIRES, ENSURE_SESSIONS_TASK, RUN_SESSION_TASK
+from angee.integrate.constants import (
+    DISCOVERY_TASK,
+    DISCOVERY_TASK_EXPIRES,
+    ENSURE_SESSIONS_TASK,
+    RUN_SESSION_TASK,
+    SYNC_BRIDGE_TASK,
+)
 from angee.integrate.models import Bridge
 from angee.integrate.registry import models_with
 from angee.integrate.session_runner import run_bridge_session_job
@@ -40,7 +46,7 @@ def discover_connection(integration_pk: int, credential_pk: int | None, generati
 
 
 @shared_task(
-    name="integrate.sync_bridge_now",
+    name=SYNC_BRIDGE_TASK,
     autoretry_for=(Exception,),
     retry_backoff=True,
     retry_kwargs={"max_retries": 3},

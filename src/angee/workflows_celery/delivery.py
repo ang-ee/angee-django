@@ -8,7 +8,6 @@ from django.conf import settings
 from django.db import transaction
 from rebac import system_context
 
-from angee.jobs.autoconfig import control_queue
 from angee.jobs.enqueue import enqueue_task
 from angee.jobs.timeouts import task_time_budget
 from angee.workflows.execution import executor
@@ -28,11 +27,6 @@ DELIVERY_RETURN_WAIT = timedelta(milliseconds=100)
 DELIVERY_BATCH_LIMIT = 25
 
 
-def workflow_queue() -> str | None:
-    """The optional execution and wake queue, falling back to Celery's default."""
-    return getattr(settings, "ANGEE_WORKFLOW_QUEUE", None) or None
-
-
 class CeleryScheduler:
     """Send Celery messages and recover durable READY rows at a bounded rate."""
 
@@ -48,7 +42,7 @@ class CeleryScheduler:
         with transaction.atomic(), system_context(reason="workflows.delivery.dispatch"):
             for step_run_id, stamp in ready:
                 if executor.step_model.objects.reserve_delivery(step_run_id, stamp):
-                    self._enqueue_execute(step_run_id)
+                    self._enqueue_execute(step_run_id, None)
 
     def return_delivery(self, step_run_id: int) -> None:
         """Give the lock owner a replacement opportunity for a consumed copy."""
@@ -64,7 +58,7 @@ class CeleryScheduler:
             for step_run_id, stamp in batch:
                 with isolate_failure(f"delivery recovery for step {step_run_id}"):
                     if steps.reserve_delivery(step_run_id, stamp, age=DELIVERY_AGE):
-                        self._enqueue_execute(step_run_id)
+                        self._enqueue_execute(step_run_id, None)
                         count += 1
             if len(batch) == DELIVERY_BATCH_LIMIT:
                 logger.info(
@@ -75,20 +69,21 @@ class CeleryScheduler:
         return count
 
     @staticmethod
-    def _enqueue_execute(step_run_id: int) -> None:
-        enqueue_task(EXECUTE_TASK, kwargs={"step_run_id": step_run_id}, queue=workflow_queue(), robust=True)
+    def _enqueue_execute(step_run_id: int, queue: str | None) -> None:
+        enqueue_task(EXECUTE_TASK, kwargs={"step_run_id": step_run_id}, queue=queue, robust=True)
 
     def wake_run(self, run_id: int) -> None:
-        enqueue_task(WAKE_RUN_TASK, kwargs={"run_id": run_id}, queue=workflow_queue(), robust=True)
+        enqueue_task(WAKE_RUN_TASK, kwargs={"run_id": run_id}, robust=True)
 
     def wake_decisions(self, decision_id: int) -> None:
-        enqueue_task(WAKE_DECISIONS_TASK, kwargs={"decision_id": decision_id}, queue=workflow_queue(), robust=True)
+        enqueue_task(WAKE_DECISIONS_TASK, kwargs={"decision_id": decision_id}, robust=True)
 
     def wake_records(self, content_type_id: int, object_id: int) -> None:
         enqueue_task(
-            WAKE_RECORDS_TASK, kwargs={"content_type_id": content_type_id, "object_id": object_id},
-            queue=workflow_queue(), robust=True,
+            WAKE_RECORDS_TASK,
+            kwargs={"content_type_id": content_type_id, "object_id": object_id},
+            robust=True,
         )
 
     def cancel(self, run_id: int, actor: str | None) -> None:
-        enqueue_task(CANCEL_TASK, kwargs={"run_id": run_id, "actor": actor}, queue=control_queue(), robust=True)
+        enqueue_task(CANCEL_TASK, kwargs={"run_id": run_id, "actor": actor}, robust=True)

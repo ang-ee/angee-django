@@ -363,9 +363,27 @@ def test_jobs_use_celery_broker_url_from_environment(
     assert settings["CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP"] is True
 
 
+def test_job_kinds_share_prefork_limits(settings) -> None:
+    from angee.jobs.enqueue import celery_app
+    from angee.jobs.kinds import CONTRACTS, JobKind
+
+    celery_app.autodiscover_tasks(force=True)
+    limits = (celery_app.conf.task_soft_time_limit, celery_app.conf.task_time_limit)
+    assert limits == (840, 900)
+    assert not celery_app.conf.task_annotations
+    covered = set()
+    for name, value in settings.ANGEE_JOB_KINDS.items():
+        kind = JobKind(value)
+        if "prefork" in CONTRACTS[kind].pools:
+            task = celery_app.tasks[name]
+            assert (task.soft_time_limit, task.time_limit) == limits, name
+            covered.add(kind)
+    assert covered == set(JobKind) - {JobKind.LIVE}
+
+
 @pytest.mark.parametrize("control", ["", "recovery"])
 @pytest.mark.parametrize("workflow", ["", "steps"])
-def test_control_queue_routes_only_periodic_recovery(
+def test_job_kinds_register_exact_tasks_without_pinning_periodic_queues(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     control: str,
@@ -388,19 +406,34 @@ def test_control_queue_routes_only_periodic_recovery(
     }
     _configure(settings, tmp_path)
     schedule = settings["CELERY_BEAT_SCHEDULE"]
+    assert settings["ANGEE_WORKFLOW_QUEUE"] == workflow
+    assert settings["ANGEE_AGENT_QUEUE"] == settings["ANGEE_BULK_QUEUE"] == ""
+    assert settings["ANGEE_JOB_KINDS"] == {
+        "workflows.tick": "control",
+        "workflows.cancel": "control",
+        "workflows.execute": "workflow",
+        "workflows.wake_run": "workflow",
+        "workflows.wake_records": "workflow",
+        "workflows.wake_decisions": "workflow",
+        "workflows_checklists.sweep_all": "control",
+        "agents.sweep_turns": "control",
+        "agents.run_session": "agent",
+        "integrate.sync_bridge_now": "bulk",
+        "integrate.run_bridge_session": "live",
+        "webforms.redeliver_responses": "control",
+        "messaging.release_held_messages": "control",
+        "messaging.deliver_message": "default",
+    }
     assert settings["ANGEE_CONTROL_QUEUE"] == control
     assert schedule["agents.sweep_turns"] == {
         "task": "agents.sweep_turns",
         "schedule": 15.0,
-        "options": {"queue": control or None, "expires": 15},
+        "options": {"expires": 15},
     }
-    tick = schedule["workflows.tick"]["options"]
-    assert tick.get("queue") == (control or workflow or None)
-    assert tick["expires"] == 45
-    for name in ("messaging.release_held_messages", "webforms.redeliver_responses", "workflows_checklists.sweep_all"):
-        assert schedule[name].get("options", {}).get("queue") == (control or None)
+    assert schedule["workflows.tick"]["options"] == {"expires": 45}
+    assert all("queue" not in entry.get("options", {}) for entry in schedule.values())
     for name in ("webforms.purge_expired_responses", "integrate.sync_due_bridges", "integrate.ensure_bridge_sessions"):
-        assert not schedule[name].get("options", {}).get("queue")
+        assert name in schedule
 
 
 def _addon_test_config(name: str) -> AppConfig:

@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, TypedDict
+from typing import TypedDict
 
-from angee.agents.constants import InferenceDeploymentApproval
-from angee.jobs.autoconfig import control_queue
+from angee.agents.constants import RUN_SESSION_TASK, InferenceDeploymentApproval
 
 TURN_SWEEP_SECONDS = 15
 TURN_SWEEP_TASK = "agents.sweep_turns"
@@ -14,6 +13,8 @@ TURN_SWEEP_TASK = "agents.sweep_turns"
 _Settings = TypedDict(
     "_Settings",
     {
+        "ANGEE_JOB_KINDS:append": dict[str, str],
+        "CELERY_BEAT_SCHEDULE:append": dict[str, dict[str, object]],
         "ANGEE_INFERENCE_BACKEND_CLASSES": dict[str, str],
         "ANGEE_INFERENCE_APPROVED_DEPLOYMENTS": Mapping[str, Sequence[InferenceDeploymentApproval]] | None,
         "ANGEE_AGENT_RUNTIME_CLASSES": dict[str, str],
@@ -27,6 +28,14 @@ _Settings = TypedDict(
 )
 
 SETTINGS: _Settings = {
+    "ANGEE_JOB_KINDS:append": {TURN_SWEEP_TASK: "control", RUN_SESSION_TASK: "agent"},
+    "CELERY_BEAT_SCHEDULE:append": {
+        TURN_SWEEP_TASK: {
+            "task": TURN_SWEEP_TASK,
+            "schedule": float(TURN_SWEEP_SECONDS),
+            "options": {"expires": TURN_SWEEP_SECONDS},
+        },
+    },
     # Inference providers select their backend with a provider-owned
     # ``backend_class`` field. ``manual`` lists no models; its catalogue is
     # hand-curated.
@@ -68,16 +77,3 @@ SETTINGS: _Settings = {
     },
 }
 """Django settings contributed when the agents addon is installed."""
-
-
-def settings(namespace: Mapping[str, Any]) -> dict[str, Any]:
-    """Expire lost claims and repair ordinary delivery on the control worker."""
-    return {
-        "CELERY_BEAT_SCHEDULE:append": {
-            TURN_SWEEP_TASK: {
-                "task": TURN_SWEEP_TASK,
-                "schedule": float(TURN_SWEEP_SECONDS),
-                "options": {"expires": TURN_SWEEP_SECONDS, "queue": control_queue(namespace)},
-            },
-        },
-    }

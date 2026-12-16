@@ -1,7 +1,9 @@
 {% if celery_workflow_concurrency < 0 %}Use a nonnegative workflow worker concurrency.
-{% elif enable_celery %}
+{% elif enable_celery and celery_queues %}
 {% for queue in celery_queues|split:"," %}
-{% if queue|trim == "control" %}Remove control from celery_queues. It belongs to the control worker.
-{% elif celery_workflow_concurrency > 0 and queue|trim == "workflows" %}Remove workflows from celery_queues when enabling the dedicated workflow worker.{% endif %}
+{% if not queue|trim %}Remove empty entries from celery_queues.
+{% elif queue|trim == "celery" or queue|trim == "control" or queue|trim == "workflows" or queue|trim == "agents" or queue|trim == "bulk" %}Remove {{ queue|trim }} from celery_queues. It is reserved.
+{% endif %}
+{% for other in celery_queues|split:"," %}{% if forloop.Counter < forloop.Parentloop.Counter and other|trim == queue|trim %}Remove duplicate entries from celery_queues.{% endif %}{% endfor %}
 {% endfor %}
 {% endif %}
