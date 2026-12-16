@@ -75,12 +75,54 @@ list disables this worker. The stack declares all subscriptions in
 `ANGEE_JOB_QUEUES`. A missing enabled lane (`jobs.E003`) or declared live
 queue (`integrate.E005`) blocks provision and dependent services. A blank
 `session_queue` warns with the backend name (`integrate.W001`) and
-`start_live` refuses it. External hosts omitting the list skip coverage
-checks. Verify every enabled queue and a threads consumer for each live
-backend with `python manage.py celery inspect active_queues`.
+`start_live` refuses it. External hosts omitting the list skip these
+provision checks. Verify the running workers with [coverage](#worker-coverage).
 When `ANGEE_JOBS_STOP_GRACE` is supplied in seconds, a worker that can run turns
 refuses a grace below the effective drain delay plus 30 s. Hosts without that
 setting must verify the supervisor grace themselves.
+
+### Worker coverage
+
+Run `python manage.py jobs status` in the current provision environment
+with shell access. It takes a fresh sample of worker roles, pools, concurrency,
+subscriptions, active, reserved and scheduled counts, and up to 50 active task
+names and start times per worker. The queue list includes configured and
+observed subscriptions, ready depths across priorities and consumers. It cannot
+discover unnamed queues. An idle worker with a backlog is a one-sample hint.
+Use `--json` for the same fields or `--timeout` to change the 10-second budget.
+Plain status exits 0 for a partial sample and 2 if nothing could be observed
+or the deadline elapsed.
+
+Use `python manage.py jobs status --check coverage` for
+[staged lane changes](../../../docs/howto/getstarted.md#stage-celery-lane-changes).
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Every expected worker replied with the exact pool, queues, layout fingerprint and routing. Fixed and live queues are covered. |
+| 1 | Complete evidence shows drift, an uncovered required queue, an incompatible pool or ready work without a consumer. |
+| 2 | Evidence is unknown. Check the layout, deadline, broker, custom lane names and any missing, extra, duplicate, older, malformed or error replies. Unknown takes precedence over drift. |
+
+The template renders `ANGEE_JOB_LAYOUT` from the same pool and queue declarations
+as the commands and assigns each worker its `ANGEE_JOB_ROLE`. Beat has neither.
+External hosts set both on workers and supply the same layout on the checker,
+or override the checker with
+`--layout 'worker=prefork:celery,workflows,agents,bulk;control=threads:control'`.
+Roles and queue lists are sorted before fingerprinting. A repeated role or a
+repeated queue within a role makes the layout unknown. Overlap across roles is
+valid during staging. Names containing layout delimiters cannot be certified.
+
+The [collector](status.py) needs remote control and one unprefixed Redis
+broker (`redis://` or `rediss://`, Kombu 5.7.x). Sentinel and other transports
+give unknown. The private reply consumer cannot restore deliveries. It reads the
+unacknowledged total and reports the split by routing key only after a complete
+bounded scan. An incomplete scan gives exit 2 on the check. Counts can change
+during collection. The check cannot establish a drain or observe Django or beat.
+
+Deploy the code, re-render with `angee stack update --template` and restart
+changed services. No migration or routing change is required. Until every worker
+is upgraded and the layout is present, keep the manual gate in the staged
+runbook. Older workers' accepted work is unobservable. A missing worker may
+be starting, stopping or slow to reply.
 
 ### Recovery after early acknowledgement
 

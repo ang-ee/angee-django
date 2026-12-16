@@ -252,6 +252,35 @@ optional lane settings are absent and the general worker subscribes to
 `celery,workflows,agents,bulk`. Each configured dedicated worker also
 subscribes to its queue. Control and explicit live queues stay separate.
 
+**Gate each stage** from the current provision environment. In process mode,
+set `APP_ROOT` to the absolute path of `sources.app.path` and use the
+provision job's environment.
+
+```sh
+host_manage() (cd "$APP_ROOT" && uv run --no-sync python manage.py "$@")
+```
+
+In Docker mode use the rendered provision container.
+
+```sh
+host_manage() {
+  docker compose -f "$ANGEE_ROOT/docker-compose.yaml" run --rm --no-deps -T \
+    provision uv run --no-sync python manage.py "$@"
+}
+```
+
+Run `host_manage jobs status --check coverage` and require exit 0 before
+advancing. [Coverage](../../src/angee/jobs/README.md#worker-coverage)
+checks the current render against live worker replies. Restart all workers
+whose layout or routing changed, even if their own queue list stayed the same.
+
+**During upgrade**, until every worker supports the check and the stack
+has been re-rendered with `ANGEE_JOB_LAYOUT`, keep the manual gate at
+each step. Run `host_manage celery inspect active_queues`, match every
+expected worker and exact subscription against its rendered command and
+verify pools separately. Missing replies block the change. The old inspect
+client can restore expired Redis deliveries.
+
 **First upgrade** uses two renders. Preview the agents change with
 
 ```sh
@@ -262,15 +291,14 @@ angee --root "$ANGEE_ROOT" stack update --template --dry-run --input celery_agen
    `--dry-run`. Restart changed Python consumers through the operator.
    In process mode restart the process-compose supervisor to load added
    services. In Docker start the new service. Keep routing off.
-2. From the host run `python manage.py celery inspect active_queues`.
-   Verify replies from **every** worker, including the new worker on its
-   own queue and the general worker on all four queues above.
+2. Run `host_manage jobs status --check coverage`. The new worker consumes
+   its own queue and the general worker consumes all four queues above.
 3. Re-render with `--input celery_lane_routing=true` and the same capacities.
    [Restart](#restart-the-running-stack) all changed Python consumers,
    including Django, beat and workers. Use `angee restart` for changed
-   definitions. Verify subscriptions again. The general worker should
+   definitions. Repeat `host_manage jobs status --check coverage`. The general worker should
    now consume `celery` plus only lanes without dedicated capacity.
-   Check `redis-cli -n <broker-db> LLEN <queue>` returns to zero at rest
+   Check that the reported ready depth across priorities returns to zero at rest
    for each queue. Watch workflow `dispatches` on narrow lanes.
 
 **Add one lane after routing is on.** Keep `celery_lane_routing=true`.
@@ -281,23 +309,29 @@ that adds capacity. For example, after deploying #807, preview with
 angee --root "$ANGEE_ROOT" stack update --template --dry-run --input celery_bulk_concurrency=1 --input celery_staged_lane=bulk
 ```
 
-Apply and restart as above. Verify both the general worker and the new worker
-consume `bulk`. Existing agents and workflow routes remain in place. Then
+Apply and restart as above. Run `host_manage jobs status --check coverage`
+with both the general worker and the new worker consuming `bulk`. Existing
+agents and workflow routes remain in place. Then
 re-render with `--input celery_staged_lane=none`, restart changed consumers
-and verify only the dedicated worker now consumes `bulk`. Stage one change
-at a time. Setting `celery_lane_routing=false` returns all three lanes to
+and repeat `host_manage jobs status --check coverage`. Only the dedicated
+worker should now consume `bulk`. Stage one change at a time.
+Setting `celery_lane_routing=false` returns all three lanes to
 general prefork capacity, including turns normally handled by eight threads.
 
 **Remove one lane** in the opposite order.
 
 1. Set `celery_staged_lane` to the lane being removed **with its worker still
-   rendered**. Restart changed consumers and verify the general worker now
-   consumes its queue using `inspect active_queues`.
+   rendered**. Restart changed consumers. Run `host_manage jobs status --check coverage`.
+   A general worker that has yet to widen its subscriptions fails the gate.
 2. Only then set that concurrency to zero and re-render. Stop the dedicated
    worker through the operator so reserved deliveries can return to the queue.
    If the update retained its service entry, remove it after stopping it,
    for example with `angee --root "$ANGEE_ROOT" service destroy celery-workflows`.
-3. Reset `celery_staged_lane=none` and verify the remaining workers.
+   Restart the remaining workers with the new layout. Require
+   `host_manage jobs status --check coverage` to pass. A retired worker
+   still answering counts as extra and gives exit 2.
+3. Reset `celery_staged_lane=none`, apply and repeat
+   `host_manage jobs status --check coverage` on the remaining workers.
    Keep fallback subscriptions for old messages and retries.
    A [rollback to an older template](../../src/angee/jobs/README.md#rolling-back-to-a-template-without-lane-coverage)
    needs a full drain.

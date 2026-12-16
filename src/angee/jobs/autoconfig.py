@@ -3,18 +3,48 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, TypedDict
 
 from django.conf import settings as django_settings
 
-_BROKER_RETRY = {
+
+class _Settings(TypedDict):
+    ANGEE_CONTROL_QUEUE: str
+    ANGEE_WORKFLOW_QUEUE: str
+    ANGEE_AGENT_QUEUE: str
+    ANGEE_BULK_QUEUE: str
+    ANGEE_JOB_KINDS: dict[str, str]
+    ANGEE_JOB_EXPLICIT_QUEUES: dict[str, str]
+    ANGEE_JOB_QUEUES: str | None
+    ANGEE_JOB_LAYOUT: str | None
+    ANGEE_JOB_ROLE: str | None
+    ANGEE_JOBS_STOP_GRACE: str | float | None
+    ANGEE_JOBS_DRAIN_DELAY: float
+    CELERY_TASK_ROUTES: tuple[str, ...]
+    CELERY_BEAT_SCHEDULER: str
+    CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP: bool
+    CELERY_BROKER_TRANSPORT_OPTIONS: dict[str, float]
+    CELERY_TASK_PUBLISH_RETRY_POLICY: dict[str, float]
+    CELERY_TASK_IGNORE_RESULT: bool
+    CELERY_TASK_SOFT_TIME_LIMIT: int
+    CELERY_TASK_TIME_LIMIT: int
+    CELERY_TASK_TRACK_STARTED: bool
+    CELERY_TIMEZONE: str
+    CELERY_WORKER_PREFETCH_MULTIPLIER: int
+
+
+class _BrokerSettings(TypedDict, total=False):
+    CELERY_BROKER_URL: str
+
+
+_BROKER_RETRY: dict[str, float] = {
     "max_retries": 1,
     "interval_start": 0,
     "interval_step": 0.2,
     "interval_max": 0.2,
 }
 
-SETTINGS: dict[str, object] = {
+SETTINGS: _Settings = {
     "ANGEE_CONTROL_QUEUE": "",
     "ANGEE_WORKFLOW_QUEUE": "",
     "ANGEE_AGENT_QUEUE": "",
@@ -22,6 +52,8 @@ SETTINGS: dict[str, object] = {
     "ANGEE_JOB_KINDS": {},
     "ANGEE_JOB_EXPLICIT_QUEUES": {},
     "ANGEE_JOB_QUEUES": None,
+    "ANGEE_JOB_LAYOUT": None,
+    "ANGEE_JOB_ROLE": None,
     "ANGEE_JOBS_STOP_GRACE": None,
     "CELERY_TASK_ROUTES": ("angee.jobs.lanes.route",),
     # On turn workers allow at least another 30 seconds of supervisor grace for settlement.
@@ -58,7 +90,7 @@ def control_queue(namespace: Mapping[str, Any] | None = None) -> str | None:
     return getattr(django_settings, "ANGEE_CONTROL_QUEUE", None) or None
 
 
-def settings(namespace: Mapping[str, Any]) -> dict[str, Any]:
+def settings(namespace: Mapping[str, Any]) -> _BrokerSettings:
     """Return environment-sensitive job settings.
 
     The host/stack owns broker topology and supplies ``CELERY_BROKER_URL``
@@ -66,7 +98,7 @@ def settings(namespace: Mapping[str, Any]) -> dict[str, Any]:
     no deployment-specific broker default.
     """
 
-    result: dict[str, Any] = {}
+    result: _BrokerSettings = {}
     broker_url = namespace.get("CELERY_BROKER_URL")
     if broker_url:
         result["CELERY_BROKER_URL"] = str(broker_url)

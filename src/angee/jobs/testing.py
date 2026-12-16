@@ -78,19 +78,21 @@ def run_worker(
     broker: str = "memory://",
     delay: float = 0,
     recycle: bool = False,
+    remote_control: bool = False,
 ) -> str:
     """Run an importable task module on the test host in a private process group.
 
     The module submits work on worker_ready and terminates its own worker.
     A spawned child also needs the pytest database name, including any parallel suffix.
     """
+    prefix = "" if remote_control else f"test-{uuid4()}:"
     (tmp_path / "worker_probe.py").write_text(tasks)
     (tmp_path / "worker_settings.py").write_text(
         f"from {os.environ['DJANGO_SETTINGS_MODULE']} import *\n"
         f"DATABASES['default']['NAME'] = {connection.settings_dict['NAME']!r}\n"
         f"ANGEE_JOBS_DRAIN_DELAY = {delay!r}\n"
-        f"CELERY_BROKER_TRANSPORT_OPTIONS = dict(CELERY_BROKER_TRANSPORT_OPTIONS, global_keyprefix='test-{uuid4()}:')\n"
-        "CELERY_WORKER_ENABLE_REMOTE_CONTROL = False\n"
+        f"CELERY_BROKER_TRANSPORT_OPTIONS = dict(CELERY_BROKER_TRANSPORT_OPTIONS, global_keyprefix={prefix!r})\n"
+        f"CELERY_WORKER_ENABLE_REMOTE_CONTROL = {remote_control!r}\n"
         "CELERY_WORKER_PROC_ALIVE_TIMEOUT = 30\n"
         "CELERY_WORKER_LOST_WAIT = 1\n"
     )

@@ -2653,8 +2653,11 @@ def test_celery_queues_share_one_queue_worker_in_both_modes() -> None:
     assert command[command.index("--concurrency") + 1] == "8"
     # Queue workers never embed beat: one scheduler per stack.
     assert "--beat" not in command
-    # Only the supervisor grace differs between worker environments.
-    assert dev_service["env"] == {**dev["services"]["celery-worker"]["env"], "ANGEE_JOBS_STOP_GRACE": "70"}
+    assert dev_service["env"] == {
+        **dev["services"]["celery-worker"]["env"],
+        "ANGEE_JOB_ROLE": "queues",
+        "ANGEE_JOBS_STOP_GRACE": "70",
+    }
 
     dev_docker = _render_dev_docker_stack(celery_queues="whatsapp")
     dev_docker_service = dev_docker["services"]["celery-queues"]
@@ -2662,6 +2665,7 @@ def test_celery_queues_share_one_queue_worker_in_both_modes() -> None:
     assert dev_docker_service["command"] == command
     assert dev_docker_service["env"] == {
         **dev_docker["services"]["celery-worker"]["env"],
+        "ANGEE_JOB_ROLE": "queues",
         "ANGEE_JOBS_STOP_GRACE": "70",
     }
 
@@ -2919,7 +2923,7 @@ def test_worker_free_hosts_have_no_celery_services_or_dependency_holds(render) -
     assert stack["jobs"]["py-sync"]["holds"] == ["django"]
     assert stack["jobs"]["compose"]["holds"] == ["django"]
     for node in [*stack["services"].values(), *stack["jobs"].values()]:
-        assert "ANGEE_CONTROL_QUEUE" not in node.get("env", {})
+        assert not {"ANGEE_CONTROL_QUEUE", "ANGEE_JOB_ROLE", "ANGEE_JOB_LAYOUT"}.intersection(node.get("env", {}))
     assert "ANGEE_WORKFLOW_QUEUE" not in stack["services"]["django"]["env"]
     assert "ANGEE_WORKFLOW_QUEUE" not in stack["jobs"]["compose"]["env"]
 
@@ -3438,8 +3442,9 @@ def test_control_worker_and_single_beat_share_the_python_lifecycle(render) -> No
     assert "--beat" not in shared and "-B" not in shared
     for key in ("runtime", "image", "workdir", "mounts", "after"):
         assert control.get(key) == beat.get(key) == general.get(key)
-    assert control["env"] == {**general["env"], "ANGEE_JOBS_STOP_GRACE": "30"}
-    assert beat["env"] == {**general["env"], "ANGEE_JOBS_STOP_GRACE": "10"}
+    assert control["env"] == {**general["env"], "ANGEE_JOB_ROLE": "control", "ANGEE_JOBS_STOP_GRACE": "30"}
+    common = {k: v for k, v in general["env"].items() if k not in ("ANGEE_JOB_LAYOUT", "ANGEE_JOB_ROLE")}
+    assert beat["env"] == {**common, "ANGEE_JOBS_STOP_GRACE": "10"}
     for name in ("py-sync", "compose", "makemigrations"):
         if name in jobs:
             assert jobs[name]["holds"] == ["django", *CELERY_SERVICES]
@@ -3476,7 +3481,8 @@ def test_workflow_worker_has_isolated_capacity_and_shares_the_python_lifecycle(r
     workflow = services["celery-workflows"]
     assert workflow["after"] == general["after"]
     assert workflow["after"][0] == "provision"
-    for key in ("runtime", "image", "workdir", "mounts", "env", "stop_grace_period"):
+    assert workflow["env"] == {**general["env"], "ANGEE_JOB_ROLE": "workflows"}
+    for key in ("runtime", "image", "workdir", "mounts", "stop_grace_period"):
         assert workflow.get(key) == general.get(key)
 
     roles = list(CELERY_SERVICES)
@@ -3587,7 +3593,8 @@ def _worker_queues(stack: dict[str, Any]) -> set[str]:
 @pytest.mark.parametrize("workflows", [0, 2])
 @pytest.mark.parametrize("agents", [0, 8])
 @pytest.mark.parametrize("bulk", [0, 1])
-def test_lane_coverage_and_worker_compatibility(settings, mode, routing, workflows, agents, bulk):
+@pytest.mark.parametrize("staged", ["none", "agents", "bulk", "workflows"])
+def test_lane_coverage_and_worker_compatibility(settings, mode, routing, workflows, agents, bulk, staged):
     from angee.jobs.lanes import check_lanes, check_worker
 
     stack = _render_dev_stack(
@@ -3596,12 +3603,13 @@ def test_lane_coverage_and_worker_compatibility(settings, mode, routing, workflo
         celery_agents_concurrency=agents,
         celery_bulk_concurrency=bulk,
         celery_lane_routing=routing,
+        celery_staged_lane=staged,
         celery_queues=" chat , calls ",
     )
     services = stack["services"]
     capacities = {"workflows": workflows, "agents": agents, "bulk": bulk}
     enabled = {lane for lane, count in capacities.items() if count}
-    routed = enabled if routing else set()
+    routed = enabled - {staged} if routing else set()
     roles = {"worker", "control", "beat", "queues", *enabled}
     names = {f"celery-{role}" for role in roles}
     assert {name for name in services if name.startswith("celery-")} == names
@@ -3612,6 +3620,9 @@ def test_lane_coverage_and_worker_compatibility(settings, mode, routing, workflo
     lanes = {"ANGEE_WORKFLOW_QUEUE": "workflows", "ANGEE_AGENT_QUEUE": "agents", "ANGEE_BULK_QUEUE": "bulk"}
     subscriptions = _worker_queues(stack)
     producer = services["django"]["env"]
+    layout = producer["ANGEE_JOB_LAYOUT"]
+    entries = layout.split(";")
+    expected_layout = {}
     for key in (*lanes, "ANGEE_CONTROL_QUEUE", "ANGEE_JOB_QUEUES"):
         setattr(settings, key, producer.get(key, ""))
     assert check_lanes() == []
@@ -3620,6 +3631,10 @@ def test_lane_coverage_and_worker_compatibility(settings, mode, routing, workflo
         if "CELERY_BROKER_URL" in env:
             assert env["ANGEE_CONTROL_QUEUE"] == "control"
             assert set(env["ANGEE_JOB_QUEUES"].split(",")) == subscriptions
+            if node is services["celery-beat"]:
+                assert "ANGEE_JOB_LAYOUT" not in env and "ANGEE_JOB_ROLE" not in env
+            else:
+                assert env["ANGEE_JOB_LAYOUT"] == layout
             assert {k: env[k] for k in lanes if k in env} == {k: v for k, v in lanes.items() if v in routed}
 
     for role in roles:
@@ -3641,11 +3656,15 @@ def test_lane_coverage_and_worker_compatibility(settings, mode, routing, workflo
             assert int(command[command.index("--concurrency") + 1]) == capacities[role]
         if role in ("agents", "bulk"):
             assert "--disable-prefetch" in command
-        pool = command[command.index("--pool") + 1] if "--pool" in command else "prefork"
+        assert service["env"]["ANGEE_JOB_ROLE"] == role
+        pool = command[command.index("--pool") + 1]
+        expected_layout[role] = f"{pool}:{','.join(queues)}"
         expected = "threads" if role in ("agents", "control", "queues") else "prefork"
         assert get_implementation(pool) is get_implementation(expected)
         settings.ANGEE_JOBS_STOP_GRACE = grace
         check_worker(expected, queues)
+    assert len(entries) == len(expected_layout)
+    assert dict(entry.split("=", 1) for entry in entries) == expected_layout
 
 
 @pytest.mark.parametrize("path", [DEV_COPIER, LOCAL_COPIER, STAGING_COPIER])

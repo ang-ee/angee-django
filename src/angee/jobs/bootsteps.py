@@ -4,12 +4,11 @@ from typing import Any
 
 import django
 from celery import Celery, bootsteps
-from celery.concurrency.prefork import TaskPool as PreforkPool
-from celery.concurrency.thread import TaskPool as ThreadPool
 from celery.worker.components import Pool
 from django_compose.provision import require_provisioned
 
 from angee.jobs import drain
+from angee.jobs.inspect import pool_name
 from angee.jobs.lanes import check_worker
 
 
@@ -31,10 +30,9 @@ class RequireProvisioned(bootsteps.StartStopStep):
 
 
 def _pool_name(pool: type) -> str:
-    if pool is PreforkPool:
-        return "prefork"
-    if pool is ThreadPool:
-        return "threads"
+    name = pool_name(pool)
+    if name != "other":
+        return name
     raise SystemExit(f"Unsupported Celery pool {pool.__module__}.{pool.__qualname__}. Use prefork or threads.")
 
 
