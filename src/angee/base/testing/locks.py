@@ -60,3 +60,26 @@ def wait_for_lock(pid: int, future: Future[Any]) -> None:
             raise AssertionError(f"The contender finished before waiting on a lock: {future.result()!r}")
         sleep(0.01)
     raise AssertionError(f"PostgreSQL backend {pid} did not reach a lock wait.")
+
+
+def hold_key_share(row: Any) -> None:
+    """Hold PostgreSQL's foreign-key lock in the caller's transaction. Django exposes only writer locks."""
+    assert connection.vendor == "postgresql" and connection.in_atomic_block
+    quote = connection.ops.quote_name
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"SELECT 1 FROM {quote(row._meta.db_table)} WHERE {quote(row._meta.pk.column)} = %s FOR KEY SHARE",
+            [row.pk],
+        )
+        assert cursor.fetchone() == (1,)
+
+
+def terminate_contender(pid: int) -> None:
+    """Interrupt a test contender's PostgreSQL backend in this same database."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_terminate_backend(pid, 1000) FROM pg_stat_activity "
+            "WHERE pid = %s AND datname = current_database()",
+            [pid],
+        )
+        assert cursor.fetchone() == (True,)

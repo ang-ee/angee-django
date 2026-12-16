@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
+from time import monotonic
 from types import ModuleType, SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import patch
@@ -34,11 +35,14 @@ from rebac.roles import grant as grant_role
 from rebac.roles import revoke as revoke_role
 
 from angee.agents.context import record_view_context
+from angee.agents.models import JournalResult
+from angee.agents.protocol import TURN_EFFECT_UNKNOWN_NOTE
 from angee.agents.provisioning import ProvisioningError, provision_agent
 from angee.agents.reader_role import RESOURCE_READER_ROLE
 from angee.agents.runners import TurnOutcome
 from angee.agents.sessions import run_next_turn
-from angee.agents.testing.drivers import FakeRunner, tool_call_updates, update_chunk
+from angee.agents.testing import drivers
+from angee.agents.testing.drivers import FakeRunner, RecordingSink, emit_all, tool_call_updates, update_chunk
 from angee.agents_runtime_pydantic.runtime import PydanticAIRuntime
 from angee.agents_runtime_pydantic.toolsets import AngeeToolset, ToolGrantAccess
 from angee.base.models.identity import instance_from_public_id
@@ -55,9 +59,7 @@ from angee.workflows.runner import runner
 from angee.workflows.testing.drivers import load_workflow, run_until, start_run, step_notes
 from angee.workflows.triggers import TriggerSource
 from angee.workflows_agents.steps import (
-    MAX_PENDING_REDISPATCHES,
     GroundingPolicy,
-    StartConversation,
     render_prompt,
 )
 from angee.workflows_celery.tasks import cancel as cancel_workflow
@@ -100,8 +102,7 @@ def emitting(*updates):
     """A provider stand-in that streams the given saved updates during its turn."""
 
     def during_turn(session, turn, emit):
-        for update in updates:
-            emit(update)
+        emit_all(emit, updates)
 
     return during_turn
 
@@ -427,14 +428,15 @@ class CommentReplyTests(TransactionTestCase):
     @skipUnless(connection.vendor == "postgresql", "Independent PostgreSQL locks required.")
     def test_cancellation_waits_for_settlement_before_removing_turn_watches(self):
         run, session = self.waiting_run()
-        turn = session.claim_turn()
+        claim = drivers.claim(session)
+        turn = claim.turn
         with ThreadPoolExecutor(max_workers=1) as pool:
             with transaction.atomic():
                 AgentSession.system_queryset(lock=("self",)).get(pk=session.pk)
                 contender, pid = submit(pool, lambda: WorkflowRun.objects.cancel(run, actor=self.admin))
                 wait_for_lock(pid, contender)
                 # The worker owns the session; its turn save must still update the watches.
-                session.settle_turn(turn, TurnOutcome(kind="completed", text="Settled before cancellation"))
+                session.settle_turn(claim, TurnOutcome(kind="completed", text="Settled before cancellation"))
             self.assertTrue(contender.result(timeout=10).canceled)
         run.refresh_from_db()
         turn.refresh_from_db()
@@ -459,13 +461,13 @@ class CommentReplyTests(TransactionTestCase):
         run = start_run(self.workflow, actor=self.workflow.user, subject=self.comment, input={"session": session.sqid})
         run_until(run)
         self.assertEqual(self.step(run).status, "waiting", self.step(run).failure_reason)
-        turn = session.claim_turn()
+        turn = drivers.claim(session).turn
         other = session.post("Another session user's queued turn", context={}, actor=self.admin)
         WorkflowRun.objects.cancel(run, actor=self.admin)
         session.refresh_from_db()
         turn.refresh_from_db()
         other.refresh_from_db()
-        self.assertEqual((session.status, turn.status, other.status), ("idle", "canceled", "pending"))
+        self.assertEqual((session.status, turn.status, other.status), ("running", "stopping", "pending"))
 
     def test_turn_author_reads_context_while_invited_reader_cannot_verify_it(self):
         run, session = self.waiting_run()
@@ -483,7 +485,7 @@ class CommentReplyTests(TransactionTestCase):
 
     def test_deleting_running_conversations_and_turns_still_requires_stop_first(self):
         run, session = self.waiting_run()
-        turn = session.claim_turn()
+        turn = drivers.claim(session).turn
         self.tasks.reset_mock()
         for model, record in ((AgentSession, session), (AgentTurn, turn)):
             with self.subTest(model=model), system_context(reason="fixtures.load"):
@@ -671,8 +673,18 @@ class CommentReplyTests(TransactionTestCase):
 
     def test_operator_retry_opens_a_session_after_failed_run_cleanup(self):
         run, session = self.waiting_run()
+        self.expire(run)
+        self.assertEqual(AgentTurn.system_queryset().get(session=session).status, "canceled")
+        self.retry_closed_conversation(run, session)
+
+    def test_operator_retry_after_provider_failure(self):
+        run, session = self.waiting_run()
         self.fake.outcome = TurnOutcome(kind="failed", error="Temporary provider failure.")
         self.complete(run, session)
+        self.assertEqual(AgentTurn.system_queryset().get(session=session).status, "failed")
+        self.retry_closed_conversation(run, session)
+
+    def retry_closed_conversation(self, run, session):
         self.assertEqual(run.status, "failed")
         self.assertFalse(self.replies().exists())
         StepRun.objects.retry_step(self.step(run), actor=self.admin)
@@ -709,20 +721,22 @@ class CommentReplyTests(TransactionTestCase):
         self.assertEqual(self.step(run, "schedule").status, "skipped")
         self.assertFalse(self.replies().exists())
 
-    def test_grounded_answer_prepares_the_reply_beside_failed_calls(self):
+    def test_grounded_answer_prepares_the_reply_beside_an_unknown_call(self):
         run, session = self.grounded_run("grounded-answer")
         self.fake.during_turn = emitting(
-            *tool_call_updates("web_search", "call-1", failed=True),
+            *tool_call_updates("web_search", "call-1")[:-1],
             *tool_call_updates("web_search", "call-2", output="Two results."),
             *tool_call_updates("fetch_url", "call-3", output="Page text."),
         )
         self.complete(run, session)
         self.assertEqual((run.status, run.outcome, self.replies().count()), ("succeeded", "scheduled", 1))
         self.assertEqual(self.step(run).output["text"], "A useful answer.")
+        notes = step_notes(self.step(run))
+        self.assertEqual(notes[0]["message"], TURN_EFFECT_UNKNOWN_NOTE)
         self.assertEqual(
-            [(note["kind"], note["data"]) for note in step_notes(self.step(run)) if note.get("kind") == "tool_call"],
+            [(note["kind"], note["data"]) for note in notes if note.get("kind") == "tool_call"],
             [("tool_call", {"tool": tool, "status": status}) for tool, status in (
-                ("web_search", "failed"), ("web_search", "completed"), ("fetch_url", "completed"),
+                ("web_search", "unknown"), ("web_search", "completed"), ("fetch_url", "completed"),
             )],
         )
 
@@ -750,54 +764,95 @@ class CommentReplyTests(TransactionTestCase):
 
     def test_transcript_flushes_do_not_wake_or_create_attempts(self):
         run, session = self.waiting_run()
-        turn = session.claim_turn()
+        claim = drivers.claim(session)
         self.assertEqual(runner.wake_records(), 1)
         run_until(run)
         before = self.step(run).attempt
         self.tasks.reset_mock()
-        with actor_context(self.agent.principal_subject()):
-            for text in ("First", "Second", "Third", "Final"):
-                self.assertTrue(turn.append_updates([update_chunk(text)]))
-                self.assertEqual(runner.wake_records(), 0)
+        for text in ("First", "Second", "Third", "Final"):
+            self.assertIs(drivers.append(claim, update_chunk(text)), JournalResult.RUNNING)
+            self.assertEqual(runner.wake_records(), 0)
         self.assertEqual(self.step(run).attempt, before)
         self.assertFalse(any(call.args[0] == "workflows.wake_records" for call in self.tasks.call_args_list))
-        session.settle_turn(turn, TurnOutcome(kind="completed", text="Final"))
+        session.settle_turn(claim, TurnOutcome(kind="completed", text="Final"))
         self.assertEqual(runner.wake_records(), 1)
         run_until(run)
         self.assertEqual(self.step(run).attempt, before + 1)
         self.assertEqual(self.step(run).attempt, 3)
 
-    def test_deadline_redispatches_pending_turn_boundedly_then_cancels(self):
-        run, session = self.waiting_run()
+    def test_stalled_producer_does_not_hold_the_expiry_phase(self):
+        run, watched = self.waiting_run()
+        sessions = [watched] + [
+            AgentSession.objects.start(self.agent, user=self.admin, context={}, actor=self.admin) for _ in range(4)
+        ]
+        expired, heads = [], []
+        for session in sessions:
+            if session != watched:
+                session.post("Lost", actor=self.admin)
+            expired.append(drivers.dead_worker(session))
+            heads.append(session.post("Next", actor=self.admin))
+        self.assertEqual(runner.wake_records(), 1)
+        run_until(run)
+        for turn in expired:
+            drivers.expire(turn)
+        with drivers.stalled_producer(3) as publish:
+            start = monotonic()
+            counts = drivers.sweep()
+            self.assertLess(monotonic() - start, 7.5)
+        self.assertEqual(counts, {"expired": len(expired), "sent": 1})
+        self.assertEqual(publish.call_count, 2)  # One attempt in each independent phase.
+        for call in publish.call_args_list:
+            self.assertIs(call.kwargs["retry"], False)
+        self.assertTrue(StepWatch.system_queryset().filter(step_run=self.step(run), pending=True).exists())
+        for turn in expired:
+            turn.refresh_from_db()
+            self.assertEqual(turn.status, "failed")
+        for head in heads:
+            head.refresh_from_db()
+        self.assertEqual([head for head in heads if head.dispatched_at], heads[:2])
         self.tasks.reset_mock()
-        for expected in range(1, MAX_PENDING_REDISPATCHES + 1):
-            self.expire(run)
-            self.assertEqual(self.step(run).state["redispatches"], expected)
-            self.assertEqual(AgentTurn.system_queryset().get(session=session).status, "pending")
+        self.assertEqual(drivers.sweep()["sent"], len(heads) - 2)
+        for head in heads[:2]:
+            drivers.age_dispatch(head)
+        self.assertEqual(drivers.sweep()["sent"], 2)
+        self.assertCountEqual(
+            [
+                call.kwargs["kwargs"]["turn_id"]
+                for call in self.tasks.call_args_list
+                if call.args[0] == "agents.run_session"
+            ],
+            [head.pk for head in heads],
+        )
+        self.assertEqual(runner.wake_records(), 1)
+
+    def test_pending_deadline_cancels_without_redispatch(self):
+        run, session = self.waiting_run()
         self.expire(run)
         self.assertEqual(run.status, "failed")
-        self.assertIn("deadline", self.step(run).failure_reason)
-        self.assertEqual(AgentTurn.system_queryset().get(session=session).status, "canceled")
         self.assertEqual(
-            sum(call.args[0] == "agents.run_session" for call in self.tasks.call_args_list), MAX_PENDING_REDISPATCHES
+            self.step(run).failure_reason, "The agent turn did not start before its deadline, so it was canceled."
         )
+        self.assertEqual(AgentTurn.system_queryset().get(session=session).status, "canceled")
+        self.assertEqual(sum(call.args[0] == "agents.run_session" for call in self.tasks.call_args_list), 1)
 
     def test_running_turn_deadline_cancellation_survives_failed_body_rollback(self):
         run, session = self.waiting_run()
-        session.claim_turn()
+        drivers.claim(session)
         self.assertEqual(runner.wake_records(), 1)
         run_until(run)
         self.expire(run)
         self.assertEqual(run.status, "failed")
-        self.assertEqual(AgentTurn.system_queryset().get(session=session).status, "canceled")
+        self.assertEqual(AgentTurn.system_queryset().get(session=session).status, "stopping")
+        self.assertEqual(
+            self.step(run).failure_reason,
+            "The agent turn exceeded its deadline, so it was asked to stop. "
+            "It may already have made changes; check them before retrying.",
+        )
 
     def test_claim_after_queue_backlog_starts_a_fresh_execution_deadline(self):
         run, session = self.waiting_run()
-        self.tasks.reset_mock()
-        self.expire(run)
-        self.expire(run)
-        session.claim_turn()
-        # Simulate a claim immediately before the last queue deadline expires.
+        drivers.claim(session)
+        # Simulate a claim immediately before the admission deadline.
         self.expire(run)
         state = self.step(run).state
         self.assertEqual(self.step(run).status, "waiting")
@@ -808,14 +863,14 @@ class CommentReplyTests(TransactionTestCase):
         runner.wake_records()
         run_until(run)
         self.assertEqual(self.step(run).state["deadline"], before)
-        self.assertEqual(sum(call.args[0] == "agents.run_session" for call in self.tasks.call_args_list), 2)
+        self.assertEqual(sum(call.args[0] == "agents.run_session" for call in self.tasks.call_args_list), 1)
 
     def test_first_observed_claim_on_approval_starts_a_fresh_execution_deadline(self):
         run, session = self.waiting_run()
-        turn = session.claim_turn()
+        turn = drivers.claim(session).turn
         with system_context(reason="fixtures.load"), transaction.atomic():
             AgentSession.system_queryset(lock=("self",)).get(pk=session.pk)
-            turn.mark_awaiting_approval()
+            drivers.make_parked(turn)
             session.mark_awaiting_approval()
         self.expire(run)
         state = self.step(run).state
@@ -828,42 +883,19 @@ class CommentReplyTests(TransactionTestCase):
         turn.refresh_from_db()
         self.assertEqual((run.status, turn.status), ("failed", "canceled"))
 
-    def test_repeated_wakes_keep_one_unexpired_pending_delivery(self):
+    def test_repeated_wakes_keep_one_pending_delivery(self):
         run, session = self.waiting_run()
-        first = [call for call in self.tasks.call_args_list if call.args[0] == "agents.run_session"][-1]
-        first_expiry = datetime.fromisoformat(self.step(run).state["deadline"])
-        self.assertEqual(first.kwargs["expires"], first_expiry)
-        original = StartConversation.run
-        now = first_expiry + timedelta(seconds=1)
-
-        def after_delivery_expiry(step, ctx):
-            ctx.now = now
-            return original(step, ctx)
-
-        for _ in range(MAX_PENDING_REDISPATCHES):
-            self.tasks.reset_mock()
-            with system_context(reason="fixtures.load"):
-                turn = AgentTurn.system_queryset().get(session=session)
-                turn.save(update_fields=["status"])
-            self.assertEqual(runner.wake_records(), 1)
-            with patch.object(StartConversation, "run", after_delivery_expiry):
-                runner.execute(self.step(run).pk)
-            deliveries = [call for call in self.tasks.call_args_list if call.args[0] == "agents.run_session"]
-            self.assertEqual(len(deliveries), 1)
-            expiry = deliveries[0].kwargs["expires"]
-            self.assertLessEqual(first_expiry, now)
-            self.assertGreater(expiry, now)
-            self.assertEqual(expiry, datetime.fromisoformat(self.step(run).state["deadline"]))
-            # Repeated observations inside the same lease do not enqueue another copy.
-            self.tasks.reset_mock()
+        turn = AgentTurn.system_queryset().get(session=session)
+        deadline = self.step(run).state["deadline"]
+        for _ in range(2):
             with system_context(reason="fixtures.load"):
                 turn.save(update_fields=["status"])
             self.assertEqual(runner.wake_records(), 1)
-            with patch.object(StartConversation, "run", after_delivery_expiry):
-                runner.execute(self.step(run).pk)
-            self.assertFalse(any(call.args[0] == "agents.run_session" for call in self.tasks.call_args_list))
-            first_expiry = expiry
-            now = expiry + timedelta(seconds=1)
+            runner.execute(self.step(run).pk)
+            self.assertEqual(self.step(run).state["deadline"], deadline)
+        (delivery,) = [call for call in self.tasks.call_args_list if call.args[0] == "agents.run_session"]
+        self.assertIsNone(delivery.kwargs["expires"])
+        self.assertEqual(delivery.kwargs["kwargs"], {"session_id": session.pk, "turn_id": turn.pk})
 
     def test_catalogue_sync_errors_leave_provisioning_state_unchanged(self):
         ledger = apps.get_model("resources", "Resource")
@@ -899,7 +931,8 @@ class CommentReplyTests(TransactionTestCase):
         run, session = self.waiting_run()
 
         def inspect_tools(current, turn, emit):
-            toolset = AngeeToolset(ToolGrantAccess(self.agent.principal_subject()), str(self.server.sqid))
+            access = ToolGrantAccess(self.agent.principal_subject(), execution=RecordingSink())
+            toolset = AngeeToolset(access, str(self.server.sqid))
             tools = async_to_sync(toolset.get_tools)(SimpleNamespace(max_retries=0))
             self.assertEqual(set(tools), READ_TOOLS)
             self.assertTrue(all(tool.tool_def.metadata["annotations"]["readOnlyHint"] for tool in tools.values()))
@@ -1102,7 +1135,8 @@ class CommentReplyTests(TransactionTestCase):
             self.assertEqual(provision_agent(self.agent), "Provisioned in process.")
             MCPTool.objects.sync_builtin()
         self.waiting_run()
-        toolset = AngeeToolset(ToolGrantAccess(self.agent.principal_subject()), str(self.server.sqid))
+        access = ToolGrantAccess(self.agent.principal_subject(), execution=RecordingSink())
+        toolset = AngeeToolset(access, str(self.server.sqid))
         tools = async_to_sync(toolset.get_tools)(SimpleNamespace(max_retries=0))
         self.assertEqual(set(tools), READ_TOOLS)
 

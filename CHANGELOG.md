@@ -10,29 +10,58 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
-- **A message attachment lands in its message's parent, never on the drive
-  root.** Inbound attachments used to land ownerless on the default drive root
-  first and were then copied into the message's parent. The drive root holds
-  one row per content hash, so any personal file there with the same bytes (on
-  an upgraded host, every pre-R1 attachment, which the channel owner owned)
-  refused the ingest with "The existing bytes belong to a personal file". The
-  sync or live session then failed on that message on every retry, and no later
-  mail or chat arrived. `ingest_bytes(..., record=message.parent)` now stores
-  the attachment directly where the message lives. An ownerless ingest that
-  meets identical bytes already in its own parent, a record included, returns
-  that row (`created` false) instead of "identical bytes already exist", so a
-  logo repeated in one thread deduplicates. Pre-R1 attachments keep their owner
-  and remain readable as before. No migration.
-- **A live session survives a message it cannot land.** `LiveChannelSession`
-  logs and skips one queued message whose parse or ingest fails permanently and
-  lands the rest of its batch; a transient failure still restarts the session.
-  An unclassified failure while the task thread processes a received event is
-  raised as the transient `angee.integrate.session.LiveEventError`, so
-  `Bridge.record_live_session_failure` restarts the session on its backoff
-  instead of latching `runtime_status=error` until the operator's repair. Before,
-  one message whose attachment could not be stored parked WhatsApp and Telegram
-  channels for days. **Migration: none.** A bridge already latched by such a
-  failure stays latched until its repair verb (or a disconnect/connect) runs.
+- **A subject's owner may let its statements leave with it.** Statements stay
+  retained by default, and a subject carrying them still cannot be deleted. A
+  subject owner whose own hard deletion is admitted overrides
+  `StatementsMixin.statement_purge_blocker()`, which refuses by default; then
+  `subject.purge_statements(actor=actor)` deletes the subject's own statement
+  rows and its own withdrawn, unapplied claims on other records, so nothing is
+  left citing it, records each deletion in the statement history, and the caller
+  deletes the subject in the same transaction. The actor needs `delete` on the
+  subject. A claim the subject still holds on another record
+  (`holds_live_claims()`), or a statement of another source that names, pairs or
+  cites the subject (`cited_by_statements()`), refuses the purge. No migration or
+  stack re-render.
+- **[Celery workers drain on warm parent SIGTERM](src/angee/jobs/README.md#graceful-stop).**
+  Leave `REMAP_SIGTERM` unset. Workers validate `ANGEE_JOBS_DRAIN_DELAY`
+  at startup and retry marker creation on failure. Children require a working
+  watcher. Live bridges wake immediately. After 10 seconds by default, turns
+  are interrupted and workflow IO can yield at safe checkpoints. Access denial
+  and journal failure take precedence over restart advice. Workflow prompts
+  direct readers to check the step. Failed turns never replay automatically.
+  Existing group stops or short grace periods can still force recovery.
+  No migration or stack re-render (`angee stack update`) is required.
+- **Celery services get role-specific shutdown grace in both runtimes.**
+  Local services signal only the parent. Upgrade angee-operator to
+  **v0.30.0 or later** before `angee stack update --template`. Quiesce fully
+  for the first switch, which still uses the old stop policy, then restart
+  changed services. On [rollback](docs/howto/getstarted.md#graceful-celery-restarts),
+  restore the previous template, restart and verify live definitions before
+  downgrading the operator. No database migration is required.
+
+- **In-memory subscriptions receive deferred worker updates on their own
+  event loop.** This lets ACP clients see tool progress while a turn is
+  running. Shared Redis delivery is unchanged. No migration or stack re-render.
+
+- [`PydanticAISessionRunner`](src/angee/agents_runtime_pydantic/README.md#trust-boundary)
+  restores the two hooks that #775 removed. `agent_capabilities()` and
+  `agent_output_type()` are trusted extension points. No migration or stack re-render.
+
+- **A check-logic version rechecks open records; sweeps start a bounded number
+  of runs.** A result stays current while its record's content token is
+  unchanged, so a fix to a check's rule left recorded results in place. Each
+  addon that contributes check logic now declares its version under its app
+  label, `Checklist.extend(logic_versions={...})`, and the model's
+  `checklist_revision_expression()` covers `Checklist.logic_digest`: bumping a
+  version makes every open record's results stale, and the refresh or sweep
+  records them again, keeping the earlier results as history. Closed records
+  keep the results they were decided on. `Checklist.digest` leaves the versions
+  out. A bridge sweep starts no run while
+  `ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY` (default 10) check runs of its
+  model are running, newest records first, and leaves the rest to the next
+  sweep, so a token change on every record no longer floods the workflow
+  queue. No migration or stack re-render.
+
 - **Breaking change to `agent_call`: a hook before the request, and kept usage.**
   Override [`AgentCall.before_request(ctx, agent)`](src/angee/workflows_agents/README.md#agent-call)
   to build the prompt or refuse with a fallback or failure. Access and
@@ -44,6 +73,61 @@ live in code docstrings.
   and consumers that expect an exact output shape. Existing rows stay
   unchanged. No migration, schema regeneration, stack re-render or
   compatibility shim.
+- **ACP delivery and recovery.** A failed send, a session validation
+  exception or deletion of an unsettled v2 echo closes the socket with
+  1011 so clients can [rebuild the transcript from history](src/angee/agents/README.md#acp-prompts).
+  V2 preserves outstanding response counts and the unnamed Stop target
+  across access changes. Retries stay ordered after index reuse and leave
+  unrelated skipped history alone. Web retries keep the attachment choice
+  even if another attempt fails before Current view returns.
+  No migration or stack re-render is required.
+- **ACP prompt retries and targeted Stop.** ACP v1 and v2 accept
+  `_meta.angee.idempotencyKey` on prompts. A v2 retry returns the original
+  message ID and adds `settled` after the connection has delivered the ending.
+  Running updates supply `turnId` for v2 Stop, which can cancel a pending
+  turn before a worker claims it. **Client compatibility change.** An unnamed
+  v2 Stop works only during the first live turn per session on a connection.
+  Name later turns or reconnect. Web v2 Stop targets the displayed turn
+  and ignores a click if the stream has advanced. Dashboard widgets retry
+  independently and keep their view attachment choice across remounts.
+  Web v1 keeps showing work until the prompt resolves.
+  [Upgrade or roll back the server and bundle together](src/angee/agents/README.md#deploying-or-rolling-back-acp-prompts).
+  No migration or stack re-render is required.
+- **Agent turn journals are bounded.** [Workers](src/angee/agents/README.md#turn-execution-and-recovery)
+  limit journals to 4 MiB and drop excess progress. The payload budget ends
+  at 3 MiB of journal use including reservations. Later tool records and
+  oversized payloads use `TOOL_PAYLOAD_OMITTED` and preserve exact identities
+  and outcomes. Each ID and title must fit 1 KiB of PostgreSQL JSON text,
+  including quotes and escapes. The only accepted `angee/outcome` value
+  is `"unknown"`. A call without room for minimal evidence fails as
+  `unsaved` before dispatch. Ordinary capacity flushes retry transient errors.
+  Admission requires a verified, committed opening. Workers defer soft time
+  limits across journal writes and verify saved content before changing
+  status. A rejected tool payload leaves valid sibling results intact.
+  Custom sink wrappers must forward `recover_result(update, admission=admission)`
+  with the original invocation's handle for interrupted parallel tool calls.
+  Existing journals stay readable in both
+  directions. Follow the [turn lease restart procedure](src/angee/agents/README.md#deploying-or-rolling-back-turn-leases)
+  for rollout and rollback. No migration or stack re-render is required.
+
+- **Renewable agent turn leases and a breaking runtime contract.** Celery
+  workers renew 60-second database leases. Stop normally reaches silent work
+  within 5 seconds and the control sweep recovers a crashed worker's turn in
+  about 75 seconds. After PostgreSQL terminates a stalled renewal, the next
+  round checks for Stop on a fresh connection. SQLite compares deadlines
+  at millisecond precision.
+  Runtimes enter `SessionUpdateSink.runner(deadline)` first, delegate through
+  wrappers and call `require_live()` between blocking setup phases inside
+  the work scope. Stop during a credential read prevents OAuth refresh.
+  All cleanup steps share one cutoff. An earlier database deadline applies
+  before commit. Only a confirmed commit extends work. Confirmed expiry
+  prevents renewal and publication on settlement retries even after a
+  database clock correction. Remove independent
+  runner timeouts and publish buffered answers only after teardown. After
+  verifying 4d, drain pending deliveries or fence claims before the
+  [chained restart and direction-specific checks](src/angee/agents/README.md#deploying-or-rolling-back-turn-leases).
+  No migration or immediate re-render is required. The next `angee stack update`
+  applies the PostgreSQL connection and TCP timeouts.
 
 - **Breaking change to agent tools and MCP writes (4d).** Runtimes enter
   `SessionUpdateSink.runner(deadline)`, call `checkpoint()` before model
@@ -62,9 +146,6 @@ live in code docstrings.
   redirects the call. Registration checks include
   hidden and middleware-injected writers. Writers must retain both FastMCP's
   `_run` and the compiler's `run`.
-  Removed `PydanticAISessionRunner.agent_capabilities()` and
-  `agent_output_type()`. The [runner](src/angee/agents_runtime_pydantic/README.md)
-  owns its capabilities and data-only outputs.
   Workflow output validation preserves commit evidence.
   A saved but unreadable result and an unconfirmed effect carry different advice. ACP, GraphQL,
   specialist results, workflows and chat use effective outcomes, including
@@ -151,6 +232,12 @@ live in code docstrings.
   `discard_exact`'s lock, manage authority and native protection. The kept
   revision and older ones stay unchanged; the next retention allocates the
   revision after it. `discard_exact` still takes only complete lineages.
+- **Removed the parent permission width check.** Permissions with more than six
+  `parent__*` arrows no longer require `ParentAccessMixin`. Adding the mixin
+  left the SQL for unbounded reads unchanged because `parent_filter` delegates
+  them to the native policy compiler. This is the second retirement of
+  `angee.E054`. The width check reused the ID after messaging retired its
+  webform migration check. Never reuse this ID.
 - **Slack messages can arrive live; Slack sender emails are kept.** A
   connected Slack channel now runs a live session on the `slack` queue
   (`SlackSession`). The session runs the channel's cursor-based stream sync when
@@ -208,6 +295,55 @@ live in code docstrings.
   a grant need not copy it. Fresh hosts provision the image drive with
   `signed_in` visibility and need nothing.
 
+- **A message attachment lands in its message's parent, never on the drive
+  root.** Inbound attachments used to land ownerless on the default drive root
+  first and were then copied into the message's parent. The drive root holds
+  one row per content hash, so any personal file there with the same bytes (on
+  an upgraded host, every pre-R1 attachment, which the channel owner owned)
+  refused the ingest with "The existing bytes belong to a personal file". The
+  sync or live session then failed on that message on every retry, and no later
+  mail or chat arrived. `ingest_bytes(..., record=message.parent)` now stores
+  the attachment directly where the message lives. An ownerless ingest that
+  meets identical bytes already in its own parent, a record included, returns
+  that row (`created` false) instead of "identical bytes already exist", so a
+  logo repeated in one thread deduplicates. Pre-R1 attachments keep their owner
+  and remain readable as before. No migration.
+- **A mount whose source went away says so.** A sync whose `check_source` refuses
+  (a moved local folder, a missing iPhone backup) now fails with "The mount's
+  source is missing or unreadable; restore it or remove the mount." instead of
+  the generic invalid-configuration refusal. Provisioning still receives the
+  backend's `ValidationError`.
+- **A live session survives a message it cannot land.** `LiveChannelSession`
+  logs and skips one queued message whose parse or ingest fails permanently and
+  lands the rest of its batch; a transient failure still restarts the session.
+  An unclassified failure while the task thread processes a received event is
+  raised as the transient `angee.integrate.session.LiveEventError`, so
+  `Bridge.record_live_session_failure` restarts the session on its backoff
+  instead of latching `runtime_status=error` until the operator's repair. Before,
+  one message whose attachment could not be stored parked WhatsApp and Telegram
+  channels for days. **Migration: none.** A bridge already latched by such a
+  failure stays latched until its repair verb (or a disconnect/connect) runs.
+- **Django typing follows the declared queryset and model.** System reads and
+  trash scopes preserve custom queryset methods. Signature repairs cover field
+  readability on project bindings, actor and permission arguments on portfolio
+  reports, and permission projections on plain Django querysets.
+  Reader lookups distinguish wildcard audiences from individual accounts.
+  Checklist results reject missing parents. Statement resets still require
+  `manage` and now explicitly refuse pair subjects. Message moves require
+  `share` on the stored source thread even when the relation is hidden.
+  File drafts reject stale record types and work keys require a guarded queue lookup.
+- **Celery beat preserves declared task expiry.** The jobs scheduler now
+  saves `options.expires` from `CELERY_BEAT_SCHEDULE` and passes it to Celery
+  after a database reload. The next beat start updates existing rows in place.
+  Hosts need no migration or stack re-render (`angee stack update`).
+- **Celery workers support macOS spawn with namespace settings.** Jobs now
+  pins Celery from Git for thread-pool expiry and shutdown, routing and hard
+  timeout fixes. Celery brings in billiard 4.3.2 or later. Spawned workers and
+  embedded beat finish Django startup before accessing the database schedule.
+  Keep long-lived bridge sessions on their dedicated threads queues. Hosts
+  need a dependency refresh and restart. No migration or stack re-render
+  (`angee stack update`) is required.
+
 - **A mount sync stops at its time budget and continues.** A large mount no
   longer runs into the worker's soft time limit and fails: `Mount.sync` stops
   before its next directory or file at the bridge's cycle deadline
@@ -219,11 +355,23 @@ live in code docstrings.
   skips the files earlier runs placed, by their File-owned freshness, until a
   walk completes. `Bridge.sync_budget_exhausted` is the one read of that report,
   shared with `Bridge.sync_status`.
-- **A mount whose source went away says so.** A sync whose `check_source` refuses
-  (a moved local folder, a missing iPhone backup) now fails with "The mount's
-  source is missing or unreadable; restore it or remove the mount." instead of
-  the generic invalid-configuration refusal. Provisioning still receives the
-  backend's `ValidationError`.
+- **Celery recovery has dedicated capacity.** Land this change after both
+  #758 (`feature/beat-expires`), which preserves the workflow tick's 45-second
+  expiry, and #759 (`feature/celery-main`), which pins Celery to `0e500e09c40a`.
+  Celery 5.6.3 with threads and `--disable-prefetch` can over-reserve after
+  reconnect and execute expired or revoked work (#10345, #11078).
+  `angee stack update --template` adds two Python processes per Celery stack,
+  a two-thread `celery-control` worker and a singleton `celery-beat`. Until
+  re-render, `ANGEE_CONTROL_QUEUE` stays unset and routing and services stay
+  unchanged. No host migration is required. On code upgrade, workflow batches
+  and lock waits are bounded and all Jobs hosts default to Redis connect and
+  socket timeouts of 1 s and 2 s respectively. For external or TLS Redis, tune
+  dotted keys such as `CELERY_BROKER_TRANSPORT_OPTIONS.socket_connect_timeout`.
+  Assigning the whole mapping replaces the other bounds. On a process-mode
+  stack, restart the `angee dev` supervisor after the re-render: it cannot
+  load services added while it runs. See the
+  [upgrade and rollback steps](src/angee/jobs/README.md#upgrading-a-stack).
+
 - **A task names the parties its source names.** `projects.Participant` is a
   party's involvement in one project or one task (`task` beside a now optional
   `project`; exactly one is set). The task mapping resolves bound `parties`
@@ -9071,9 +9219,10 @@ live in code docstrings.
   `File.purge_if_unretained` treats
   every reverse foreign key as retention regardless of `on_delete`, including
   a committed `messaging.Part.file` with `SET_NULL`.
-- Workflows and extraction: `workflows.transactions` owns `RETRYABLE_SQLSTATES`,
-  `sqlstate`, `database_timeout` and `isolate_failure`; private manager copies
-  are removed. `StepContext` requires its `runner`. `Settlement` replaces the
+- Workflows and extraction drop private manager copies of transaction helpers.
+  `angee.base.transactions` owns `RETRYABLE_SQLSTATES`, `sqlstate` and
+  `database_timeout`. `angee.workflows.transactions` owns `isolate_failure`.
+  `StepContext` requires its `runner`. `Settlement` replaces the
   result union and private base with an abstract class; extending it is
   framework-internal, while addons return `Done`, `Wait`, `NextPage`, `Ask` or
   `Fail`. Attempt errors retain exception types and causes and, like stacktraces,

@@ -1,4 +1,4 @@
-"""Tests for the base advisory lock owner."""
+"""Tests for advisory locks and transaction deadlines."""
 
 from __future__ import annotations
 
@@ -6,14 +6,16 @@ import multiprocessing
 import threading
 import time
 import uuid
+from datetime import timedelta
 from unittest.mock import MagicMock
 
 import psycopg
 import pytest
-from django.db import connection
+from django.contrib.contenttypes.models import ContentType
+from django.db import connection, transaction
 from psycopg import sql
 
-from angee.base import locks
+from angee.base import locks, transactions
 from angee.base.locks import LocalLockBackend, LockKey, _advisory_pair, record_lock_key, task_lock, task_lock_is_held
 from tests.task_lock_process import hold_postgres_advisory_lock
 
@@ -311,3 +313,19 @@ def test_task_lock_backend_matches_the_native_database() -> None:
     expected = locks.PostgresAdvisoryLockBackend if connection.vendor == "postgresql" else LocalLockBackend
     assert isinstance(backend, expected)
     assert backend.cross_process is (connection.vendor == "postgresql")
+
+
+@pytest.mark.django_db
+def test_statement_deadline_never_refuses_the_rollback():
+    timeout = timedelta(seconds=1)
+    with transactions.atomic_with_lock_timeout(timeout), transactions.database_timeout(timeout):
+        with (
+            pytest.raises(transactions.StatementDeadlineExceeded),
+            transaction.atomic(),
+            transactions.statement_deadline(time.monotonic() + 0.1),
+        ):
+            ContentType.objects.exists()
+            time.sleep(0.11)
+            ContentType.objects.exists()
+        assert not transaction.get_rollback()
+        ContentType.objects.exists()

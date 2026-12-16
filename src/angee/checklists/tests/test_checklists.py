@@ -222,6 +222,27 @@ def test_declaration_problems_name_malformed_duplicate_and_misplaced_codes() -> 
     ]
 
 
+def test_each_donor_declares_its_logic_version_once_and_only_versions_move_the_logic_digest() -> None:
+    base = Checklist(items=(ChecklistItem("one", "One"),))
+    first = base.extend(logic_versions={"inspections": 1})
+    both = first.extend(items=(ChecklistItem("two", "Two"),), codes={"two": ("late",)}, logic_versions={"audits": 1})
+    assert both.logic_versions == {"inspections": 1, "audits": 1}
+    assert both.problems() == []
+    # The versions alone, in any order of declaration; the status rule's digest leaves them out.
+    assert both.logic_digest == Checklist().extend(logic_versions={"audits": 1, "inspections": 1}).logic_digest
+    assert len({base.logic_digest, first.logic_digest, both.logic_digest}) == 3
+    assert first.extend(logic_versions={"audits": 2}).logic_digest != both.logic_digest
+    assert (first.digest, both.digest) == (base.digest, base.extend(items=(ChecklistItem("two", "Two"),)).digest)
+    with pytest.raises(ValueError, match="more than once"):
+        both.extend(logic_versions={"audits": 2})
+    malformed = Checklist().extend(logic_versions={"Bad-Name": 1, "text": cast(Any, "2"), "zero": 0})
+    assert malformed.problems() == [
+        "logic version name 'Bad-Name' is not an app label",
+        "logic version '2' of 'text' is not a positive integer",
+        "logic version 0 of 'zero' is not a positive integer",
+    ]
+
+
 def _checklist_errors(errors: list[Any], *models_: Any) -> list[Any]:
     return [error for error in errors if error.id.startswith("checklists.") and error.obj in models_]
 

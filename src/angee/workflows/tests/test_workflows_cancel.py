@@ -1,5 +1,7 @@
 """Commit-bound cancellation delivery and permission preservation."""
 
+from datetime import timedelta
+
 import pytest
 from django.apps import apps
 from django.core.exceptions import PermissionDenied
@@ -8,7 +10,7 @@ from rebac import system_context, to_subject_ref
 from rebac.models import PermissionAuditEvent
 
 from angee.iam.testing import create_user
-from angee.workflows.managers import WorkflowRunManager
+from angee.workflows.managers import WorkflowRunManager, WorkflowRunQuerySet
 from angee.workflows.runner import runner
 from angee.workflows.signals import isolated_run_cleanup, run_stopping
 from angee.workflows.testing.drivers import load_workflow, replay_cancel, run_until, start_run
@@ -316,8 +318,19 @@ def test_missing_cancellation_target_is_an_idempotent_delivery(target, execution
     replay_cancel(run_id=target.pk + 1, actor=str(to_subject_ref(actor)))
 
 
-def test_worker_cancellation_waits_beyond_the_request_lock_budget(target, execution, monkeypatch):
-    """A deferred task waits outside the caller lock instead of losing a busy target."""
+def test_lifecycle_cancel_tolerates_a_run_pruned_before_locking(target, monkeypatch):
+    """The target may disappear between the access check and the lock query."""
+    lock = WorkflowRunQuerySet.lock_owned_runs
+
+    def missing(self, run_id, **kwargs):
+        return lock(self, run_id + 1, **kwargs)
+
+    monkeypatch.setattr(WorkflowRunQuerySet, "lock_owned_runs", missing)
+    replay_cancel(run_id=target.pk, actor=None)
+
+
+def test_worker_cancellation_uses_a_short_run_lock_budget(target, execution, monkeypatch):
+    """A deferred task cannot monopolize recovery while another transaction owns the run."""
     actor, _sent = execution
     timeouts = []
     cancel = WorkflowRunManager.cancel
@@ -328,6 +341,6 @@ def test_worker_cancellation_waits_beyond_the_request_lock_budget(target, execut
 
     monkeypatch.setattr(WorkflowRunManager, "cancel", observe)
     replay_cancel(run_id=target.pk, actor=str(to_subject_ref(actor)))
-    assert timeouts == [None]
+    assert timeouts == [timedelta(milliseconds=250)]
     target.refresh_from_db()
     assert target.status == "canceled"

@@ -34,6 +34,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import models, transaction
+from django.utils import timezone
 from django_compose.models import Composable
 from phonenumbers import (
     NumberParseException,
@@ -61,8 +62,9 @@ from angee.base.models.base import AngeeDataModel
 from angee.base.models.hierarchy import HierarchyMixin
 from angee.base.models.identity import public_id_of
 from angee.base.models.locks import ImmutableFieldsMixin
-from angee.base.models.merge import MergeableMixin, merge_maintenance
+from angee.base.models.merge import MERGE_REASON, MergeableMixin, merge_maintenance
 from angee.base.models.ownership import OwnerMixin
+from angee.base.models.timestamps import auto_now_stamps
 from angee.base.models.trash import TrashMixin
 from angee.base.permissions import actor_user_id, instance_actor, reader_queryset
 from angee.base.prefetch import prefetched
@@ -390,6 +392,8 @@ class Party(
         decomposed = unicodedata.normalize("NFKD", self.display_name or "")
         letters = "".join(character for character in decomposed if not unicodedata.combining(character))
         return " ".join(letters.translate(_HYPHENS_AS_SPACES).split()).casefold()
+
+    _concrete_kind: str | None
 
     @property
     def concrete_kind(self) -> RelationshipKind.PartyKind | None:
@@ -1708,9 +1712,10 @@ class AddressManager[AddressT: Address](StatementSubjectManager[AddressT]):
                 stored[name] = values[name]
         return stored
 
-    def identity_key(self, values: Mapping[str, Any]) -> tuple[str, ...]:
-        """Return the field-normalized, case-insensitive identity of an address."""
+    def identity_key(self, address: Mapping[str, Any] | AddressT) -> tuple[str, ...]:
+        """Return the field-normalized, case-insensitive identity of an address: its values, or a stored row."""
 
+        values = address if isinstance(address, Mapping) else {name: getattr(address, name) for name in self.components}
         normalized = self._normalize_components(values)
         return tuple(normalized[field].casefold() for field in self.components)
 
@@ -1743,15 +1748,7 @@ class AddressManager[AddressT: Address](StatementSubjectManager[AddressT]):
         for parsed in addresses:
             values = asdict(self.as_stored(parsed))
             key = self.identity_key(values)
-            address = next(
-                (
-                    row
-                    for row in stored
-                    if row not in landed
-                    and self.identity_key({name: getattr(row, name) for name in self.components}) == key
-                ),
-                None,
-            )
+            address = next((row for row in stored if row not in landed and self.identity_key(row) == key), None)
             if address is None:
                 address = self.create(party_id=party.pk, created_by_id=created_by_id, **values)
             address.statements.set(aspect="address", values=values, asserted_by=asserted_by, link=link)
@@ -1771,13 +1768,44 @@ class AddressManager[AddressT: Address](StatementSubjectManager[AddressT]):
             primary.is_primary = True
             primary.save(update_fields=["is_primary", "updated_at"])
 
+    def merge(self, reference: Any, rows: models.QuerySet[AddressT], *, survivor: Any) -> None:
+        """Move a merged party's addresses to ``survivor``: one row per address, one primary per party.
+
+        An address outside the trash that ``survivor`` already holds outside the
+        trash, by identity (:meth:`identity_key`), is one fact: the held row folds
+        the copy in (:meth:`Address.merge_collapse`) and the copy goes to the trash
+        on its merged party, where no later landing (:meth:`land_addresses`) meets
+        it. Every other address moves, as a secondary address when ``survivor``
+        already has a primary, so the party keeps its own. Each write is tracked,
+        so reverting the merge restores every row's party, primary flag and
+        statements.
+        """
+
+        held: dict[tuple[str, ...], AddressT] = {}
+        for row in self.model._base_manager.filter(party_id=survivor.pk, is_trashed=False).order_by("pk"):
+            held.setdefault(self.identity_key(row), row)
+        collapsed = []
+        for row in rows.filter(is_trashed=False).order_by("pk"):
+            if (kept := held.get(self.identity_key(row))) is not None:
+                kept.merge_collapse(row)
+                row.trash(reason=MERGE_REASON)
+                collapsed.append(row.pk)
+        has_primary = self.model._base_manager.filter(party_id=survivor.pk, is_primary=True).exists()
+        rows.exclude(pk__in=collapsed).update(
+            **reference.lookup(survivor),
+            **({"is_primary": False} if has_primary else {}),
+            **auto_now_stamps(self.model, timezone.now()),
+        )
+
     def lock_party(self, party_id: Any) -> None:
-        """Serialize address writes for one party, including its first address."""
+        """Serialize address writes for one party, including its first address.
+
+        The party is locked in the trash too: a revert restores a merged party's
+        primary address before it restores the party.
+        """
 
         party_model = self.model.party.field.related_model
-        party_model.objects.sudo(
-            reason="parties.address.lock_party",
-        ).locked_get(pk=party_id)
+        party_model.system_queryset(lock=("self",)).get(pk=party_id)
 
     def demote_primaries(self, address: Address) -> None:
         """Authorize and demote other primaries inside the selecting save's transaction."""
@@ -1821,8 +1849,7 @@ class AddressManager[AddressT: Address](StatementSubjectManager[AddressT]):
                 self.sudo(reason="parties.address.attach_exact").lock_if_supported().filter(party=party).order_by("pk")
             )
             for row in existing:
-                row_key = self.identity_key({field: getattr(row, field) for field in self.components})
-                if row_key == key:
+                if self.identity_key(row) == key:
                     if not row.with_actor(actor).has_access("read"):
                         raise PermissionDenied("Denied: cannot read the matching party address.")
                     return "matched", row.with_actor(actor)
@@ -1969,6 +1996,34 @@ class Address(TrashMixin, PartyAspectMixin, HistoryMixin, AuditMixin, AngeeDataM
         with transaction.atomic():
             type(self).objects.demote_primaries(self)
             super().save(*args, **kwargs)
+
+    @classmethod
+    def merge_contract(cls, reference: Any, rows: Any, *, survivor: Any) -> Any:
+        """Move a merged party's addresses through their owner (:meth:`AddressManager.merge`)."""
+
+        if reference.name != "party":
+            return NotImplemented
+        cls.objects.merge(reference, rows, survivor=survivor)
+        return None
+
+    def merge_collapse(self, duplicate: Any) -> bool:
+        """Fold ``duplicate``, the same address on a merged party, into this row.
+
+        This row takes the duplicate's statements, every stance retained, and
+        resolves over them all (:meth:`StatementManager.merge`), so survivorship
+        decides its values as it would had both sources stated this row; it takes
+        the duplicate's primary place when its party has no primary. A value only
+        the duplicate held and no one stated stays with the duplicate, in the
+        trash and in its history.
+        """
+
+        type(self).statements.merge(None, duplicate.statements.all(), survivor=self)
+        self.refresh_from_db()
+        primaries = type(self)._base_manager.filter(party_id=self.party_id, is_primary=True)
+        if duplicate.is_primary and not primaries.exists():
+            self.is_primary = True
+            self.save(update_fields=["is_primary", "updated_at"])
+        return True
 
     def apply_resolved(
         self,
@@ -2335,7 +2390,7 @@ class Relationship(TrashMixin, PartyAspectMixin, HistoryMixin, AuditMixin, Angee
         """Either persisted endpoint's profile may report this relationship."""
 
         row = type(self)._base_manager.select_related("party", "other_party").get(pk=self.pk)
-        return (row.party,) if row.other_party_id is None else (row.party, row.other_party)
+        return (row.party,) if row.other_party is None else (row.party, row.other_party)
 
     statements = StatementRecords(
         link="integrate.RecordLink",

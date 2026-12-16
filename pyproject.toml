@@ -349,6 +349,16 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
+name = "Agents do not import workflows"
+type = "forbidden"
+source_modules = ["angee.agents", "angee.agents_runtime_pydantic"]
+forbidden_modules = [
+  "angee.workflows", "angee.workflows_agents", "angee.workflows_celery", "angee.workflows_checklists",
+  "angee.workflows_extraction", "angee.workflows_integrate", "angee.workflows_knowledge",
+  "angee.workflows_messaging", "angee.workflows_parties", "angee.workflows_posts",
+]
+
+[[tool.importlinter.contracts]]
 name = "The checklist run subject does not import the workflow engine"
 type = "forbidden"
 source_modules = ["angee.workflows_checklists.subjects"]

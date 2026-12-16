@@ -5,7 +5,9 @@ from datetime import timedelta
 import pytest
 from django.apps import apps
 from django.core.exceptions import PermissionDenied
+from django.db import OperationalError
 from django.db.models.functions import Now
+from psycopg.errors import LockNotAvailable
 from pydantic import BaseModel
 from rebac import system_context
 
@@ -73,6 +75,25 @@ def test_parent_finishing_without_await_cancels_only_owned_child(child_graph, re
     child = WorkflowRun.system_queryset().get(pk=admitted[0].pk)
     assert parent.status == "succeeded"
     assert child.status == ("canceled" if relation == "owned" else "running")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_busy_unawaited_child_is_retried_after_the_parent_commits(child_graph, monkeypatch):
+    _, sent, admitted, build = child_graph
+    parent, _ = build(await_child=False)
+
+    def busy(*args, **kwargs):
+        raise OperationalError from LockNotAvailable()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(WorkflowRunQuerySet, "lock_owned_runs", busy)
+        run_until(parent)
+    child = admitted[0]
+    assert parent.status == "succeeded"
+    assert ("cancel", (child.pk, None)) in sent
+    runner.cancel(child.pk, actor=None)
+    child.refresh_from_db()
+    assert child.status == "canceled"
 
 
 @pytest.mark.parametrize("request_key", [None, "caller-child-key"])

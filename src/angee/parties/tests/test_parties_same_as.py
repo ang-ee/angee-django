@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection, transaction
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
@@ -42,6 +42,15 @@ def _same_as_pair(owner: Any) -> set[Any]:
             Handle._base_manager.create(platform="phone", value=value, party=party, created_by_id=owner.pk)
         Party.objects.reconcile_same_as()
     return {left.pk, right.pk}
+
+
+def test_pair_withdrawal_requires_separate_admission(db: None) -> None:
+    owner = create_user("statement-pair-owner")
+    with system_context(reason="test.pair.withdrawal"):
+        left, right = Party._base_manager.filter(pk__in=_same_as_pair(owner))
+        pair = Party.same_as.model.objects.for_pair(left, right)
+    with pytest.raises(PermissionDenied, match=r"^Statement pairs cannot be reset independently\.$"):
+        pair.withdraw_statements(actor=owner)
 
 
 def test_same_as_pairs_scope_handles_to_the_pinned_actor(db: None) -> None:

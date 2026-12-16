@@ -22,7 +22,7 @@ from angee.graphql.data.metadata import (
     resource_wire_field_name,
 )
 from angee.graphql.events import ChangeEvent, ChangePayload
-from angee.graphql.publishing import change_channel_layer, change_group
+from angee.graphql.publishing import bind_subscriber_loop, change_channel_layer, change_group
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +135,6 @@ async def subscribe_group(
     if layer is None:
         raise RuntimeError("Model changes require a channel layer.")
     channel = await layer.new_channel()
-    await layer.group_add(group, channel)
 
     async def renew_lease() -> None:
         # Membership is a lease: a process that dies without discarding (a
@@ -147,18 +146,20 @@ async def subscribe_group(
             except Exception:
                 logger.warning("Renewing the %s change subscription failed.", group, exc_info=True)
 
-    renewal = asyncio.create_task(renew_lease(), name=f"angee-change-lease:{group}")
-    try:
-        if ready is not None:
-            ready.set()
-        while True:
-            message = await layer.receive(channel)
-            payload = message.get("payload")
-            if payload:
-                yield payload
-    finally:
-        # Stop renewing before leaving, so an in-flight renewal cannot re-add.
-        renewal.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await renewal
-        await layer.group_discard(group, channel)
+    with bind_subscriber_loop(layer):
+        await layer.group_add(group, channel)
+        renewal = asyncio.create_task(renew_lease(), name=f"angee-change-lease:{group}")
+        try:
+            if ready is not None:
+                ready.set()
+            while True:
+                message = await layer.receive(channel)
+                payload = message.get("payload")
+                if payload:
+                    yield payload
+        finally:
+            # Stop renewing before leaving, so an in-flight renewal cannot re-add.
+            renewal.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await renewal
+            await layer.group_discard(group, channel)

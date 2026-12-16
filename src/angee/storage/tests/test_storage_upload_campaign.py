@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from django.apps import apps
+from django.contrib.contenttypes.models import ContentType
 from django.core.files.base import ContentFile
 from django.core.management import call_command
 from django.db import close_old_connections, connection, connections, transaction
@@ -201,6 +202,16 @@ def test_refused_record_drafts_create_neither_file_nor_attachment(
     assert isinstance(raised.value, exceptions.UploadDenied) == (record_kind in {"unwritable", "undeclared"})
     with system_context(reason="test.storage.record.inspect"):
         assert File.objects.count() == 0
+
+
+def test_stale_record_content_type_denies_the_draft(drive: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    with system_context(reason="fixtures.load"):
+        target = MtiParent.objects.create(title="Missing model")
+    content_type = ContentType.objects.get_for_model(target)
+    monkeypatch.setattr(content_type, "model_class", lambda: None)
+    with actor_context(drive.alice), pytest.raises(exceptions.UploadRecordDenied):
+        File.objects.draft(filename="stale.png", drive_id=str(drive.sqid), record=target)
+    assert File._base_manager.count() == 0
 
 
 def test_target_disappearance_denies_the_draft(drive: Any) -> None:

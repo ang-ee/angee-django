@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import importlib
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass
 from functools import cache
 from itertools import batched, groupby
 from typing import Any, ClassVar, Protocol, Self, cast
 
+from django.apps import apps
 from django.core import checks
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
@@ -41,10 +43,10 @@ from simple_history.utils import get_history_manager_for_model
 from angee.base.fields.state import StateField
 from angee.base.lineage import most_derived_concrete
 from angee.base.managers import AngeeManager
-from angee.base.models.base import record_display_label
+from angee.base.models.base import AngeeModel, record_display_label
 from angee.base.models.identity import SqidMixin
 from angee.base.models.locks import OptimisticLockMixin
-from angee.base.models.merge_references import MergeContractMixin
+from angee.base.models.merge_references import MergeContractMixin, references
 from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.rules import system_write_reason
 from angee.base.models.timestamps import TimestampMixin, update_fields_with_auto_now
@@ -65,6 +67,20 @@ from angee.provenance.evidence import (
     readable_evidence_records,
     readable_records,
 )
+
+RETAINED_STATEMENTS = "Statements are retained; withdraw them instead."
+"""The refusal of every statement delete outside ``StatementsMixin.purge_statements``."""
+
+_PURGING: ContextVar[Mapping[type[models.Model], frozenset[Any]]] = ContextVar(
+    "angee_statement_purge", default={},
+)
+"""The statement rows, by table and key, a running ``purge_statements`` may delete."""
+
+
+def _statement_tables() -> Iterator[type[Statement]]:
+    """Every installed statement table."""
+
+    return (model for model in apps.get_models() if issubclass(model, Statement))
 
 
 def _statement_column(model: type[models.Model], name: str) -> models.Field:
@@ -99,7 +115,12 @@ class _StatementQuerySet[T: Statement](models.QuerySet[T]):
         return super().update(**kwargs)
 
     def delete(self) -> Any:
-        raise ValidationError("Statements are retained; withdraw them instead.")
+        """Refuse: statements are retained. Only ``StatementsMixin.purge_statements`` deletes its subject's rows."""
+
+        purged = _PURGING.get().get(self.model)
+        if purged is None or self.exclude(pk__in=purged).exists():
+            raise ValidationError(RETAINED_STATEMENTS)
+        return super().delete()
 
     _statement_reader: object | None = None
 
@@ -476,21 +497,21 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
         for statement_batch in by_key(rows, sorted(ids)):
             for pk, subject_id in statement_batch.values_list("pk", "subject_id"):
                 affected.setdefault(subject_id, []).append(pk)
+        link_field = self.model.link_field()
         count = 0
         for subject_id, subject_keys in sorted(affected.items()):
             with transaction.atomic():
                 subject = self.model.statement_subject_model._base_manager.get(pk=subject_id)
                 subject = most_derived_concrete(subject).lock_subject()
                 for statement_batch in by_key(rows.filter(subject=subject), subject_keys):
-                    if self.model.statement_link:
-                        statement_batch = statement_batch.select_related("link")
+                    if link_field is not None:
+                        statement_batch = statement_batch.select_related(link_field.name)
                     for statement in statement_batch:
                         if withdrawal_actor is not None:
-                            subject.require_access("manage", withdrawal_actor)
+                            subject.require_statement_withdrawal(withdrawal_actor)
                         else:
-                            self.authorize_statement(
-                                subject, source, link=statement.link if self.model.statement_link else None,
-                            )
+                            linked = getattr(statement, link_field.name) if link_field is not None else None
+                            self.authorize_statement(subject, source, link=linked)
                 with system_context(reason="statements.transition"):
                     groups: dict[tuple[Any, ...], dict[str, Any]] = {}
                     for statement_batch in by_key(rows.filter(subject=subject), subject_keys):
@@ -689,7 +710,7 @@ class StatementPairManager[T: StatementPair](_StatementPairManagerBase[T]):
         actor = instance_actor(left)
         _, elevated = left.effective_actor(strict=True)
         if not (elevated and actor is None) and not StatementSourceMixin.is_trusted_system_source(actor):
-            visible = model._default_manager.including_trashed()
+            visible = cast(AngeeManager, model._default_manager).including_trashed()
             visible = visible.with_actor(actor).with_action("read") if actor is not None else visible.none()
             for endpoint in (left, right):
                 if not visible.filter(pk=endpoint.pk).exists():
@@ -972,19 +993,24 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
     class Meta:
         abstract = True
 
+    def require_statement_withdrawal(self, actor: Any) -> None:
+        """Admit a reset only on subjects with their own management authority."""
+
+        cast(AngeeModel, self).require_access("manage", actor)
+
     def withdraw_statements(self, *, actor: Any) -> int:
         """Withdraw this subject's current stances through their history-preserving transition.
 
         An explicit managing actor may withdraw every source, including one whose
         write permission has since been revoked. Authorship, values, evidence and
         superseded history stay retained and continue protecting referenced records.
-        MTI tables participate once each; pair subjects require their own admission.
+        MTI tables participate once each. Pair subjects cannot be reset independently.
         """
         if actor is None:
             raise PermissionDenied("Withdrawing a subject's statements requires an explicit managing actor.")
         with transaction.atomic(), actor_context(actor), system_context(reason="statements.withdraw_subject"):
             subject = most_derived_concrete(self).lock_subject()
-            subject.require_access("manage", actor)
+            subject.require_statement_withdrawal(actor)
             count = 0
             for manager in subject.statement_managers():
                 sources = manager.model._base_manager.filter(subject_id=subject.pk, superseded__isnull=True).exclude(
@@ -996,6 +1022,117 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
                         asserted_by=SubjectRef.parse(source), withdrawal_actor=actor,
                     )
             return count
+
+    def statement_purge_blocker(self) -> str | None:
+        """Why this subject's statements stay; ``None`` lets :meth:`purge_statements` delete them.
+
+        Statements are retained: a source withdraws its stance, and the row, its
+        history and the records it names stay. A subject owner whose own hard
+        deletion is admitted (a document that never took effect, say) overrides
+        this to let the subject's statements leave with it. The purge asks under
+        the subject's lock, in its caller's context.
+        """
+
+        return RETAINED_STATEMENTS
+
+    def asserted_claims(self) -> Iterator[tuple[type[Statement], models.QuerySet[Any]]]:
+        """This row's claims as a source on other records' statements, table by table, outside any actor scope."""
+
+        source = str(to_subject_ref(self))
+        own = set(self.statement_models())
+        for model in _statement_tables():
+            rows = model._base_manager.filter(asserted_by=source)
+            yield model, rows.exclude(subject_id=self.pk) if model in own else rows
+
+    def withdrawn_claims(self, model: type[Statement]) -> Q:
+        """This row's withdrawn, unapplied claims in ``model``: its purge removes them with its own statements."""
+
+        return Q(asserted_by=str(to_subject_ref(self)), status=model.StatementStatus.WITHDRAWN, applied=False)
+
+    def holds_live_claims(self) -> bool:
+        """Whether this row still asserts a claim on another record that is not withdrawn and unapplied."""
+
+        return any(rows.exclude(self.withdrawn_claims(model)).exists() for model, rows in self.asserted_claims())
+
+    def cited_by_statements(self) -> bool:
+        """Whether another source's statement names this row in a column, pairs it, or cites it as evidence.
+
+        Read outside any actor scope across the row's MTI lineage. The row's own
+        statements do not count: they name it as their subject. Nor do its own
+        claims on other records (:meth:`asserted_claims`): its purge removes the
+        withdrawn ones and refuses while it holds a live one.
+        """
+
+        own = set(self.statement_models())
+        source = str(to_subject_ref(self))
+        for reference in references(type(self)):
+            if issubclass(reference.model, (Statement, StatementPair)):
+                rows = reference.rows(self)
+                if reference.model in own:
+                    rows = rows.exclude(subject_id=self.pk)
+                if issubclass(reference.model, Statement):
+                    rows = rows.exclude(asserted_by=source)
+                if rows.exists():
+                    return True
+        cited = EvidenceReference.of(self)
+        for model in _statement_tables():
+            rows = model._base_manager.filter(evidence__icontains=cited.id).exclude(asserted_by=source)
+            if model in own:
+                rows = rows.exclude(subject_id=self.pk)
+            for evidence in rows.values_list("evidence", flat=True).iterator():
+                if any(EvidenceReference.model_validate(value).named_record == cited.named_record
+                       for value in evidence):
+                    return True
+        return False
+
+    def purge_statements(self, *, actor: Any) -> int:
+        """Delete this subject's own statements and withdrawn claims ahead of its deletion; return how many left.
+
+        The explicit ``actor`` needs ``delete`` on the subject, and the subject
+        owner must admit the purge (:meth:`statement_purge_blocker`). The purge
+        takes the subject's statements in every MTI table and its own withdrawn,
+        unapplied claims on other records, so nothing is left citing it. A claim
+        the subject still holds on another record (:meth:`holds_live_claims`), or a
+        statement of another source that names, pairs or cites it
+        (:meth:`cited_by_statements`), refuses the purge and stays retained. A
+        superseded row leaves before the row that superseded it, and each deletion
+        is recorded in the statement history. The caller deletes the subject in the
+        same transaction.
+        """
+        if actor is None:
+            raise PermissionDenied("Purging a subject's statements requires an explicit actor.")
+        with transaction.atomic():
+            with system_context(reason="statements.purge_subject"):
+                subject = most_derived_concrete(self).lock_subject()
+            cast(AngeeModel, subject).require_access("delete", actor)
+            if (reason := subject.statement_purge_blocker()) is not None:
+                raise ValidationError(reason)
+            with actor_context(actor), system_context(reason="statements.purge_subject"):
+                if subject.cited_by_statements():
+                    raise ValidationError("Another record's statement cites this subject; it stays retained.")
+                if subject.holds_live_claims():
+                    raise ValidationError("This subject still asserts claims on other records; withdraw them first.")
+                selected: dict[type[Statement], set[Any]] = {
+                    model: set(model._base_manager.filter(subject_id=subject.pk).values_list("pk", flat=True))
+                    for model in subject.statement_models()
+                }
+                for model, rows in subject.asserted_claims():
+                    selected.setdefault(model, set()).update(
+                        rows.filter(subject.withdrawn_claims(model)).values_list("pk", flat=True),
+                    )
+                token = _PURGING.set({model: frozenset(ids) for model, ids in selected.items() if ids})
+                try:
+                    count = 0
+                    for model, ids in sorted(selected.items(), key=lambda item: item[0]._meta.label):
+                        rows = model._base_manager.filter(pk__in=ids)
+                        while rows.exists():
+                            leaves = rows.exclude(pk__in=rows.filter(superseded__isnull=False).values("superseded_id"))
+                            if not leaves.exists():
+                                raise ValidationError("These statements supersede one another in a cycle.")
+                            count += leaves.delete()[1].get(model._meta.label, 0)
+                    return count
+                finally:
+                    _PURGING.reset(token)
 
     def statement_link_targets(self) -> tuple[models.Model, ...]:
         """The records an import link may target to state this subject.
@@ -1216,7 +1353,7 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
         if StatementSourceMixin.is_trusted_system_source(actor):
             return
         rows = (
-            reader_queryset(type(self)._default_manager.including_trashed(), actor)
+            reader_queryset(cast(AngeeManager, type(self)._default_manager).including_trashed(), actor)
             if including_trashed and isinstance(self, TrashMixin)
             else require_rebac_queryset(type(self), actor=actor)
         )
@@ -1687,7 +1824,7 @@ class Statement(MergeContractMixin, HistoryMixin, ChangesetHistory, SqidMixin, T
         super().save(*args, **kwargs)
 
     def delete(self, *args: Any, **kwargs: Any) -> Any:
-        raise ValidationError("Statements are retained; withdraw them instead.")
+        raise ValidationError(RETAINED_STATEMENTS)
 
     def lock_subject(self, members: Mapping[str, Any] | None = None) -> Any:
         """Lock this retained statement row for history replay."""
@@ -1753,6 +1890,9 @@ class StatementPair(
     def require_statement_write(self, actor: SubjectRef | None, *, including_trashed: bool = False) -> None:
         for endpoint in (self.left, self.right):
             endpoint.require_statement_write(actor, including_trashed=including_trashed)
+
+    def require_statement_withdrawal(self, actor: Any) -> None:
+        raise PermissionDenied("Statement pairs cannot be reset independently.")
 
     def lock_subject(self, members: Mapping[str, Any] | None = None) -> Any:
         """Lock both endpoint owners in one pass (``lock_subjects``) before their retained pair."""

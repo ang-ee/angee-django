@@ -11,7 +11,8 @@ The persisted vocabulary is deliberately the exact subset reduced by
 * tool results: ``{sessionUpdate: "tool_call_update", toolCallId, status,
   rawOutput}``, ``failed`` for every ``ToolReturnPart.outcome`` but success.
 
-``title`` is the function tool's name. The buffered runner uses native
+Only the execution sink writes in-progress openings. An unconfirmed result carries
+the unknown marker and is never a retry request. ``title`` is the function tool's name. The buffered runner uses native
 function-tool events for progress and publishes text from the completed run.
 
 Keeping the mapping in this runtime addon lets a future container recorder emit
@@ -22,18 +23,29 @@ pydantic-ai event classes.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import AbstractAsyncContextManager, contextmanager
+from dataclasses import dataclass, field
 from typing import Any
 
 from asgiref.sync import sync_to_async
-from pydantic import BaseModel
-from pydantic_ai import DeferredToolResults, RunContext
-from pydantic_ai.capabilities import AbstractCapability, WrapToolExecuteHandler
-from pydantic_ai.exceptions import ModelRetry
+from pydantic import BaseModel, ValidationError
+from pydantic_ai import DeferredToolResults, RunContext, capture_run_messages
+from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, WrapToolExecuteHandler
+from pydantic_ai.exceptions import (
+    ModelRetry,
+    RunCancelled,
+    SkipToolExecution,
+    ToolFailed,
+    ToolFailedError,
+    ToolRetryError,
+    UnexpectedModelBehavior,
+)
 from pydantic_ai.messages import (
     AgentStreamEvent,
     FunctionToolCallEvent,
     FunctionToolResultEvent,
+    ModelRequest,
     ModelResponsePart,
     PartDeltaEvent,
     PartStartEvent,
@@ -42,59 +54,79 @@ from pydantic_ai.messages import (
     ThinkingPart,
     ThinkingPartDelta,
     ToolCallPart,
+    ToolReturnPart,
+    ToolSearchCallPart,
 )
+from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import ToolDefinition
 
-from angee.agents.protocol import PUBLIC_SOURCES_META
-from angee.agents.runners import SessionUpdateSink
+from angee.agents.protocol import PUBLIC_SOURCES_META, TOOL_NOT_APPLIED, TOOL_OUTCOME_META, TOOL_OUTCOME_UNKNOWN
+from angee.agents.runners import SessionUpdateSink, ToolAdmission, TurnStopped
+from angee.agents_runtime_pydantic.toolsets import ToolRefused, current_admission, unknown_result
 
 
 class TrackedToolUpdates:
-    """Track persisted open calls so a terminal run failure can settle every one."""
+    """Retain proven refusals until the SDK emits their results or exhausts retries."""
 
     def __init__(self, emit: SessionUpdateSink) -> None:
         self._emit = emit
-        self._open: dict[str, None] = {}
-        self._failures: dict[str, str] = {}
+        self._refused: dict[str, str] = {}
 
-    def __call__(self, update: dict[str, Any]) -> None:
-        """Persist one update and remember the resulting call state."""
+    def runner(self, deadline: float) -> AbstractAsyncContextManager[AbstractAsyncContextManager[None]]:
+        return self._emit.runner(deadline)
 
-        self._emit(update)
-        if update.get("sessionUpdate") not in {"tool_call", "tool_call_update"}:
-            return
-        call_id = update.get("toolCallId")
-        status = update.get("status")
-        if not isinstance(call_id, str):
-            return
-        if status in {"pending", "in_progress"}:
-            self._open.setdefault(call_id, None)
-        elif status in {"completed", "failed"}:
-            self._open.pop(call_id, None)
-            self._failures.pop(call_id, None)
+    def require_live(self) -> None:
+        self._emit.require_live()
 
-    def remember_failure(self, call_id: str, message: str) -> None:
-        """Retain the public retry text until the native result event settles the call."""
+    @sync_to_async
+    def _deliver(self, update: dict[str, Any]) -> TurnStopped | None:
+        # A sibling's admission failure can cancel the await while this delivery
+        # finishes. Carry the stop back as a value so a cancelled waiter never
+        # leaves the executor future holding an unobserved exception.
+        try:
+            self._emit(update)
+        except TurnStopped as stopped:
+            return stopped
+        return None
 
-        self._failures[call_id] = message
+    async def publish(self, update: dict[str, Any]) -> None:
+        if stopped := await self._deliver(update):
+            raise stopped
+        if update.get("status") in ("completed", "failed"):
+            self._refused.pop(update["toolCallId"], None)
 
-    def fail_open(self, fallback: str) -> None:
-        """Settle calls whose terminal native failure produced no result event."""
+    def remember_refusal(self, call_id: str, error: BaseException) -> bool:
+        """Find explicit refusal even when the SDK wraps the exhausted attempt."""
+        seen: set[int] = set()
+        current: BaseException | None = error
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            if isinstance(current, ToolRefused):
+                self._refused[call_id] = current.message
+                return True
+            current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
+        return False
 
-        for call_id in tuple(self._open):
-            self({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": call_id,
-                "status": "failed",
-                "rawOutput": self._failures.get(call_id, fallback),
-            })
+    async def fail_refused(self) -> None:
+        for call_id, text in tuple(self._refused.items()):
+            await self.publish(
+                {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": call_id,
+                    "status": "failed",
+                    "rawOutput": text,
+                }
+            )
 
 
-class ToolFailureUpdates(AbstractCapability[None]):
-    """Remember a tool's public retry refusal before the SDK applies its retry limit."""
+@dataclass
+class ToolEvidence(AbstractCapability[None]):
+    """Classify SDK failures against the admission bound to this call's task."""
 
-    def __init__(self, updates: TrackedToolUpdates) -> None:
-        self._updates = updates
+    updates: TrackedToolUpdates
+
+    def get_ordering(self) -> CapabilityOrdering:
+        return CapabilityOrdering(position="outermost")
 
     async def wrap_tool_execute(
         self,
@@ -105,53 +137,78 @@ class ToolFailureUpdates(AbstractCapability[None]):
         args: dict[str, Any],
         handler: WrapToolExecuteHandler,
     ) -> Any:
-        """Keep the refusal available if exhausting retries suppresses the result event."""
+        with current_admission.set(None):
+            try:
+                result = await handler(args)
+            except TurnStopped:
+                raise
+            except Exception as error:
+                if self.updates.remember_refusal(call.tool_call_id, error):
+                    raise
+                admission = current_admission.get()
+                if (
+                    admission
+                    and admission.dispatched
+                    and isinstance(
+                        error,
+                        (
+                            ModelRetry,
+                            ValidationError,
+                            ToolFailed,
+                            RunCancelled,
+                            SkipToolExecution,
+                            ToolFailedError,
+                            ToolRetryError,
+                            UnexpectedModelBehavior,
+                        ),
+                    )
+                ):
+                    return unknown_result()
+                if isinstance(error, SkipToolExecution) and not isinstance(call, ToolSearchCallPart):
+                    raise ToolFailed(TOOL_NOT_APPLIED) from error
+                raise
+            admission = current_admission.get()
+            if not (admission and admission.dispatched) and not isinstance(call, ToolSearchCallPart):
+                raise ToolFailed(TOOL_NOT_APPLIED)
+            return result
 
-        del ctx, tool_def
-        try:
-            return await handler(args)
-        except Exception as error:
-            if message := _model_retry_message(error):
-                self._updates.remember_failure(call.tool_call_id, message)
-            raise
 
+@dataclass
+class TurnCheckpoint(AbstractCapability[None]):
+    """Recheck after deployment validation and admit the final validated tool arguments."""
 
-def _model_retry_message(error: BaseException) -> str | None:
-    """Return the public retry text retained in an SDK wrapper's exception chain."""
+    execution: SessionUpdateSink
+    _admissions: dict[tuple[str | None, int, str, str], ToolAdmission] = field(default_factory=dict, init=False)
 
-    seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if isinstance(current, ModelRetry):
-            return current.message
-        current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
-    return None
+    @contextmanager
+    def capture_results(self, project: ToolEvents) -> Iterator[None]:
+        """Drain the SDK's confirmed returns if delivery stops before the last sibling event."""
+        with capture_run_messages() as messages:
+            try:
+                yield
+            except BaseException:
+                for position, message in enumerate(messages):
+                    if not isinstance(message, ModelRequest):
+                        continue
+                    for part in message.parts:
+                        if not isinstance(part, ToolReturnPart):
+                            continue
+                        key = (message.run_id, position, part.tool_name, part.tool_call_id)
+                        if admission := self._admissions.get(key):
+                            for update in project(FunctionToolResultEvent(part)):
+                                self.execution.recover_result(update, admission=admission)
+                raise
 
+    def get_ordering(self) -> CapabilityOrdering:
+        return CapabilityOrdering(position="innermost")
 
-class BufferedToolUpdates(AbstractCapability[None]):
-    """Project actual function attempts and the native results they receive."""
-
-    def __init__(self, emit: SessionUpdateSink, deferred: DeferredToolResults | None) -> None:
-        self._emit = sync_to_async(emit, thread_sensitive=True)
-        self._supplied = set(deferred.to_tool_call_results()) if deferred is not None else set()
-        self._skipped: set[str] = set()
-
-    async def publish(self, event: AgentStreamEvent) -> None:
-        """Pair unvalidated skip stubs without reporting them as actual tool work."""
-
-        if isinstance(event, FunctionToolCallEvent):
-            call_id = event.tool_call_id
-            if event.args_valid is None and call_id not in self._supplied:
-                self._skipped.add(call_id)
-                return
-            self._supplied.discard(call_id)
-            await self._emit(_tool_call(event.part))
-        elif isinstance(event, FunctionToolResultEvent):
-            if event.tool_call_id in self._skipped:
-                self._skipped.remove(event.tool_call_id)
-                return
-            await self._emit(_tool_result(event))
+    async def prepare_model_request(
+        self,
+        ctx: RunContext[None],
+        request_context: ModelRequestContext,
+    ) -> ModelRequestContext:
+        await sync_to_async(self.execution.checkpoint, thread_sensitive=True)()
+        return request_context
 
     async def before_tool_execute(
         self,
@@ -161,26 +218,47 @@ class BufferedToolUpdates(AbstractCapability[None]):
         tool_def: ToolDefinition,
         args: dict[str, Any],
     ) -> dict[str, Any]:
-        """Mark an admitted function call running at the execution boundary."""
-
-        await self._emit(_tool_started(call))
+        admission = await sync_to_async(self.execution.open_call, thread_sensitive=True)(
+            call.tool_call_id,
+            title=call.tool_name,
+            raw_input=args,
+            internal=isinstance(call, ToolSearchCallPart),
+        )
+        # The SDK appends this step's returns as the next request, even on interruption.
+        # The position includes supplied history and distinguishes retries in this run.
+        self._admissions[ctx.run_id, len(ctx.messages), call.tool_name, call.tool_call_id] = admission
+        current_admission.set(admission)
         return args
 
 
-def updates_for_event(event: Any) -> Iterable[dict[str, Any]]:
-    """Project the native stream into ACP updates."""
+class ToolEvents:
+    """Pair native calls and results, suppressing output tools and unexecuted skip stubs."""
 
-    if isinstance(event, PartStartEvent):
-        yield from updates_for_part(event.part)
-    elif isinstance(event, PartDeltaEvent):
-        if isinstance(event.delta, TextPartDelta) and event.delta.content_delta:
-            yield _text_update("agent_message_chunk", event.delta.content_delta)
-        elif isinstance(event.delta, ThinkingPartDelta) and event.delta.content_delta:
-            yield _text_update("agent_thought_chunk", event.delta.content_delta)
-    elif isinstance(event, FunctionToolCallEvent):
-        yield _tool_started(event.part)
-    elif isinstance(event, FunctionToolResultEvent):
-        yield _tool_result(event)
+    def __init__(self, deferred: DeferredToolResults | None) -> None:
+        self._supplied = set(deferred.to_tool_call_results()) if deferred is not None else set()
+        self._skipped: set[tuple[str, str]] = set()
+
+    def __call__(self, event: AgentStreamEvent) -> Iterable[dict[str, Any]]:
+        if isinstance(event, FunctionToolCallEvent):
+            call_id = event.tool_call_id
+            if event.args_valid is None and call_id not in self._supplied:
+                self._skipped.add((event.part.tool_name, call_id))
+                return
+            self._supplied.discard(call_id)
+            yield _tool_call(event.part)
+        elif isinstance(event, FunctionToolResultEvent):
+            key = event.part.tool_name, event.tool_call_id
+            if key in self._skipped:
+                self._skipped.remove(key)
+                return
+            yield _tool_result(event.part)
+        elif isinstance(event, PartStartEvent):
+            yield from updates_for_part(event.part)
+        elif isinstance(event, PartDeltaEvent):
+            if isinstance(event.delta, TextPartDelta) and event.delta.content_delta:
+                yield _text_update("agent_message_chunk", event.delta.content_delta)
+            elif isinstance(event.delta, ThinkingPartDelta) and event.delta.content_delta:
+                yield _text_update("agent_thought_chunk", event.delta.content_delta)
 
 
 def updates_for_part(part: ModelResponsePart) -> Iterable[dict[str, Any]]:
@@ -190,8 +268,6 @@ def updates_for_part(part: ModelResponsePart) -> Iterable[dict[str, Any]]:
         yield _text_update("agent_message_chunk", part.content)
     elif isinstance(part, ThinkingPart) and part.content:
         yield _text_update("agent_thought_chunk", part.content)
-    elif isinstance(part, ToolCallPart):
-        yield _tool_call(part)
 
 
 def approval_requests(requests: Any) -> list[dict[str, Any]]:
@@ -223,25 +299,18 @@ def _tool_call(part: Any) -> dict[str, Any]:
     }
 
 
-def _tool_started(part: ToolCallPart) -> dict[str, Any]:
-    return {
-        "sessionUpdate": "tool_call_update",
-        "toolCallId": part.tool_call_id,
-        "title": part.tool_name,
-        "status": "in_progress",
-        "rawInput": _tool_args(part),
-    }
-
-
-def _tool_result(event: FunctionToolResultEvent) -> dict[str, Any]:
+def _tool_result(part: ToolReturnPart[Any]) -> dict[str, Any]:
     update = {
         "sessionUpdate": "tool_call_update",
-        "toolCallId": event.tool_call_id,
-        "status": "completed" if event.part.outcome == "success" else "failed",
-        "rawOutput": _json_value(event.part.content),
+        "toolCallId": part.tool_call_id,
+        "status": "completed" if part.outcome == "success" else "failed",
+        "rawOutput": _json_value(part.content),
     }
-    if update["status"] == "completed" and isinstance(event.part.metadata, dict):
-        if sources := event.part.metadata.get(PUBLIC_SOURCES_META):
+    if isinstance(part.metadata, dict):
+        if part.metadata.get(TOOL_OUTCOME_META) == TOOL_OUTCOME_UNKNOWN:
+            update["status"] = "failed"
+            update["_meta"] = {TOOL_OUTCOME_META: TOOL_OUTCOME_UNKNOWN}
+        elif update["status"] == "completed" and (sources := part.metadata.get(PUBLIC_SOURCES_META)):
             update["_meta"] = {PUBLIC_SOURCES_META: _json_value(sources)}
     return update
 

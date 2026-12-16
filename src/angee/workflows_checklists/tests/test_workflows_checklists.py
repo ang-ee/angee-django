@@ -47,7 +47,6 @@ from angee.workflows.steps import Retryable, RetryPolicy
 from angee.workflows.testing.drivers import decide, run_until
 from angee.workflows.timeline import TimelineSelection
 from angee.workflows_celery.testing import deliver_decision_wakes
-from angee.workflows_checklists import autoconfig
 from angee.workflows_checklists import refresh as refresh_module
 from angee.workflows_checklists import steps as checklist_steps
 from angee.workflows_checklists.refresh import ChecklistRunBusy, records_to_refresh, sweep_records
@@ -61,6 +60,7 @@ from angee.workflows_checklists.subjects import (
     check_checklist_run_subjects,
 )
 from angee.workflows_checklists.tasks import SWEEP_ALL_SECONDS, SWEEP_ALL_TASK, refresh, sweep, sweep_all
+from angee.workflows_checklists.testing import models as testing_models
 from angee.workflows_checklists.testing.models import Filing, Permit, Survey
 
 ChecklistResult = apps.get_model("checklists", "ChecklistResult")
@@ -1304,7 +1304,9 @@ def test_a_sweep_out_of_time_asks_for_another(world: Any) -> None:
     assert len(_sweeps_asked(world)) == 2 and _sweep_due()
 
 
-def test_the_scheduled_sweep_asks_for_every_subject_model_whether_or_not_one_was_asked_for(world: Any) -> None:
+def test_the_scheduled_sweep_asks_for_every_subject_model_whether_or_not_one_was_asked_for(
+    world: Any, settings
+) -> None:
     survey = world.survey()
     for _ in range(2):
         with world.committing(execute=True):
@@ -1314,10 +1316,10 @@ def test_the_scheduled_sweep_asks_for_every_subject_model_whether_or_not_one_was
     assert [(envelope["kwargs"]["model_label"], envelope["expires"]) for envelope in _sweeps_asked(world)] == [
         *((label, None) for label in subjects), *((label, SWEEP_ALL_SECONDS) for label in subjects),
     ]
-    assert autoconfig.SETTINGS["CELERY_BEAT_SCHEDULE:append"] == {
-        SWEEP_ALL_TASK: {
-            "task": SWEEP_ALL_TASK, "schedule": float(SWEEP_ALL_SECONDS), "options": {"expires": SWEEP_ALL_SECONDS},
-        },
+    assert settings.CELERY_BEAT_SCHEDULE[SWEEP_ALL_TASK] == {
+        "task": SWEEP_ALL_TASK,
+        "schedule": float(SWEEP_ALL_SECONDS),
+        "options": {"expires": SWEEP_ALL_SECONDS, "queue": None},
     }
     _ask_for_sweep(world)
     assert len(_sweeps_asked(world)) == 2 * len(subjects)
@@ -1652,3 +1654,72 @@ def test_a_sweep_out_of_time_keeps_the_states_it_assessed_and_asks_for_another(
              if ChecklistState._base_manager.get(parent_object_id=survey.pk).revision == _token(survey)]
     assert len(moved) == 1
     assert _sweep_due()
+
+
+# A new version of the check logic: every record still checked is checked again, a few at a time, history kept.
+
+
+def test_a_new_logic_version_checks_every_offered_record_again_and_keeps_the_earlier_results(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    surveys = [world.survey(owner_name="Harbour Board", title=f"Survey {index}") for index in range(2)]
+    closed, permit = world.survey(owner_name="Harbour Board", title="Survey decided"), world.permit(holder="Quay")
+    for record in (*surveys, closed, permit):
+        _refresh(world, record)
+        _execute(world, record)
+    monkeypatch.setattr(
+        Survey, "checklist_sweep_records", classmethod(lambda cls: cls._base_manager.exclude(basis_note="closed")),
+    )
+    _revise(closed, basis_note="closed")
+    earlier = {survey.pk: _token(survey) for survey in surveys}
+
+    # The survey's rules changed, so their addon raised its version: every survey's results read stale at once.
+    monkeypatch.setattr(testing_models, "CHECK_LOGIC_VERSION", 2)
+    assert all(_token(survey) != earlier[survey.pk] for survey in surveys)
+    assert _assessed_status(world, surveys[0]) == "unresolved"
+
+    _ask_for_sweep(world)
+    _sweep(world)
+    with world.committing(execute=True):
+        Permit.refresh_checklists()
+    with world.committing(execute=True):
+        sweep(Permit._meta.label)
+    for survey in surveys:
+        _execute(world, survey)
+        (_first, again) = _runs(survey)
+        assert [item["key"] for item in again.input["items"]] == ["title", "owner"]
+        # Each item was checked again at the new token; what it found before stays, at the token it was found at.
+        assert _results(survey, "owner") == [("passed", "Owner on file.")] * 2
+        revisions = ChecklistResult._base_manager.filter(parent_object_id=survey.pk, key="owner").order_by("pk")
+        assert list(revisions.values_list("revision", flat=True)) == [earlier[survey.pk], _token(survey)]
+        assert _listed_status(survey) == _assessed_status(world, survey) == "passed"
+    # A record no longer checked keeps the results it was decided on, and another checklist type is untouched.
+    assert (len(_runs(closed)), len(_runs(permit))) == (1, 1)
+    assert _results(closed, "owner") == [("passed", "Owner on file.")]
+    assert _results(permit, "holder") == [("passed", "Holder on file.")]
+
+
+def test_a_sweep_starts_no_more_runs_while_its_models_checks_are_running(world: Any, settings: Any) -> None:
+    settings.ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY = 2
+    asking = world.survey()
+    _refresh(world, asking)
+    _execute(world, asking)
+    assert _runs(asking)[0].status == RunStatus.WAITING
+    surveys = [world.survey(owner_name="Harbour Board", title=f"Survey {index}") for index in range(3)]
+
+    _ask_for_sweep(world)
+    _sweep(world)
+    # A run waiting on a person holds no place. The newest are started first, and the rest wait for the next sweep,
+    # which this one does not ask for.
+    assert [len(_runs(survey)) for survey in surveys] == [0, 1, 1]
+    assert not _sweep_due() and len(_sweeps_asked(world)) == 1
+
+    _ask_for_sweep(world)
+    _sweep(world)
+    assert [len(_runs(survey)) for survey in surveys] == [0, 1, 1]
+
+    for survey in surveys[1:]:
+        _execute(world, survey)
+    _ask_for_sweep(world)
+    _sweep(world)
+    assert [len(_runs(survey)) for survey in surveys] == [1, 1, 1]

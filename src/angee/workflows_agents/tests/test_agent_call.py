@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
-from typing import Any
+from typing import Any, ClassVar
+from unittest.mock import patch
 
 import pytest
 from django.apps import apps
@@ -12,22 +13,23 @@ from django.core.exceptions import ValidationError
 from django.db import OperationalError
 from django.db.models.functions import Now
 from django.utils import timezone
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.profiles import ModelProfile
-from rebac import RelationshipTuple, current_actor, system_context, to_object_ref, to_subject_ref, write_relationships
+from pydantic_ai.usage import RequestUsage
+from rebac import current_actor, system_context
 
 from angee.agents.backends import InferenceDiagnostic, TransientInferenceError
-from angee.agents.models import AgentLifecycle, RuntimeStatus
+from angee.agents.models import AgentLifecycle, RuntimeStatus, normalize_inference_usage
 from angee.agents.testing.providers import make_provider
 from angee.agents_integrate_ollama.backend import OllamaInferenceBackend
 from angee.iam.testing import create_user
 from angee.workflows.context import StepContext
 from angee.workflows.definition import DefinitionInvalid
 from angee.workflows.execution import executor
-from angee.workflows.states import RunStatus, StepRunStatus
-from angee.workflows.steps import SETTLEMENT_ALLOWANCE, Step
+from angee.workflows.states import AttemptResult, RunStatus, StepRunStatus
+from angee.workflows.steps import SETTLEMENT_ALLOWANCE, Settlement, Step
 from angee.workflows.testing.drivers import load_workflow, publish_draft, run_until, start_run, step_notes
 from angee.workflows_agents.steps import AgentCall
 
@@ -36,7 +38,9 @@ pytestmark = pytest.mark.django_db(transaction=True)
 Agent = apps.get_model("agents", "Agent")
 InferenceModel = apps.get_model("agents", "InferenceModel")
 StepAttempt = apps.get_model("workflows", "StepAttempt")
+StepRecord = apps.get_model("workflows", "StepRecord")
 StepRun = apps.get_model("workflows", "StepRun")
+WorkflowRun = apps.get_model("workflows", "WorkflowRun")
 
 DECISION = {
     "type": "object",
@@ -51,6 +55,10 @@ DECISION = {
 FALLBACK = {"relevant": True, "escalate": False}
 RELEVANT = ("output", "relevant")
 ANSWER = {"relevant": False, "escalate": True, "summary": "Invented summary."}
+USAGE = RequestUsage(input_tokens=11, output_tokens=5)
+SECRET = "Invented private description."
+CAP = "The request limit was reached."
+RULE = "The rule forbids this request."
 LOCAL_PROFILE = ModelProfile(
     supports_thinking=True, supports_json_schema_output=True,
     default_structured_output_mode="native", native_output_requires_schema_in_instructions=True,
@@ -59,19 +67,20 @@ LOCAL_PROFILE = ModelProfile(
 
 
 class WorkerLost(BaseException):
-    """Leave the claim unfinished during the request, as a killed worker would."""
+    """Lose the worker after the response, before the attempt settles."""
 
 
 class ConsumeInput(BaseModel):
-    """The two flags a later node binds from the answer, declared as their consumer declares them."""
+    """A later node binds the two answer flags and optionally the request counters."""
 
     model_config = ConfigDict(extra="forbid")
     relevant: bool
     escalate: bool
+    usage: dict[str, int] = Field(default_factory=dict)
 
 
 class Consume(Step[ConsumeInput, ConsumeInput, None]):
-    """Echo the flags bound from the agent node's output."""
+    """Echo the fields bound from the agent node's output."""
 
     key = "test_agent_call_consume"
 
@@ -83,15 +92,29 @@ class Model:
     """The agent's bound model: answers each request with the next scripted reply and records it."""
 
     def __init__(self) -> None:
-        self.script: list[str | BaseException] = []
+        self.script: list[str | ModelResponse] = []
         self.requests: list[tuple[list[ModelMessage], AgentInfo, Any]] = []
 
     async def respond(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         self.requests.append((messages, info, current_actor()))
         reply = self.script.pop(0)
-        if isinstance(reply, BaseException):
-            raise reply
-        return ModelResponse(parts=[TextPart(reply)])
+        if isinstance(reply, ModelResponse):
+            return reply
+        return ModelResponse(parts=[TextPart(reply)], usage=USAGE)
+
+    @property
+    def prompt(self) -> str:
+        """The single user prompt in the only request."""
+        [(messages, _info, _acting)] = self.requests
+        [prompt] = [
+            part.content
+            for message in messages
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, UserPromptPart)
+        ]
+        assert isinstance(prompt, str)
+        return prompt
 
 
 @pytest.fixture
@@ -102,6 +125,27 @@ def model(monkeypatch: pytest.MonkeyPatch, register_step: Any) -> Model:
     bound = FunctionModel(scripted.respond, profile=LOCAL_PROFILE)
     monkeypatch.setattr(OllamaInferenceBackend, "model", lambda _backend, _handle, *, credential=None: bound)
     return scripted
+
+
+@pytest.fixture
+def private_call(register_step: Any) -> type[AgentCall]:
+    class PrivatePromptCall(AgentCall):
+        key = "test_agent_call_private"
+        agents: ClassVar[list[int]] = []
+        refusal = ""
+
+        def before_request(self, ctx: Any, agent: Any) -> str | Settlement:
+            self.agents.append(agent.pk)
+            subject = ctx.subject
+            ctx.record(subject, "Prompt source")
+            if self.refusal == "fallback":
+                return self.fallback(ctx, CAP)
+            if self.refusal == "fail":
+                return ctx.fail(RULE)
+            return f"{super().before_request(ctx, agent)}\n{subject.description}"
+
+    register_step(PrivatePromptCall)
+    return PrivatePromptCall
 
 
 def make_agent(
@@ -125,11 +169,12 @@ def make_agent(
 
 def document(
     agent: Any, *, output: Any = DECISION, fallback: Any = FALLBACK, relevant: tuple[str, ...] = RELEVANT,
+    step: str = AgentCall.key,
 ) -> Any:
     return {
         "nodes": {
             "agent": {
-                "step": "agent_call",
+                "step": step,
                 "config": {
                     "agent": str(agent.sqid),
                     "prompt_template": "Record {subject[sqid]}: {input[text]}",
@@ -167,6 +212,19 @@ def run_call(agent: Any, actor: Any, *, output: Any = DECISION) -> tuple[Any, di
     return run, rows_of(run)
 
 
+def run_as_principal(actor: Any, agent: Any, graph: Any, *, commenter: bool = True) -> tuple[Any, Any]:
+    """Give the principal a readable subject distinct from the agent it asks."""
+    workflow = load_workflow(graph, key="agent-call", actor=actor, subject_model="agents.Agent")
+    principal = workflow.user
+    with system_context(reason="tests.agent_call.principal_subject"):
+        subject = Agent.objects.create(owner=actor, name="Invented record", description=SECRET)
+        subject.system_grant_record_access("viewer", principal)
+        if commenter:
+            agent.system_grant_record_access("commenter", principal)
+    run = start_run(workflow, actor=principal, subject=subject, input={"text": "Invented text."})
+    return run_until(run), subject
+
+
 @pytest.mark.parametrize("runtime", ["pydantic", "pydantic_restricted"])
 def test_done_carries_the_answer_from_one_request_as_the_agent(
     execution: Any, model: Model, settings: Any, runtime: str,
@@ -179,16 +237,12 @@ def test_done_carries_the_answer_from_one_request_as_the_agent(
     run, rows = run_call(agent, actor)
 
     assert rows["agent"].outcome == "done"
-    assert rows["agent"].output == {"output": ANSWER}
+    assert rows["agent"].output == {"output": ANSWER, "usage": normalize_inference_usage(USAGE)}
     assert rows["consume"].input == {"relevant": False, "escalate": True}
     assert run.status == RunStatus.SUCCEEDED
-    [(messages, info, acting)] = model.requests
+    [(_messages, info, acting)] = model.requests
     assert acting == agent.principal_subject()
-    [prompt] = [
-        part.content for message in messages if isinstance(message, ModelRequest)
-        for part in message.parts if isinstance(part, UserPromptPart)
-    ]
-    assert prompt == f"Record {agent.sqid}: Invented text."
+    assert model.prompt == f"Record {agent.sqid}: Invented text."
     assert info.instructions is not None and info.instructions.startswith("Read the text and decide.")
     assert info.model_request_parameters.output_mode == "native"
     assert info.model_request_parameters.function_tools == []
@@ -196,6 +250,108 @@ def test_done_carries_the_answer_from_one_request_as_the_agent(
     assert info.model_request_parameters.thinking is (False if restricted else None)
     assert (info.model_settings or {}).get("max_tokens") == (2_048 if restricted else None)
     assert 0 < (info.model_settings or {})["timeout"] <= (AgentCall.timeout - SETTLEMENT_ALLOWANCE).total_seconds()
+
+
+def test_before_request_sends_text_it_reads_and_no_run_row_keeps_it(
+    execution: Any, model: Model, private_call: Any
+) -> None:
+    actor, _sent = execution
+    agent = make_agent(actor)
+    model.script.append(json.dumps(ANSWER))
+
+    run, subject = run_as_principal(actor, agent, document(agent, step=private_call.key))
+
+    assert run.status == RunStatus.SUCCEEDED
+    assert rows_of(run)["agent"].outcome == "done"
+    assert model.prompt == f"Record {subject.sqid}: Invented text.\n{SECRET}"
+    assert private_call.agents == [agent.pk]
+    for rows in (
+        WorkflowRun.system_queryset().filter(pk=run.pk).values("input", "output", "error"),
+        StepRun.system_queryset().filter(run=run).values("input", "output", "state", "wait_reason"),
+        StepAttempt.system_queryset().filter(step_run__run=run).values("notes", "error", "stacktrace"),
+        StepRecord.system_queryset().filter(run=run).values("label"),
+    ):
+        assert SECRET not in json.dumps(list(rows), default=str)
+
+
+@pytest.mark.parametrize("refusal", ["fallback", "fail"])
+def test_a_refusal_ends_the_step_without_a_request(
+    execution: Any, model: Model, private_call: Any, refusal: str
+) -> None:
+    actor, _sent = execution
+    agent = make_agent(actor)
+    private_call.refusal = refusal
+    model.script.append(json.dumps(ANSWER))
+
+    run, subject = run_as_principal(actor, agent, document(agent, step=private_call.key))
+
+    assert model.requests == []
+    assert private_call.agents == [agent.pk]
+    step = rows_of(run)["agent"]
+    attempt = StepAttempt.system_queryset().get(step_run=step)
+    assert attempt.effect_started_at is None
+    records = StepRecord.system_queryset().filter(step_run=step)
+    if refusal == "fallback":
+        assert step.status == StepRunStatus.SUCCEEDED
+        assert step.outcome == "no_answer"
+        assert step.output == {"output": FALLBACK, "usage": {}}
+        assert attempt.result == AttemptResult.SUCCEEDED
+        assert attempt.notes == [{"tone": "warning", "message": f"{CAP} The fallback was used."}]
+        assert records.get().object_id == subject.pk
+        assert run.status == RunStatus.SUCCEEDED
+    else:
+        assert step.status == StepRunStatus.FAILED
+        assert step.outcome == "error"
+        assert step.output == {"error": RULE}
+        assert attempt.result == AttemptResult.FAILED
+        assert attempt.error == RULE
+        assert not records.exists()
+        assert run.status == RunStatus.FAILED
+
+
+@pytest.mark.parametrize("blocked", ["no-grant", "stopped"])
+def test_before_request_runs_only_after_access_and_for_an_agent_that_can_answer(
+    execution: Any, model: Model, private_call: Any, blocked: str
+) -> None:
+    actor, _sent = execution
+    stopped = blocked == "stopped"
+    agent = make_agent(actor, status=RuntimeStatus.STOPPED if stopped else RuntimeStatus.RUNNING)
+    graph = document(agent, step=private_call.key)
+    # A premature render would mask both the access error and the blocker.
+    graph["nodes"]["agent"]["config"]["prompt_template"] = "{input[missing]}"
+
+    run, _subject = run_as_principal(actor, agent, graph, commenter=stopped)
+
+    assert private_call.agents == []
+    assert model.requests == []
+    step = rows_of(run)["agent"]
+    if stopped:
+        assert step.outcome == "no_answer"
+        assert agent.chat_blocker() in step_notes(step)[-1]["message"]
+        assert run.status == RunStatus.SUCCEEDED
+    else:
+        assert step.status == StepRunStatus.FAILED
+        assert "absent or inaccessible" in step.output["error"]
+        assert run.status == RunStatus.FAILED
+
+
+def test_a_later_node_binds_the_call_usage(execution: Any, model: Model) -> None:
+    actor, _sent = execution
+    agent = make_agent(actor)
+    graph = document(agent)
+    config = AgentCall.parse_config(graph["nodes"]["agent"]["config"])
+    schema = AgentCall.output_schema(config=config)
+    assert "usage" in schema["required"]
+    assert schema["properties"]["usage"] == {"type": "object", "additionalProperties": {"type": "integer"}}
+    assert schema["additionalProperties"] is False
+    assert AgentCall.output_schema() == {}
+    graph["nodes"]["consume"]["input"]["usage"] = {"from": "agent", "path": ["usage"]}
+    model.script.append(json.dumps(ANSWER))
+
+    run, _subject = run_as_principal(actor, agent, graph)
+
+    assert run.status == RunStatus.SUCCEEDED
+    assert rows_of(run)["consume"].input["usage"] == normalize_inference_usage(USAGE)
 
 
 def test_a_schema_with_local_definitions_is_relocated_under_output(execution: Any, model: Model) -> None:
@@ -231,7 +387,7 @@ def test_an_unusable_answer_settles_the_fallback_after_one_request(
     assert len(model.requests) == 1
     assert rows["agent"].status == StepRunStatus.SUCCEEDED
     assert rows["agent"].outcome == "no_answer"
-    assert rows["agent"].output == {"output": FALLBACK}
+    assert rows["agent"].output == {"output": FALLBACK, "usage": normalize_inference_usage(USAGE)}
     [note] = step_notes(rows["agent"])
     assert note["tone"] == "warning" and reason in note["message"]
     assert rows["consume"].input == {"relevant": True, "escalate": False}
@@ -276,7 +432,7 @@ def test_a_call_that_runs_out_of_time_keeps_its_claim_and_settles_the_fallback(
     assert renewals == [False, True], "the claim is renewed before the request and again after it"
     assert rows["agent"].status == StepRunStatus.SUCCEEDED
     assert rows["agent"].outcome == "no_answer"
-    assert rows["agent"].output == {"output": FALLBACK}
+    assert rows["agent"].output == {"output": FALLBACK, "usage": {}}
     [note] = step_notes(rows["agent"])
     assert InferenceDiagnostic.TEMPORARY_FAILURE.message in note["message"]
     assert run.status == RunStatus.SUCCEEDED
@@ -284,16 +440,19 @@ def test_a_call_that_runs_out_of_time_keeps_its_claim_and_settles_the_fallback(
 
 @pytest.mark.parametrize(("lost", "settled"), [(1, True), (2, False)], ids=["retry-answers", "both-lost"])
 def test_a_lost_worker_is_followed_by_one_more_attempt(
-    execution: Any, model: Model, lost: int, settled: bool,
+    execution: Any, model: Model, lost: int, settled: bool, caplog: pytest.LogCaptureFixture,
 ) -> None:
     actor, _sent = execution
     agent = make_agent(actor)
-    model.script.extend([WorkerLost() for _ in range(lost)] + [json.dumps(ANSWER)])
+    first_usage = RequestUsage(input_tokens=7, output_tokens=2)
+    caplog.set_level("INFO", logger="angee.agents.usage")
+    first = ModelResponse(parts=[TextPart(json.dumps(FALLBACK))], usage=first_usage)
+    model.script.extend([first, json.dumps(ANSWER)])
     run = start_call(agent, actor)
     row = StepRun.system_queryset().get(run=run, node_key="agent")
 
     for _attempt in range(lost):
-        with pytest.raises(WorkerLost):
+        with patch.object(StepContext, "renew", side_effect=WorkerLost), pytest.raises(WorkerLost):
             executor.execute(row.pk)
         with system_context(reason="tests.agent_call.expire_lost_claim"):
             with system_context(reason="fixtures.load"):
@@ -311,13 +470,17 @@ def test_a_lost_worker_is_followed_by_one_more_attempt(
     )
     if settled:
         assert attempts == ["timed_out", "succeeded"]
-        assert rows["agent"].outcome == "done" and rows["agent"].output == {"output": ANSWER}
+        assert rows["agent"].outcome == "done"
+        assert rows["agent"].output == {"output": ANSWER, "usage": normalize_inference_usage(USAGE)}
         assert run.status == RunStatus.SUCCEEDED
     else:
         assert attempts == ["timed_out", "timed_out"]
         assert rows["agent"].status == StepRunStatus.FAILED
         assert run.status == RunStatus.FAILED
-    assert len(model.requests) == lost + int(settled)
+    assert len(model.requests) == 2
+    assert [event.usage for event in caplog.records if event.name == "angee.agents.usage"] == [
+        normalize_inference_usage(first_usage), normalize_inference_usage(USAGE),
+    ]
 
 
 @pytest.mark.parametrize(("unusable", "reason"), [
@@ -344,7 +507,7 @@ def test_an_agent_that_cannot_answer_settles_the_fallback_without_a_request(
 
     assert model.requests == []
     assert rows["agent"].outcome == "no_answer"
-    assert rows["agent"].output == {"output": FALLBACK}
+    assert rows["agent"].output == {"output": FALLBACK, "usage": {}}
     assert reason in step_notes(rows["agent"])[-1]["message"]
     assert run.status == RunStatus.SUCCEEDED
 
@@ -355,19 +518,9 @@ def test_an_agent_commenter_grant_lets_the_workflow_principal_call_the_agent(
 ) -> None:
     actor, _sent = execution
     agent = make_agent(actor)
-    workflow = load_workflow(document(agent), key="agent-call", actor=actor, subject_model="agents.Agent")
-    principal = workflow.user
-    with system_context(reason="tests.agent_call.principal_subject"):
-        record = Agent.objects.create(owner=actor, name="Invented record")
-        record.system_grant_record_access('viewer', principal)
-    if declared:
-        # The install grant targets the workflow service user.
-        write_relationships([RelationshipTuple(
-            resource=to_object_ref(agent), relation="commenter", subject=to_subject_ref(principal),
-        )])
     model.script.append(json.dumps(ANSWER))
 
-    run = run_until(start_run(workflow, actor=principal, subject=record, input={"text": "Invented text."}))
+    run, _subject = run_as_principal(actor, agent, document(agent), commenter=declared)
     rows = rows_of(run)
 
     if declared:
@@ -417,12 +570,7 @@ def test_a_run_without_a_subject_asks_with_only_its_input(
 
     assert rows["agent"].outcome == "done"
     assert run.status == RunStatus.SUCCEEDED
-    [(messages, _info, _acting)] = model.requests
-    [prompt] = [
-        part.content for message in messages if isinstance(message, ModelRequest)
-        for part in message.parts if isinstance(part, UserPromptPart)
-    ]
-    assert prompt == "Decide: Invented text."
+    assert model.prompt == "Decide: Invented text."
 
 
 def test_a_subject_template_in_a_run_without_a_subject_fails_readably(execution: Any, model: Model) -> None:
@@ -454,12 +602,7 @@ def test_named_inputs_take_each_value_from_its_own_source(execution: Any, model:
     run = run_until(start_run(workflow, actor=actor, input={"text": "Invented text."}))
 
     assert run.status == RunStatus.SUCCEEDED
-    [(messages, _info, _acting)] = model.requests
-    [prompt] = [
-        part.content for message in messages if isinstance(message, ModelRequest)
-        for part in message.parts if isinstance(part, UserPromptPart)
-    ]
-    assert prompt == "Focus tools: Invented text."
+    assert model.prompt == "Focus tools: Invented text."
 
 
 @pytest.mark.parametrize("change", ["undeclared", "missing", "reserved"])

@@ -55,7 +55,7 @@ on:
         description: Release version of the angee CLI the stack lane installs (without the v prefix).
         required: false
         type: string
-        default: "0.29.1"
+        default: "0.30.0"
       consumer-sources:
         description: JSON array of additional addon sources with repository, path (sibling slot), and ref.
         required: false
@@ -115,7 +115,7 @@ env:
     tests/test_agent_stack_root_policy.py tests/test_agent_work_state_policy.py
   FRAMEWORK_QUALITY_TESTS: >-
     tests/test_patch_targets.py tests/test_runtime_image.py tests/test_messaging_system_mail_callers.py tests/test_packaging.py
-    tests/test_stack.py tests/test_layering.py tests/test_resource_fixtures.py
+    tests/test_stack.py tests/test_layering.py tests/test_rebac_boundary.py tests/test_resource_fixtures.py
   FRAMEWORK_TEMPLATE_METADATA_NODES: >-
     tests/test_addon_templates.py::test_repository_template_renders_a_consumer_addon_root
     tests/test_stack_templates.py::test_every_stack_renders_shared_root_agent_instructions
@@ -561,6 +561,9 @@ jobs:
           import xml.etree.ElementTree as ET
 
           cases = list(ET.parse(sys.argv[1]).getroot().iter("testcase"))
+          for case in cases:
+              for metric in case.findall("properties/property[@name='journal_benchmark']"):
+                  print("Agent turn journal benchmark", metric.get("value"))
           skipped = sum(case.find("skipped") is not None for case in cases)
           assert cases and not skipped, f"expected executed PostgreSQL tests, got tests={len(cases)}, skipped={skipped}"
           PY

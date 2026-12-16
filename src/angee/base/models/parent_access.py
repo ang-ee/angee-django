@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
@@ -22,11 +22,17 @@ from rebac.types import SubjectRef
 
 from angee.base.permissions import candidate_relationships, declared_rebac_definition, effective_rebac_definition
 
+if TYPE_CHECKING:
+    from angee.base.models.base import AngeeModel as _ParentAccessBase
+    from angee.base.querysets import AngeeQuerySet
+else:
+    _ParentAccessBase = models.Model
+
 PARENT_READ_REASON = "base.parent.read"
 """Read-only delivery after native policy or a bounded parent proof."""
 
 
-class ParentAccessMixin(models.Model):
+class ParentAccessMixin(_ParentAccessBase):
     """A child whose declared permissions follow one stored generic parent.
 
     ``parent_field`` names the canonical pointer. ``parent_permissions`` maps a
@@ -81,7 +87,7 @@ class ParentAccessMixin(models.Model):
     def parent_types(cls) -> frozenset[str]:
         """The installed policy owns which concrete types may supply the parent."""
 
-        definition = backend().schema().get_definition(model_resource_type(cls))
+        definition = effective_rebac_definition(cls)
         if definition is None:
             return frozenset()
         return frozenset(
@@ -134,12 +140,13 @@ class ParentAccessMixin(models.Model):
         if permission in cls.direct_permissions or permission in cls.conditional_permissions:
             return False
         schema = backend().schema()
-        resource_type = model_resource_type(cls)
-        definition = schema.get_definition(resource_type)
-        term = find_permission(definition, permission) if definition is not None else None
+        definition = effective_rebac_definition(cls, schema=schema)
+        if definition is None:
+            return False
+        term = find_permission(definition, permission)
         if term is None or permission not in cls.parent_permissions:
             return False
-        sources = permission_sources(schema, resource_type, permission)
+        sources = permission_sources(schema, definition.resource_type, permission)
         if sources.direct_relations or sources.builtins:
             return False
         applicable = set()
@@ -188,13 +195,13 @@ class ParentAccessMixin(models.Model):
         actor: Any,
         permission: str,
         *,
-        parents: models.QuerySet | None = None,
+        parents: AngeeQuerySet | None = None,
     ) -> models.Q:
         """Compile ordinary reads natively; a supplied parent set stays a scoped subquery."""
         if parents is None:
             return backend().queryset_filter(model=cls, subject=actor, action=permission, using=rows.db)
         pointer = cls.parent_pointer()
-        ct_column = cls._meta.get_field(pointer.ct_field).attname
+        ct_column = cast(models.ForeignKey, cls._meta.get_field(pointer.ct_field)).attname
         admitted = models.Q(pk__in=[])
         model = parents.model
         if model_resource_type(model) not in cls.parent_types():
@@ -227,6 +234,7 @@ class ParentAccessMixin(models.Model):
         actor, unscoped = self.effective_actor(strict=True)
         if unscoped:
             return CheckResult.has(reason="unscoped")
+        assert actor is not None  # Strict scoped resolution raises for a missing actor.
         if self._state.adding:
             if consistency is not None:
                 # The native unsaved-create check uses this same backend validation.

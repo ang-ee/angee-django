@@ -100,7 +100,7 @@ from angee.graphql.capabilities import held_permissions
 from angee.graphql.mixins import ImplementationChoicesMixin
 from angee.integrate import fields as credential_fields
 from angee.integrate.constants import DISCOVERY_ATTEMPT_LIMIT, DISCOVERY_TASK, DISCOVERY_TASK_EXPIRES
-from angee.integrate.credentials import CredentialKind, CredentialKindHandler
+from angee.integrate.credentials import CredentialKind, CredentialKindHandler, credential_liveness
 from angee.integrate.discovery import ConnectionDiscovery, DerivedCredential
 from angee.integrate.errors import (
     INTEGRATION_FAILURE_MESSAGE,
@@ -2144,7 +2144,10 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
             refresh_value = str(current.reveal().get("refresh_token") or "")
             oauth_client = current.oauth_client
             assert oauth_client is not None  # ``refreshable`` requires the OAuth client.
-            tokens = OAuthClientProtocol(oauth_client).refresh_token(refresh_token=refresh_value)
+            client = OAuthClientProtocol(oauth_client)
+            if require_live := credential_liveness.get():
+                require_live()
+            tokens = client.refresh_token(refresh_token=refresh_value)
             # The response fully describes the new token; the upsert keeps the stored
             # refresh token when a provider does not rotate it.
             return dict(tokens)
@@ -2189,7 +2192,12 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
             raise RuntimeError("Credential renewal requires autocommit.")
         rows = type(self).objects.sudo(reason="integrate.credential.renewal")
         with task_lock(record_lock_key(self._meta.label_lower, self.pk, "refresh"), blocking=True):
+            require_live = credential_liveness.get()
+            if require_live is not None:
+                require_live()
             current = rows.select_related("oauth_client").get(pk=self.pk)
+            if require_live is not None:
+                require_live()
             if not due(current):
                 self.refresh_from_db()
                 return None
@@ -3274,7 +3282,7 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
     _capabilities = ReaderBatch("prepare_capabilities")
     _capability_answers = ReaderMemo("_integration_capabilities")
 
-    def capability_models(self) -> tuple[type[Integration], ...]:
+    def capability_models(self) -> tuple[type[Self], ...]:
         """Candidate types in the same precedence used by detail and page reads."""
 
         declared = self.declared_concrete_model()
@@ -6849,12 +6857,17 @@ class RecordLink(
         associations. The statement writer always calls this on a freshly loaded receipt.
         """
 
-        targets = set(
-            type(self)._base_manager.filter(parent=self, target_content_type__isnull=False)
-            .exclude(target_object_id=None)
+        children = (
+            type(self)
+            ._base_manager.filter(
+                parent=self,
+                target_content_type__isnull=False,
+                target_object_id__isnull=False,
+            )
             .values_list("target_content_type_id", "target_object_id")
         )
-        if self.target_content_type_id is not None:
+        targets = cast(set[tuple[int, str]], set(children))
+        if self.target_content_type_id is not None and self.target_object_id is not None:
             targets.add((self.target_content_type_id, self.target_object_id))
         return targets
 

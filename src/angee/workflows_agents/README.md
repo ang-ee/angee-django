@@ -45,18 +45,44 @@ Operator Retry asks again with another turn whose prompt ends with that reason.
 A continued session (input `session`) stays open when the run fails, so the
 retry posts on it, and the reason keeps it from repeating the same prompt.
 
-`AgentSession.post` queues `agents.run_session` after commit. The workflow watches
-that turn and retains its ids in the checkpoint, so waking does not post again.
-Only status changes wake the step; transcript flushes do not. A watch-only
-registration observes the turn without adding an admission trigger source.
-Config `timeout` defaults to the worker task time budget plus two minutes for
-queueing. A pending turn is re-enqueued at most twice, with a fresh deadline for
-each delivery. Celery expiry ends the previous delivery before a replacement
-can execute, so queue backlogs do not accumulate executable copies. First
-observation of a claimed turn (running or awaiting approval) starts a separate
-execution deadline. Exhaustion or a claimed turn past its deadline cancels it as
-the run actor and fails readably. Provider failure and Stop also fail. Operator Retry posts another turn
-on the retained session while it remains open, or starts a new session after cleanup.
+`AgentSession.post` reserves a delivery when the turn reaches the head of
+an idle queue. The workflow watches changes to turn status and keeps the
+session and turn ids in its checkpoint. Transcript updates do not wake the
+step. The watch adds no admission trigger source.
+
+A post binds its turn to the run's current generation and a single admission
+deadline, normally the worker time budget plus two minutes. Repair resends
+lost deliveries without renewing the window. The [claim](../agents/README.md#turn-admission)
+checks the run and deadline before starting. A pending turn at the step
+deadline is canceled and the step fails. First observation of running or
+legacy awaiting approval starts a separate execution budget. Overrunning
+that budget requests Stop and fails the step. Check effects before retrying.
+
+The persisted refusal determines what the step reports, regardless of wake
+time. A late start reports that the turn did not start before its deadline.
+A revoked start reports that the run ended. Unverified work reports the
+upgrade and asks the operator to retry. A user Stop always reports cancellation.
+Reopening the run never renews earlier turns. Operator Retry of a failed
+conversation posts a fresh turn under the new generation.
+
+On observing `STOPPING`, the step records `stopping_since` once and watches
+for cancellation through the 60-second grace plus 30 seconds. It leaves the
+original deadline alone and starts no execution budget. Cancellation or the
+end of that observation period fails the wait. Operator Retry posts a new
+turn behind any stopping predecessor on an open session, or starts a new
+conversation after closure.
+
+Settlement stops and run cleanup share one [run-lock scope](../workflows/signals.py).
+Before commit the bridge checks the recorded terminal generations, skips
+rolled-back endings and releases the whole tree once. It closes owned
+sessions and stops only the run's turns on continued sessions. A busy lock
+rolls back the transaction. If cleanup fails, the generation still protects
+pending turns, including after deletion of the run or its step records.
+
+Existing bridge hosts must install [W2 before A2](../agents/README.md#prepare-project-history).
+W2 binds only provably uninterrupted pending work. It quarantines other
+unverified turns and latches their watches. Direct upgrades from 4a also
+need W1 to restore the original delivery markers and latch settled watches.
 
 The run actor needs `comment` on the agent. Its owner or manager grants the
 `commenter` relation to a named user, including a workflow's service user.
@@ -79,65 +105,101 @@ For comment responding, the workflow's service user holds channel `comment`
 while the agent holds read access and read tools. The `workflows_posts` step
 owns scheduling the completed answer.
 
-Sessions retain replay history for explicit continuation. When a run finishes,
-whatever its outcome, it closes all sessions it created and cancels their open
-turns. Deferred cancellation, including subject deletion, waits until its task
-owns the run locks before cleanup. Explicitly continued sessions stay open;
-cleanup cancels only open turns that this run created on them. Cleanup receivers
-are idempotent, and each receiver's failure is logged and isolated in a savepoint
-so the terminal write and other receivers can finish.
+Sessions retain replay history for explicit continuation. Deferred
+cancellation, including subject deletion, waits until its task owns the
+run locks before cleanup.
 
 Native flow and recovery cases are in `tests/native_workflows_posts.py`, collected
 through the `posts` profile of `tests/test_composed_workflows.py` on SQLite and PostgreSQL.
 
 ## Agent call
 
-`agent_call` is an IO step that asks one agent once for a JSON object and
-returns it as `{"output": <object>}`. It opens no session, keeps no history and
-offers no tools, whatever tools the agent has selected. Config:
+`agent_call` is an IO step that asks one agent once for a JSON object. It
+returns `{"output": <object>, "usage": <counters>}`. It opens no session,
+keeps no history and offers no tools, whatever tools the agent has selected.
+Configure these four fields.
 
-- `agent`: the agent's public id, as `start_conversation` selects it;
-- `prompt_template`: plain format text over `subject` (`type`, `sqid`) and the
-  bound `input` data, rendered as `start_conversation` renders it; the run needs
-  a subject;
-- `output`: a JSON schema of type object that the answer must satisfy;
-- `fallback`: the object used when there is no valid answer; it must be valid
-  under `output`.
+- `agent` selects the agent by public id, just as `start_conversation` does.
+- `prompt_template` uses the same plain text formatting as `start_conversation`.
+  It can use the bound `input` and, when the run has a subject, its identity
+  (`subject[type]` and `subject[sqid]`).
+- `output` declares the JSON object schema the answer must satisfy.
+- `fallback` supplies an object valid under `output` when there is no valid answer.
 
 For example, `output: {type: object, properties: {relevant: {type: boolean}},
 required: [relevant]}` with `fallback: {relevant: false}`. Publication refuses
 an `output` that is not an object schema and a `fallback` it does not accept.
-The step's output schema nests `output` under `output`, so a later node binds a
-field as `{from: <node>, path: [output, relevant]}` and publication checks that
-binding against the configured schema; schemas compare by exact structure, so
-declare a bound field exactly as its consumer declares it.
+Later nodes bind a field as `{from: <node>, path: [output, relevant]}` or the
+counter object as `{from: <node>, path: [usage]}`. Publication checks these
+bindings by exact schema structure. Declare each field as its consumer does.
+A zero counter is omitted, so a path such as `[usage, tool_calls]` can be
+absent. A `map` collects usage per item. Older rows have no `usage` field.
+Reprocessing that reuses such a row leaves the binding absent.
 
-Outcomes, both successful: `done` carries the model's answer; `no_answer`
-carries the fallback when the agent cannot answer: its runtime does not run in
-process or is not running, it has no model, its deployment is not approved or
-its credential cannot be used, its inference configuration is invalid, the
-provider fails or times out, or the answer is not a JSON object or does not
-match `output`. A warning note on the step says which. The step fails instead
-only when the run actor or the version's publisher lacks `comment` on the agent
-(the named grant described under Conversations).
+**Before the request.** Once the run actor and version publisher both have
+`comment` on the agent and `agent.chat_blocker()` allows the call,
+[`AgentCall.before_request(ctx, agent)`](steps.py) runs as the run actor.
+The default renders the template. A blocked agent takes the fallback even
+if the template is broken. To override the hook, register a subclass with
+its own step key and label. Return the prompt, optionally building on
+`super().before_request(ctx, agent)`, or refuse with
+`self.fallback(ctx, reason)` for `no_answer` or `ctx.fail(reason)` for failure.
+Either refusal ends the attempt before claim renewal, the effect marker or
+any request.
+
+The hook runs once per attempt, so a retry after a lost worker runs it again.
+Limit it to reads and staging with `ctx.record` or `ctx.note`. Keep it short.
+Time spent in the hook comes out of the worker's remaining IO budget and
+can shorten the request timeout.
+
+**Prompt privacy.** Bind text directly when every run reader may see it.
+Step inputs and upstream outputs are visible to them. When the prompt needs
+text they must not see, keep it out of those rows. Bind only record references
+and read the text in the hook with `ctx.subject` or `ctx.load` under ordinary
+read access, never `reference=True`. The step does not store the prompt.
+Keep record labels, reasons, notes and exception messages safe for run readers.
+The model can echo prompt text into a free-text field in `StepRun.output`.
+For private prompts, the workflow author should prefer booleans and enums
+in the `output` schema.
+
+**Outcomes.** Both `done` (the answer) and `no_answer` (the fallback) succeed.
+A warning note explains which condition led to `no_answer`.
+
+- The hook chose the fallback.
+- The runtime is stopped or runs out of process, the agent has no model,
+  the deployment lacks approval, the credential is unusable or the inference
+  configuration is invalid.
+- The provider failed or timed out.
+- The response could not be decoded as a JSON object or did not match `output`.
+
+The step fails with `{"error": <reason>}` and no `usage` if the run actor or
+version publisher lacks the [named `comment` grant](#conversations), the hook
+returns `ctx.fail(reason)` or an exception such as a template error escapes.
 
 The step asks through `Agent.infer`, one `InferenceModel.infer` request made as
 the agent's principal with the agent's own model and credential, its
-instructions, its runtime's request settings (`AgentRuntime.model_settings`;
-the restricted runtime turns thinking off and caps output) and a request
-timeout. The deployment is checked again just before the request. `infer`
-decodes the object and records usage, also for an answer the step then
-rejects; the step validates the object against `output`.
+instructions, its runtime's request settings (`AgentRuntime.model_settings`)
+and a timeout. The restricted runtime turns thinking off and caps output.
+The deployment is checked again just before the request.
+
+`infer` records usage through [`normalize_inference_usage`](../agents/models.py)
+before decoding the response. The step keeps those non-zero integer counters
+in `usage` alongside the answer or the fallback, including when the response
+is cut short, cannot be decoded or fails validation against `output`. Every
+response counts as one request even if the provider reports no token counts.
+`usage: {}` means the step received no response.
 
 The claim lasts up to ten minutes, because a local model may first have to load
 or finish the requests before this one, and less where the worker's time
 budget is shorter. The request times out two minutes before the claim ends
 (half of a shorter claim), and the step renews its claim after the request, so
-a late answer still settles; a renewal that meets a database error is logged
-and the step settles on the claim left. The step is `effect_idempotent` and
-makes up to two attempts: when the worker is lost during the request, the
-reaper times the attempt out and a second attempt asks the model again. If the
+a late answer still settles. If renewal hits a database error, the step logs
+it and settles on the remaining claim. The step is `effect_idempotent` and
+makes up to two attempts. If the worker is lost before settlement, the reaper
+times the attempt out and a second attempt asks the model again. If the
 second attempt is lost as well, the step fails and the run stops there.
+Only the attempt that settles contributes counters to the step. An earlier
+attempt's usage may still appear in the `angee.agents.usage` log.
 
 Cases are in `tests/test_agent_call.py`, on this addon's host with the
 Pydantic AI runtime and a `FunctionModel`.

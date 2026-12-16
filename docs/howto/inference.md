@@ -159,6 +159,9 @@ provider ids in the response are retained evidence, not stable hash or reuse key
 [`normalize_inference_usage`](../../src/angee/agents/models.py) is the one
 usage projection for direct requests and agent sessions. It emits non-zero
 `input_tokens`, `output_tokens`, `tokens`, `requests`, and `tool_calls` values.
+The [`agent_call` step](../../src/angee/workflows_agents/README.md#agent-call)
+keeps a request's counters in its output's `usage`, even when the response
+leads to the fallback.
 
 The independent [`extraction`](../../src/angee/extraction/README.md) domain
 uses `InferenceModel.infer` for grounded recognition and mapping. Its

@@ -34,6 +34,9 @@ from angee.workflows.states import (
 STEP_OUTPUT_MAX_BYTES = 2 * 1024 * 1024
 """The largest output one step run keeps, as canonical JSON; a map multiplies it by its items."""
 
+DEFAULT_DATABASE_TIMEOUT = timedelta(seconds=30)
+DEFAULT_IO_TIMEOUT = timedelta(minutes=5)
+
 SETTLEMENT_ALLOWANCE = timedelta(minutes=2)
 """How much of an IO claim a long external call leaves for settling its answer, at most half the step's timeout."""
 
@@ -49,6 +52,10 @@ class Retryable(Exception):
 
 class Superseded(Exception):
     """An attempt lost its fence; its settlement and further effects are forbidden."""
+
+
+class AttemptInterrupted(Exception):
+    """A worker stopped at an IO boundary where the attempt can safely yield."""
 
 
 class StepMode(StrEnum):
@@ -190,6 +197,14 @@ class Fail(Settlement):
 
 
 @dataclass(frozen=True)
+class _Interrupted(Fail):
+    """Discard staged evidence while retaining the settlement's numbered claim fence."""
+
+    def transition(self, rows: Any, step_run: Any, attempt: Any) -> int:
+        return rows.interrupt_attempt(step_run)
+
+
+@dataclass(frozen=True)
 class Ask(Settlement):
     """One question whose concerns use the run's reference map when applicable.
 
@@ -280,6 +295,16 @@ class AttemptRecord:
         return cls(settlement)
 
     @classmethod
+    def interrupted(cls, *, diagnostic_error: str | None = None, stacktrace: str = "") -> AttemptRecord:
+        """Close a stopped attempt without spending a retry."""
+        return cls(
+            _Interrupted(),
+            result=cast(AttemptResult, AttemptResult.INTERRUPTED),
+            diagnostic_error=diagnostic_error,
+            stacktrace=stacktrace,
+        )
+
+    @classmethod
     def failure(
         cls, error: str, *, diagnostic_error: str | None = None, stacktrace: str = "",
         retryable: bool = False, timed_out: bool = False, retry_reason: str = "",
@@ -320,13 +345,12 @@ class Step[I, O, C](ImplBase):
     """Outcomes whose persisted output is the empty object, independent of O."""
     subject: ClassVar[str | None] = None
     mode: ClassVar[StepMode] = StepMode.DATABASE
-    timeout: ClassVar[timedelta] = timedelta(seconds=30)
+    timeout: ClassVar[timedelta] = DEFAULT_DATABASE_TIMEOUT
     """Per-statement DATABASE limit or whole-attempt IO deadline.
 
-    Changing mode without declaring timeout selects that mode's default: 30
-    seconds for DATABASE, five minutes for IO. Subclasses retain custom limits
-    while inheriting the same mode. IO deadlines must remain strictly below the
-    selected scheduler's IO budget.
+    Changing mode without declaring timeout selects that mode's default.
+    Subclasses retain custom limits while inheriting the same mode. IO deadlines
+    must remain strictly below the selected scheduler's IO budget.
     """
     lock_timeout: ClassVar[timedelta | None] = None
     """How long a DATABASE body waits for a row lock; ``None`` waits as long as a statement may run.
@@ -351,7 +375,7 @@ class Step[I, O, C](ImplBase):
         if not isinstance(cls.mode, StepMode):
             raise ImproperlyConfigured("A step mode must be DATABASE or IO.")
         if "timeout" not in cls.__dict__ and cls.mode != cast(type[Step], super(cls, cls)).mode:
-            cls.timeout = timedelta(minutes=5) if cls.mode == StepMode.IO else Step.timeout
+            cls.timeout = DEFAULT_IO_TIMEOUT if cls.mode == StepMode.IO else Step.timeout
         cls.outcomes = validate_value(dict[Outcome, str], cls.outcomes, field="outcomes")
         for base in get_original_bases(cls):
             origin = get_origin(base)

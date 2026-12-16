@@ -1,5 +1,6 @@
 """Celery transport for committed workflow identifiers."""
 
+import logging
 from datetime import timedelta
 
 from celery.exceptions import SoftTimeLimitExceeded
@@ -7,11 +8,12 @@ from django.conf import settings
 from django.db import transaction
 from rebac import system_context
 
+from angee.jobs.autoconfig import control_queue
 from angee.jobs.enqueue import enqueue_task
 from angee.jobs.timeouts import task_time_budget
 from angee.workflows.execution import executor
 from angee.workflows.scheduling import ExecutionLimits
-from angee.workflows.transactions import isolate_failure
+from angee.workflows.transactions import RECOVERY_LOCK_TIMEOUT, atomic_with_lock_timeout, isolate_failure
 from angee.workflows_celery.constants import (
     CANCEL_TASK,
     EXECUTE_TASK,
@@ -20,13 +22,14 @@ from angee.workflows_celery.constants import (
     WAKE_RUN_TASK,
 )
 
+logger = logging.getLogger(__name__)
 DELIVERY_AGE = timedelta(seconds=60)
 DELIVERY_RETURN_WAIT = timedelta(milliseconds=100)
-DELIVERY_BATCH_LIMIT = 1000
+DELIVERY_BATCH_LIMIT = 25
 
 
 def workflow_queue() -> str | None:
-    """The queue every workflow task goes to, so a busy default queue never holds a run back; none uses the default."""
+    """The optional execution and wake queue, falling back to Celery's default."""
     return getattr(settings, "ANGEE_WORKFLOW_QUEUE", None) or None
 
 
@@ -55,13 +58,20 @@ class CeleryScheduler:
     def redispatch(self) -> int:
         """Reserve the oldest available deliveries under run then step locks."""
         count = 0
-        with transaction.atomic(), system_context(reason="workflows.delivery.redispatch"):
+        with atomic_with_lock_timeout(RECOVERY_LOCK_TIMEOUT), system_context(reason="workflows.delivery.redispatch"):
             steps = executor.step_model.objects
-            for step_run_id, stamp in steps.overdue_deliveries(DELIVERY_AGE, limit=DELIVERY_BATCH_LIMIT):
+            batch = steps.overdue_deliveries(DELIVERY_AGE, limit=DELIVERY_BATCH_LIMIT)
+            for step_run_id, stamp in batch:
                 with isolate_failure(f"delivery recovery for step {step_run_id}"):
                     if steps.reserve_delivery(step_run_id, stamp, age=DELIVERY_AGE):
                         self._enqueue_execute(step_run_id)
                         count += 1
+            if len(batch) == DELIVERY_BATCH_LIMIT:
+                logger.info(
+                    "Workflow redispatch cap %s reached, %s overdue deliveries left.",
+                    DELIVERY_BATCH_LIMIT,
+                    steps.ready_for_delivery(age=DELIVERY_AGE).count(),
+                )
         return count
 
     @staticmethod
@@ -81,4 +91,4 @@ class CeleryScheduler:
         )
 
     def cancel(self, run_id: int, actor: str | None) -> None:
-        enqueue_task(CANCEL_TASK, kwargs={"run_id": run_id, "actor": actor}, robust=True)
+        enqueue_task(CANCEL_TASK, kwargs={"run_id": run_id, "actor": actor}, queue=control_queue(), robust=True)

@@ -23,6 +23,10 @@ When extending a generated manager, bind native `Manager.from_queryset(...)`
 to a module-level name before using it as a class base, as in
 [`AngeeManager`](../../src/angee/base/managers.py). Leave that assignment inferred:
 direct class-base calls and `Any` annotations bypass django-stubs' native factory hook.
+[Angee's typing plugin](../../src/angee/base/typing.py) uses that same factory
+for trash scopes and [`system_queryset()`](../../src/angee/base/models/persistence.py).
+A mixin that needs a richer host should declare it under `TYPE_CHECKING` while
+retaining its runtime bases and cooperative `super()` calls.
 
 ## Django-Native Rule
 
@@ -143,6 +147,11 @@ Use these owners instead of maintaining another contract in an addon:
   once. Replays recheck authority and validate the original setup-receipt fingerprint;
   they do not reset later edits. Resume existing partial rows through their
   owners instead of issuing independent browser writes.
+- REBAC subject enumeration can yield a `WildcardSubject` with exclusions.
+  Use [`actor_user_id`](../../src/angee/base/permissions.py) for a single user
+  key. A wildcard audience has none. Only pass concrete
+  `SubjectRef` values to `resolve_subjects`. See [the reader projection](../../src/angee/iam/schema.py)
+  and [the workflow preview](../../src/angee/workflows/triggers.py).
 - Actor summary fields compose native SQL scopes before counting. Proposals'
   [`clarification_waiting_users`](../../src/angee/proposals/models.py) owns
   both recipient projections and attention counts, so hidden questions and
@@ -971,8 +980,7 @@ data through REBAC, never a queryset bypass.
   native schema-operation scope and retains any caller-owned evaluator. Owner write
   verbs use `parent_write` with an allow-listed persistence reason, after binding a
   candidate's canonical parent. Keep the full `.zed` rule
-  as the equivalence oracle. More than six `parent__*` arrow arms require
-  this owner (`angee.E054`); qualified permission names use `<closed verb>__<qualifier>`.
+  as the equivalence oracle. Qualified permission names use `<closed verb>__<qualifier>`.
   Extend a verb and its mapped direct permission together when adding a native
   arm. The composed-schema check [`angee.E056`](../../src/angee/base/checks.py)
   requires every verb mapped by `parent_permissions`, `direct_permissions` or
@@ -1349,7 +1357,10 @@ declarations keep their shared-pk owner. An aspect whose precedence leaves PERSO
 out belongs to its native owner: a person's save writes those fields as an ordinary
 save. A person's create states no group whose values are all empty; clearing a
 field later is an edit and is stated. Retained statements protect their subject and
-every row they name from deletion, so a subject whose local rows stay deletable sets
+every row they name from deletion. A subject owner whose own hard deletion is admitted
+overrides `StatementsMixin.statement_purge_blocker()` and purges the subject's own rows and withdrawn claims
+first ([`purge_statements`](../../src/angee/provenance/statements.py)); everything else
+keeps the retained default. A subject whose local rows stay deletable sets
 `StatementsMixin.person_stances_once_stated`: a person's save states nothing until
 the row carries a statement (`carries_statements()`). Known debt: the first source
 assertion on such a row applies over its local values even from a plain stream,
@@ -1391,7 +1402,9 @@ non-ASCII space pads.
 [`ChecklistMixin`](../../src/angee/checklists/models.py) declares a model's checks:
 the `checklist()` classmethod lists ordered categories and items, which composed
 donors extend through `super()`. `checklist_revision_expression()` names the
-record's content token. Results are append-only rows recorded with their evidence
+record's content token, which covers the versions of the check logic each donor
+declares (`Checklist.extend(logic_versions=...)`), bumped with a change of that
+logic. Results are append-only rows recorded with their evidence
 through [`ChecklistResultManager.record`](../../src/angee/checklists/managers.py),
 their one insert path. A checked record never carries a second status field.
 [`ChecklistStatuses`](../../src/angee/checklists/managers.py) is the one status rule.
@@ -1475,7 +1488,9 @@ interactive shells keep the command boundary); a bridge live-session run through
 [`run_bridge_session_job`](../../src/angee/integrate/session_runner.py). A
 boundary stores one changeset row per writing thread and actor under its shared
 facts, so `copy_context().run` in a worker pool and a per-event actor loop
-attribute exactly. A response status of 400 or more, a GraphQL result with
+attribute exactly. [MCP operations](../../src/angee/provenance/README.md#boundaries)
+restrict captures and refinements to the owning connection.
+A response status of 400 or more, a GraphQL result with
 `errors` (marked by the [provenance result receiver](../../src/angee/provenance/graphql.py)) or an
 exception closes the rows as failed. Tests inherit a boundary from the root
 `conftest.py`; modules marked `entrypoint_boundaries` exercise the production ones.
@@ -1594,6 +1609,11 @@ those models ([shared test graph](../../tests/models.py)).
   Transition bodies assign companion field names to
   `StateTransitionsMixin.transition_fields`; `save_state` writes them with the
   state and resets the collection even on failure. Never delete this attribute.
+  `save_state` checks the source under a row lock and raises `TransitionNotAllowed`
+  if another transition won the race. For a batch, use the declaration's
+  `lock_rows(queryset)` context to lock all rows in primary-key order before
+  any write. Use each returned instance as the sole writer of that state in
+  the scope. Its first save of the guarded field reuses the locking read.
   Guards follow Django's final concrete fields, including inherited and deferred
   columns. See [seeded transition state](#seeded-transition-state) for initialization.
   Reload committed state through `AngeeModel.refresh_from_db`, or copy loaded
@@ -1773,10 +1793,6 @@ those models ([shared test graph](../../tests/models.py)).
   outside its scope. Compose `HierarchyQuerySet` before every other queryset
   guard, including on secondary managers; the base `angee.E021` check rejects
   ordering or `update` overrides that path maintenance would bypass.
-  `StateField` transitions guarded by `save_state` get an
-  optimistic-concurrency guard for free: the committed source is re-read under the
-  same lock before the write, so a lost race raises `TransitionNotAllowed` instead
-  of double-applying (e.g. double-posting a ledger).
 - **`MembershipDecisionMixin` owns plain roster decisions, not provenance.**
   A subclass that needs REBAC side effects overrides the transition; never add
   REBAC writes to the shared mixin.
@@ -2329,16 +2345,21 @@ with no lock owner.
 
 ### Direct record access
 
-All admitted tuple grants and revocations go through
-[`write_grants`](../../src/angee/base/grants.py), with a named origin. Callers keep
+All admitted tuple grants and revocations go through the
+[grant writer](../../src/angee/base/grants.py), with a named origin. Callers keep
 their owning permission checks and native exact/filter deletion semantics. The
 writer composes REBAC's validation, audit and consistency APIs; IAM's transactional
 receiver enforces member-only roles through the composed user hook. Record-share
 signals retain the model's lock and subject admission and carry the same origin.
 
-Temporary business shares pass a lifecycle `mark` through that same writer.
+Use `write_grants` for explicit changes. It writes and audits every addition.
+Use `reconcile_grants` to ensure standing shares or, in system context, to
+replace one lifecycle mark's desired set. Serialize callers for the same mark
+and keep the operation safe to replay. Each stage takes effect immediately.
+Only marked stages retain that mark when the operation returns.
+
 [`GrantOrigin`](../../src/angee/base/models/grants.py) attaches the mark to the
-native relationship row; it grants no authority itself. Admitted terminal
+native relationship row. It grants no authority itself. Admitted terminal
 cleanup uses `release_grants`, retaining standing shares and other live origins.
 Native revocation cascades the metadata, so later re-grants are independent.
 
@@ -2807,8 +2828,10 @@ bridge advisory lock as polling and delivery settlement.
   cleanup seam for terminal transitions. Deferred cancellation schedules the
   transition after the caller releases its locks. Decorate receivers with
   `isolated_run_cleanup` before connecting them; they must be idempotent.
-  The decorator isolates each receiver's database cleanup in a savepoint and logs its
-  failure without interrupting the terminal write or other receivers.
+  Each receiver runs in a savepoint. A PostgreSQL lock timeout during cleanup
+  rolls back the terminal transition so recovery or cancellation can retry it.
+  The decorator logs other failures and lets the terminal write and remaining
+  receivers proceed.
 - **`WorkflowGraph` owns graph policy.** The deterministic graph owns input
   bindings, readiness, failure routing and result projection.
   [`Definition`](../../src/angee/workflows/definition.py) composes
@@ -2842,9 +2865,9 @@ bridge advisory lock as polling and delivery settlement.
   transition is a `StepRun` verb (`wake`, `reap`) that
   reports whether its run must replan; managers and querysets own row-set verbs
   and act on a locked run only through its verbs (`admit_subject`, `reopen`,
-  `interrupt`, `cancel_owned_work`).
+  `cancel_owned_work`).
 - **Queryset verbs own transitions and companion fields.** `StepRunQuerySet`
-  owns `claim`, `settle`, `to_succeeded`, `fail_attempt`, `to_waiting`,
+  owns `claim`, `settle`, `to_succeeded`, `fail_attempt`, `interrupt_attempt`, `to_waiting`,
   `to_ready` and `cancel_open`. `StepAttemptQuerySet.close` owns attempt closure.
   Conditional updates check the attempt fence. Lifecycle recovery rechecks
   waits and expired claims under `lock_run`. The effect marker and heartbeat

@@ -10,7 +10,7 @@ from django.contrib.auth.models import AnonymousUser
 from django.contrib.auth.models import User as DjangoUser
 from django.test import override_settings
 from django.test.utils import isolate_apps
-from rebac import actor_context, system_context, to_subject_ref
+from rebac import WildcardSubject, actor_context, system_context, to_subject_ref
 from rebac.roles import grant
 
 from angee.iam.auth import ModelBackend, can_authenticate_user
@@ -108,6 +108,13 @@ def test_no_signed_in_user_is_a_platform_admin(db: None, user: object) -> None:
 
     with actor_context(create_platform_admin("anonymous-ambient-admin", password=None)):
         assert is_platform_admin(user) is False
+
+
+def test_platform_admin_holders_return_wildcard_sentinel(monkeypatch: pytest.MonkeyPatch) -> None:
+    from rebac import backend
+
+    monkeypatch.setattr(backend(), "lookup_subjects", lambda **kwargs: [WildcardSubject(kwargs["subject_type"])])
+    assert platform_admin_holders() is None
 
 
 def test_platform_admin_holders_are_exactly_the_role_holders(db: None) -> None:

@@ -69,7 +69,7 @@ function AgentChatPanel({ agentId, record }: { agentId: string; record: Row | nu
     </>;
   }
   const view: AgentChatView | undefined = resourceType ? { kind: "record", type: resourceType, sqid: agentId } : undefined;
-  return <AgentChat agentId={agentId} agentName={stringField(record, "name")} view={view} />;
+  return <AgentChat draftSurface="agent-page" agentId={agentId} agentName={stringField(record, "name")} view={view} />;
 }
 
 // One model, two list tabs. Templates create personal instances. Agents carry

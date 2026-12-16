@@ -16,6 +16,7 @@ from rebac.resources import model_resource_type
 from angee.base.signals import connect_for_models
 from angee.decisions.signals import decision_answered
 from angee.workflows.scheduling import MissingWorkflowScheduler, get_scheduler
+from angee.workflows.transactions import is_lock_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -86,24 +87,35 @@ def isolated_run_cleanup[**P, R](receiver: Callable[P, R]) -> Callable[P, R | Ex
             with transaction.atomic():
                 return receiver(*args, **kwargs)
         except Exception as error:
-            logger.exception("Workflow cleanup receiver %r failed.", receiver)
+            if not is_lock_timeout(error):
+                logger.exception("Workflow cleanup receiver %r failed.", receiver)
             return error
 
     return receive
 
 
+run_lock_scope = Signal()
+"""Enter addon contexts on the outermost run lock's ExitStack (contexts).
+
+They exit after all nested work and run_stopping receivers, before commit,
+and receive the exception on failure. Keep one outermost scope per transaction.
+"""
+
+
 run_stopping = Signal()
 """Release run-owned resources once on each transition from open to terminal.
 
-Dispatch uses ``send_robust`` inside a savepoint owned by the terminal writer,
-so no receiver can abort the terminal write. Every receiver must be decorated
-with ``isolated_run_cleanup`` before connecting through Django's public Signal
-API. Receivers perform synchronous, database-only, idempotent cleanup in the
-terminal writer's transaction; each has its own savepoint. A failure rolls back
-that receiver, is logged, and lets later receivers finish. An undecorated
+Dispatch uses ``send_robust`` inside a savepoint owned by the terminal writer.
+A lock timeout rolls back the terminal transition so a retry can release all
+resources together. Decorate every receiver with ``isolated_run_cleanup``
+before connecting through Django's public Signal API. Receivers perform
+synchronous, database-only, idempotent cleanup in the terminal writer's
+transaction. Other failures roll back only the affected receiver's savepoint.
+The decorator logs the failure and lets later receivers finish. An undecorated
 receiver that leaves the transaction unusable rolls back every receiver's
 cleanup, still without blocking the terminal write.
-Retried runs can reach another terminal transition.
+Receivers needing other addons' locks register their work with a run_lock_scope
+context for ordered release. Retried runs can reach another terminal transition.
 The run instance may still carry its previous status. Deferred cancellation
 performs cleanup when the executor acquires the run locks.
 """

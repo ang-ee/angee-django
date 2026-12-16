@@ -207,7 +207,7 @@ def test_effect_marker_controls_retryable_body_failures(execution, register_step
         assert runner.wake() == 0
         with pytest.raises(ValidationError, match="duplicate"):
             StepRun.objects.retry_step(step, actor=actor)
-        StepRun.objects.retry_step(step, actor=actor, accept_duplicate=True)
+        StepRun.objects.retry_step(step, actor=actor, accept_duplicate=True, expected_attempt=step.attempt)
     assert runner.execute(step.pk)
     assert acknowledgements == [False, not idempotent]
     attempts = list(StepAttempt.system_queryset().filter(step_run=step).order_by("number"))
@@ -237,12 +237,14 @@ def test_retry_checks_earlier_effect_markers_after_an_unmarked_failed_attempt(ex
     run = WorkflowRun.objects.start(workflow, actor=actor)
     step = retained_step(run)
     assert runner.execute(step.pk)
-    StepRun.objects.retry_step(step, actor=actor, accept_duplicate=True)
+    step.refresh_from_db()
+    StepRun.objects.retry_step(step, actor=actor, accept_duplicate=True, expected_attempt=step.attempt)
     assert runner.execute(step.pk)
     assert StepAttempt.system_queryset().get(step_run=step, number=2).effect_started_at is None
     with pytest.raises(ValidationError, match="duplicate"):
         StepRun.objects.retry_step(step, actor=actor)
-    StepRun.objects.retry_step(step, actor=actor, accept_duplicate=True)
+    step.refresh_from_db()
+    StepRun.objects.retry_step(step, actor=actor, accept_duplicate=True, expected_attempt=step.attempt)
     assert runner.execute(step.pk)
     assert terminal_fields(run)["status"] == RunStatus.SUCCEEDED
 
@@ -274,7 +276,8 @@ def test_effect_marker_history_survives_wait_but_ends_at_page_completion(executi
     run = WorkflowRun.objects.start(workflow, actor=actor)
     step = retained_step(run)
     assert runner.execute(step.pk)
-    StepRun.objects.retry_step(step, actor=actor, accept_duplicate=True)
+    step.refresh_from_db()
+    StepRun.objects.retry_step(step, actor=actor, accept_duplicate=True, expected_attempt=step.attempt)
     assert runner.execute(step.pk)
     if continuation == "wait":
         assert runner.wake() == 1
@@ -284,7 +287,7 @@ def test_effect_marker_history_survives_wait_but_ends_at_page_completion(executi
     if continuation == "wait":
         with pytest.raises(ValidationError, match="duplicate"):
             StepRun.objects.retry_step(step, actor=actor)
-        StepRun.objects.retry_step(step, actor=actor, accept_duplicate=True)
+        StepRun.objects.retry_step(step, actor=actor, accept_duplicate=True, expected_attempt=step.attempt)
     else:
         assert runner.wake() == 1
     assert runner.execute(step.pk)
@@ -304,7 +307,13 @@ def test_expired_attempt_rejects_every_context_fence_before_reaping(execution, r
             with system_context(reason="test elapsed committed IO deadline"):
                 with system_context(reason="fixtures.load"):
                     StepRun.objects.filter(pk=ctx.step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
-            operations = (ctx.begin_effect, ctx.heartbeat, ctx.raise_if_canceled, lambda: ctx.record(ctx.run))
+            operations = (
+                ctx.begin_effect,
+                ctx.checkpoint,
+                ctx.heartbeat,
+                ctx.raise_if_canceled,
+                lambda: ctx.record(ctx.run),
+            )
             for operation in operations:
                 with pytest.raises(Superseded):
                     operation()
@@ -316,7 +325,7 @@ def test_expired_attempt_rejects_every_context_fence_before_reaping(execution, r
     run = WorkflowRun.objects.start(workflow, actor=actor)
     step = retained_step(run)
     assert runner.execute(step.pk) is False
-    assert len(checked) == 4
+    assert len(checked) == 5
     assert not StepRecord.system_queryset().filter(step_run=step).exists()
     attempt = StepAttempt.system_queryset().get(step_run=step)
     assert attempt.effect_started_at is None and attempt.finished_at is None

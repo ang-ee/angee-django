@@ -165,14 +165,17 @@ history.
 Framework import boundaries are `[tool.importlinter]` contracts in
 [`pyproject.toml`](../pyproject.toml), checked by `lint-imports`.
 [`tests/test_layering.py`](../tests/test_layering.py) guards the runtime import
-closures a static graph cannot see and optional state-field declarations. The
+closures a static graph cannot see and optional state-field declarations.
+[`tests/test_rebac_boundary.py`](../tests/test_rebac_boundary.py) scans framework
+and example production sources for new or stale [REBAC sites](../tests/rebac_boundary/)
+and enforces the single grant writer. Both guards run in the source quality job
+with the pytest-django plugin and conftest loading disabled. The
 [Database routing rule](backend/guidelines.md#rules) is a system check: base's
 `angee.E050` refuses any `DATABASE_ROUTERS`
 ([`tests/test_base_checks.py`](../tests/test_base_checks.py)).
 
-The [parent access permission checks](backend/guidelines.md#rebac) require the shared
-parent owner for more than six parent arrows (`angee.E054`), enforce closed verb
-names on parent access models (`angee.E055`), and prove the effective composed policy agrees
+The [parent access permission checks](backend/guidelines.md#rebac) enforce closed verb
+names on parent access models (`angee.E055`) and prove the effective composed policy agrees
 with its parent, direct and conditional decomposition (`angee.E056`). Run
 `python -m pytest tests/test_permission_policy.py -q -p no:randomly` for their
 database-free declarations and composition coverage.

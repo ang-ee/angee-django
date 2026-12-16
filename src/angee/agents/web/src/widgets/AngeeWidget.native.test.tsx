@@ -28,14 +28,17 @@ function mount({
   homeAgent = ready,
   presentation = "page",
   homeError,
+  grids,
 }: {
+  grids?: string[][];
   homeAgent?: AcpProviderOptions["homeAgent"];
   presentation?: DashboardWidgetRenderProps["presentation"];
   homeError?: Error;
 } = {}) {
   const agent = new FakeAcpAgent(2);
   const renderPrompt = vi.fn();
-  const providers = createAcpTestProviders(agent, 2, { homeAgent, renderPrompt });
+  const sessionBootstrap = grids ? { session_id: agent.create() } : undefined;
+  const providers = createAcpTestProviders(agent, 2, { homeAgent, renderPrompt, sessionBootstrap });
   disposals.push(() => agent.close(), providers.clearClients);
   transport.open.mockImplementation(agent.open);
 
@@ -54,20 +57,23 @@ function mount({
     component: () => <><Page>
       {presentation === "page"
         ? <DashboardSurface target={{ scope: "addon", key: home.key }} />
-        : <DashboardSurface target={{ scope: "personal", id: "personal" }} fallbackSnapshot={{
-            schemaVersion: 1, columns: 12, widgets: home.widgets.map((widget) => ({ ...widget, id: "personal-widget" })),
-          }} />}
+        : (grids ?? [["personal-widget"]]).map((ids, index) => (
+          <DashboardSurface key={index} target={{ scope: "personal", id: `grid-${index}` }} fallbackSnapshot={{
+            schemaVersion: 1, columns: 12, widgets: ids.map((id, pos) => ({ ...home.widgets[0]!, id, x: pos * 6 })),
+          }} />
+        ))}
     </Page><PrimaryPaneTestHost /></>,
   });
   const router = createRouter({
     routeTree: root.addChildren([route]),
     history: createMemoryHistory({ initialEntries: ["/dashboards/addon/agents.home?keep=scope"] }),
   });
-  render(<providers.Provider dataProvider={dataProvider}><ShellPageTestProviders runtime={{
+  const tree = (key: number) => <providers.Provider dataProvider={dataProvider}><ShellPageTestProviders runtime={{
     dashboards,
     routeHref: createRouteHref(agents.routes ?? []),
     auth: { user: { id: "person-1", name: "Sam" }, status: "authenticated", hasRole: () => false },
-  }}><RouterProvider router={router} /></ShellPageTestProviders></providers.Provider>);
+  }}><RouterProvider key={key} router={router} /></ShellPageTestProviders></providers.Provider>;
+  const page = render(tree(0));
 
   const failRefetch = async () => {
     readError = new Error("Network failure");
@@ -76,7 +82,7 @@ function mount({
     await act(async () => { await client.refetchQueries({ queryKey }); });
     expect(client.getQueryState(queryKey)?.error).toBe(readError);
   };
-  return { agent, renderPrompt, router, failRefetch };
+  return { agent, renderPrompt, router, failRefetch, remount: () => page.rerender(tree(1)) };
 }
 
 test("the page widget greets the person and routes native chat and history", async () => {
@@ -105,6 +111,38 @@ test("the embedded widget chats without publishing a route or shell pane", async
   await waitFor(() => expect(agent.promptCalls).toBe(1));
   expect(router.state.location.search).toEqual({ keep: "scope" });
   expect(screen.getByTestId("shell-primary").childElementCount).toBe(0);
+});
+
+test.each([
+  { grids: [["a", "b"]] },
+  { grids: [["a"], ["a"]] },
+])("dashboard composers retain separate retries across remounts ($grids)", async ({ grids }) => {
+  const { agent, remount } = mount({ presentation: "embedded", grids });
+  const inputs = () => screen.getAllByRole<HTMLTextAreaElement>("textbox");
+  const ready = async () => waitFor(() => {
+    expect(inputs()).toHaveLength(2);
+    expect(inputs().every((input) => !input.disabled)).toBe(true);
+  });
+  const submit = async (index: number, value: string) => {
+    const before = agent.promptCalls;
+    fireEvent.change(inputs()[index]!, { target: { value } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Send" })[index]!);
+    await waitFor(() => expect(agent.promptCalls).toBe(before + 1));
+  };
+  await ready();
+  agent.dropNextPromptResponse = true;
+  await submit(0, "First");
+  await waitFor(() => expect(inputs()[0]?.value).toBe("First"));
+  await submit(1, "Second");
+  remount();
+  await ready();
+  await submit(0, "First");
+  const [first, second, retry] = agent.prompts.map((p) => p._meta?.angee);
+  expect(first).toEqual({ idempotencyKey: expect.any(String) });
+  expect(second).not.toEqual(first);
+  expect(retry).toEqual(first);
+  expect(agent.prompts.map((p) => p.sessionId)).toEqual(["s-1", "s-1", "s-1"]);
+  expect(agent.sessions.get("s-1")?.messageIds).toEqual(["m-1", "m-2"]);
 });
 
 test("an unconfigured assistant offers its own setup record only to an editor", async () => {

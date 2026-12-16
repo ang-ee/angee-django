@@ -42,7 +42,7 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
 - `integrate.Credential` and `integrate_vcs.Source`/`Template` for secrets, skill sources and workspace templates.
 - `workflows_agents` step `start_conversation` (`src/angee/workflows_agents/steps.py`) when a workflow needs a turn (its run closes the conversation when it finishes);
   its `grounding` config (`GroundingPolicy`) when the answer must follow completed search or fetch calls.
-- `AgentTurn.tool_calls(*names)` to read a turn's saved tool calls as ACP `ToolCall`s by tool name, rather than re-folding `updates`.
+- `AgentTurn.tool_calls(*names)` to read named ACP calls including unknown outcomes. Use `tool_progress(actor=...)` for the author's progress, including unnamed historical openings. Reserve the raw journal for forensic inspection.
 - Upstream: pydantic-ai (`Model`, toolsets, `UsageLimits`), `agent-client-protocol` SDK, FastMCP — [Stack](../../../../../docs/stack.md#backend): the pydantic-ai-slim, agent-client-protocol and FastMCP rows.
 
 ## Steps
@@ -119,6 +119,12 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    implementing `run_turn` (`runners.py`). **Owner rule:** the registry field selects behaviour over one persisted shape
    ([Rules](../../../../../docs/backend/guidelines.md#rules), "Choosing how a row selects per-variant behaviour").
 
+   To extend the Pydantic AI loop, point `session_runner_class` at a subclass of
+   [`PydanticAISessionRunner`](../../../agents_runtime_pydantic/runner.py). Extend the tuples from
+   `super().agent_capabilities()` and `super().agent_output_type()` to keep the defaults.
+   Both hooks install [trusted deployment code](../../../agents_runtime_pydantic/README.md#trust-boundary).
+   Callable output tools run without tool admission.
+
 5. **Select or add inference.** An `InferenceProvider` (an `integrate.Integration` child) selects `backend_class` from
    `ANGEE_INFERENCE_BACKEND_CLASSES`; the backend lists `InferenceModel` rows; `agent.model` points at one and
    `inference_credential` overrides the provider's credential. A vendor addon subclasses `SDKInferenceBackend`, sets
@@ -141,14 +147,41 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    operator daemon owns instances, `provisioning.py` the orchestration (module docstring); stack operations are `angee-runtime`.
 
 8. **Converse over ACP.** `AgentSession`/`AgentTurn` persist the chat; `run_session` (`tasks.py`) calls `run_next_turn`, which
-   claims one turn and runs it outside the transaction under the agent principal through the runtime's
-   `SessionRunner.run_turn`, streaming ACP `session/update` payloads; the WebSocket route is `ACP_PATH` (`acp_server.py`).
+   runs one claimed turn outside the transaction under the agent principal through the runtime's
+   `SessionRunner.run_turn`. Enter `async with emit.runner(deadline) as work` first in the runner task.
+   Delegate `runner` and `require_live` through sink wrappers. Put catalogue queries, credential refresh,
+   model setup and all work inside `async with work`. Call `emit.require_live()` between blocking phases
+   before starting the next external operation. For model binding that can refresh credentials, use
+   `with credential_liveness.set(emit.require_live)` from `angee.integrate.credentials`.
+   Enter and exit the runner in the same task. The sink starts one cleanup budget for all exits when
+   a terminal cause is recorded and owns cooperative cancellation. Use an outer `AsyncExitStack`
+   inside the runner to tear the model down after work. Publish buffered final text only after
+   successful teardown, before leaving the runner. See the [runner](../../../agents_runtime_pydantic/runner.py)
+   and [turn lease limits](../../README.md#turn-leases).
+   Use the supplied [SessionUpdateSink](../../runners.py) for progress, pending proposals and results.
+   Call `emit.checkpoint()` just before each model request. After argument validation call
+   `admission = emit.open_call(call_id, title=tool, raw_input=args)`. Only this method records
+   `in_progress`. Finish blocking preparation, then call
+   `emit.dispatch(admission, call_id=call_id, tool=tool, args=args)` once before the effect.
+   Only an identified SDK-internal read such as tool search can use `internal=True`
+   and finish without dispatch. A skipped application function cannot report completion.
+   Keep admission and execution within the handler's lifetime.
+   Use the original identifiers and validated arguments throughout. Native writers call
+   `emit.guard_mutation(admission=admission)` just before commit.
+   Report unconfirmed calls as `failed` with `_meta["angee/outcome"] = "unknown"`.
+   Call `emit.record_usage` as soon as the provider confirms counters, inside the native
+   result iterator before any await or cleanup can interrupt the run.
+   Let `angee.agents.runners.TurnStopped` propagate and finish emissions before returning.
+   [TurnExecution](../../sessions.py) owns the journal and admission. `run_next_turn` owns settlement retries.
+   Stop a group through `session.stop_turns`. A running turn stays `STOPPING` until acknowledged or expired
+   by `agents.sweep_turns`. See [tool effects and recovery](../../README.md#tool-effects).
+   The WebSocket route is `ACP_PATH` (`acp_server.py`).
    Sessions grant reader, contributor and inspector access independently of agent Call.
    The contributor can post and stop work. The creator manages sharing and closure.
    Committed direct grant and group membership changes refresh attached sessions.
    Earlier prompts stay with the conversation after a participant loses access.
-   Both ACP versions use `AgentTurn.acp_projection` for live updates and
-   replay. Readers receive settled replies, safe tool status, expressly
+   Both ACP versions consume inspection, updates, failure and notice from
+   `AgentTurn.acp_projection` for live updates and replay. Readers receive settled replies, safe tool status, expressly
    published sources and a generic failure message. Inspect grants access to
    reasoning, tool details and saved failure diagnostics. A native
    `GraphQLTool` can opt into source
@@ -160,10 +193,15 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    **Owner rule:** agents owns the seam, runtime addons the loop (`runners.py` docstring); the SDK owns protocol and schemas
    ([Stack](../../../../../docs/stack.md#backend), agent-client-protocol row).
 
-9. **Test with the shared concretes.** `angee.agents.testing.models` supplies the tables; `FakeRunner` and the `runner` fixture
-   (`testing/drivers.py`) stand in for a runtime; the `stub_inference` backend for a provider (`tests/test_agents.py`).
-   Assert actions ran as the principal: `with actor_context(session.agent.principal_subject())` (`test_append_reads_only_lock_and_save_fields_without_system_audits` in `tests/test_agent_sessions.py`);
-   ACP through `WebsocketCommunicator` (`tests/test_agents_acp.py`). **Owner rule:** [source-addon test models](../../../../../docs/checks.md#source-addon-test-models).
+9. **Test with the composed models.** Use `FakeRunner` and the `runner` fixture in
+   [testing/drivers.py](../../testing/drivers.py) for the runtime boundary.
+   For manual execution in tests, retain the claim from `drivers.claim(session)`, pass it to
+   `drivers.append` and `session.settle_turn`, and compare their result enums by identity.
+   Use `RecordingSink` for direct runner tests. Use `drivers.make_claimed_row`
+   for fixtures that need a stamped running or stopping turn.
+   See `test_flush_and_final_batch_check_the_agent_principal` in [test_agent_sessions.py](../../tests/test_agent_sessions.py)
+   and the [ACP socket tests](../../../agents_runtime_pydantic/tests/test_agents_acp.py).
+   Follow the [source-addon test model rules](../../../../../docs/checks.md#source-addon-test-models).
 
 ## Do not
 
@@ -183,8 +221,9 @@ Done means: the resource loads an `Agent` with `lifecycle=draft` and a `kind=ser
 `runtime_class`/`backend_class` are clean (`angee.E001`-`angee.E005`); `provision_blocker()` is `None` once a usable
 credential is set; a `FakeRunner` turn settles `completed` with every captured actor equal to `principal_subject()`.
 
-- In a lane (jj workspace: no host, database or JS install): focused pytest (`tests/test_agents*.py`, `tests/test_agent_*.py`),
-  ruff, mypy on touched files, `tests/test_layering.py` — [Python and composition contracts](../../../../../docs/checks.md#python-and-composition-contracts).
+- In a lane, run focused modules on the [isolated addon test hosts](../../../../../docs/checks.md#isolated-addon-test-hosts)
+  for `angee.agents` and `angee.agents_runtime_pydantic`, plus Ruff, mypy and `tests/test_layering.py`
+  under [Python and composition contracts](../../../../../docs/checks.md#python-and-composition-contracts).
 - Only on integrated `src`: provisioning against the running operator, the ACP socket through the stack, console pages and
   codegen — [composition and schema](../../../../../docs/checks.md#composition-and-schema); the agents GraphQL campaigns are
   among the heaviest CI files ([what CI actually runs](../../../../../docs/checks.md#what-ci-actually-runs)).
@@ -211,7 +250,8 @@ credential is set; a `FakeRunner` turn settles `completed` with every captured a
 
 <!--
 Docs: docs/glossary.md #backend (Backend class, Implementation, Agent entries); docs/backend/guidelines.md #rules (implementation-registry bullets), #direct-record-access; docs/stack.md #backend (pydantic-ai, anthropic, FastMCP rows); docs/checks.md #source-addon-test-models, #browser-verification; AGENTS.md.
-Code: src/angee/agents/{pyproject.toml, autoconfig.py, apps.py, models.py, runtimes.py, backends.py, sdk_backends.py, runners.py, sessions.py, tasks.py, protocol.py, acp_server.py, grants.py, mcp_verifier.py, provisioning.py (def list + docstring), resources/__init__.py, context.py (def list), permissions.zed, signals.py, testing/models.py, testing/drivers.py (def list)}; src/angee/agents_runtime_pydantic/{pyproject.toml, autoconfig.py, runtime.py, toolsets.py}; src/angee/agents_integrate_anthropic/{autoconfig.py, backend.py}; src/angee/workflows_agents/steps.py; src/angee/mcp/server.py; src/angee/iam/models.py (ServiceUserMixin); examples/src/example/notes/{pyproject.toml, resources/demo/095_agents.agent.yaml, mcp_tools.py}; tests/{test_agents.py, test_agents_runtime_pydantic.py, test_agents_acp.py, test_agent_sessions.py, test_agent_tooling.py}.
+Code: src/angee/agents/{pyproject.toml, autoconfig.py, apps.py, models.py, runtimes.py, backends.py, sdk_backends.py, runners.py, sessions.py, tasks.py, protocol.py, acp_server.py, grants.py, mcp_verifier.py, provisioning.py (def list + docstring), resources/__init__.py, context.py (def list), permissions.zed, signals.py, testing/models.py, testing/drivers.py (def list)}; src/angee/agents_runtime_pydantic/{pyproject.toml, autoconfig.py, runtime.py, runner.py, toolsets.py}; src/angee/agents_integrate_anthropic/{autoconfig.py, backend.py}; src/angee/workflows_agents/steps.py; src/angee/mcp/server.py; src/angee/iam/models.py (ServiceUserMixin); examples/src/example/notes/{pyproject.toml, resources/demo/095_agents.agent.yaml, mcp_tools.py}; src/angee/agents/tests/{test_agents.py, test_agent_sessions.py}.
+Runtime tests in src/angee/agents_runtime_pydantic/tests/{test_agents_runtime_pydantic.py, test_agents_acp.py, test_agent_tooling.py}.
 Setup and chat entry are documented in src/angee/agents/README.md. Tool authoring is owned by src/angee/mcp/skills/mcp-tools/SKILL.md.
 Mismatches: none found between docstrings and the cited code.
 -->

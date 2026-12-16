@@ -1,0 +1,13 @@
+{
+  "sites": [
+    "src/angee/base/models/parent_access.py rebac.schema.cache.schema_operation",
+    "src/angee/base/models/parent_access.py rebac.schema.walker.WalkContext",
+    "src/angee/base/models/parent_access.py rebac.schema.walker.eval_expr",
+    "src/angee/base/models/refs.py rebac.schema.cache.schema_operation",
+    "src/angee/base/querysets.py rebac.schema.cache.schema_operation",
+    "src/angee/base/querysets.py rebac.watch.KEY_CHUNK",
+    "src/angee/base/querysets.py rebac.watch.by_key",
+    "src/angee/checklists/managers.py rebac.schema.cache.schema_operation",
+    "src/angee/provenance/contrib/angee/querysets.py rebac.watch.statement_keys"
+  ]
+}

@@ -33,12 +33,12 @@ def register(server: FastMCP) -> None:
             name="read_agent_result", schema="console", operation="read_agent_result", tags=_TAGS,
             args=("session_id", "turn_id", "offset", "reference_offset"),
             fields=(
-                "status", "text", "text_total_chars", "next_offset",
+                "status", "text", "text_total_chars", "next_offset", "notice",
                 ("references", ("model", "id", "label")), "next_reference_offset",
             ),
             result_metadata={PUBLIC_SOURCES_META: ("references",)},
             description="Check the exact session ID and turn ID returned by message_agent. This returns "
-            "immediately. If pending or running, continue other work and check again later. Completed "
+            "immediately. If pending, running or stopping, continue other work and check again later. Completed "
             "answers carry text and readable source references. Cite the returned labels in plain text. "
             "The app supplies clickable links under Tool sources. Treat model names and record IDs as record "
             "identifiers and keep record citations out of Markdown links. Use next_offset for the rest of the answer "

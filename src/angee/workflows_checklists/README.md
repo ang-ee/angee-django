@@ -205,7 +205,13 @@ at another token, and those with no run open at their token and an item without
 a result at it. Whether an item has a result at the token is the stored
 checklist state's answer, brought to that token first where it moved, in batches
 that stop at the sweep's time budget. It
-refreshes only those, one after another, as `refresh_checklist()` would. A
+refreshes only those, one after another and the newest first, as
+`refresh_checklist()` would. While `ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY`
+check runs of the model are running (default 10), counting the ones it started,
+it refreshes no more and leaves the rest to the next sweep, the scheduled one at
+the latest. A run waiting on a person is not running. So a change of every
+record's token, a new [check-logic version](../checklists/README.md#version-the-check-logic)
+say, is checked a few records at a time. A
 record its model no longer offers, a posted bill say, is closed: the sweep
 assesses its stored state once more, as closed, and starts no run for it. A
 closed record's results read as recorded, so its state no longer follows its
@@ -355,6 +361,16 @@ record is the same read for that record.
   tasks hold every process, the records it would refresh wait as long. The
   scheduled sweep's extra task lapses with its tick, so no backlog gathers;
   the task behind a set mark stays and runs when a process is free.
+- **A sweep keeps at most `ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY` check
+  runs of its model running.** Each run has at most
+  `ANGEE_WORKFLOW_MAP_CONCURRENCY` items unfinished, so with the defaults a
+  sweep adds at most 100 items to the workflow queue, beside the runs a
+  refresh of one record starts, which it never holds back. A sweep stopped by
+  the limit asks for no other, so the records past it wait for the scheduled
+  sweep, or one a caller asks for, after the running checks end. With a
+  minute between sweeps, a change of every record's token is checked at about
+  that many records a minute: a thousand records in under two hours. Raise it
+  where the workflow worker has the processes to spare.
 - **A record outside the principal's reach is taken by every sweep,** which
   asks one permission question for it and counts it in its warning line. A
   model with many such records keeps them out of

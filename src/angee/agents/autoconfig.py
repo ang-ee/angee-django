@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from angee.agents.constants import InferenceDeploymentApproval
+from angee.jobs.autoconfig import control_queue
+
+TURN_SWEEP_SECONDS = 15
+TURN_SWEEP_TASK = "agents.sweep_turns"
 
 _Settings = TypedDict(
     "_Settings",
@@ -64,3 +68,16 @@ SETTINGS: _Settings = {
     },
 }
 """Django settings contributed when the agents addon is installed."""
+
+
+def settings(namespace: Mapping[str, Any]) -> dict[str, Any]:
+    """Expire lost claims and repair ordinary delivery on the control worker."""
+    return {
+        "CELERY_BEAT_SCHEDULE:append": {
+            TURN_SWEEP_TASK: {
+                "task": TURN_SWEEP_TASK,
+                "schedule": float(TURN_SWEEP_SECONDS),
+                "options": {"expires": TURN_SWEEP_SECONDS, "queue": control_queue(namespace)},
+            },
+        },
+    }

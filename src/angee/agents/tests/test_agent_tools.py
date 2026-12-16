@@ -1,53 +1,36 @@
 """The MCP collaboration seam over native agent sessions and current actor grants."""
 
+from time import monotonic
 from typing import Any
 
 import pytest
-from asgiref.sync import async_to_sync
 from django.apps import apps
-from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import Tool, ToolResult
-from rebac import actor_context, system_context
+from rebac import actor_context
 
-from angee.agents.mcp_tools import register
-from angee.agents.models import AGENT_RESULT_REFERENCE_LIMIT, AGENT_RESULT_TEXT_CHARS, AgentLifecycle, RuntimeStatus
+from angee.agents import protocol, sessions
+from angee.agents.models import AGENT_RESULT_REFERENCE_LIMIT, AGENT_RESULT_TEXT_CHARS
 from angee.agents.protocol import PUBLIC_SOURCES_META
-from angee.agents.runners import TurnOutcome
+from angee.agents.runners import TurnOutcome, TurnStopped
 from angee.agents.tasks import run_session
-from angee.agents.testing.drivers import FakeRunner, tool_call_updates, update_chunk
+from angee.agents.testing import drivers
+from angee.agents.testing.drivers import FakeRunner, call, ready_agent, tool_call_updates, update_chunk
 from angee.agents.testing.drivers import runner as runner  # noqa: F401 - shared provider fixture
 from angee.iam.testing import create_user
 from angee.jobs.testing import capture_task_sends
+from angee.mcp.graphql import mutation_boundary
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
 
-Agent = apps.get_model("agents", "Agent")
 AgentSession = apps.get_model("agents", "AgentSession")
 
 
-@pytest.fixture
-def tools() -> dict[str, Tool]:
-    server = FastMCP("agent collaboration tests")
-    register(server)
-    return {tool.name: tool for tool in async_to_sync(server.list_tools)()}
-
-
-def call(tools: dict[str, Tool], user: Any, name: str, **arguments: Any) -> ToolResult:
-    with actor_context(user):
-        return async_to_sync(tools[name].run)(arguments)
+tools = pytest.fixture(name="tools")(drivers.collaboration_tools)
 
 
 def payload(result: ToolResult) -> dict[str, Any]:
     assert result.structured_content is not None
     return result.structured_content
-
-
-def ready_agent(owner: Any, name: str, *, runtime_class: str = "pydantic", **values: Any) -> Any:
-    with system_context(reason="tests.agent_tools.seed"):
-        return Agent.objects.create(
-            name=name, owner=owner, runtime_class=runtime_class, lifecycle=AgentLifecycle.READY,
-            runtime_status=RuntimeStatus.RUNNING, resource_reader=False, **values,
-        )
 
 
 def test_registered_agent_tools_declare_their_posture(tools: dict[str, Tool]) -> None:
@@ -97,7 +80,7 @@ def test_specialist_listing_is_paged_and_call_scoped(tools: dict[str, Tool]) -> 
 
 
 @pytest.mark.django_db(transaction=True)
-def test_exact_retry_recovers_a_committed_turn_after_failed_broker_delivery(
+def test_exact_retry_leaves_failed_delivery_to_repair(
     tools: dict[str, Tool], runner: FakeRunner, capture_tasks: list[Any],
 ) -> None:
     owner = create_user("specialist-broker-owner")
@@ -107,8 +90,7 @@ def test_exact_retry_recovers_a_committed_turn_after_failed_broker_delivery(
     arguments = {"agent_id": str(target.sqid), "text": "Committed prompt", "idempotency_key": "retry-message"}
 
     with capture_task_sends(error=RuntimeError("Broker unavailable")) as failed:
-        with pytest.raises(RuntimeError, match="Broker unavailable"):
-            call(tools, caller, "message_agent", **arguments)
+        original = payload(call(tools, caller, "message_agent", **arguments))
     with actor_context(caller):
         session = AgentSession.objects.get(agent_id=target.pk)
         pending = session.turns.get()
@@ -117,9 +99,12 @@ def test_exact_retry_recovers_a_committed_turn_after_failed_broker_delivery(
     receipt = payload(call(tools, caller, "message_agent", **arguments))
     assert receipt == {"session_id": str(session.sqid), "turn_id": str(pending.sqid), "status": "pending"}
     assert payload(call(tools, caller, "message_agent", **arguments)) == receipt
+    assert original == receipt and capture_tasks == []
+    drivers.age_dispatch(pending)
+    assert drivers.sweep()["sent"] == 1
     assert [(name, options["kwargs"]) for name, options in [*failed, *capture_tasks]] == [
-        ("agents.run_session", {"session_id": session.pk}),
-    ] * 3
+        ("agents.run_session", {"session_id": session.pk, "turn_id": pending.pk}),
+    ] * 2
     for _name, options in capture_tasks:
         run_session.run(**options["kwargs"])
     assert runner.prompts == ["Committed prompt"]
@@ -128,7 +113,7 @@ def test_exact_retry_recovers_a_committed_turn_after_failed_broker_delivery(
         assert session.turns.count() == 1
     completed = payload(call(tools, caller, "message_agent", **arguments))
     assert completed == {**receipt, "status": "completed"}
-    assert len(capture_tasks) == 2
+    assert len(capture_tasks) == 1
 
 
 @pytest.mark.django_db(transaction=True)
@@ -183,8 +168,7 @@ def test_message_and_read_exact_turn_under_the_right_principals(
         duplicate = tool_call_updates("private_tool", "duplicate", output="Other output")
         duplicate[-1]["_meta"] = {PUBLIC_SOURCES_META: {"references": [{**source_links[0], "label": "Duplicate"}]}}
         emit(update_chunk("Private thought", thought=True))
-        for update in (*updates, *duplicate):
-            emit(update)
+        drivers.emit_all(emit, [*updates, *duplicate])
         running = payload(call(tools, caller, "read_agent_result", **handle))
         assert running["status"] == "running"
         assert running["text"] is None
@@ -239,3 +223,46 @@ def test_message_and_read_exact_turn_under_the_right_principals(
     failed = payload(call(tools, caller, "read_agent_result", **failed_handle))
     assert failed["status"] == "failed" and failed["text"] is None
     assert "Private provider failure" not in str(failed)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_native_mutation_after_stop_rolls_back(session, tools, capture_tasks):
+    target = ready_agent(session.user, "Specialist")
+    target.with_actor(session.user).grant_record_access("commenter", session.agent.user)
+    turn = session.post("Ask")
+    claim = drivers.claim(session)
+    sink = sessions.TurnExecution(claim, started=monotonic())
+    args = {"agent_id": str(target.sqid), "text": "Hello", "idempotency_key": "attempt"}
+    with actor_context(claim.principal):
+        admission = sink.open_call("id", title="message_agent", raw_input=args)
+        sink.dispatch(admission, call_id="id", tool="message_agent", args=args)
+    session.cancel_turn(turn)
+    capture_tasks.clear()
+    with mutation_boundary(lambda: sink.guard_mutation(admission=admission)), pytest.raises(TurnStopped, match="stop"):
+        call(tools, session.agent.user, "message_agent", **args)
+    assert not AgentSession.system_queryset().filter(agent=target).exists()
+    assert not capture_tasks
+    finish = sink.finish()
+    session.settle_turn(claim, stopped=finish.stopped, journal=finish.journal)
+    turn.refresh_from_db()
+    assert turn.updates[-1]["rawOutput"] == protocol.TOOL_NOT_APPLIED
+
+
+@pytest.mark.django_db(transaction=True)
+def test_inline_turn_does_not_inherit_a_callers_mutation_guard(session, tools, runner):
+    caller = session.agent.user
+    target = ready_agent(session.user, "Specialist")
+    target.with_actor(session.user).grant_record_access("commenter", caller)
+    turn = session.post("Inline")
+    guards = []
+
+    def run_inner(active, running, emit):
+        call(tools, caller, "message_agent", agent_id=str(target.sqid), text="Hello", idempotency_key="inline")
+
+    runner.during_turn = run_inner
+    with mutation_boundary(lambda: guards.append("outer")):
+        sessions.run_next_turn(session.pk)
+    turn.refresh_from_db()
+    assert turn.status == "completed"
+    assert AgentSession.system_queryset().filter(agent=target).exists()
+    assert not guards

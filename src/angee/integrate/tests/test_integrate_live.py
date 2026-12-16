@@ -23,6 +23,7 @@ from angee.integrate.models import Bridge, IntegrationRuntimeStatus
 from angee.integrate.session import PASSWORD_SKIPPED, LiveSession, PasswordSkipped
 from angee.integrate.testing.live import FakeLiveChannelBackend, FakeLiveSession
 from angee.integrate.testing.records import make_integration
+from angee.jobs.testing import run_worker
 from angee.messaging.backends import ParsedMessage, ParsedPart, ParsedThread
 
 Channel = apps.get_model("messaging", "Channel")
@@ -229,6 +230,37 @@ def test_live_session_lost_lock_exits_for_clean_restart(live_tables: Any, monkey
     with system_context(reason="fixtures.load"):
         assert not channel.sync_is_locked()  # nothing holds the bridge's advisory lock
         assert session.run() == PairingState.STARTING
+
+
+@pytest.mark.slow
+def test_worker_notifies_live_sessions_immediately_off_signal_thread(tmp_path):
+    module = """
+import os, signal, threading
+from pathlib import Path
+from celery import shared_task
+from celery.signals import worker_ready
+from angee.integrate.tasks import _shutdown
+from angee.jobs.drain import draining, on_shutdown_requested
+
+def notified():
+    if threading.current_thread() is not threading.main_thread() and _shutdown.is_set() and not draining():
+        Path("notified").touch()
+
+on_shutdown_requested(notified, dispatch_uid="test.bridge")
+
+@shared_task
+def trial():
+    assert not _shutdown.is_set()
+    os.kill(os.getpid(), signal.SIGTERM)
+    assert _shutdown.wait(0.5)
+    Path("immediate").touch()
+
+@worker_ready.connect
+def submit(**kwargs):
+    trial.delay()
+"""
+    output = run_worker(tmp_path, module, pool="threads", delay=10)
+    assert (tmp_path / "notified").exists() and (tmp_path / "immediate").exists(), output
 
 
 @pytest.mark.django_db(transaction=True)
@@ -984,20 +1016,23 @@ def test_live_channel_session_skips_a_message_that_cannot_land(
     from angee.messaging.session import LiveChannelSession
     from angee.storage.exceptions import UploadConflict
 
-    manager_class = type(Message.objects)
-    ingest_one = manager_class._ingest_one
+    messages = Message.objects
+    ingest = messages.ingest
 
-    def refuse_upload(self: Any, parsed: ParsedMessage, **kwargs: Any) -> Any:
-        if parsed.external_id == "fake/refused":
-            raise UploadConflict("The existing bytes belong to a personal file.")
-        return ingest_one(self, parsed, **kwargs)
+    def refuse_upload(parsed_messages: list[ParsedMessage], **kwargs: Any) -> Any:
+        # The owner commits each message on its own, so the ones before the refused one land first.
+        for index, parsed in enumerate(parsed_messages):
+            if parsed.external_id == "fake/refused":
+                ingest(parsed_messages[:index], **kwargs)
+                raise UploadConflict("The existing bytes belong to a personal file.")
+        return ingest(parsed_messages, **kwargs)
 
     def refuse_parse(self: Any, message: ParsedMessage) -> ParsedMessage:
         if message.external_id == "fake/unparsable":
             raise ValueError("Unknown vendor message shape.")
         return message
 
-    monkeypatch.setattr(manager_class, "_ingest_one", refuse_upload)
+    monkeypatch.setattr(messages, "ingest", refuse_upload)
     monkeypatch.setattr(FakeLiveChannelBackend, "parse_live_message", refuse_parse)
     channel = _live_channel()
     session = LiveChannelSession(channel, stop_event=threading.Event())
@@ -1024,10 +1059,10 @@ def test_live_channel_session_propagates_a_transient_landing_failure(
 
     from angee.messaging.session import LiveChannelSession
 
-    def drop_connection(self: Any, parsed: ParsedMessage, **kwargs: Any) -> Any:
+    def drop_connection(parsed_messages: list[ParsedMessage], **kwargs: Any) -> Any:
         raise OperationalError("server closed the connection unexpectedly")
 
-    monkeypatch.setattr(type(Message.objects), "_ingest_one", drop_connection)
+    monkeypatch.setattr(Message.objects, "ingest", drop_connection)
     channel = _live_channel()
     session = LiveChannelSession(channel, stop_event=threading.Event())
 

@@ -363,6 +363,45 @@ def test_jobs_use_celery_broker_url_from_environment(
     assert settings["CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP"] is True
 
 
+@pytest.mark.parametrize("control", ["", "recovery"])
+@pytest.mark.parametrize("workflow", ["", "steps"])
+def test_control_queue_routes_only_periodic_recovery(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    control: str,
+    workflow: str,
+) -> None:
+    """Exercise the stack environment through the real composition callbacks."""
+    for key, value in (("ANGEE_CONTROL_QUEUE", control), ("ANGEE_WORKFLOW_QUEUE", workflow)):
+        if value:
+            monkeypatch.setenv(key, value)
+        else:
+            monkeypatch.delenv(key, raising=False)
+    settings: dict[str, Any] = {
+        "INSTALLED_APPS": (
+            "angee.workflows_celery",
+            "angee.messaging",
+            "angee.webforms",
+            "angee.workflows_checklists",
+            "angee.agents",
+        ),
+    }
+    _configure(settings, tmp_path)
+    schedule = settings["CELERY_BEAT_SCHEDULE"]
+    assert settings["ANGEE_CONTROL_QUEUE"] == control
+    assert schedule["agents.sweep_turns"] == {
+        "task": "agents.sweep_turns",
+        "schedule": 15.0,
+        "options": {"queue": control or None, "expires": 15},
+    }
+    tick = schedule["workflows.tick"]["options"]
+    assert tick.get("queue") == (control or workflow or None)
+    assert tick["expires"] == 45
+    for name in ("messaging.release_held_messages", "webforms.redeliver_responses", "workflows_checklists.sweep_all"):
+        assert schedule[name].get("options", {}).get("queue") == (control or None)
+    for name in ("webforms.purge_expired_responses", "integrate.sync_due_bridges", "integrate.ensure_bridge_sessions"):
+        assert not schedule[name].get("options", {}).get("queue")
+
 
 def _addon_test_config(name: str) -> AppConfig:
     """Return an ``AppConfig`` for a temp addon package.
@@ -596,6 +635,7 @@ def test_native_environment_values_reach_declared_and_derived_capability_setting
 ) -> None:
     (tmp_path / "settings.yaml").write_text("ANYMAIL:jsonenv: true\n")
     values = {
+        "ANGEE_JOBS_DRAIN_DELAY": "0.25",
         "YAMLCONF_CELERY_BROKER_URL": "redis://broker.example.test/1",
         "YAMLCONF_CHANNEL_REDIS_URL": "redis://channels.example.test/2",
         "ANGEE_OPERATOR_URL": "https://operator.example.test",
@@ -611,6 +651,7 @@ def test_native_environment_values_reach_declared_and_derived_capability_setting
         "ANGEE_OPERATOR_URL": "https://project.example.test", "ANYMAIL": {"MAILGUN_API_KEY": "project"},
     }
     _configure(namespace, tmp_path)
+    assert float(namespace["ANGEE_JOBS_DRAIN_DELAY"]) == (0.25 if environment else 10)
     assert namespace["CELERY_BROKER_URL"] == (
         "redis://broker.example.test/1" if environment else "redis://project.example.test/0"
     )

@@ -39,6 +39,7 @@ import { AGENT_SESSION_MODEL, type AgentChatView, type AgentRosterItem, type Mcp
 /** The selected agent, the view it chats about and the chat surface's presentation inputs. */
 export interface AgentChatProps {
   agentId: string;
+  draftSurface: string;
   /** A kept-alive conversation cannot own the visible settings dialog while hidden. */
   active?: boolean;
   agentName?: string;
@@ -77,7 +78,7 @@ export function AgentChat(props: AgentChatProps): React.ReactElement {
 }
 
 function AgentChatRuntime(props: AgentChatProps): React.ReactElement {
-  const runtimeState = useAcpRuntime({ agentId: props.agentId, view: props.view, knownSessionId: props.sessionId, knownSessionCwd: props.sessionCwd,
+  const runtimeState = useAcpRuntime({ agentId: props.agentId, draftSurface: props.draftSurface, view: props.view, knownSessionId: props.sessionId, knownSessionCwd: props.sessionCwd,
     protocolVersion: props.protocolVersion, showSessions: props.renderSessionNavigation !== undefined,
     onSessionCreated: props.onSessionCreated });
   return <AssistantRuntimeProvider runtime={runtimeState.runtime}>
@@ -650,16 +651,17 @@ const AssistantText: TextMessagePartComponent = ({ text }) => (
 const AssistantReasoning: ReasoningMessagePartComponent = ({ text }) =>
   text.trim() ? <MessageReasoningFrame>{text}</MessageReasoningFrame> : null;
 
-const ToolPart: ToolCallMessagePartComponent<{ status: string; input: unknown; sources: unknown }, unknown> = ({ toolName, args, result, isError }) => {
+const ToolPart: ToolCallMessagePartComponent<{ status: string; outcome: "unknown" | null; input: unknown; sources: unknown }, unknown> = ({ toolName, args, result, isError }) => {
   const t = useAgentsT();
   const layout = React.useContext(TranscriptLayout);
-  const { status: toolStatus, input, sources } = args;
+  const { status: toolStatus, outcome, input, sources } = args;
   const settled = useAuiState(({ message: { status } }) =>
     status?.type === "incomplete" || (status?.type === "complete" && status.reason === "stop"));
   const interrupted = settled && (toolStatus === "pending" || toolStatus === "in_progress");
+  const label = outcome === "unknown" ? t("chat.toolUnknown") : interrupted ? t("chat.toolInterrupted") : titleCase(toolStatus);
   return (
     <>
-      <ToolFallback density={layout === "conversation" ? "quiet" : "card"} toolName={toolName || t("chat.tool")} status={interrupted ? t("chat.toolInterrupted") : titleCase(toolStatus)} input={input} result={result} isError={isError} />
+      <ToolFallback density={layout === "conversation" ? "quiet" : "card"} toolName={toolName || t("chat.tool")} status={label} input={input} result={result} isError={isError} />
       {toolStatus === "completed" ? <ToolResultLinks sources={sources} /> : null}
     </>
   );

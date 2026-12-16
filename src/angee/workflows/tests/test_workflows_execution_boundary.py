@@ -9,7 +9,9 @@ from django.db import transaction
 from django.test import override_settings
 from rebac import system_context
 
+from angee.base import transactions
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
+from angee.workflows import transactions as workflow_transactions
 from angee.workflows.execution import executor
 from angee.workflows.scheduling import ExecutionLimits
 from angee.workflows.states import RunStatus, StepRunStatus, WaitingKind
@@ -26,6 +28,15 @@ StepRun = apps.get_model("workflows", "StepRun")
 WorkflowRun = apps.get_model("workflows", "WorkflowRun")
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("workflow_step_classes")]
+
+
+def test_workflows_reexport_the_base_transaction_helpers():
+    assert workflow_transactions.database_timeout is transactions.database_timeout
+    assert workflow_transactions.atomic_with_lock_timeout is transactions.atomic_with_lock_timeout
+    assert workflow_transactions.is_lock_timeout is transactions.is_lock_timeout
+    assert workflow_transactions.sqlstate is transactions.sqlstate
+    assert workflow_transactions.LOCK_NOT_AVAILABLE is transactions.LOCK_NOT_AVAILABLE
+    assert workflow_transactions.RECOVERY_LOCK_TIMEOUT is transactions.RECOVERY_LOCK_TIMEOUT
 
 
 def test_fake_delivery_executes_with_the_invocations_budget(execution, register_step, monkeypatch):
@@ -106,7 +117,9 @@ def test_invalid_scheduler_configuration_rolls_back_an_ordinary_decision(review,
 
 def independent_request(actor, people, subject):
     return DecisionRequest(
-        kind="independent_question", records=(subject,), assignees=people,
+        kind="independent_question",
+        records=(subject,),
+        assignees=people,
         requester=actor,
         proposal=DecisionProposal(alternatives=[{"key": "approve", "label": "Approve", "outcome": "approved"}]),
     )

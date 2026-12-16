@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import time
 from contextvars import Context
-from datetime import timedelta
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from asgiref.sync import async_to_sync
@@ -21,19 +21,33 @@ from django.utils import timezone
 from rebac import actor_context, current_actor, system_context
 from rebac.models import PermissionAuditEvent
 
-from angee.agents import provisioning
-from angee.agents.models import RuntimeStatus, SessionStatus, TurnStatus
+from angee.agents import protocol, provisioning, sessions
+from angee.agents.models import (
+    ACTIVE_TURN_DELETE_MESSAGE,
+    AdmissionBinding,
+    JournalBatch,
+    JournalResult,
+    RuntimeStatus,
+    SessionStatus,
+    SettleResult,
+    TurnClaim,
+    TurnStatus,
+)
 from angee.agents.runners import SessionUpdateSink, TurnOutcome
 from angee.agents.tasks import run_session
+from angee.agents.testing import drivers
 from angee.agents.testing.drivers import FakeRunner, tool_call_updates
 from angee.agents.testing.drivers import runner as runner  # noqa: F401 - shared provider fixture
 from angee.agents.testing.drivers import update_chunk as _chunk
 from angee.base.exceptions import TransitionNotAllowed
+from angee.base.serialization import canonical_json
 from angee.base.testing.queries import statement_startswith
 from angee.base.testing.signals import observe
 from angee.graphql.publishing import connect_publishers, disconnect_publishers
 from angee.iam.testing import create_platform_admin
 from angee.jobs.testing import capture_task_sends
+from angee.provenance.context import changeset_model
+from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 
 Agent = apps.get_model("agents", "Agent")
 AgentSession = apps.get_model("agents", "AgentSession")
@@ -92,6 +106,92 @@ def test_turns_drain_in_order_one_per_task(
     assert session.usage == {"requests": 2, "tokens": 6}
     assert runner.prompts == ["First question", "Second question"]
     assert runner.history == [[], [{"reply": "retained"}]]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_keyed_post_records_one_turn_and_replays_it(session: AgentSession) -> None:
+    view = {"kind": "list", "type": "agents/agent"}
+    first = session.post("Once", context=view, idempotency_key=" draft ")
+    receipt = changeset_model()._base_manager.get(scope=f"agents.prompt:{session.user_id}:{session.pk}", key=" draft ")
+    assert receipt.created_row == first
+    with CaptureQueriesContext(connection) as queries, capture_task_sends() as sent:
+        replay = session.post("Once", context=view, actor=session.user, idempotency_key=" draft ")
+    assert not sent
+    # The unique receipt claim attempts an INSERT inside a rolled-back savepoint.
+    # REBAC also audits the privileged lookup. Neither writes the session queue.
+    claim_inserts = tuple(
+        f'INSERT INTO "{model._meta.db_table}" ' for model in (changeset_model(), PermissionAuditEvent)
+    )
+    writes = [q["sql"] for q in queries if statement_startswith(q["sql"], ("INSERT", "UPDATE", "DELETE"))]
+    assert not [sql for sql in writes if not statement_startswith(sql, claim_inserts)]
+    assert changeset_model()._base_manager.get(scope=receipt.scope, key=receipt.key) == receipt
+    assert replay.pk == first.pk
+    assert session.turns.get() == first
+
+
+@pytest.mark.parametrize("changed", ["text", "context", "output_schema"])
+def test_keyed_post_reuse_in_the_same_scope(session: AgentSession, changed: str) -> None:
+    first = session.post("Original", idempotency_key="draft")
+    with pytest.raises(CreationKeyConflict):
+        session.post(
+            "Edited" if changed == "text" else "Original",
+            context={"kind": "list", "type": "agents/agent"} if changed == "context" else {},
+            output_schema={"type": "object"} if changed == "output_schema" else None,
+            idempotency_key="draft",
+        )
+    assert session.turns.get() == first
+
+
+def test_rolled_back_keyed_post_releases_its_key(session: AgentSession) -> None:
+    with transaction.atomic():
+        session.close()
+        with pytest.raises(ValidationError, match="closed"):
+            session.post("Refused", idempotency_key="draft")
+        transaction.set_rollback(True)
+    session.refresh_from_db()
+    with pytest.raises(RuntimeError, match="rollback"), transaction.atomic():
+        session.post("Rolled back", idempotency_key="draft")
+        raise RuntimeError("rollback")
+    assert not session.turns.exists()
+    fresh = session.post("Committed", idempotency_key="draft")
+    assert session.turns.get() == fresh
+    assert fresh.index == 1
+
+
+def test_keyed_post_scope_is_user_and_session(session: AgentSession) -> None:
+    commenter = get_user_model().objects.create_user(username="second-poster")
+    session.grant_record_access("commenter", commenter)
+    other = AgentSession.objects.start(session.agent, user=session.user, context={})
+    first = session.post("Once", idempotency_key="draft")
+    second = other.post("Once", idempotency_key="draft")
+    third = session.post("Once", actor=commenter, idempotency_key="draft")
+    assert len({first.pk, second.pk, third.pk}) == 3
+    assert third.created_by_id == commenter.pk
+    assert session.post("Once", actor=commenter, idempotency_key="draft") == third
+
+
+def test_keyed_replay_rechecks_the_author(session: AgentSession) -> None:
+    commenter = get_user_model().objects.create_user(username="former-poster")
+    session.grant_record_access("commenter", commenter)
+    turn = session.post("Private", actor=commenter, idempotency_key="draft")
+    session.revoke_record_access("commenter", commenter)
+    with pytest.raises(PermissionDenied):
+        session.post("Private", actor=commenter, idempotency_key="draft")
+    session.grant_record_access("commenter", commenter)
+    session.cancel_turn(turn)
+    AgentTurn.objects.get(pk=turn.pk).delete()
+    with pytest.raises(ValidationError, match="The submitted message is unavailable"):
+        session.post("Private", actor=commenter, idempotency_key="draft")
+    assert not session.turns.exists()
+
+
+def test_keyed_post_refuses_workflow_admission_and_non_users(session: AgentSession) -> None:
+    admission = AdmissionBinding(governor=session, generation=1, deadline=timezone.now())
+    with pytest.raises(ValueError):
+        session.post("Bound", admission=admission, idempotency_key="draft")
+    with pytest.raises(PermissionDenied):
+        session.post("No user", actor=session.agent, idempotency_key="draft")
+    assert not session.turns.exists()
 
 
 def test_post_retains_each_messages_context_without_inheriting_the_session(session: AgentSession) -> None:
@@ -168,10 +268,9 @@ def test_post_during_execution_preserves_the_running_turn(session: AgentSession,
 def test_running_turn_is_never_reclaimed(session: AgentSession, runner: FakeRunner) -> None:
     first = session.post("First")
     second = session.post("Second")
-    claimed = session.claim_turn()
-    assert claimed is not None and claimed.pk == first.pk
-    with actor_context(session.agent.principal_subject()):
-        assert claimed.append_updates([_chunk("Retain this")])
+    claimed = drivers.claim(session)
+    assert claimed.turn_id == first.pk
+    assert drivers.append(claimed, _chunk("Retain this")) is JournalResult.RUNNING
 
     assert session.claim_turn() is None
     run_session.run(session.pk)
@@ -187,11 +286,11 @@ def test_running_turn_is_never_reclaimed(session: AgentSession, runner: FakeRunn
 def test_stale_turn_delete_refuses_a_claim_by_another_session_instance(session: AgentSession) -> None:
     stale = session.post("Claim before deletion")
     claimed = AgentSession.objects.get(pk=session.pk).claim_turn()
-    assert claimed is not None and claimed.pk == stale.pk
+    assert claimed is not None and claimed.turn_id == stale.pk
     assert stale.status == TurnStatus.PENDING
     with pytest.raises(ValidationError) as refused:
         stale.delete()
-    assert refused.value.messages == ["An agent turn is still running or awaiting approval; stop it first."]
+    assert refused.value.messages == [ACTIVE_TURN_DELETE_MESSAGE]
     stale.refresh_from_db()
     assert stale.status == TurnStatus.RUNNING
 
@@ -206,44 +305,48 @@ def test_session_delete_refuses_a_turn_claimed_after_collection(session: AgentSe
     collector = Collector(using=connection.alias, origin=target)
     collector.collect([target])
     claimed = AgentSession.system_queryset().get(pk=session.pk).claim_turn()
-    assert claimed is not None and claimed.pk == pending.pk
+    assert claimed is not None and claimed.turn_id == pending.pk
     with pytest.raises(ValidationError) as refused:
         collector.delete()
-    assert refused.value.messages == ["An agent turn is still running or awaiting approval; stop it first."]
+    assert refused.value.messages == [ACTIVE_TURN_DELETE_MESSAGE]
     with system_context(reason="test.agents.hidden_claim.verify"):
         assert AgentSession.objects.filter(pk=session.pk).exists()
         assert AgentTurn.objects.filter(pk=pending.pk, status=TurnStatus.RUNNING).exists()
 
 
 @pytest.mark.django_db(transaction=True)
-def test_stop_idles_active_turn_and_dispatches_pending(
+def test_stopped_runner_acknowledges_with_batch_and_usage(
     session: AgentSession,
     runner: FakeRunner,
     capture_tasks: list[Any],
 ) -> None:
     first = session.post("Stop me")
     pending = session.post("Next")
-    session.claim_turn()
+    claim = drivers.claim(session)
     capture_tasks.clear()
 
     session.cancel_turn(first)
 
     first.refresh_from_db()
     session.refresh_from_db()
-    assert first.status == TurnStatus.CANCELED
-    assert session.status == SessionStatus.IDLE
-    assert len(capture_tasks) == 1 and capture_tasks[0][0] == "agents.run_session"
-    session.settle_turn(
-        first,
+    assert first.status == TurnStatus.STOPPING
+    assert session.status == SessionStatus.RUNNING and not capture_tasks
+    last = _chunk("Before observing Stop")
+    result = session.settle_turn(
+        claim,
         TurnOutcome(kind="completed", text="Too late", replay_state=["discard"], usage={"tokens": 9}),
+        journal=JournalBatch(0, (canonical_json(last),)),
     )
+    assert result is SettleResult.ACKNOWLEDGED
+    assert len(capture_tasks) == 1
     first.refresh_from_db()
     session.refresh_from_db()
     assert first.status == TurnStatus.CANCELED
-    assert first.text == ""
-    assert session.replay_state == [] and session.usage == {}
+    assert first.text == "" and first.updates == [last] and first.usage == {"tokens": 9}
+    assert session.replay_state == [] and session.usage == first.usage
+    assert capture_tasks[0][1]["kwargs"] == {"session_id": session.pk, "turn_id": pending.pk}
 
-    run_session.run(session.pk)
+    run_session.run(**capture_tasks[0][1]["kwargs"])
     pending.refresh_from_db()
     assert pending.status == TurnStatus.COMPLETED
     assert runner.prompts == ["Next"]
@@ -260,15 +363,18 @@ def test_cancel_pending_turn_leaves_active_turn_running(session: AgentSession) -
     assert session.status == SessionStatus.RUNNING
 
 
-def test_stale_outcome_cannot_settle_a_later_running_turn(session: AgentSession) -> None:
+def test_stale_claim_cannot_settle_a_later_running_turn(session: AgentSession) -> None:
     stopped = session.post("Old turn")
     next_turn = session.post("Next turn")
-    session.claim_turn()
+    old_claim = drivers.claim(session)
     session.cancel_turn(stopped)
+    assert session.claim_turn() is None
+    assert session.settle_turn(old_claim) is SettleResult.ACKNOWLEDGED
     claimed = session.claim_turn()
-    assert claimed is not None and claimed.pk == next_turn.pk
+    assert claimed is not None and claimed.turn_id == next_turn.pk
 
-    session.settle_turn(stopped, TurnOutcome(kind="failed", error="Old provider failure", usage={"tokens": 9}))
+    failure = TurnOutcome(kind="failed", error="Old provider failure", usage={"tokens": 9})
+    assert session.settle_turn(old_claim, failure) is SettleResult.REFUSED
 
     session.refresh_from_db()
     next_turn.refresh_from_db()
@@ -297,6 +403,8 @@ def test_stop_or_close_keeps_emitted_updates_and_ends_the_stream_at_its_next_flu
                 session.close()
             else:
                 session.cancel_turn(running)
+        running.refresh_from_db()
+        assert running.status == TurnStatus.STOPPING
         clock[0] += 1
         emit(_chunk("Before observing stop"))
         after_stop.append("runner continued")
@@ -307,6 +415,7 @@ def test_stop_or_close_keeps_emitted_updates_and_ends_the_stream_at_its_next_flu
     turn.refresh_from_db()
     session.refresh_from_db()
     assert after_stop == []
+    assert turn.usage == session.usage == runner.outcome.usage
     assert turn.status == TurnStatus.CANCELED
     assert turn.error == ""
     assert turn.updates == [_chunk("Before stop"), _chunk("Before observing stop")]
@@ -321,7 +430,7 @@ def test_close_cancels_open_turns_and_refuses_future_posts(
 ) -> None:
     first = session.post("Active")
     pending = session.post("Pending")
-    session.claim_turn()
+    claim = drivers.claim(session)
     capture_tasks.clear()
     session.close()
     session.close()
@@ -330,7 +439,9 @@ def test_close_cancels_open_turns_and_refuses_future_posts(
     pending.refresh_from_db()
     session.refresh_from_db()
     assert session.status == SessionStatus.CLOSED
-    assert first.status == pending.status == TurnStatus.CANCELED
+    assert first.status == TurnStatus.STOPPING and pending.status == TurnStatus.CANCELED
+    assert session.settle_turn(claim) is SettleResult.ACKNOWLEDGED
+    assert session.status == SessionStatus.CLOSED
     assert capture_tasks == []
     with pytest.raises(ValidationError, match="[Cc]losed"):
         session.post("Refused")
@@ -427,23 +538,25 @@ def test_tool_approval_outcome_fails_readably(session: AgentSession, runner: Fak
     assert continued.status == TurnStatus.COMPLETED
 
 
-def test_append_updates_publishes_and_keeps_the_final_stopped_batch(session: AgentSession) -> None:
+def test_append_journal_publishes_and_keeps_the_final_stopped_batch(session: AgentSession) -> None:
     turn = session.post("Stream")
-    session.claim_turn()
+    claim = drivers.claim(session)
     already_wired = disconnect_publishers(AgentTurn)
     connect_publishers(AgentTurn, readable_fields=("updates", "status"))
     try:
-        with actor_context(session.agent.principal_subject()), observe(AgentTurn) as published:
-            assert turn.append_updates([_chunk("First"), _chunk(" second")])
+        with observe(AgentTurn) as published:
+            assert drivers.append(claim, _chunk("First"), _chunk(" second")) is JournalResult.RUNNING
         assert len(published) == 1
         turn.refresh_from_db()
         assert turn.updates == [_chunk("First"), _chunk(" second")]
         session.cancel_turn(turn)
-        with actor_context(session.agent.principal_subject()), observe(AgentTurn) as published:
-            assert turn.append_updates([_chunk("Before observing stop")]) is False
+        with observe(AgentTurn) as published:
+            assert drivers.append(claim, _chunk("Before observing stop")) is JournalResult.STOPPED
         assert len(published) == 1
         turn.refresh_from_db()
+        assert turn.status == TurnStatus.STOPPING
         assert turn.updates == [_chunk("First"), _chunk(" second"), _chunk("Before observing stop")]
+        assert session.settle_turn(claim) is SettleResult.ACKNOWLEDGED
     finally:
         disconnect_publishers(AgentTurn)
         if already_wired:
@@ -451,35 +564,40 @@ def test_append_updates_publishes_and_keeps_the_final_stopped_batch(session: Age
 
 
 @pytest.mark.django_db(transaction=True)
-def test_broker_error_leaves_committed_turn_first_in_queue(session: AgentSession, runner: FakeRunner) -> None:
+def test_broker_failure_on_post_keeps_the_turn_and_repair_sends_it(session, runner, capture_tasks) -> None:
     with capture_task_sends(error=RuntimeError("Broker unavailable")):
-        with pytest.raises(RuntimeError, match="Broker unavailable"):
-            session.post("Committed before failed send")
+        session.post("Committed before failed send")
     first = session.turns.get(index=1)
     assert first.status == TurnStatus.PENDING
 
     session.post("Next message")
-    run_session.run(session.pk)
+    assert capture_tasks == []
+    drivers.age_dispatch(first)
+    assert drivers.sweep()["sent"] == 1
+    run_session.run(**capture_tasks[0][1]["kwargs"])
     first.refresh_from_db()
     assert first.status == TurnStatus.COMPLETED
     assert runner.prompts == ["Committed before failed send"]
 
 
-@pytest.mark.parametrize("other_status", [TurnStatus.RUNNING, TurnStatus.AWAITING_APPROVAL])
+@pytest.mark.parametrize("other_status", ["running", "stopping", "awaiting_approval"])
 def test_database_allows_only_one_active_turn(session: AgentSession, other_status: str) -> None:
     session.post("Active")
     pending = session.post("Also active")
     session.claim_turn()
-    with system_context(reason="fixtures.load"), pytest.raises(IntegrityError), transaction.atomic():
-        AgentTurn.objects.filter(pk=pending.pk).owner_update(status=other_status)
+    name = "uniq_agents_turn_active_session" if connection.vendor == "postgresql" else "agents_agentturn.session_id"
+    with pytest.raises(IntegrityError, match=name), transaction.atomic():
+        if other_status == TurnStatus.AWAITING_APPROVAL:
+            drivers.make_parked(pending)
+        else:
+            drivers.make_claimed_row(pending, other_status)
 
 
 @pytest.mark.parametrize("close", [False, True])
 def test_legacy_awaiting_approval_is_released_only_by_stop_or_close(session: AgentSession, close: bool) -> None:
     turn = session.post("Legacy approval")
-    claimed = session.claim_turn()
+    drivers.make_parked(drivers.claim(session).turn)
     with system_context(reason="fixtures.load"):
-        claimed.mark_awaiting_approval()
         session.refresh_from_db()
         session.mark_awaiting_approval()
     assert session.claim_turn() is None
@@ -550,7 +668,7 @@ def test_deprovision_closes_sessions(session: AgentSession) -> None:
     turn.refresh_from_db()
     session.agent.refresh_from_db()
     assert session.status == SessionStatus.CLOSED
-    assert turn.status == TurnStatus.CANCELED
+    assert turn.status == TurnStatus.STOPPING
 
 
 def test_start_refuses_an_agent_fetched_before_deprovisioning(session: AgentSession) -> None:
@@ -610,13 +728,11 @@ def test_tool_calls_fold_the_saved_transcript_per_call_and_select_by_tool_name(
         *tool_call_updates("search_catalogue", "call-1", output="Catalogue offline.", failed=True),
         _chunk("Trying again."),
         *tool_call_updates("search_catalogue", "call-2", output={"hits": 2}),
-        {"sessionUpdate": "tool_call_update", "toolCallId": "call-never-opened", "status": "completed"},
         *tool_call_updates("open_page", "call-3", output="Page text.")[:2],
     ]
 
     def emit_saved(active: Any, running: Any, emit: SessionUpdateSink) -> None:
-        for update in saved:
-            emit(update)
+        drivers.emit_all(emit, saved)
 
     runner.during_turn = emit_saved
     turn = session.post("Look it up")
@@ -624,12 +740,14 @@ def test_tool_calls_fold_the_saved_transcript_per_call_and_select_by_tool_name(
 
     turn.refresh_from_db()
     assert turn.updates == saved
+    turn.updates.append({"sessionUpdate": "tool_call_update", "toolCallId": "call-never-opened", "status": "completed"})
+    assert turn.tool_calls()[-1].field_meta == {"angee/outcome": "unknown"}
     assert [
         (call.tool_call_id, call.title, call.status, call.raw_input, call.raw_output) for call in turn.tool_calls()
     ] == [
         ("call-1", "search_catalogue", "failed", {"query": "call-1"}, "Catalogue offline."),
         ("call-2", "search_catalogue", "completed", {"query": "call-2"}, {"hits": 2}),
-        ("call-3", "open_page", "in_progress", {"query": "call-3"}, None),
+        ("call-3", "open_page", "failed", {"query": "call-3"}, protocol.TOOL_RESULT_UNKNOWN),
     ]
     assert [call.tool_call_id for call in turn.tool_calls("open_page", "absent_tool")] == ["call-3"]
     assert turn.tool_calls("absent_tool") == ()
@@ -661,33 +779,45 @@ def test_tool_calls_keep_the_settled_status_over_a_null_status() -> None:
 
 
 @pytest.mark.django_db(transaction=True)
-def test_final_flush_uses_the_agent_principal(
+def test_flush_and_final_batch_check_the_agent_principal(
     session: AgentSession,
     runner: FakeRunner,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    session.post("A final partial chunk")
-    append = AgentTurn.append_updates
+    turn = session.post("A final partial chunk")
+    append = AgentTurn.append_journal
     actors: list[Any] = []
 
-    def append_as_agent(turn: Any, batch: Any) -> bool:
+    def append_as_agent(claim: TurnClaim, batch: JournalBatch, *, opening: str | None = None) -> JournalResult:
         actors.append(current_actor())
-        return append(turn, batch)
+        return append(claim, batch, opening=opening)
 
-    monkeypatch.setattr(AgentTurn, "append_updates", append_as_agent)
-    run_session.run(session.pk)
+    def stream(active: Any, running: Any, emit: SessionUpdateSink) -> None:
+        monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 0)
+        emit(_chunk("Stream"))
+        monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 3600)
+        emit(_chunk("Final"))
 
-    assert actors and all(actor == session.agent.principal_subject() for actor in actors)
+    runner.during_turn = stream
+    monkeypatch.setattr(AgentTurn, "append_journal", append_as_agent)
+    with drivers.observe_executor_checks() as checks:
+        run_session.run(session.pk)
+
+    principal = session.agent.principal_subject()
+    assert actors == [principal]
+    assert [(row.pk, claim.principal) for (row, claim), _ in checks.call_args_list] == [(turn.pk, principal)] * 2
+    turn.refresh_from_db()
+    assert turn.updates == [_chunk("Stream"), _chunk("Final")]
 
 
 def test_append_audits_runtime_writes_and_retains_committed_updates(session: AgentSession) -> None:
     session.post("A growing transcript")
-    turn = session.claim_turn()
-    assert turn is not None
-    with actor_context(session.agent.principal_subject()):
+    claim = drivers.claim(session)
+    turn = claim.turn
+    with actor_context(claim.principal):
         audits = PermissionAuditEvent.objects.filter(reason="agents.turn.runtime").count()
-        assert turn.append_updates([_chunk("First batch")])
-        assert turn.append_updates([_chunk("Second batch")])
+        assert drivers.append(claim, _chunk("First batch")) is JournalResult.RUNNING
+        assert drivers.append(claim, _chunk("Second batch")) is JournalResult.RUNNING
         assert PermissionAuditEvent.objects.filter(reason="agents.turn.runtime").count() > audits
     turn.refresh_from_db()
     assert turn.updates == [_chunk("First batch"), _chunk("Second batch")]
@@ -722,11 +852,10 @@ def test_failed_settlement_does_not_rewrite_replay_state(
     session.refresh_from_db()
     history = session.replay_state
     session.post("A turn without replacement history")
-    turn = session.claim_turn()
-    assert turn is not None
+    claim = drivers.claim(session)
 
     with CaptureQueriesContext(connection) as queries:
-        session.settle_turn(turn, TurnOutcome(kind=kind, replay_state=["Discard"], usage={"tokens": 1}))
+        session.settle_turn(claim, TurnOutcome(kind=kind, replay_state=["Discard"], usage={"tokens": 1}))
 
     session_updates = [
         query["sql"] for query in queries
@@ -759,13 +888,11 @@ def test_stray_delivery_preserves_the_last_failed_turn_error(session: AgentSessi
 @pytest.mark.parametrize("awaiting_approval", [False, True])
 def test_claim_transition_only_accepts_pending_turns(session: AgentSession, awaiting_approval: bool) -> None:
     session.post("Already claimed")
-    turn = session.claim_turn()
-    assert turn is not None
-    with system_context(reason="fixtures.load"):
-        if awaiting_approval:
-            turn.mark_awaiting_approval()
-        with pytest.raises(TransitionNotAllowed):
-            turn.mark_running()
+    turn = drivers.claim(session).turn
+    if awaiting_approval:
+        drivers.make_parked(turn)
+    with system_context(reason="fixtures.load"), pytest.raises(TransitionNotAllowed):
+        turn.mark_running(token=uuid4())
 
 
 @pytest.mark.django_db(transaction=True)
@@ -777,18 +904,21 @@ def test_stop_and_settle_keep_their_result_when_the_next_wakeup_fails(
 ) -> None:
     first = session.post("Current turn")
     pending = session.post("Pending turn")
-    session.claim_turn()
+    claim = drivers.claim(session)
     with capture_task_sends(error=RuntimeError("Broker unavailable")):
         if stop:
             session.cancel_turn(first)
+            assert first.status == TurnStatus.STOPPING
+            session.settle_turn(claim)
         else:
-            session.settle_turn(first, runner.outcome)
+            session.settle_turn(claim, runner.outcome)
     first.refresh_from_db()
     pending.refresh_from_db()
     assert first.status == (TurnStatus.CANCELED if stop else TurnStatus.COMPLETED)
     assert pending.status == TurnStatus.PENDING
 
-    session.post("Wake the pending turn")
+    drivers.age_dispatch(pending)
+    assert drivers.sweep()["sent"] == 1
     run_session.run(session.pk)
     pending.refresh_from_db()
     assert pending.status == TurnStatus.COMPLETED
@@ -870,7 +1000,8 @@ def test_start_cannot_assign_another_session_user(session: AgentSession) -> None
 
 
 def test_deprovision_closes_sessions_of_another_person(session: AgentSession) -> None:
-    session.post("A historical session of another person")
+    turn = session.post("A historical session of another person")
+    drivers.claim(session)
     other = get_user_model().objects.create_user(username="historical-session-user")
     with system_context(reason="test historical session user"):
         session.user = other
@@ -880,42 +1011,25 @@ def test_deprovision_closes_sessions_of_another_person(session: AgentSession) ->
     assert provisioning.deprovision_agent(session.agent) == "Deprovisioned."
     with system_context(reason="test deprovisioned session"):
         session.refresh_from_db()
+        turn.refresh_from_db()
+    assert turn.status == TurnStatus.STOPPING
     assert session.status == SessionStatus.CLOSED
-
-
-@pytest.mark.django_db(transaction=True)
-def test_session_execution_dispatch_carries_the_callers_delivery_bound(
-    session: AgentSession,
-    capture_tasks: list[Any],
-) -> None:
-    """The session owns its execution task; a caller supplies only expiry and broker-error policy."""
-
-    expires = timezone.now() + timedelta(minutes=5)
-    capture_tasks.clear()
-
-    session.enqueue_execution(expires=expires)
-
-    assert capture_tasks == [
-        ("agents.run_session", {"kwargs": {"session_id": session.pk}, "queue": None, "expires": expires}),
-    ]
-    with capture_task_sends(error=RuntimeError("broker down")) as failed, transaction.atomic():
-        session.enqueue_execution(robust=True)
-    assert [name for name, _options in failed] == ["agents.run_session"]
 
 
 def test_selected_session_close_keeps_sessions_outside_the_selection_open(session: AgentSession) -> None:
     """A selected-set close cancels its open turns and leaves every other session open."""
 
     turn = session.post("Close with the selection")
+    drivers.claim(session)
     other = AgentSession.objects.start(session.agent, user=session.user, context={})
 
-    AgentSession.system_queryset().filter(pk=session.pk).close_as_system(reason="test selected close")
+    AgentSession.objects.release(close=[session.pk])
 
     session.refresh_from_db()
     other.refresh_from_db()
     turn.refresh_from_db()
     assert session.status == SessionStatus.CLOSED
-    assert turn.status == TurnStatus.CANCELED
+    assert turn.status == TurnStatus.STOPPING
     assert other.status == SessionStatus.IDLE
 
 
@@ -975,15 +1089,19 @@ def test_stop_then_delete_during_streaming_is_a_quiet_cancellation(
     turn = session.post("Deleted after Stop")
     admin = create_platform_admin("session-admin")
     after_stop: list[str] = []
+    claims: list[TurnClaim] = []
 
     def stop_and_delete(active: Any, running: Any, emit: SessionUpdateSink) -> None:
+        assert isinstance(emit, sessions.TurnExecution)
+        claims.append(emit.claim)
         emit(_chunk("Before deletion"))
         with actor_context(session.user):
             session.cancel_turn(running)
-            if delete_session:
-                _delete_session_as(admin, session.pk)
-            else:
-                AgentTurn.objects.get(pk=running.pk).delete()
+            with pytest.raises(ValidationError, match="stopping"):
+                if delete_session:
+                    _delete_session_as(admin, session.pk)
+                else:
+                    AgentTurn.objects.get(pk=running.pk).delete()
         clock[0] += 1
         emit(_chunk("Before observing deletion"))
         after_stop.append("runner continued")
@@ -992,10 +1110,17 @@ def test_stop_then_delete_during_streaming_is_a_quiet_cancellation(
     run_session.run(session.pk)
 
     assert after_stop == []
+    turn.refresh_from_db()
+    assert turn.status == TurnStatus.CANCELED
+    if delete_session:
+        _delete_session_as(admin, session.pk)
+    else:
+        AgentTurn.objects.get(pk=turn.pk).delete()
     assert not AgentTurn.system_queryset().filter(pk=turn.pk).exists()
     assert not any(record.name == "angee.agents.sessions" for record in caplog.records)
-    with actor_context(session.agent.principal_subject()):
-        assert turn.append_updates([_chunk("Worker observes deletion")]) is False
+    batch = JournalBatch(0, (canonical_json(_chunk("Worker observes deletion")),))
+    with actor_context(claims[0].principal):
+        assert AgentTurn.append_journal(claims[0], batch) is JournalResult.LOST
     if not delete_session:
         session.refresh_from_db()
         assert session.status == SessionStatus.IDLE
@@ -1010,16 +1135,21 @@ def test_settlement_after_deletion_is_a_quiet_noop(
     capture_tasks: list[Any],
 ) -> None:
     session.post("Finish after deletion")
-    turn = session.claim_turn()
-    assert turn is not None
+    claim = drivers.claim(session)
+    turn = claim.turn
     session.cancel_turn(turn)
+    with pytest.raises(ValidationError, match="stopping"):
+        turn.delete()
+    drivers.expire(turn)
+    assert drivers.sweep()["expired"] == 1
     if delete_session:
         _delete_session_as(create_platform_admin("session-admin"), session.pk)
     else:
         AgentTurn.objects.get(pk=turn.pk).delete()
     capture_tasks.clear()
 
-    session.settle_turn(turn, TurnOutcome(kind="completed", text="Discard", replay_state=["Discard"]))
+    outcome = TurnOutcome(kind="completed", text="Discard", replay_state=["Discard"])
+    assert session.settle_turn(claim, outcome) is SettleResult.REFUSED
 
     assert not AgentTurn.system_queryset().filter(pk=turn.pk).exists()
     assert capture_tasks == []
@@ -1106,24 +1236,6 @@ def test_chat_blocker_is_shared_by_start_post_and_claim(
     assert pending.status == TurnStatus.FAILED and pending.error == blocker
 
 
-def test_session_cancels_active_work_without_canceling_queued_turns(session: AgentSession) -> None:
-    first = session.post("Active")
-    claimed = session.claim_turn()
-    assert claimed.pk == first.pk
-    second = session.post("Queued")
-    session.cancel_active_turn()
-    first.refresh_from_db()
-    second.refresh_from_db()
-    assert first.status == TurnStatus.CANCELED and second.status == TurnStatus.PENDING
-    claimed = session.claim_turn()
-    assert claimed.pk == second.pk
-    with system_context(reason="fixtures.load"):
-        claimed.mark_awaiting_approval()
-    session.cancel_active_turn()
-    claimed.refresh_from_db()
-    assert claimed.status == TurnStatus.CANCELED
-
-
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("path", ["save", "save_base", "async", "bulk_create", "conflict_update"])
 @pytest.mark.parametrize("forged", [False, True])
@@ -1197,11 +1309,10 @@ def test_raw_turn_update_requires_a_trusted_loader(session, missing_actor):
 
 def test_append_refuses_a_nonexecutor_without_mutation(session):
     turn = session.post("Keep journal private")
-    with system_context(reason="fixtures.load"):
-        turn.sudo(reason="fixtures.load").mark_running()
-        turn.unsudo()
+    claim = drivers.claim(session)
+    batch = JournalBatch(0, (canonical_json(_chunk("forged")),))
     with pytest.raises(PermissionDenied, match="executor"):
-        turn.append_updates([_chunk("forged")])
+        AgentTurn.append_journal(claim, batch)
     turn.refresh_from_db()
     assert turn.updates == []
 

@@ -165,7 +165,7 @@ rendered stack.
 The default `dev` Stack template renders the project host, then `angee dev`
 materializes its framework sources and boots the complete stack.
 
-1. **Install the `angee` CLI (0.29 or later).**
+1. **Install the `angee` CLI (0.30 or later).**
 
    ```sh
    brew install ang-ee/tap/angee
@@ -221,9 +221,12 @@ materializes its framework sources and boots the complete stack.
    `src` workspace, and runs the composed host at the stack root against its
    slots.
 
-For a host without `angee.jobs`, or one using separately managed workers, set
-the stack template input `enable_celery=false`. This omits worker services and
-their dependency holds; app activation still belongs to `INSTALLED_APPS`.
+With Celery enabled the stack reserves `control` for recovery and supervises
+one `celery-beat`. Keep `control` out of `celery_queues`. See
+[Jobs](../../src/angee/jobs/README.md#upgrading-a-stack) for the cutover
+from an older stack. For hosts without `angee.jobs` or with separately managed
+workers and beat, `enable_celery=false` omits all Celery services, their
+dependency holds and the queue settings. `INSTALLED_APPS` controls app activation.
 
 ### Configure workflow worker capacity
 
@@ -245,8 +248,9 @@ Apply the update without `--dry-run` and restart the application through the
 operator. [Restart the running stack](#restart-the-running-stack).
 
 To disable the dedicated worker on an existing stack, apply the template update
-with `celery_workflow_concurrency=0`. Restart Django and `celery-worker` through
-the operator, including `celery-queues` if configured, so new workflow work uses
+with `celery_workflow_concurrency=0`. Restart Django, `celery-worker`,
+`celery-control` and `celery-beat` through the operator, including
+`celery-queues` if configured, so new executions and wakes use
 the shared capacity. The update retains the old service entry. Keep its worker
 running until the `workflows` queue and its in-flight executions have drained,
 then stop and remove the service:
@@ -337,7 +341,7 @@ stays the canonical origin. This needs an operator with `ingress.aliases` (v0.20
 
 To put a product on a remote host without carrying a project repository there,
 render `stacks/staging`. It needs Docker with the compose and buildx plugins,
-git, the `angee` CLI (0.29 or later) and a DNS A record for the name:
+git, the `angee` CLI (0.30 or later) and a DNS A record for the name:
 
 ```sh
 angee init /srv/shop -t staging --yes \
@@ -548,8 +552,10 @@ angee --root "$ANGEE_ROOT" restart django celery-worker
   fail. The declared `py-sync` → `compose` → `provision` chain completes before held
   workers recover. Ordinary `uv run --no-sync` management and serving commands cannot
   trigger an implicit rebuild.
-- **One service.** For a stack running under process-compose, this is
-  `process-compose process restart <name>`.
+- **One service.** Use `angee --root "$ANGEE_ROOT" restart <name>` after
+  changing its definition. From angee-operator v0.30.0, `start` applies the
+  current definition to a stopped service but leaves a running one alone.
+  Restart the process-compose supervisor to load newly added local services.
 - **Operator API.** Every operator command is also an API call. The stack's
   operator serves GraphQL at `http://127.0.0.1:<operator port>/graphql`, with
   `Authorization: Bearer <operator token>`:
@@ -562,6 +568,66 @@ angee --root "$ANGEE_ROOT" restart django celery-worker
 
   `angee --operator <url>`, or `ANGEE_OPERATOR_URL`, sends the CLI's commands to
   that API instead of running the operator in-process against `--root`.
+
+#### Graceful Celery restarts
+
+On a warm stop the supervisor signals the Celery parent. Docker's Tini
+already forwards SIGTERM to its direct child. The
+[stack template](../../templates/stacks/_shared/stack-body.yaml.jinja)
+sets these limits in both modes.
+
+| Service | Stop grace | Work allowed to finish |
+| --- | ---: | --- |
+| `celery-worker`, `celery-workflows` | 60 s | Turn settlement or the next workflow interruption point |
+| `celery-queues` | 70 s | Live session shutdown and child cleanup (about 65 s) |
+| `celery-control` | 30 s | Bounded ticks and recovery sweeps |
+| `celery-beat` | 10 s | Scheduler shutdown |
+
+The operator stops held services one at a time. With all five roles,
+allow up to about four minutes for Celery stops alone. On workers running
+turns, keep the grace at least 30 seconds above `ANGEE_JOBS_DRAIN_DELAY`
+(default 10 seconds). That typically leaves 50 seconds for interruption
+and settlement. Celery task limits can cut this short, and a blocked
+call or database can outlast the grace and require recovery. On Linux
+the drain cannot protect a replacement prefork child created after a child
+crash. See [worker shutdown](../stack.md#celery-worker-shutdown).
+
+**First upgrade.** The first stop still uses the old live definition.
+In process mode a group SIGTERM can kill prefork children immediately.
+The old 10-second grace in either mode leaves no room after the drain delay.
+
+1. Upgrade to **angee-operator v0.30.0 or later** and confirm the version
+   before re-rendering. Upgrade the host CLI for process stacks and the
+   operator image for Docker. Update the framework to a release with both
+   the worker drain and the new template.
+2. Run `angee --root "$ANGEE_ROOT" stack update --template --dry-run`.
+   Check the role graces above and `stop_parent_only: true` on every local
+   Celery service, including beat. Docker services omit the field.
+3. **Quiesce fully.** Pause submissions, approval resumptions and new
+   workflow dispatch. Drain pending deliveries and wait for all active
+   work to finish. Run the [turn and workflow checks](../../src/angee/agents/README.md#deploying-or-rolling-back-turn-leases)
+   with ingress closed. Keep it closed through verification.
+4. Apply `angee --root "$ANGEE_ROOT" stack update --template` and run the
+   [whole-application chained restart](#restart-the-running-stack).
+   Use `restart` for changed services. A plain `start` can leave the old
+   definition running.
+5. Verify the **live** definitions. In process-compose, inspect
+   `GET /process/info/<name>` for each Celery role. Expect a command
+   beginning with `exec`, and `shutDownParams` with `parentOnly: true` and
+   `shutDownTimeout` in seconds as above. For Docker, inspect each
+   container's `Config.StopTimeout` and check that Tini is PID 1.
+   On a test stack, restart a worker during a long turn. Check for warm
+   shutdown, a drain after the configured delay if still busy, and no
+   `WorkerLostError`. Confirm the turn finishes or settles as interrupted
+   and the replacement worker runs the next message.
+
+**Rollback.** Pause submissions and resumptions. Keep the new operator
+while you re-render and apply the previous template and run the same
+chained restart. This stop uses the new grace. Verify that the manifest
+omits `stop_parent_only` and the live definitions again show 10 seconds
+and no `parentOnly`. Only then downgrade the operator. Older versions
+reject the field even if set to false. Reverting the drain code leaves
+failed turns failed.
 
 ### Profile live requests
 

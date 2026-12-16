@@ -57,9 +57,10 @@ from unittest.mock import patch
 from mcp.types import ToolAnnotations
 from starlette.testclient import TestClient
 from angee.mcp import server
+from angee.mcp.graphql import ACTOR_EXECUTION_META
 
 def register_probe(mcp):
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False), meta=ACTOR_EXECUTION_META)
     def native_route_probe() -> str:
         return 'native'
 

@@ -28,6 +28,8 @@ from angee.agents.context import AgentViewAccessStatus, render_view_context, ses
 from angee.agents.models import DEFAULT_SPECIALIST_LIMIT
 from angee.agents.models import Agent as AgentModel
 from angee.agents.models import AgentSession as AgentSessionBase
+from angee.agents.models import AgentTurn as AgentTurnBase
+from angee.agents.models import InferenceModel as InferenceModelBase
 from angee.base.identity import public_subject_ref
 from angee.base.models.identity import public_id_for
 from angee.graphql.actions import (
@@ -273,12 +275,17 @@ class AgentTurnType(AngeeNode):
     prompt: auto
     context: JSON | None
     status: auto
-    updates: JSON | None
     text: auto
     usage: JSON
     error: str | None
     created_at: auto
     updated_at: auto
+
+    @strawberry_django.field(name="updates", only=["status", "updates"])
+    def effective_updates(self) -> JSON | None:
+        """Respect the field mask on the loaded row, including for a status-only refetch."""
+        turn = cast(AgentTurnBase, self)
+        return turn.updates if "updates" in turn.redacted_fields() else JSON(turn.effective_updates())
 
 
 @strawberry.type
@@ -325,6 +332,7 @@ class AgentMessageResult:
     next_offset: int | None
     references: list[AgentResultSource]
     next_reference_offset: int | None
+    notice: str | None
 
 
 @strawberry.type
@@ -561,6 +569,8 @@ _INFERENCE_PROVIDER_RESOURCE = hasura_model_resource(
 class InferenceModelWriteBackend(AngeeHasuraWriteBackend):
     """Dispatch catalogue configuration to its admitted model writers."""
 
+    model: type[InferenceModelBase]
+
     def _require_create(self, info: strawberry.Info, values: dict[str, Any]) -> None:
         self.model(**values).require_access("create")
 
@@ -720,6 +730,7 @@ class AgentSessionQuery:
             next_offset=result.next_offset,
             references=[AgentResultSource(**reference) for reference in result.references],
             next_reference_offset=result.next_reference_offset,
+            notice=result.notice,
         )
 
     @strawberry.field

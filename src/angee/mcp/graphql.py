@@ -19,13 +19,20 @@ Boundary conventions (the agent surface differs from the GraphQL wire):
   is flattened to top-level tool args.
 - an offset-paginated list exposes ``limit`` → ``pagination.limit`` and projects
   ``results``; a Hasura list uses top-level ``limit`` and returns rows directly.
+
+Compiled tools observe mutation commit through construction of their ToolResult.
+FastMCP serializes it after run returns. Failures there are masked by FastMCP
+and a remote client cannot infer whether a change committed.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from contextlib import nullcontext
+import logging
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, field
+from enum import Enum, auto
 from functools import partial
 from types import SimpleNamespace
 from typing import Any, Literal
@@ -35,7 +42,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.backends import ModelBackend
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
-from django.db import close_old_connections, models, transaction
+from django.db import close_old_connections, connection, models, transaction
 from django.http import HttpRequest
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import Tool, ToolResult
@@ -102,6 +109,108 @@ ACTION_RESULT = tuple(
 """Whole public ActionResult contract, with the compiler's public-id spelling."""
 
 
+MUTATION_SAVED_UNREADABLE = (
+    "The change was saved, but the result could not be read. Check the records and do not repeat it."
+)
+MUTATION_UNCONFIRMED = (
+    "The change may have been saved, but this could not be confirmed. Check the records before repeating it."
+)
+MUTATION_NOT_SAVED = "The change was not saved."
+
+
+class MutationUnconfirmed(ToolError):
+    """A writer returned without proof of either commit or rollback."""
+
+
+class MutationOutcome(Enum):
+    """Evidence from the transaction, shared across the thread-sensitive bridge."""
+    NONE = auto()
+    ROLLED_BACK = auto()
+    SENT = auto()
+    COMMITTED = auto()
+
+
+@dataclass
+class MutationBoundary:
+    guard: Callable[[], None] | None
+    _outcome: MutationOutcome = field(default=MutationOutcome.NONE, init=False)
+    _started: bool = field(default=False, init=False)
+
+    @property
+    def outcome(self) -> MutationOutcome:
+        """The evidence available from this invocation's transaction."""
+        return self._outcome
+
+    def _committed(self) -> None:
+        self._outcome = MutationOutcome.COMMITTED
+
+    def may_have_written(self, error: Exception) -> bool:
+        """Only a proved refusal can safely invite another write."""
+        return self.outcome in (MutationOutcome.COMMITTED, MutationOutcome.SENT) or isinstance(
+            error, MutationUnconfirmed
+        )
+
+    def require_commit(self) -> None:
+        """A normal writer return without a commit witness is never a successful result."""
+        if self.outcome is not MutationOutcome.COMMITTED:
+            raise MutationUnconfirmed(MUTATION_UNCONFIRMED)
+
+    @contextmanager
+    def write(self) -> Iterator[None]:
+        """Own one commit. Register its witness before any resolver can schedule callbacks."""
+        if self._started:
+            raise ImproperlyConfigured("An MCP mutation boundary owns exactly one write.")
+        self._started = True
+        if connection.in_atomic_block or not connection.get_autocommit():
+            raise ImproperlyConfigured("An MCP mutation must own its transaction.")
+        try:
+            # A resolver or commit callback can start a different operation.
+            # It must never acquire this transaction's witness or guard.
+            with independent_mutations(), transaction.atomic(durable=True):
+                transaction.on_commit(self._committed)
+                yield
+                if self.guard is not None and not transaction.get_rollback():
+                    # Resolve deferred foreign keys before locking the source turn.
+                    # Only the read-only guard and commit remain after this point.
+                    connection.check_constraints()
+                    self.guard()
+                self._outcome = MutationOutcome.SENT
+        except Exception as error:
+            if self.outcome is MutationOutcome.COMMITTED:
+                raise ToolError(MUTATION_SAVED_UNREADABLE) from error
+            if self.outcome is MutationOutcome.SENT:
+                raise MutationUnconfirmed(MUTATION_UNCONFIRMED) from error
+            self._outcome = MutationOutcome.ROLLED_BACK
+            raise
+        if self.outcome is not MutationOutcome.COMMITTED:
+            self._outcome = MutationOutcome.ROLLED_BACK
+            raise ToolError(MUTATION_NOT_SAVED)
+
+
+_mutation: ContextVar[MutationBoundary | None] = ContextVar("mcp_mutation", default=None)
+
+
+@contextmanager
+def independent_mutations() -> Iterator[None]:
+    """Start an independent execution without borrowing a caller's guard or commit witness."""
+    with _mutation.set(None):
+        yield
+
+
+@contextmanager
+def mutation_boundary(guard: Callable[[], None] | None = None) -> Iterator[MutationBoundary]:
+    """Start a distinct tool invocation, even inside another adapter or commit callback."""
+    boundary = MutationBoundary(guard)
+    with _mutation.set(boundary):
+        yield boundary
+
+
+def _operation_boundary() -> AbstractContextManager[MutationBoundary]:
+    """Only the compiler and its synchronous executor can join an unused adapter witness."""
+    active = _mutation.get()
+    return nullcontext(active) if active is not None and not active._started else mutation_boundary()
+
+
 async def execute_under_actor(schema: str, document: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
     """Execute ``document`` against the named schema bucket under the ambient actor.
 
@@ -125,33 +234,21 @@ async def execute_under_actor(schema: str, document: str, variables: dict[str, A
 def _execute_sync(
     build_schema: Callable[[], Schema], document: str, variables: dict[str, Any] | None,
 ) -> ExecutionResult:
-    """Resolve the schema and run the operation synchronously, recycling stale DB connections.
+    """Preserve the ambient actor and isolate every MCP operation's attribution.
 
-    The MCP path has no HTTP request lifecycle, so the ``request_started``/``request_finished``
-    signals that close old connections never fire. Bracket schema construction and execution with
-    ``close_old_connections()`` so the long-lived ``sync_to_async`` worker thread honours
-    ``CONN_MAX_AGE``/``CONN_HEALTH_CHECKS`` like a request does — otherwise a DB restart or
-    idle timeout surfaces as a stale-connection error on the next call instead of a
-    transparent reconnect.
-
-    A tool call carries a synthetic request whose only meaningful attribute is ``user``:
-    the ambient actor's user, or anonymous for a non-user or ineligible user. No HTTP
-    middleware runs; optional attribution composes the schema's native operation
-    extension. The synthetic user remains the session identity. Successful
-    statements commit before handled GraphQL errors are translated to a tool error.
+    Only mutations own a transaction. Queries isolate database errors with a
+    savepoint when the caller already has an atomic block.
+    Recycle connections outside it, without obscuring the observed outcome.
     """
-
-    close_old_connections()
+    operation = get_operation_ast(parse(document))
+    mutation = operation is not None and operation.operation == OperationType.MUTATION
+    # Django's connection recycler can close a caller's manually managed connection.
+    recycle = connection.connection is None or (not connection.in_atomic_block and connection.get_autocommit())
+    if recycle:
+        close_old_connections()
     try:
-        built = build_schema()
-        operation = get_operation_ast(parse(document))
-        # Read operations may call approved providers. Mutation owners retain
-        # the existing atomic statement boundary and native write semantics.
-        boundary = (
-            transaction.atomic() if operation is not None and operation.operation == OperationType.MUTATION
-            else nullcontext()
-        )
-        with boundary:
+
+        def execute(built: Schema) -> ExecutionResult:
             user = _actor_user()
             request = HttpRequest()
             request.user = (
@@ -160,13 +257,26 @@ def _execute_sync(
             result = built.execute_sync(
                 document,
                 variable_values=dict(variables or {}),
-                context_value=SimpleNamespace(request=request),
+                context_value=SimpleNamespace(request=request, separate_write=True, owns_transaction=mutation),
             )
-        if result.errors:
-            raise _tool_error(result.errors[0])
-        return result
+            if result.errors:
+                if mutation:
+                    transaction.set_rollback(True)
+                raise _tool_error(result.errors[0])
+            return result
+
+        if not mutation:
+            with transaction.atomic() if connection.in_atomic_block else nullcontext():
+                return execute(build_schema())
+        built = build_schema()
+        with _operation_boundary() as boundary, boundary.write():
+            return execute(built)
     finally:
-        close_old_connections()
+        try:
+            if recycle:
+                close_old_connections()
+        except Exception:
+            logging.getLogger(__name__).exception("Could not recycle the MCP connection after execution.")
 
 
 def _actor_user() -> Any | None:
@@ -408,7 +518,18 @@ class _CompiledTool(Tool):
     async def run(self, arguments: dict[str, Any]) -> ToolResult:
         """Return the actor-scoped projection with any declared result metadata."""
 
-        data = await execute_under_actor(self.schema_name, self.document, self._variables(arguments))
+        with _operation_boundary() as boundary:
+            try:
+                data = await execute_under_actor(self.schema_name, self.document, self._variables(arguments))
+                if self.op_type == "mutation":
+                    boundary.require_commit()
+                return self._result(data)
+            except Exception as error:
+                if boundary.outcome is MutationOutcome.COMMITTED:
+                    raise ToolError(MUTATION_SAVED_UNREADABLE) from error
+                raise
+
+    def _result(self, data: dict[str, Any]) -> ToolResult:
         payload = data.get(self.payload_field)
         if self.is_list:
             rows = ((payload or {}).get(self.list_result_field) if self.list_result_field else payload) or []
@@ -871,7 +992,10 @@ def require_actor_tool(tool: Tool) -> bool:
     ``Tool.meta``; the declaration, never an inspection of the callable, carries
     that fact, and a tool without it fails closed. Every tool explicitly declares
     both ``ToolAnnotations.readOnlyHint`` and ``openWorldHint``; a compiled GraphQL
-    tool's read hint must also agree with its root operation type.
+    tool's read hint must also agree with its root operation type. Only a
+    compiled GraphQL mutation can own the transaction required of a writer.
+    FastMCP enters through ``Tool._run`` over HTTP and calls the compiler's
+    ``run`` method. Both entry points must be intact.
     """
 
     annotations = tool.annotations
@@ -890,6 +1014,12 @@ def require_actor_tool(tool: Tool) -> bool:
             raise ImproperlyConfigured(
                 f"GraphQL MCP tool {tool.name!r} readOnlyHint disagrees with its {tool.op_type} operation."
             )
+    if not annotations.readOnlyHint and (
+        type(tool) is not _CompiledTool
+        or tool.run != _CompiledTool.run.__get__(tool)
+        or tool._run != Tool._run.__get__(tool)
+    ):
+        raise ImproperlyConfigured(f"Built-in MCP writer {tool.name!r} must be a compiled GraphQL mutation.")
     contract = (tool.meta or {}).get("angee")
     if not isinstance(contract, dict) or contract.get("execution_context") != "actor":
         raise ImproperlyConfigured(

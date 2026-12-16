@@ -185,6 +185,17 @@ def test_foreign_scopes_cannot_insert_checklist_evidence_directly(parents, reaso
         candidate.save_base(force_insert=True)
 
 
+def test_result_rejects_a_missing_parent(parents):
+    candidate = ChecklistResult(
+        parent_content_type=ContentType.objects.get_for_model(Inspection),
+        parent_object_id=parents.other.pk + 100,
+        key="owner",
+        status="passed",
+    )
+    with system_context(reason="checklists.record"), pytest.raises(ValidationError, match="parent must exist"):
+        candidate.save_base(force_insert=True)
+
+
 def test_result_insert_refuses_a_noncanonical_mti_parent(parents):
     candidate = ChecklistResult(parent=parents.checked, key="owner", status="passed")
     with system_context(reason="checklists.record"), pytest.raises(ValidationError, match="canonical identity"):

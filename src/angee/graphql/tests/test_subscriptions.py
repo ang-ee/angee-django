@@ -9,19 +9,21 @@ import multiprocessing
 import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
+from time import monotonic
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 import strawberry
 import strawberry_django
-from asgiref.sync import sync_to_async
+from asgiref.sync import async_to_sync, sync_to_async
 from channels.layers import InMemoryChannelLayer
 from channels.testing import WebsocketCommunicator
 from channels_redis.core import RedisChannelLayer
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser, Group
 from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.db import transaction
 from django.db.models.signals import post_save
 from django.test import override_settings
 from rebac import (
@@ -41,6 +43,7 @@ from rebac.roles import revoke as revoke_role
 from strawberry_django.utils.requests import get_request
 from tests.scopedemo.models import FactoryDoc, Scope, ScopedDoc
 
+from angee.base.deadlines import bounded_effects
 from angee.base.serialization import MAX_JSON_DOCUMENT_DEPTH
 from angee.base.signals import publish_change
 from angee.graphql import access, publishing, subscriptions
@@ -798,3 +801,95 @@ def test_ws_queries_refresh_identity_eligibility_and_timeline_admission() -> Non
         )
     ]
     assert current_actor() is None
+
+
+def test_broadcast_deadline_limits_only_opted_in_effects(monkeypatch):
+    layer = StalledLayer()
+    monkeypatch.setattr(publishing, "change_channel_layer", lambda: layer)
+    assert publishing.CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS == 15
+    with bounded_effects(monotonic() + 0.1) as deadline:
+        publishing.broadcast_group("bounded", {}, deadline=deadline)
+        assert layer.cancelled.wait(2)
+        assert deadline.failed == {"broadcast"}
+        layer.cancelled.clear()
+        publishing.broadcast_group("skipped", {}, deadline=deadline)
+        assert not layer.cancelled.is_set()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_deferred_broadcasts_do_not_wait_on_the_exiting_runner_loop(monkeypatch):
+    sent = []
+
+    class LocalLayer(InMemoryChannelLayer):
+        async def group_send(self, group, message):
+            sent.append((message["payload"]["id"], asyncio.get_running_loop()))
+            await super().group_send(group, message)
+
+    layer = LocalLayer()
+    monkeypatch.setattr(publishing, "change_channel_layer", lambda: layer)
+    monkeypatch.setattr(subscriptions, "change_channel_layer", lambda: layer)
+
+    def deferred(pk):
+        with publishing.defer_broadcasts():
+            publish_change(Group(id=pk), action="create", update_fields=None)
+
+    async def run():
+        ready = asyncio.Event()
+        async with contextlib.aclosing(subscriptions.subscribe(Group, ready=ready)) as stream:
+            pending = asyncio.create_task(anext(stream))
+            await asyncio.wait_for(ready.wait(), timeout=1)
+            # A worker has no reason to share the subscriber's event loop.
+            await asyncio.to_thread(deferred, 1)
+            assert (await asyncio.wait_for(pending, timeout=1)).id == "1"
+        await sync_to_async(publish_change)(Group(id=2), action="create", update_fields=None)
+        await sync_to_async(deferred)(3)
+        return asyncio.get_running_loop()
+
+    publishing.connect_publishers(Group)
+    try:
+        runner = async_to_sync(run)()
+        assert sent == [("1", runner), ("2", runner), ("3", publishing._transport.get())]
+    finally:
+        publishing.disconnect_publishers(Group)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_deferred_broadcasts_only_send_committed_changes_after_exit(monkeypatch):
+    sent = []
+
+    def send(group, message):
+        sent.append(message["id"])
+        if len(sent) == 1:
+            raise OSError("unavailable")
+
+    monkeypatch.setattr(publishing, "broadcast_group", send)
+    publishing.connect_publishers(Group)
+    try:
+        with pytest.raises(InterruptedError), publishing.defer_broadcasts():
+            with transaction.atomic(), publishing.defer_broadcasts():
+                for index in (1, 2, 3):
+                    with transaction.atomic():
+                        publish_change(Group(id=index), action="create", update_fields=None)
+                        if index == 2:
+                            transaction.set_rollback(True)
+            assert sent == []
+            raise InterruptedError
+        assert sent == ["1", "3"]
+    finally:
+        publishing.disconnect_publishers(Group)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_change_broadcast_keeps_its_registration_deadline_through_commit(monkeypatch):
+    layer = PoolCountingLayer()
+    monkeypatch.setattr(publishing, "change_channel_layer", lambda: layer)
+    publishing.connect_publishers(Group)
+    try:
+        with transaction.atomic():
+            with bounded_effects(monotonic() - 1) as deadline:
+                publish_change(Group(id=1, name="skipped"), action="create", update_fields=None)
+            publish_change(Group(id=2, name="ordinary"), action="create", update_fields=None)
+            assert layer.sent == deadline.skipped == 0
+        assert layer.sent == deadline.skipped == 1
+    finally:
+        publishing.disconnect_publishers(Group)

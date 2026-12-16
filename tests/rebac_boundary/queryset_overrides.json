@@ -1,0 +1,13 @@
+{
+  "sites": [
+    "src/angee/base/querysets.py:AngeeQuerySet._fetch_all",
+    "src/angee/base/querysets.py:AngeeQuerySet.aggregate",
+    "src/angee/base/querysets.py:AngeeQuerySet.aiterator",
+    "src/angee/base/querysets.py:AngeeQuerySet.count",
+    "src/angee/base/querysets.py:AngeeQuerySet.exists",
+    "src/angee/base/querysets.py:AngeeQuerySet.iterator",
+    "src/angee/base/querysets.py:AngeeQuerySet.resolve_expression",
+    "src/angee/base/querysets.py:AngeeQuerySet.scoped",
+    "src/angee/provenance/statements.py:_StatementQuerySet._fetch_all"
+  ]
+}

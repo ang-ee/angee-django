@@ -135,8 +135,10 @@ class ChecklistMixin(models.Model):
         """Return the record's content token as an SQL expression over its own rows.
 
         Results are compared with it by equality: an opaque string covering the
-        content the checks read, excluding lifecycle and audit stamps. A model with
-        a non-empty checklist must declare one (``checklists.E005``).
+        content the checks read, excluding lifecycle and audit stamps, and the
+        versions of their logic (:attr:`Checklist.logic_digest`) when the
+        checklist declares any. A model with a non-empty checklist must declare
+        a token (``checklists.E005``).
         """
 
         return None
@@ -314,6 +316,13 @@ class ChecklistResult(ParentAccessMixin, AppendOnlyModel, AuditMixin, RecordRefM
 
         return f"{self.key}: {self.status}"
 
+    def require_parent(self) -> models.Model:
+        """Both the result and its evidence need a live canonical target."""
+        parent = self.parent
+        if parent is None:
+            raise ValidationError({"parent": "The checklist parent must exist."})
+        return parent
+
     def change_related_records(self) -> tuple[RecordRef, ...]:
         """A recorded result changes its parent's reads, including the views its parent inherits."""
 
@@ -331,7 +340,7 @@ class ChecklistResult(ParentAccessMixin, AppendOnlyModel, AuditMixin, RecordRefM
 
         super().validate_persistence(previous, fields=fields, reason=reason)
         if previous is None:
-            target = generic_target(self.parent, using=self._state.db)
+            target = generic_target(self.require_parent(), using=self._state.db)
             if (self.parent_content_type_id, self.parent_object_id) != (target.content_type.pk, target.object_id):
                 raise ValidationError({"parent": "A result must use its parent's canonical identity."})
             if not recording.get():
@@ -410,8 +419,9 @@ def _checklist_errors(model: type[ChecklistMixin]) -> list[checks.CheckMessage]:
     errors: list[checks.CheckMessage] = [
         checks.Error(
             f"{model._meta.label}.checklist(): {problem}.",
-            hint="Give every item and category a unique key, every item a declared category, and every code "
-            "a lowercase identifier declared once for a declared item.",
+            hint="Give every item and category a unique key, every item a declared category, every code "
+            "a lowercase identifier declared once for a declared item, and every logic version a positive "
+            "integer under its addon's app label.",
             obj=model,
             id="checklists.E004",
         )
@@ -457,7 +467,7 @@ class ChecklistEvidence(DerivedFrom, concrete=True):
     sqid_prefix = "cke_"
 
     result = models.ForeignKey("checklists.ChecklistResult", on_delete=models.CASCADE, related_name="evidence")
-    parent_content_type = models.ForeignKey(
+    parent_content_type: models.ForeignKey[ContentType | None] = models.ForeignKey(
         ContentType,
         null=True,
         blank=True,
@@ -510,7 +520,7 @@ class ChecklistEvidence(DerivedFrom, concrete=True):
             return
         # The persisted result owns this immutable parent, not a caller's cached instance.
         result = _result_model()._base_manager.using(self._state.db).get(pk=self.result_id)
-        parent = result.parent
+        parent = result.require_parent()
         target = generic_target(parent, using=self._state.db)
         supplied = (self.parent_content_type_id, self.parent_object_id)
         if supplied != (None, None) and supplied != (target.content_type.pk, target.object_id):

@@ -13,9 +13,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any
 
@@ -27,20 +30,21 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import models, transaction
 from django.utils.module_loading import import_string
 
+from angee.base.deadlines import EffectDeadline, effect_deadline
 from angee.base.lineage import concrete_lineage, nearest_lineage_model
 from angee.base.signals import ModelChange, change_observed, connect_observers, disconnect_observers
-from angee.graphql.constants import CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS
+from angee.graphql.constants import BOUNDED_BROADCAST_SECONDS, CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS
 from angee.graphql.events import ChangePayload, ReadableFields
 from angee.graphql.mixins import ChangeBroadcastMixin
 from angee.graphql.sdl import PUBLISHERS_ARTIFACT
 
+logger = logging.getLogger(__name__)
 _publisher_fields: dict[type[models.Model], ReadableFields] = {}
 """Declared feeds and the fields their partial-update payloads may carry."""
 
 
-
 class _TransportLoop:
-    """This process's long-lived event loop for sync sends to a shared channel layer, on a daemon thread.
+    """Own the shared transport thread and borrow active in-memory subscribers' loops.
 
     channels-redis keeps one connection pool per running event loop, and
     ``async_to_sync`` outside an event loop runs each call on a new loop that it
@@ -56,6 +60,7 @@ class _TransportLoop:
         self.lock = threading.Lock()
         self.loop: asyncio.AbstractEventLoop | None = None
         self.thread: threading.Thread | None = None
+        self.subscribers: dict[InMemoryChannelLayer, tuple[asyncio.AbstractEventLoop, int]] = {}
 
     def get(self) -> asyncio.AbstractEventLoop:
         with self.lock:
@@ -224,20 +229,60 @@ def _on_change_observed(sender: type[models.Model], *, payload: ModelChange, **k
     )
 
 
+_deferred: ContextVar[list[Callable[[], None]] | None] = ContextVar("deferred_broadcasts", default=None)
+
+
+@contextmanager
+def defer_broadcasts() -> Iterator[None]:
+    """Send committed changes after the outer worker section, independently of its caller.
+
+    The calling async task can be cancelled during the write. Its event loop
+    may already be shutting down when the worker delivers these changes.
+    """
+    if _deferred.get() is not None:
+        yield
+        return
+    pending: list[Callable[[], None]] = []
+    with _deferred.set(pending):
+        try:
+            yield
+        finally:
+            for broadcast in pending:
+                transaction.on_commit(broadcast, robust=True)
+
+
 def _queue_transport(model: type[models.Model], payload: ChangePayload) -> None:
     if payload.broadcasts:
         message = payload.as_message()
+        deadline = effect_deadline.get()
 
         def broadcast() -> None:
-            _broadcast(model, message)
+            if deadline is None:
+                _broadcast(model, message)
+            else:
+                _broadcast(model, message, deadline=deadline)
 
-        transaction.on_commit(broadcast, robust=True)
+        def committed() -> None:
+            if (pending := _deferred.get()) is not None:
+                pending.append(broadcast)
+            else:
+                broadcast()
+
+        transaction.on_commit(committed, robust=True)
 
 
-def _broadcast(model: type[models.Model], payload: dict[str, Any]) -> None:
+def _broadcast(
+    model: type[models.Model],
+    payload: dict[str, Any],
+    *,
+    deadline: EffectDeadline | None = None,
+) -> None:
     """Send ``payload`` to the model's channel-layer change group."""
 
-    broadcast_group(change_group(model), payload)
+    if deadline is None:
+        broadcast_group(change_group(model), payload)
+    else:
+        broadcast_group(change_group(model), payload, deadline=deadline)
 
 
 def _in_process(layer: Any) -> bool:
@@ -246,27 +291,64 @@ def _in_process(layer: Any) -> bool:
     return issubclass(layer if isinstance(layer, type) else type(layer), InMemoryChannelLayer)
 
 
-def broadcast_group(group: str, payload: dict[str, Any]) -> None:
+@contextmanager
+def bind_subscriber_loop(layer: Any) -> Iterator[None]:
+    """Keep sends to Channels' in-memory asyncio queues on their readers' loop."""
+
+    if not _in_process(layer):
+        yield
+        return
+    loop = asyncio.get_running_loop()
+    with _transport.lock:
+        owner, count = _transport.subscribers.get(layer, (loop, 0))
+        if owner is not loop:
+            raise RuntimeError("An in-memory channel layer requires a single subscriber loop.")
+        _transport.subscribers[layer] = (loop, count + 1)
+    try:
+        yield
+    finally:
+        with _transport.lock:
+            _, count = _transport.subscribers[layer]
+            if count == 1:
+                del _transport.subscribers[layer]
+            else:
+                _transport.subscribers[layer] = (loop, count - 1)
+
+
+def broadcast_group(group: str, payload: dict[str, Any], *, deadline: EffectDeadline | None = None) -> None:
     """Send one change notification through the shared channel-layer transport.
 
     A shared layer is sent on this process's transport loop (:class:`_TransportLoop`),
     so every send from sync code reuses that loop's connections. A send waits at
     most the layer's socket timeout (``CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS``): one
-    that outlasts it is cancelled and raises ``TimeoutError``. The in-memory layer
-    wakes its subscribers on their own loop, which ``async_to_sync`` reaches from a
-    ``sync_to_async`` thread.
+    that outlasts it is cancelled and raises ``TimeoutError``. Local subscribers
+    must be woken on their own loop, even by a detached worker. Without a
+    subscriber, deferred sends avoid re-entering a possibly exiting caller.
     """
 
+    timeout = CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS
+    if deadline is not None:
+        left = deadline.remaining("broadcast")
+        if left is None:
+            return
+        timeout = min(timeout, BOUNDED_BROADCAST_SECONDS, left)
     layer = change_channel_layer()
     if layer is None:
         return
     message = {"type": "angee.change", "payload": payload}
+    loop = None
     if _in_process(layer):
-        async_to_sync(layer.group_send)(group, message)
-        return
-    sent = asyncio.run_coroutine_threadsafe(layer.group_send(group, message), _transport.get())
+        with _transport.lock:
+            loop, _ = _transport.subscribers.get(layer, (None, 0))
+        if loop is None and _deferred.get() is None:
+            async_to_sync(layer.group_send)(group, message)
+            return
+    sent = asyncio.run_coroutine_threadsafe(layer.group_send(group, message), loop or _transport.get())
     try:
-        sent.result(timeout=CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS)
+        sent.result(timeout=timeout)
     except TimeoutError:
         sent.cancel()
-        raise
+        if deadline is None:
+            raise
+        deadline.failed.add("broadcast")
+        logger.warning("Channel-layer broadcast timed out, skipping further broadcasts in this phase.")

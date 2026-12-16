@@ -7,6 +7,7 @@ from celery import Task, shared_task
 from django.apps import apps
 
 from angee.jobs.timeouts import task_time_budget
+from angee.workflows_checklists.autoconfig import SWEEP_ALL_SECONDS, SWEEP_ALL_TASK
 from angee.workflows_checklists.refresh import ChecklistRunBusy, refresh_record, sweep_records
 from angee.workflows_checklists.steps import RunChecklistItem
 from angee.workflows_checklists.subjects import REFRESH_TASK, SWEEP_TASK, checklist_run_subjects, request_sweep
@@ -16,9 +17,6 @@ logger = logging.getLogger(__name__)
 ITEM_TIME_LIMIT = int(RunChecklistItem.timeout.total_seconds())
 BUSY_RETRY_COUNTDOWNS = (ITEM_TIME_LIMIT // 6, ITEM_TIME_LIMIT // 2, ITEM_TIME_LIMIT * 3 // 2)
 """Seconds before each retry of a refresh that left a busy run; the last falls after an item step's time limit."""
-SWEEP_ALL_TASK = "workflows_checklists.sweep_all"
-SWEEP_ALL_SECONDS = 60
-"""The period of the scheduled sweep, as the addon's beat entry declares it."""
 SWEEP_WAIT_SECONDS = 5
 """Seconds before a sweep that found another at work looks again."""
 

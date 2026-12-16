@@ -1,10 +1,13 @@
 """Celery entrypoints that deliver workflow identifiers to their executor."""
 
 from celery import shared_task
+from celery.signals import worker_init, worker_process_init
 from rebac import SubjectRef
 
 from angee.base.locks import LockKey, task_lock
+from angee.jobs.drain import on_drain
 from angee.workflows.execution import executor
+from angee.workflows.managers import CancellationBusy
 from angee.workflows_celery.constants import (
     CANCEL_TASK,
     EXECUTE_TASK,
@@ -14,6 +17,12 @@ from angee.workflows_celery.constants import (
     WAKE_RUN_TASK,
 )
 from angee.workflows_celery.delivery import CeleryScheduler
+
+
+@worker_init.connect
+@worker_process_init.connect
+def _register_drain(**kwargs: object) -> None:
+    on_drain(executor.stopping.set, dispatch_uid="workflows_celery.stopping")
 
 
 @shared_task(name=EXECUTE_TASK)
@@ -34,9 +43,16 @@ def wake_decisions(decision_id: int) -> int:
     return executor.wake_decisions(decision_id)
 
 
-@shared_task(name=CANCEL_TASK)
+@shared_task(
+    name=CANCEL_TASK,
+    autoretry_for=(CancellationBusy,),
+    max_retries=None,
+    retry_backoff=True,
+    retry_backoff_max=15,
+    retry_jitter=False,
+)
 def cancel(run_id: int, actor: str | None) -> None:
-    """Deliver user or trusted lifecycle cancellation outside the requesting transaction."""
+    """Retry lock contention on the original queue with the original requester."""
     executor.cancel(run_id, actor=SubjectRef.parse(actor) if actor is not None else None)
 
 
@@ -50,6 +66,6 @@ def wake_records(content_type_id: int, object_id: int) -> int:
 
 @shared_task(name=TICK_TASK)
 def tick() -> dict[str, int]:
-    """Recover due rows on the shared worker, using the database clock."""
+    """Serialize recovery passes across workers."""
     with task_lock(LockKey("workflows", ("tick",))) as acquired:
         return executor.tick() if acquired else {}

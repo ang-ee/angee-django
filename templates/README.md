@@ -52,13 +52,13 @@ Dev and staging accept explicit `angee_ref` and `angee_arp_ref` inputs for their
 framework and optional Arpee workspace slots. An empty input uses the
 [src workspace template's default](workspaces/src/copier.yml).
 
-Dev, local and staging can isolate workflow executions in a dedicated prefork
-worker. Keep the queue setting and the worker role behind the same template
-condition so every execution producer has a matching consumer. The workflow
-queue is exclusive to that role while enabled. The general worker runs beat
-and handles workflow ticks, wakes and cancellation. Each prefork child loads
-the whole application, so include the dedicated processes in the stack's
-memory and database connection budgets.
+Dev, local and staging render [one supervised beat and a control worker](../src/angee/jobs/README.md)
+alongside the general worker when Celery is enabled. The same role list
+controls deploy holds. Keep each queue setting and worker behind the same
+condition so every producer has a matching consumer. Reserve `control` for
+recovery and `workflows` for the optional dedicated execution and wake worker
+when enabled. Each prefork child loads the whole application, so include the
+dedicated processes in the stack's memory and database connection budgets.
 [Configure workflow worker capacity](../docs/howto/getstarted.md#configure-workflow-worker-capacity).
 
 - **`stacks/dev`** (`runtime_mode: process`) — the framework-dev stack, run on
@@ -153,7 +153,8 @@ operator running and, from the stack root:
 ```sh
 # angee.yaml: template.active: ang-ee/angee-django//templates/stacks/dev@<ref with the makemigrations job>
 angee --root "$ANGEE_ROOT" stack update --template
-angee --root "$ANGEE_ROOT" stop django celery-worker   # the services py-sync holds; no-op if already stopped
+# Append celery-workflows and celery-queues when listed in py-sync's holds.
+angee --root "$ANGEE_ROOT" stop django celery-worker celery-control celery-beat
 uv lock                                                # never uv sync
 angee --root "$ANGEE_ROOT" job run deps --chained-restart
 ```

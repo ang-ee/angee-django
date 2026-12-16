@@ -20,6 +20,7 @@ export type ChatPart = (
       title?: string;
       name?: string;
       status: string;
+      outcome?: "unknown";
       input?: JsonValue;
       output?: unknown;
       content?: ToolCallContent[];
@@ -33,6 +34,7 @@ export interface ChatMessage {
   parts: ChatPart[];
   optimistic?: boolean;
   deliveryFailed?: boolean;
+  draftKey?: string;
   /** Normalized view carried by this runtime's sent prompt; replay may omit it. */
   sentContext?: { sessionId: string; view: JsonObject };
   failed?: boolean;
@@ -98,10 +100,10 @@ export function convertMessage(message: ChatMessage): ThreadMessageLike {
           type: "tool-call" as const,
           toolCallId: part.id,
           toolName: part.title || part.name || "",
-          args: { status: part.status, sources: part.sources ?? null, input: part.input ?? null },
+          args: { status: part.status, outcome: part.outcome ?? null, sources: part.sources ?? null, input: part.input ?? null },
           argsText: "",
           result: output === undefined ? blocks : blocks ? { output, content: blocks } : output,
-          isError: part.status === "failed",
+          isError: part.status === "failed" && part.outcome !== "unknown",
         };
       }
       default: {
@@ -154,14 +156,14 @@ function applyUpdate(assistant: ChatMessage, update: SessionNotification["update
   }
 }
 
-/** Replace the optimistic id with the prompt's authoritative id, regardless of echo order. */
-export function reconcileUserMessage(log: ChatMessage[], optimisticId: string, messageId: string): ChatMessage[] {
-  if (log.some((message) => message.id === messageId)) {
-    const local = log.find((message) => message.id === optimisticId);
-    return log.filter((message) => message.id !== optimisticId).map((message) =>
-      message.id === messageId && local?.sentContext ? { ...message, sentContext: local.sentContext } : message);
-  }
-  return log.map((message) => message.id === optimisticId ? { ...message, id: messageId } : message);
+/** Keep the authoritative echo and drop failed copies. A conflict has no id for the edit. */
+export function reconcileUserMessage(log: ChatMessage[], optimisticId: string, messageId: string | null): ChatMessage[] {
+  const local = log.find((message) => message.id === optimisticId);
+  const accepted = messageId === null || log.some((message) => message.id === messageId)
+    ? log.filter((message) => message.id !== optimisticId).map((message) =>
+      message.id === messageId && local?.sentContext ? { ...message, sentContext: local.sentContext } : message)
+    : log.map((message) => message.id === optimisticId ? { ...message, id: messageId } : message);
+  return local?.draftKey ? accepted.filter((message) => !message.deliveryFailed || message.draftKey !== local.draftKey) : accepted;
 }
 
 /** Settle the identified turn; queued user echoes never determine failure attribution. */
@@ -282,6 +284,7 @@ function upsertToolPart(parts: ChatPart[], update: ToolUpdateFields, create: boo
 /** Omitted ACP fields keep their previous value. Null clears the corresponding field. */
 function mergeToolPart(existing: ToolPart | undefined, update: ToolUpdateFields): ToolPart {
   const sources = update._meta?.[ACP_SOURCES_META_KEY];
+  const outcome = update._meta?.["angee/outcome"];
   return {
     kind: "tool",
     id: update.toolCallId,
@@ -291,6 +294,7 @@ function mergeToolPart(existing: ToolPart | undefined, update: ToolUpdateFields)
     input: update.rawInput === undefined ? existing?.input : jsonValueFromUnknown(update.rawInput),
     output: update.rawOutput === undefined ? existing?.output : update.rawOutput,
     content: update.content === undefined ? existing?.content : update.content ?? undefined,
+    outcome: update._meta === null ? undefined : outcome === undefined ? existing?.outcome : outcome === "unknown" ? outcome : undefined,
     sources: update._meta === null ? undefined : sources === undefined ? existing?.sources : jsonObjectFromUnknown(sources),
   };
 }
