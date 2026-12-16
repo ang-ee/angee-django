@@ -41,6 +41,20 @@ class IAMGroupMemberType:
     label: str
 
 
+@strawberry_django.type(User)
+class UserType(AngeeNode):
+    first_name: auto
+    last_name: auto
+    username: auto
+    email: str | None  # null where read__email hides it
+    is_staff: auto
+    is_active: auto
+
+    @strawberry.field
+    def assignment_subject(self) -> str:
+        return _public_subject(self)
+
+
 @strawberry_django.type(Group)
 class GroupType(AngeeNode):
     name: auto
@@ -96,6 +110,22 @@ class IAMGroupMembershipMutation:
         return True
 
 
+_USER_RESOURCE = hasura_model_resource(
+    UserType,
+    model=User,
+    name="users",
+    filterable=["id", "first_name", "last_name", "is_active"],
+    sortable=["first_name", "last_name"],
+    aggregatable=["id"],
+    record_search_fields=("first_name", "last_name"),
+    insert=False,
+    update=False,
+    delete=False,
+    id_column="sqid",
+    subject_field="assignment_subject",
+)
+
+
 _GROUP_RESOURCE = hasura_model_resource(
     GroupType,
     model=Group,
@@ -116,8 +146,15 @@ schemas = {
         "types": [CurrentUserType],
     },
     "console": {
-        "query": [IAMQuery, _GROUP_RESOURCE.query],
+        "query": [IAMQuery, _USER_RESOURCE.query, _GROUP_RESOURCE.query],
         "mutation": [_GROUP_RESOURCE.mutation, IAMGroupMembershipMutation],
-        "types": [CurrentUserType, GroupType, IAMGroupMemberType, *_GROUP_RESOURCE.types],
+        "types": [
+            CurrentUserType,
+            UserType,
+            GroupType,
+            IAMGroupMemberType,
+            *_USER_RESOURCE.types,
+            *_GROUP_RESOURCE.types,
+        ],
     },
 }
