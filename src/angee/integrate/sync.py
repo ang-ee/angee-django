@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
+from angee.jobs import drain
 from angee.jobs.timeouts import task_time_budget
 
 if TYPE_CHECKING:
@@ -53,6 +54,24 @@ def sync_cycle_deadline(config: Mapping[str, Any], *, now: float) -> float:
     return now + max(0.0, min(worker_budget, float(config.get("sync_time_budget", worker_budget))))
 
 
+def sync_deadline_reached(deadline: float, *, now: float) -> bool:
+    """Worker drain ends the budget at a checkpoint, leaving in-flight adapter calls alone."""
+    return drain.draining() or now >= deadline
+
+
+def report_sync_progress(message: str, **details: Any) -> None:
+    """Publish activity on the current worker's bridge when running a tracked sync."""
+    bridge = current_progress_bridge()
+    if bridge is not None:
+        bridge.report_progress(bridge.SyncStage.SYNCING, message=message, details=details)
+
+
+def report_sync_budget_exhausted(**details: Any) -> None:
+    """Record unfinished work for normal resumption after all page reporters have stopped."""
+    message = "Sync interrupted by worker shutdown" if drain.draining() else "Sync time budget reached"
+    report_sync_progress(message, budget_exhausted=True, **details)
+
+
 _sync_deadline: ContextVar[float | None] = ContextVar("angee_sync_deadline", default=None)
 
 
@@ -93,6 +112,9 @@ __all__ = [
     "progress_bridge_context",
     "current_progress_bridge",
     "sync_cycle_deadline",
+    "sync_deadline_reached",
+    "report_sync_progress",
+    "report_sync_budget_exhausted",
     "sync_deadline_context",
     "sync_deadline",
 ]

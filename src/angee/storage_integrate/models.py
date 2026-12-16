@@ -26,7 +26,13 @@ from angee.integrate.models import (
     IntegrationManager,
     IntegrationQuerySet,
 )
-from angee.integrate.sync import current_progress_bridge, sync_cycle_deadline
+from angee.integrate.sync import (
+    report_sync_budget_exhausted,
+    report_sync_progress,
+    sync_cycle_deadline,
+    sync_deadline_reached,
+)
+from angee.jobs import drain
 from angee.storage import exceptions
 from angee.storage_integrate.mounts import MountBackend, MountBrowseResult, MountEntry, MountLocation
 
@@ -393,7 +399,7 @@ class Mount(Bridge, inherits="integrate.Integration"):
         )
 
         for entry in () if stopped else backend.iter_entries():
-            if monotonic() >= deadline:
+            if sync_deadline_reached(deadline, now=monotonic()):
                 stopped = True
                 break
             counts["scanned"] += 1
@@ -457,7 +463,7 @@ class Mount(Bridge, inherits="integrate.Integration"):
             self._report_batch(counts)
 
         if stopped:
-            if counts["changed"] == 0 and counts["scanned"] <= continued_from:
+            if not drain.draining() and counts["changed"] == 0 and counts["scanned"] <= continued_from:
                 raise IntegrationError(
                     "The mount's sync cannot get further within its time budget; raise its sync_time_budget.",
                 )
@@ -601,7 +607,7 @@ class Mount(Bridge, inherits="integrate.Integration"):
         """
 
         for directory in backend.iter_directories():
-            if monotonic() >= deadline:
+            if sync_deadline_reached(deadline, now=monotonic()):
                 return True
             try:
                 folder_model.objects.ensure_path(
@@ -655,20 +661,8 @@ class Mount(Bridge, inherits="integrate.Integration"):
         (``Bridge.sync_budget_exhausted``), so the mount continues it.
         """
 
-        bridge = current_progress_bridge()
-        if bridge is None:
-            return
+        details = {"backend": self.backend_class, "mode": str(self.mode), **counts}
         if budget_exhausted:
-            message = "Mount sync time budget reached; continuing"
+            report_sync_budget_exhausted(**details)
         else:
-            message = "Mount sync completed" if complete else "Mount sync in progress"
-        bridge.report_progress(
-            "syncing",
-            message=message,
-            details={
-                "backend": self.backend_class,
-                "mode": str(self.mode),
-                **counts,
-                **({"budget_exhausted": True} if budget_exhausted else {}),
-            },
-        )
+            report_sync_progress("Mount sync completed" if complete else "Mount sync in progress", **details)

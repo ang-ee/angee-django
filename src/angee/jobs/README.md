@@ -72,6 +72,7 @@ parent wake or `on_drain` for a task holder. Supply a stable `dispatch_uid`.
 Register holders at both `worker_init` and `worker_process_init` to cover
 threads, fork and spawn. Registrations are idempotent per process.
 `draining()` lets a holder recheck admission after waiting for locks.
+[Bridge syncs](../integrate/README.md) check it between pages and partitions so running pages can commit before the worker exits.
 
 Allow **at least the delay plus 30 seconds** of supervisor grace on workers
 that run [agent turns](../agents/README.md#turn-leases). Celery task limits

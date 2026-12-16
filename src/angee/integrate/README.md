@@ -23,6 +23,8 @@ queued work.
 `Integration.request_sync` requests every bridge capability of one integration
 and counts the syncs it queued.
 
+On [worker drain](../jobs/README.md#graceful-stop), a stream sync commits its current page and cursor, records unfinished work as interrupted by shutdown without failing, and resumes on the next eligible poll.
+
 The connection's sync status combines the **current stream epochs** and the
 scheduler's state. A time-limited run can complete while an initial import waits
 for the next scheduled sync. The connection keeps the run stage and last

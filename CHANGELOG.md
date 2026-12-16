@@ -10,6 +10,10 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Bridge syncs honor worker drain.** Running pages commit their cursors before
+  stopping. The next due poll resumes unfinished work, and sync progress records
+  the shutdown without a failure. No migration or stack re-render is required.
+
 - **A subject's owner may let its statements leave with it.** Statements stay
   retained by default, and a subject carrying them still cannot be deleted. A
   subject owner whose own hard deletion is admitted overrides
