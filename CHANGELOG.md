@@ -14,6 +14,10 @@ live in code docstrings.
   Long turns cross several lease periods without waiting for a background
   thread to win a timing race. Worker lifecycle tests observe committed
   renewals with the normal lease. No migration or stack re-render.
+- **Bridge syncs honor worker drain.** Running pages commit their cursors before
+  stopping. The next due poll resumes unfinished work, and sync progress records
+  the shutdown without a failure. No migration or stack re-render is required.
+
 - **A subject's owner may let its statements leave with it.** Statements stay
   retained by default, and a subject carrying them still cannot be deleted. A
   subject owner whose own hard deletion is admitted overrides

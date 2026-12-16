@@ -44,11 +44,13 @@ from angee.integrate.states import (
     exempt_from_discovery,
 )
 from angee.integrate.sync import (
-    current_progress_bridge,
     progress_bridge_context,
+    report_sync_budget_exhausted,
+    report_sync_progress,
     sync_cycle_deadline,
     sync_deadline,
     sync_deadline_context,
+    sync_deadline_reached,
 )
 from angee.provenance.context import changeset, current_changeset
 
@@ -880,7 +882,7 @@ def push_stream(
         candidates: set[str] = set()
         sweep = external_keys is None and stream.direction == StreamDirection.PUSH and stream.sweep_due()
         for candidate, link in push_candidates(stream, adapter, external_keys, settle=True):
-            if (limit := sync_deadline()) is not None and monotonic() >= limit:
+            if (limit := sync_deadline()) is not None and sync_deadline_reached(limit, now=monotonic()):
                 return PageResult(stream, count, failure_ids=tuple(failures))
             candidates.add(candidate.external_key)
             if link is None:
@@ -1313,12 +1315,6 @@ def open_stream(
         return manager.current(bridge, definition)
 
 
-def _report(bridge: Any, message: str, **details: Any) -> None:
-    progress = current_progress_bridge()
-    if progress is not None:
-        progress.report_progress(str(bridge.SyncStage.SYNCING), message=message, details=details)
-
-
 def _drain(bridge: Any, adapter: BridgeImpl, definition: StreamDefinition, deadline: float) -> tuple[int, int, bool]:
     """Drain one partition and return its landed, new-container and budget-stopped results.
 
@@ -1329,7 +1325,7 @@ def _drain(bridge: Any, adapter: BridgeImpl, definition: StreamDefinition, deadl
     container = definition.container
     if container is not None and not type(container).objects.filter(pk=container.pk).live_containers().exists():
         return 0, 0, False
-    if monotonic() >= deadline:
+    if sync_deadline_reached(deadline, now=monotonic()):
         return 0, 0, True
     stage = "open"
     try:
@@ -1347,18 +1343,17 @@ def _drain(bridge: Any, adapter: BridgeImpl, definition: StreamDefinition, deadl
         page_bound = max(1, int(bridge.config.get("sync_page_bound", 100)))
         exhausted = False
         previous = None
-        while monotonic() < deadline:
+        while not sync_deadline_reached(deadline, now=monotonic()):
             stage = "pull"
             result = advance_stream(stream, adapter, page_bound=page_bound, deadline=deadline)
             stream, exhausted = result.stream, result.exhausted
             landed += result.count
             appeared += result.appeared
-            if monotonic() >= deadline:
+            if sync_deadline_reached(deadline, now=monotonic()):
                 break
             stage = "continuation"
             previous, resets = result.check_continuation(previous=previous, resets=resets)
-            _report(
-                bridge,
+            report_sync_progress(
                 "Applied stream page",
                 backend=type(adapter).__name__,
                 stream=definition.key,
@@ -1371,12 +1366,12 @@ def _drain(bridge: Any, adapter: BridgeImpl, definition: StreamDefinition, deadl
         if not exhausted:
             return landed, appeared, True
         push_stopped = stream.writes_back
-        if monotonic() < deadline:
+        if not sync_deadline_reached(deadline, now=monotonic()):
             stage = "push"
             pushed = push_stream(stream, adapter, deadline=deadline)
             landed += pushed.count
             push_stopped = not pushed.exhausted
-        if monotonic() >= deadline:
+        if sync_deadline_reached(deadline, now=monotonic()):
             sweep_due = (
                 not adapter.reconciles_on_pull
                 and stream.accepts_rescan()
@@ -1386,37 +1381,44 @@ def _drain(bridge: Any, adapter: BridgeImpl, definition: StreamDefinition, deadl
         stage = "reconcile"
         while True:
             reconcile_stream(stream, adapter, page_bound=page_bound, deadline=deadline)
-            if not stream.reconcile_state or monotonic() >= deadline:
+            if not stream.reconcile_state or sync_deadline_reached(deadline, now=monotonic()):
                 break
         return landed, appeared, push_stopped or bool(stream.reconcile_state)
     except Exception as error:  # noqa: BLE001 -- retain the operation that actually failed.
         raise BridgeSyncError((PartitionFailure(definition, stage, error),)) from error
 
 
-def _retire(bridge: Any, adapter: BridgeImpl, definition: StreamDefinition, deadline: float) -> None:
-    """Run the pending retirement passes of the streams a container-holding partition retired, within the deadline.
+def _retire(bridge: Any, adapter: BridgeImpl, definition: StreamDefinition, deadline: float) -> bool:
+    """Run pending retirement passes and return whether the budget stopped them.
 
     A pass pauses (makes no progress) while its container observes again; reopening
     is the child's next declaration.
     """
 
+    if sync_deadline_reached(deadline, now=monotonic()):
+        return True
     try:
         manager = bridge.sync_streams.model.objects
         parent = manager.current_for_bridge(bridge, definition.key).filter(partition=definition.partition).first()
         if parent is None:
-            return
+            return False
         page_bound = max(1, int(bridge.config.get("sync_page_bound", 100)))
         for child in manager.retiring(parent):
-            while monotonic() < deadline:
+            while True:
+                if sync_deadline_reached(deadline, now=monotonic()):
+                    return True
                 pending = child.reconcile_state
                 reconcile_stream(child, adapter, page_bound=page_bound, deadline=deadline)
                 if not child.reconcile_state or json_equal(child.reconcile_state, pending):
                     break
+        return False
     except Exception as error:  # noqa: BLE001 -- retain the operation that actually failed.
         raise BridgeSyncError((PartitionFailure(definition, "retire", error),)) from error
 
 
 def _drain_partition(bridge: Any, definition: StreamDefinition, deadline: float) -> tuple[int, int, bool]:
+    if sync_deadline_reached(deadline, now=monotonic()):
+        return 0, 0, True
     close_old_connections()
     try:
         with system_context(reason="integrate.stream.partition"):
@@ -1509,18 +1511,19 @@ def _drain_wave(
         else:
             held.setdefault(holder, []).append(definition)
 
-    def take_ready() -> StreamDefinition:
+    def take_ready() -> StreamDefinition | None:
+        if not ready or sync_deadline_reached(deadline, now=monotonic()):
+            return None
         ready.sort(key=lambda item: priorities[item.key, item.partition], reverse=True)
         return ready.pop()
 
     if parallelism <= 1 or len(wave) <= 1:
-        while ready:
-            definition = take_ready()
+        while (item := take_ready()) is not None:
             try:
-                results.append(_drain(bridge, adapter, definition, deadline))
+                results.append(_drain(bridge, adapter, item, deadline))
             except BridgeSyncError as error:
                 failures.extend(error.failures)
-            ready.extend(held.pop((definition.key, definition.partition), ()))
+            ready.extend(held.pop((item.key, item.partition), ()))
     else:
         with ThreadPoolExecutor(max_workers=min(parallelism, len(wave)), thread_name_prefix="bridge-sync") as pool:
             # Each worker records its own changeset row under the cycle's boundary
@@ -1530,9 +1533,10 @@ def _drain_wave(
             while ready or futures:
                 # Leave the executor queue empty so a newly released child can
                 # compete with ready roots for the next available worker.
-                while ready and len(futures) < parallelism:
-                    item = take_ready()
+                while len(futures) < parallelism and (item := take_ready()) is not None:
                     futures[pool.submit(copy_context().run, _drain_partition, bridge, item, deadline)] = item
+                if not futures:
+                    break
                 done, _pending = wait(futures, return_when=FIRST_COMPLETED)
                 for future in done:
                     definition = futures.pop(future)
@@ -1545,18 +1549,21 @@ def _drain_wave(
                     except Exception as error:  # noqa: BLE001 -- partition setup/cleanup can also fail.
                         failures.append(PartitionFailure(definition, "partition", error))
                         continue
-    if held:
+    if held and not ready:
         raise AdapterContractError(f"Held stream partitions were never released: {sorted(held)}.")
+    budget_stopped = bool(ready) or any(stopped for _, _, stopped in results)
     for definition in wave:
-        if definition.holds_containers and monotonic() < deadline:
+        if budget_stopped:
+            break
+        if definition.holds_containers:
             try:
-                _retire(bridge, adapter, definition, deadline)
+                budget_stopped = _retire(bridge, adapter, definition, deadline)
             except BridgeSyncError as error:
                 failures.extend(error.failures)
     return (
         sum(landed for landed, _, _ in results),
         sum(appeared for _, appeared, _ in results),
-        any(stopped for _, _, stopped in results),
+        budget_stopped,
         failures,
     )
 
@@ -1589,20 +1596,7 @@ def sync_bridge(bridge: Any) -> int:
             landed = 0
             budget_stopped = False
             drained: set[tuple[str, str]] = set()
-            wave = _declare(adapter, deadline)
-            while wave:
-                wave_landed, appeared, wave_stopped, wave_failures = _drain_wave(
-                    bridge, adapter, wave, deadline, parallelism,
-                )
-                landed += wave_landed
-                budget_stopped |= wave_stopped
-                failures.extend(wave_failures)
-                drained.update((item.key, item.partition) for item in wave)
-                if not appeared:
-                    break
-                if monotonic() >= deadline:
-                    budget_stopped = True
-                    break
+            while not sync_deadline_reached(deadline, now=monotonic()):
                 try:
                     declared = _declare(adapter, deadline)
                 except Exception:
@@ -1611,6 +1605,18 @@ def sync_bridge(bridge: Any) -> int:
                         failure.log(bridge)
                     raise
                 wave = tuple(item for item in declared if (item.key, item.partition) not in drained)
+                if not wave:
+                    break
+                wave_landed, appeared, budget_stopped, wave_failures = _drain_wave(
+                    bridge, adapter, wave, deadline, parallelism
+                )
+                landed += wave_landed
+                failures.extend(wave_failures)
+                if budget_stopped or not appeared:
+                    break
+                drained.update((item.key, item.partition) for item in wave)
+            else:
+                budget_stopped = True
             if failures:
                 sync_error = BridgeSyncError(failures)
                 for failure in sync_error.failures:
@@ -1618,8 +1624,7 @@ def sync_bridge(bridge: Any) -> int:
                 details = [failure.details for failure in sync_error.failures]
                 # All workers have stopped: a later healthy page cannot overwrite
                 # the failed partition with its own progress before settlement.
-                _report(
-                    bridge,
+                report_sync_progress(
                     sync_error.public_message,
                     stream=details[0]["stream"],
                     partition=details[0]["partition"],
@@ -1630,7 +1635,7 @@ def sync_bridge(bridge: Any) -> int:
             # Settle a time-limited cycle after all partition reporters have
             # stopped. A concurrent healthy partition may have reported last.
             if budget_stopped:
-                _report(bridge, "Sync time budget reached", budget_exhausted=True)
+                report_sync_budget_exhausted()
             return landed
     finally:
         adapter.close()

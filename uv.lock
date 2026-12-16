@@ -1227,6 +1227,7 @@ source = { editable = "src/angee/integrate_vcs" }
 dependencies = [
     { name = "angee-base" },
     { name = "angee-integrate" },
+    { name = "angee-jobs" },
     { name = "angee-web" },
 ]
 
@@ -1234,6 +1235,7 @@ dependencies = [
 requires-dist = [
     { name = "angee-base", editable = "src/angee/base" },
     { name = "angee-integrate", editable = "src/angee/integrate" },
+    { name = "angee-jobs", editable = "src/angee/jobs" },
     { name = "angee-web", editable = "src/angee/web" },
 ]
 
@@ -2117,6 +2119,7 @@ source = { editable = "src/angee/storage_integrate" }
 dependencies = [
     { name = "angee-base" },
     { name = "angee-integrate" },
+    { name = "angee-jobs" },
     { name = "angee-storage" },
     { name = "angee-web" },
 ]
@@ -2125,6 +2128,7 @@ dependencies = [
 requires-dist = [
     { name = "angee-base", editable = "src/angee/base" },
     { name = "angee-integrate", editable = "src/angee/integrate" },
+    { name = "angee-jobs", editable = "src/angee/jobs" },
     { name = "angee-storage", editable = "src/angee/storage" },
     { name = "angee-web", editable = "src/angee/web" },
 ]

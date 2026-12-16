@@ -4345,7 +4345,7 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
 
     @property
     def sync_budget_exhausted(self) -> bool:
-        """Whether the retained attempt reported stopping at its time budget, its work unfinished."""
+        """Whether the retained attempt stopped early at its time budget or a worker drain, its work unfinished."""
         details = self._sync_activity.get("details")
         return isinstance(details, Mapping) and details.get("budget_exhausted") is True
 

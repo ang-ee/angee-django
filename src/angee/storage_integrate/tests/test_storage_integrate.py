@@ -836,6 +836,33 @@ def test_next_sync_at_requires_poll_enabled(mount_env: SimpleNamespace) -> None:
     assert mount._next_sync_at(now=now) == now + timedelta(seconds=37)
 
 
+def test_worker_drain_allows_even_a_stalled_mount_to_resume(
+    mount_env: SimpleNamespace,
+    queued_mounts: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = mount_env.tmp_path / "shutdown"
+    root.mkdir()
+    for name in ("a.txt", "b.txt"):
+        _write(root / name, name.encode(), mtime_ns=BASE_MTIME_NS)
+    mount = _connect(mount_env, root, mode=MountMode.REFERENCE, name="Shutdown")
+    entries = LocalFolderMountBackend.iter_entries
+
+    def drain_after_first(backend):
+        for entry in entries(backend):
+            yield entry
+            monkeypatch.setattr("angee.jobs.drain.draining", lambda: True)
+
+    monkeypatch.setattr(LocalFolderMountBackend, "iter_entries", drain_after_first)
+    assert _run_sync(mount) == 1
+    assert _run_sync(mount) == 0
+    assert mount.sync_budget_exhausted and "shutdown" in mount.sync_progress["message"]
+    assert not mount.sync_error and mount.next_sync_at == mount.last_sync_completed_at
+    monkeypatch.undo()
+    assert _run_sync(mount) == 1
+    assert mount.next_sync_at is None
+
+
 def test_a_continuation_that_gets_no_further_fails_instead_of_repeating(
     mount_env: SimpleNamespace,
     queued_mounts: list[Any],
