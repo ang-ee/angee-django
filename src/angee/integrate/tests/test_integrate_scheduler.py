@@ -922,6 +922,23 @@ def test_periodic_task_drives_the_due_scan(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.mark.django_db(transaction=True)
+def test_worker_drain_leaves_unclaimed_bridges_due(monkeypatch: pytest.MonkeyPatch, capture_tasks) -> None:
+    now = timezone.now()
+    first, idle = [
+        make_integration(slug, model=SchedulerBridge, next_sync_at=now) for slug in ("first-due", "still-due")
+    ]
+    monkeypatch.setattr("angee.jobs.drain.draining", lambda: bool(capture_tasks))
+    integrate_tasks.sync_due_bridges()
+    assert [options["kwargs"]["pk"] for _, options in capture_tasks] == [first.pk]
+    idle.refresh_from_db()
+    assert idle.next_sync_at == now
+    assert not idle.sync_progress and idle.last_sync_started_at is None
+    capture_tasks.clear()
+    assert enqueue_due_bridges()["enqueued"] == 1
+    assert capture_tasks[0][1]["kwargs"]["pk"] == idle.pk
+
+
+@pytest.mark.django_db(transaction=True)
 def test_enqueue_due_bridges_claims_and_queues_rows(
     transactional_db: None,
     monkeypatch: pytest.MonkeyPatch,

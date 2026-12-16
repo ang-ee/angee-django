@@ -10,6 +10,14 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[Turn lease tests](src/angee/agents/README.md#turn-leases) control renewal and expiry.**
+  Long turns cross several lease periods without waiting for a background
+  thread to win a timing race. Worker lifecycle tests observe committed
+  renewals with the normal lease. No migration or stack re-render.
+- **Bridge syncs honor worker drain.** Running pages commit their cursors before
+  stopping. The next due poll resumes unfinished work, and sync progress records
+  the shutdown without a failure. No migration or stack re-render is required.
+
 - **[Jobs routes by kind](src/angee/jobs/README.md#workers-and-routing).**
   Addons register exact task names. Agent and bulk routing stay off by
   default. Hosts with a workflow queue and no control lane now receive
