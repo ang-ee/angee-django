@@ -23,7 +23,6 @@ from django.views.decorators.debug import sensitive_variables
 from rebac import system_context
 
 from angee.base.implementations import ImplBase
-from angee.base.locks import record_lock_key, task_lock
 from angee.integrate.errors import IntegrationError, safe_integration_failure
 from angee.jobs.enqueue import celery_app, enqueue_task
 from angee.messaging.backends import DeliveryOutcome, DeliveryUncertain
@@ -137,8 +136,7 @@ def run_message_delivery(model_label: str, pk: Any, external_id: str) -> dict[st
     """
 
     model = apps.get_model(model_label)
-    lock_key = record_lock_key(model_label, pk, "deliver")
-    with system_context(reason="messaging.delivery.run"), task_lock(lock_key) as acquired:
+    with system_context(reason="messaging.delivery.run"), model.objects.advisory_lock(pk, "deliver").hold() as acquired:
         if not acquired:
             return {"ok": True, "skipped": True, "reason": "delivery-already-running"}
         candidate = model.objects.including_trashed().sudo(reason="messaging.delivery.candidate").filter(

@@ -2703,9 +2703,11 @@ bridge advisory lock as polling and delivery settlement.
   Pro/Max token there violates Anthropic's ToS — enabling it without the plugin silently drops
   Anthropic from OpenCode's model list.
 - **Task locks are advisory, row locks are authoritative.** Task bodies, live
-  sessions and model verbs may use [`angee.base.locks.task_lock()`](../../src/angee/base/locks.py)
-  to prevent duplicate workers from doing the same external work; `blocking=True`
-  makes a second consumer wait for the holder and adopt its persisted result.
+  sessions and model verbs use [`AdvisoryLock`](../../src/angee/base/locks.py)
+  to exclude duplicate work. Use `record.advisory_lock(purpose)` or
+  `Model.objects.advisory_lock(pk, purpose)` before loading the record.
+  Call `hold()` to skip busy work or `hold(blocking=True)` to wait and adopt
+  the holder's persisted result. Use `AdvisoryLock.held()` for a batch snapshot.
   Persisted state transitions still use model/queryset row locks, constraints, and
   idempotent managers. Do not hold row locks during network IO, and do not wait on
   an advisory lock while holding row locks its holder may need.

@@ -12,7 +12,6 @@ from django.db import connection, transaction
 from django.utils import timezone
 from rebac import system_context
 
-from angee.base.locks import record_lock_key, task_lock
 from angee.iam.testing import create_user
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.errors import IntegrationError
@@ -92,12 +91,12 @@ def test_refresh_waits_for_the_holder_and_adopts_its_token(monkeypatch: pytest.M
     credential = _expired_credential("refresh-waits", {"access_token": "old", "refresh_token": "one-time"})
     with system_context(reason="fixtures.load"):
         stale = Credential.objects.get(pk=credential.pk)
-    key = record_lock_key(credential._meta.label_lower, credential.pk, "refresh")
+    lock = credential.advisory_lock("refresh")
     events: list[str] = []
     holding, persisted = threading.Event(), threading.Event()
 
     def hold() -> None:
-        with task_lock(key) as acquired:
+        with lock.hold() as acquired:
             assert acquired
             events.append("held")
             holding.set()

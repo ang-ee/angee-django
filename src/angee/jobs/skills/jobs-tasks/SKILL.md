@@ -27,7 +27,7 @@ that owns the state change. Reference examples are `src/angee/parties/tasks.py` 
 | `angee.jobs.celery` | The one `Celery("angee")` app and autodiscovery; consumes provenance's optional `ANGEE_CELERY_TASK_CLASS`, otherwise Celery's native `DjangoTask` | `app` in `src/angee/jobs/celery.py` |
 | `angee.jobs.signals` | The REBAC evaluator scope around every task body (Celery's `task_prerun`/`task_postrun`); a task that walks many records or readers opens a fresh `evaluator_scope()` per item | `open_evaluator_scope` in `src/angee/jobs/signals.py` |
 | `angee.jobs.timeouts` | `task_time_budget`, `task_claim_lease`, the settlement reserve | `TASK_SETTLEMENT_RESERVE_SECONDS`, `task_time_budget`, `task_claim_lease` in `src/angee/jobs/timeouts.py` |
-| `angee.base.locks` | `LockKey`, `task_lock` (try, or `blocking=True` to wait), `record_lock_key`, `task_locks_are_cross_process` | `task_lock` in `src/angee/base/locks.py` |
+| `angee.base.locks` | `AdvisoryLock`, `task_locks_are_cross_process` | `AdvisoryLock.hold` in `src/angee/base/locks.py` |
 | `angee.jobs.scheduler` | `DatabaseScheduler`: code-declared schedule written to `PeriodicTask` rows, stale rows pruned | `src/angee/jobs/scheduler.py` |
 | `angee.jobs.autoconfig` | Worker defaults: limits 840/900 s, prefetch 1, ignore results, beat scheduler path, broker from namespace | `SETTINGS` and `settings` in `src/angee/jobs/autoconfig.py` |
 | `angee.provenance.tasks.Task` | Attribution: a fresh `changeset(activity="system", change_reason="task.<name>")` per run | `src/angee/provenance/tasks.py`, `SETTINGS` in `src/angee/provenance/autoconfig.py` |
@@ -42,8 +42,10 @@ that owns the state change. Reference examples are `src/angee/parties/tasks.py` 
   inside the jobs addon.
 - The verb the task calls: a manager or model method under `system_context(reason=...)` that owns the row lock,
   idempotency and state transition (`_refresh_handle_suggestions` in `src/angee/parties/tasks.py`, `wake_due_snoozes` in `src/angee/work/tasks.py`).
-- `task_lock(LockKey(...))` for duplicate-work suppression around external IO (`task_lock` in `src/angee/base/locks.py`);
-  `task_time_budget()` for any bounded executor (`src/angee/jobs/timeouts.py`).
+- `Model.objects.advisory_lock(pk, purpose).hold()` for record work or
+  `AdvisoryLock(namespace, parts).hold()` for work shared across records.
+  Use `hold(blocking=True)` when a second consumer needs the first one's persisted result.
+- `task_time_budget()` for any bounded executor (`src/angee/jobs/timeouts.py`).
 
 ## Steps
 
@@ -59,13 +61,13 @@ that owns the state change. Reference examples are `src/angee/parties/tasks.py` 
    from celery import shared_task
    from django.apps import apps
    from rebac import system_context
-   from angee.base.locks import LockKey, task_lock
+   from angee.base.locks import AdvisoryLock
 
    @shared_task(name="parties.refresh_handle_suggestions",
                 autoretry_for=(Exception,), retry_backoff=True, retry_kwargs={"max_retries": 3})
    def refresh_handle_suggestions(timestamp: int | None = None) -> int:
        del timestamp
-       with task_lock(LockKey("parties", ("refresh_handle_suggestions",))) as acquired:
+       with AdvisoryLock("parties", ("refresh_handle_suggestions",)).hold() as acquired:
            if not acquired:
                return 0
            parties = apps.get_model("parties", "Party").objects
@@ -124,7 +126,7 @@ that owns the state change. Reference examples are `src/angee/parties/tasks.py` 
 
 6. **Make it idempotent.** A redelivered or duplicated task must converge: the verb locks the row
    (`lock_if_supported`), revalidates its state, and returns without writing when already done
-   (`Message.reserve_delivery` in `src/angee/messaging/models.py`). Advisory `task_lock` is process-local on SQLite; derive liveness
+   (`Message.reserve_delivery` in `src/angee/messaging/models.py`). SQLite advisory locks are process-local. Derive liveness
    from it only when `task_locks_are_cross_process()` (`src/angee/base/locks.py`). **Owner rule:**
    [Put behavior on the owning object](../../../../../docs/guidelines.md#put-behavior-on-the-owning-object): the
    owning row or manager owns convergence, the task owns none.

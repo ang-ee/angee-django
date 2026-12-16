@@ -6,7 +6,7 @@ from celery import shared_task
 from django.apps import apps
 from rebac import system_context
 
-from angee.base.locks import LockKey, task_lock
+from angee.base.locks import AdvisoryLock
 from angee.calendar.models import PURGE_SOURCE_TASK, PURGE_UNSUBSCRIBED_TASK
 
 
@@ -35,7 +35,7 @@ def purge_unsubscribed_sources(timestamp: int | None = None) -> int:
     """
 
     del timestamp
-    with task_lock(LockKey("calendar", ("purge_unsubscribed_sources",))) as acquired:
+    with AdvisoryLock("calendar", ("purge_unsubscribed_sources",)).hold() as acquired:
         if not acquired:
             return 0
         with system_context(reason="calendar.tasks.purge_unsubscribed_sources"):

@@ -43,7 +43,6 @@ from angee.agents.reader_role import RESOURCE_READER_ROLE
 from angee.agents.testing.providers import make_provider as _provider
 from angee.agents.testing.schemas import console_schema as _schema
 from angee.base.exceptions import TransitionNotAllowed
-from angee.base.locks import task_lock
 from angee.base.testing.queries import statement_body, statement_startswith
 from angee.graphql.deletion import DeletePreview
 from angee.graphql.testing.documents import execute_schema
@@ -2795,7 +2794,7 @@ def test_a_lifecycle_verb_is_refused_while_another_holds_the_agent(
     operator = _Operator().install(monkeypatch)
     before = _agent_state(agent, admin)
 
-    with task_lock(agent.provisioning_lock_key()) as held:
+    with agent.provisioning_lock().hold() as held:
         assert held
         result = _action(verb, agent, admin)
 

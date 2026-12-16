@@ -34,7 +34,7 @@ from rebac import (
 from rebac.relationships import delete_relationships
 from rebac.types import RelationshipFilter
 
-from angee.base.locks import LockKey, record_lock_key, task_lock
+from angee.base.locks import AdvisoryLock
 from angee.checklists import managers as checklist_managers
 from angee.checklists.managers import checklist_status
 from angee.checklists.models import ChecklistMixin
@@ -1285,7 +1285,7 @@ def test_one_record_a_sweep_cannot_refresh_does_not_stop_the_others(
 def test_a_sweep_waits_its_turn_while_another_is_at_work(world: Any) -> None:
     survey = world.survey()
     _ask_for_sweep(world)
-    with task_lock(LockKey("workflows_checklists", ("sweep", Survey._meta.label_lower))):
+    with AdvisoryLock("workflows_checklists", ("sweep", Survey._meta.label_lower)).hold():
         with pytest.raises(Retry):
             sweep(Survey._meta.label)
     assert _runs(survey) == [] and _sweep_due()
@@ -1335,8 +1335,7 @@ def test_a_refresh_with_no_run_to_end_or_start_takes_no_lock_and_reads_no_histor
     _execute(world, survey)
 
     # Blocking reacquisition of the same refresh lock would be refused.
-    key = record_lock_key(Survey._meta.label_lower, survey.pk, "checklist")
-    with task_lock(key) as acquired:
+    with survey.advisory_lock("checklist").hold() as acquired:
         assert acquired
         with CaptureQueriesContext(connection) as queries:
             _refresh(world, survey)

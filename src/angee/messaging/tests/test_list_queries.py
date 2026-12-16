@@ -159,21 +159,16 @@ def test_inbox_page_preserves_receipts_and_hidden_endpoints(record_property):
 @pytest.mark.parametrize("field", ["pairing_state", "is_syncing"])
 @pytest.mark.parametrize("non_user", [False, True])
 def test_channel_fields_are_flat(field, non_user, monkeypatch, record_property):
-    class SQLLockBackend(locks.LocalLockBackend):
-        """Exercise the SQL-probe cost without requiring a PostgreSQL server."""
+    # Charge a query per snapshot on SQLite too, so a per-row probe fails the same budget.
+    if connection.vendor != "postgresql":
+        snapshot = locks.AdvisoryLock.held
 
-        def is_held(self, key):
+        def measured(keys):
             with connection.cursor() as cursor:
                 cursor.execute("SELECT 1")
-            return super().is_held(key)
+            return snapshot(keys)
 
-        def held(self, keys):
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT 1")
-            return super().held(keys)
-
-    monkeypatch.setattr(locks, "get_lock_backend", lambda: backend)
-    backend = SQLLockBackend()
+        monkeypatch.setattr(locks.AdvisoryLock, "held", staticmethod(measured))
     actor = create_user("channel-list-reader")
     owner = actor
     user = None
@@ -187,7 +182,7 @@ def test_channel_fields_are_flat(field, non_user, monkeypatch, record_property):
         for index in range(size):
             channel = make_integration(f"channel-list-{index}", model=Channel, owner=owner)
             if index % 2:
-                held.enter_context(locks.task_lock(channel.sync_lock_key()))
+                held.enter_context(channel.sync_lock())
             if non_user:
                 grant_test_relation(channel.integration_ptr, "viewer", actor)
 

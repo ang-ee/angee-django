@@ -33,9 +33,10 @@ from rebac.errors import MissingActorError, NoActorResolvedError
 from rebac.managers import RebacQuerySet
 from rebac.relation_loading import relation_actor
 
+from angee.base.fields.relations import generic_pointer_model
 from angee.base.fields.text import ModelLabelField
 from angee.base.json import canonical_json_sha256
-from angee.base.locks import LockKey
+from angee.base.locks import AdvisoryLock
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.identity import RecordRef, actor_user_id, public_id_of
@@ -48,7 +49,6 @@ from angee.base.querysets import (
     relation_read_queryset,
     row_lock_paths,
 )
-from angee.base.fields.relations import generic_pointer_model
 from angee.base.signals import changes_muted, mute_changes, send_bulk_update
 from angee.base.validators import validate_value
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
@@ -229,7 +229,7 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
         if database.vendor == "postgresql":
             with database.cursor() as cursor:
                 cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                               [LockKey("workflow-publication-hold", (str(token),)).name])
+                               [AdvisoryLock("workflow-publication-hold", (str(token),)).name])
         accessible = self._publication_rows()
         rows = list(accessible.filter(pk__in=publications).order_by("pk").lock_if_supported(no_key=True))
         if len(rows) != len(publications):

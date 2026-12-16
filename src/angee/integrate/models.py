@@ -71,20 +71,15 @@ from strawberry_django.descriptors import model_property
 
 from angee.base.fields.encrypted import EncryptedField
 from angee.base.fields.implementation import ImplClassField
+from angee.base.fields.relations import generic_pointer_model, generic_pointer_target
 from angee.base.fields.state import StateField
 from angee.base.fields.text import DiagnosticTextField
 from angee.base.json import canonical_json, canonical_json_sha256, json_equal
 from angee.base.lineage import concrete_child, concrete_child_accessor, concrete_child_models
-from angee.base.locks import (
-    LockKey,
-    record_lock_key,
-    task_lock,
-    task_lock_is_held,
-    task_locks_are_cross_process,
-    task_locks_held,
-)
+from angee.base.locks import AdvisoryLock, task_locks_are_cross_process
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel, AngeeModel, record_display_label
+from angee.base.models.identity import actor_user_id, instance_actor
 from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.merge_references import ForeignKeyReference, MergePolicy, references
@@ -92,11 +87,9 @@ from angee.base.models.ownership import OwnerMixin, OwnerQuerySet
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.rules import system_write_reason
 from angee.base.models.transitions import StateTransitions, save_state, transition
-from angee.base.models.identity import actor_user_id, instance_actor
 from angee.base.preflight import require_save_allowed
 from angee.base.prefetch import ReaderBatch, ReaderMemo
 from angee.base.querysets import require_rebac_queryset, row_lock_queryset
-from angee.base.fields.relations import generic_pointer_model, generic_pointer_target
 from angee.graphql.capabilities import held_permissions
 from angee.graphql.mixins import ImplementationChoicesMixin
 from angee.integrate import fields as credential_fields
@@ -2189,7 +2182,7 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
         if connection.in_atomic_block:
             raise RuntimeError("Credential renewal requires autocommit.")
         rows = type(self).objects.sudo(reason="integrate.credential.renewal")
-        with task_lock(record_lock_key(self._meta.label_lower, self.pk, "refresh"), blocking=True):
+        with self.advisory_lock("refresh").hold(blocking=True):
             current = rows.select_related("oauth_client").get(pk=self.pk)
             if not due(current):
                 self.refresh_from_db()
@@ -3168,10 +3161,10 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
                 return None
         return super().lock_for_delete(queryset=queryset)
 
-    def sync_lock_key(self) -> LockKey:
+    def sync_lock_key(self) -> AdvisoryLock:
         """Return the advisory task lock held by this capability's sync, live session and discovery work."""
 
-        return record_lock_key(self._meta.label_lower, self.pk, "sync")
+        return self.advisory_lock("sync")
 
     @contextmanager
     def sync_lock(self) -> Iterator[bool]:
@@ -3180,23 +3173,23 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         if self.pk is None:
             yield False
             return
-        with task_lock(self.sync_lock_key()) as acquired:
+        with self.sync_lock_key().hold() as acquired:
             yield acquired
 
     def sync_is_locked(self) -> bool:
         """Whether this capability's live sync lock is currently held."""
 
-        return self.pk is not None and task_lock_is_held(self.sync_lock_key())
+        return self.pk is not None and self.sync_lock_key().is_held()
 
-    def live_session_host_lock_key(self) -> LockKey:
+    def live_session_host_lock_key(self) -> AdvisoryLock:
         """Deduplicate process hosts without borrowing the child's store lock."""
 
-        return record_lock_key(self._meta.label_lower, self.pk, "live-host")
+        return self.advisory_lock("live-host")
 
     def session_is_hosted(self) -> bool:
         """Whether a process host owns startup, execution or child reaping."""
 
-        return self.pk is not None and task_lock_is_held(self.live_session_host_lock_key())
+        return self.pk is not None and self.live_session_host_lock_key().is_held()
 
     def resume(self) -> None:
         """Recheck Resume admission under the integration lock before connecting."""
@@ -4441,10 +4434,10 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
     @classmethod
     def prepare_sync_locks(cls, bridges: list[Any], actor: Any) -> None:
         """Snapshot the listed bridges' sync locks once for this reader."""
-        keys = {bridge.pk: bridge.sync_lock_key() for bridge in bridges}
-        held = task_locks_held(keys.values())
-        for bridge in bridges:
-            cls._sync_lock_answers.remember(bridge, "held", actor, keys[bridge.pk] in held)
+        locks = [bridge.sync_lock_key() for bridge in bridges]
+        held = AdvisoryLock.held(locks)
+        for bridge, lock in zip(bridges, locks, strict=True):
+            cls._sync_lock_answers.remember(bridge, "held", actor, lock in held)
 
     @staticmethod
     def sync_locks_prefetch(actor: Any) -> models.Prefetch:
@@ -4459,17 +4452,12 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
         answer = self._sync_lock_answers.get(self, "held", actor)
         return self.is_syncing if answer is None else answer
 
-    def live_account_lock_key(self, impl_key: str, external_id: str) -> LockKey:
+    def live_account_lock_key(self, impl_key: str, external_id: str) -> AdvisoryLock:
         """Return the cross-worker lock for one backend-normalized account id."""
 
         if not external_id:
             raise ValueError("A live bridge account id is required.")
-        return LockKey(f"{impl_key}-account", (external_id,))
-
-    def live_account_lock(self, impl_key: str, external_id: str) -> Any:
-        """Try to hold the account-scoped ownership lock."""
-
-        return task_lock(self.live_account_lock_key(impl_key, external_id))
+        return AdvisoryLock(f"{impl_key}-account", (external_id,))
 
     def live_account_owners(
         self,

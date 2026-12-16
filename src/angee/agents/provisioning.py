@@ -31,7 +31,6 @@ from django.db import IntegrityError, transaction
 from rebac import system_context
 
 from angee.base.exceptions import TransitionNotAllowed
-from angee.base.locks import task_lock
 from angee.operator.daemon import OperatorDaemon, OperatorDaemonConflict, OperatorInstanceKind, WorkspaceStatus
 from angee.resources.exceptions import ResourceLoadError
 
@@ -136,7 +135,7 @@ def _locked_agent(agent: Agent, *, reason: str) -> Iterator[Agent]:
 
     if agent._state.adding or agent.pk is None:
         raise ProvisioningError("A saved agent is required for provisioning.")
-    with task_lock(agent.provisioning_lock_key()) as acquired:
+    with agent.provisioning_lock().hold() as acquired:
         if not acquired:
             raise ProvisioningError(_LOCKED)
         with system_context(reason=reason):

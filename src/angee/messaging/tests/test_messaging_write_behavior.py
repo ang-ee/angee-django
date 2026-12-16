@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager
 from typing import Any
 
 import pytest
@@ -82,7 +82,6 @@ def test_queued_delivery_waits_for_commit_and_persists_status(
         assert payloads == [
             {"model_label": message._meta.label_lower, "pk": message.pk, "external_id": message.external_id}
         ]
-        monkeypatch.setattr(delivery, "task_lock", lambda _key: nullcontext(True))
         outcome = delivery.run_message_delivery(**payloads[0])
         assert outcome["delivered"] is True
         assert delivered == [channel.pk]

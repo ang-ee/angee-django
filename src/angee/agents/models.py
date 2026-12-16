@@ -82,7 +82,7 @@ from angee.agents.runtimes import AgentRuntime, operator_secret_ref
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
 from angee.base.fields.text import DiagnosticTextField
-from angee.base.locks import LockKey, record_lock_key
+from angee.base.locks import AdvisoryLock
 from angee.base.managers import AngeeUnscopedManager
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel
@@ -2251,14 +2251,14 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
 
     # --- Operator instances ----------------------------------------------------
 
-    def provisioning_lock_key(self) -> LockKey:
-        """Return the advisory lock key every lifecycle verb on this agent shares.
+    def provisioning_lock(self) -> AdvisoryLock:
+        """Return the advisory lock every lifecycle verb on this agent shares.
 
         It serialises the verbs' daemon work on one agent. It is advisory: the
         lifecycle transitions and the unique instance constraints stay authoritative.
         """
 
-        return record_lock_key(self._meta.label_lower, self.pk, "provisioning")
+        return self.advisory_lock("provisioning")
 
     def instance_recorded_by(self, kind: OperatorInstanceKind, name: str) -> Agent | None:
         """Return another agent that records the operator ``kind`` instance ``name``, or ``None``.

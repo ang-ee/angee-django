@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -657,26 +656,9 @@ def test_bridge_is_syncing_uses_live_lock_state(db: None) -> None:
     assert bridge.is_syncing is False
 
 
-@contextmanager
-def _cross_process_locks() -> Iterator[None]:
-    """Report the lock backend as cross-process for one assertion block.
-
-    The suite's LocalLockBackend is process-local by design; the reconciliation
-    under test only engages against a backend whose locks other processes can
-    observe (Postgres advisory locks in deployment).
-    """
-
-    import angee.integrate.models as integrate_models
-
-    original = integrate_models.task_locks_are_cross_process
-    integrate_models.task_locks_are_cross_process = lambda: True
-    try:
-        yield
-    finally:
-        integrate_models.task_locks_are_cross_process = original
-
-
-def test_effective_sync_stage_reconciles_stale_records_against_the_lock(db: None) -> None:
+def test_effective_sync_stage_reconciles_stale_records_against_the_lock(
+    db: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A live-ish persisted stage without the live lock reads as FAILED.
 
     The persisted ``sync_stage`` is a progress report a crashed worker leaves
@@ -684,7 +666,7 @@ def test_effective_sync_stage_reconciles_stale_records_against_the_lock(db: None
     never shows a phantom "syncing". ``queued`` legitimately holds no lock (the
     task has not started) and passes through, as do the terminal stages. The
     reconciliation only applies when the lock backend is cross-process — a
-    process-local backend (this suite's) cannot see a worker's lock, so the
+    process-local backend cannot see a worker's lock, so the
     column is trusted as-is there.
     """
 
@@ -692,11 +674,11 @@ def test_effective_sync_stage_reconciles_stale_records_against_the_lock(db: None
     with system_context(reason="fixtures.load"):
         bridge = make_integration("stale-stage", model=SchedulerBridge)
 
-        # The suite's LocalLockBackend is process-local: no reconciliation.
+        monkeypatch.setattr("angee.integrate.models.task_locks_are_cross_process", lambda: False)
         bridge.sync_stage = bridge.SyncStage.SYNCING
         assert bridge.effective_sync_stage == bridge.SyncStage.SYNCING
 
-    with _cross_process_locks():
+        monkeypatch.setattr("angee.integrate.models.task_locks_are_cross_process", lambda: True)
         bridge.sync_stage = bridge.SyncStage.SYNCING
         assert bridge.effective_sync_stage == bridge.SyncStage.FAILED
         with bridge.sync_lock() as acquired:

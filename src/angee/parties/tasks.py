@@ -6,7 +6,7 @@ from celery import shared_task
 from django.apps import apps
 from rebac import system_context
 
-from angee.base.locks import LockKey, task_lock
+from angee.base.locks import AdvisoryLock
 
 
 @shared_task(
@@ -28,7 +28,7 @@ def refresh_handle_suggestions(timestamp: int | None = None) -> int:
     """
 
     del timestamp
-    with task_lock(LockKey("parties", ("refresh_handle_suggestions",))) as acquired:
+    with AdvisoryLock("parties", ("refresh_handle_suggestions",)).hold() as acquired:
         if not acquired:
             return 0
         return _refresh_handle_suggestions()

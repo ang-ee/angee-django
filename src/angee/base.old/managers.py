@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from django.db import models
 from rebac.managers import RebacManager
 
+from angee.base.locks import AdvisoryLock
 from angee.base.models.trash import TrashQuerySet
 from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet
 
@@ -22,6 +23,11 @@ class AngeeManager[T: models.Model](_AngeeManagerBase[T]):
 
     model: type[T]
     _hints: dict[str, models.Model]
+
+    def advisory_lock(self, pk: object, purpose: str) -> AdvisoryLock:
+        """Name exclusive work for one primary key and purpose without querying the record."""
+
+        return AdvisoryLock.for_record(self.model, pk, purpose)
 
     def get_queryset(self) -> Any:
         rows = super().get_queryset()

@@ -11,7 +11,6 @@ from django.contrib.auth import get_user_model
 from django.utils import timezone
 from rebac import system_context
 
-from angee.base import locks
 from angee.integrate import live as live_module
 from angee.integrate.constants import RUN_SESSION_TASK
 from angee.integrate.live import PairingState, session_store_path
@@ -52,8 +51,9 @@ def cross_process_locks(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def process_local_locks(monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise process-local guarantees even on the composed PostgreSQL host."""
-    backend = locks.LocalLockBackend()
-    monkeypatch.setattr(locks, "get_lock_backend", lambda: backend)
+    monkeypatch.setattr(live_module, "task_locks_are_cross_process", lambda: False)
+    monkeypatch.setattr(messaging_models, "task_locks_are_cross_process", lambda: False)
+    monkeypatch.setattr(messaging_managers, "task_locks_are_cross_process", lambda: False)
 
 
 def test_unfinished_pairing_scopes_empty_unlinked_channels_newest_first(pairing_user: Any) -> None:

@@ -31,6 +31,7 @@ from rebac.schema.walker import find_permission
 
 from angee.base.fields.ordering import FractionalRankField
 from angee.base.grants import write_grants
+from angee.base.locks import AdvisoryLock
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.identity import PublicIdentity, RecordRef, SqidMixin, instance_actor, public_id_of
 from angee.base.models.inputs import InputExtensionsMixin
@@ -44,8 +45,8 @@ from angee.base.models.merge_references import (
 )
 from angee.base.models.timestamps import TimestampMixin
 from angee.base.models.transitions import StateTransitionsMixin
-from angee.base.rebac_schema import declared_rebac_definition, effective_rebac_definition
 from angee.base.querysets import row_lock_paths
+from angee.base.rebac_schema import declared_rebac_definition, effective_rebac_definition
 from angee.base.signals import record_access_granted, record_access_revoked
 
 if TYPE_CHECKING:
@@ -106,6 +107,14 @@ class AngeeModel(
     their canonical parent's declaration. Ordinary read and write-shaped names
     cannot be reference-only permissions; ``angee.E058`` checks the declaration.
     """
+
+    def advisory_lock(self, purpose: str) -> AdvisoryLock:
+        """Name this instance's exclusive work through its model's default manager."""
+
+        manager = self._meta.default_manager
+        if not isinstance(manager, AngeeManager):
+            raise ImproperlyConfigured(f"{self._meta.label} needs an AngeeManager for record advisory locks.")
+        return manager.advisory_lock(self.pk, purpose)
 
     @classmethod
     def validate_reference_permissions(cls, permission: str | None = None, *, schema: Schema | None = None) -> None:

@@ -24,9 +24,9 @@ from django.db.models.functions import JSONObject
 from rebac import actor_context, evaluator_scope, system_context
 
 from angee.base.expressions import JSONArraySubquery
-from angee.base.locks import LockKey, record_lock_key, task_lock
-from angee.base.models.merge import MergeableMixin
 from angee.base.fields.relations import generic_pointer_model
+from angee.base.locks import AdvisoryLock
+from angee.base.models.merge import MergeableMixin
 from angee.checklists.contracts import ChecklistStatus
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.workflows.states import RunStatus, StepRunStatus
@@ -103,7 +103,7 @@ def sweep_records(model: type[Any], *, until: float) -> bool:
     each batch kept once assessed.
     """
 
-    with task_lock(LockKey("workflows_checklists", ("sweep", model._meta.label_lower))) as acquired:
+    with AdvisoryLock("workflows_checklists", ("sweep", model._meta.label_lower)).hold() as acquired:
         if not acquired:
             return False
         if not apps.get_model("workflows_checklists", "ChecklistSweep").objects.take(model):
@@ -179,7 +179,7 @@ def refresh_record(record: ChecklistRunSubject) -> bool:
     due = any(_acts(record) for record in refreshed.values())
     # A survivor also ends the runs of the records merged into it, which the selection does not read.
     if due or issubclass(generic_pointer_model(type(checked)), MergeableMixin):
-        with task_lock(record_lock_key(checked._meta.label_lower, checked.pk, "checklist"), blocking=True):
+        with AdvisoryLock.for_record(type(checked), checked.pk, "checklist").hold(blocking=True):
             within, left = _refresh(checked)
     # After the lock is released: the product's receivers run when this commits.
     apps.get_model("checklists", "ChecklistResult").objects.announce_completion(checked)

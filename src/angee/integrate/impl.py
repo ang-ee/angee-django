@@ -13,7 +13,7 @@ from django.db.models import Q
 from django.utils.module_loading import import_string
 
 from angee.base.implementations import ImplBase
-from angee.base.locks import LockKey
+from angee.base.locks import AdvisoryLock
 from angee.base.querysets import row_lock_queryset
 from angee.integrate.constants import RUN_SESSION_TASK, SESSION_START_EXPIRES
 from angee.integrate.credentials import CredentialKind
@@ -420,7 +420,7 @@ class LiveBridgeImpl(BridgeImpl):
             expires=SESSION_START_EXPIRES,
         )
 
-    def account_lock_key(self, external_id: str) -> LockKey:
+    def account_lock_key(self, external_id: str) -> AdvisoryLock:
         """Return the cross-worker ownership key for one normalized account id."""
 
         return self.bridge.live_account_lock_key(self.key, self.normalize_account_id(external_id))
@@ -429,7 +429,7 @@ class LiveBridgeImpl(BridgeImpl):
     def account_lock(self, external_id: str) -> Iterator[bool]:
         """Try to hold the account-scoped ownership lock."""
 
-        with self.bridge.live_account_lock(self.key, self.normalize_account_id(external_id)) as acquired:
+        with self.account_lock_key(external_id).hold() as acquired:
             yield acquired
 
     def claim_account(self, external_id: str) -> bool:

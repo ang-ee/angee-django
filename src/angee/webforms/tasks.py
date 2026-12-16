@@ -7,7 +7,7 @@ from django.apps import apps
 from django.utils import timezone
 from rebac import system_context
 
-from angee.base.locks import LockKey, task_lock
+from angee.base.locks import AdvisoryLock
 from angee.webforms.constants import DELIVER_RESPONSE_TASK, PURGE_RESPONSES_TASK, REDELIVER_RESPONSES_TASK
 from angee.webforms.models import DeliveryFailed
 
@@ -41,7 +41,7 @@ def redeliver_responses(timestamp: int | None = None) -> int:
     """
 
     del timestamp
-    with task_lock(LockKey("webforms", ("redeliver_responses",))) as acquired:
+    with AdvisoryLock("webforms", ("redeliver_responses",)).hold() as acquired:
         if not acquired:
             return 0
         return int(apps.get_model("webforms", "Response").objects.redeliver(now=timezone.now()))
@@ -52,7 +52,7 @@ def purge_expired_responses(timestamp: int | None = None) -> int:
     """Remove the responses past their form's retention (``ResponseManager.purge_expired``)."""
 
     del timestamp
-    with task_lock(LockKey("webforms", ("purge_expired_responses",))) as acquired:
+    with AdvisoryLock("webforms", ("purge_expired_responses",)).hold() as acquired:
         if not acquired:
             return 0
         return int(apps.get_model("webforms", "Response").objects.purge_expired(now=timezone.now()))

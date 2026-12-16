@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from celery import Task, shared_task
 from django.apps import apps
 
-from angee.base.locks import LockKey, task_lock
+from angee.base.locks import AdvisoryLock
 from angee.knowledge_graph_pgvector.constants import (
     EMBED_PAGE_TASK,
     EMBED_SOURCE_TASK,
@@ -30,7 +30,7 @@ def _retry_index_failure(task: Task) -> Iterator[None]:
 def _embed_source(task: Task, key: SourceKey) -> int:
     with (
         _retry_index_failure(task),
-        task_lock(LockKey("knowledge_graph_pgvector", ("embed_source", key.model, str(key.pk))), blocking=True),
+        AdvisoryLock("knowledge_graph_pgvector", ("embed_source", key.model, str(key.pk))).hold(blocking=True),
     ):
         return apps.get_model("knowledge_graph_pgvector", "PassageEmbedding").objects.embed_source(key)
 
@@ -67,9 +67,9 @@ def reconcile_index(
 
     namespace = SourceKey(namespace_model, namespace_id) if namespace_model and namespace_id is not None else None
 
-    with task_lock(
-        LockKey("knowledge_graph_pgvector", ("reconcile", str(vault_id), str(namespace_model), str(namespace_id)))
-    ) as acquired:
+    with AdvisoryLock(
+        "knowledge_graph_pgvector", ("reconcile", str(vault_id), str(namespace_model), str(namespace_id))
+    ).hold() as acquired:
         if not acquired:
             return 0
         return apps.get_model("knowledge_graph_pgvector", "Passage").objects.reconcile(

@@ -6,15 +6,17 @@ import multiprocessing
 import threading
 import time
 import uuid
+from contextlib import ExitStack
 from unittest.mock import MagicMock
 
 import psycopg
 import pytest
-from django.db import connection
+from django.apps import apps
+from django.db import DatabaseError, connection, transaction
 from psycopg import sql
 
 from angee.base import locks
-from angee.base.locks import LocalLockBackend, LockKey, _advisory_pair, record_lock_key, task_lock, task_lock_is_held
+from angee.base.locks import AdvisoryLock
 from tests.task_lock_process import hold_postgres_advisory_lock
 
 
@@ -32,108 +34,108 @@ def _postgres_process_params() -> dict[str, object]:
 
 
 def test_record_lock_key_is_stable() -> None:
-    """Record lock names are stable across processes and Python runs."""
+    """The default manager and record use the deployed lock identity."""
 
-    key = record_lock_key("messaging.Channel", 42, "sync")
+    model = apps.get_model("linesdemo", "Document")
+    key = model.objects.advisory_lock(42, "sync")
 
-    assert key.namespace == "record"
-    assert key.parts == ("messaging.Channel", "42", "sync")
-    assert key.name == "angee:record:messaging.Channel:42:sync"
-
-
-def test_local_lock_backend_excludes_same_key() -> None:
-    """The local backend models advisory lock exclusion for unit tests."""
-
-    backend = LocalLockBackend()
-    key = record_lock_key("messaging.Channel", 42, "sync")
-    first = backend.try_acquire(key)
-    second = backend.try_acquire(key)
-
-    assert first is not None
-    assert second is None
-    first.release()
-    assert backend.try_acquire(key) is not None
+    assert model(pk=42).advisory_lock("sync") == key
+    assert key.name == "angee:record:linesdemo.document:42:sync"
+    assert key._pair == (838136223, 274407900)
+    with pytest.raises(ValueError, match="primary key"):
+        model().advisory_lock("sync")
 
 
+@pytest.fixture
+def sqlite_lock_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise the in-process fallback even on the PostgreSQL test lane."""
+
+    monkeypatch.setattr(locks, "connection", MagicMock(vendor="sqlite"))
+
+
+@pytest.mark.usefixtures("sqlite_lock_connection")
+def test_local_lock_keeps_structured_parts_distinct() -> None:
+    left, right = AdvisoryLock("test", ("a:b",)), AdvisoryLock("test", ("a", "b"))
+    with left.hold(), right.hold() as acquired:
+        assert acquired
+        assert AdvisoryLock.held([left, right]) == {left, right}
+
+
+@pytest.mark.usefixtures("sqlite_lock_connection")
 def test_bulk_lock_snapshot_matches_individual_probes() -> None:
-    backend = LocalLockBackend()
-    keys = [record_lock_key("messaging.Channel", index, "sync") for index in range(12)]
-    handles = [backend.try_acquire(key) for key in keys[::2]]
-    assert backend.held(keys) == {key for key in keys if backend.is_held(key)} == set(keys[::2])
-    for handle in handles:
-        handle.release()
-    assert backend.held(keys) == set()
+    keys = [AdvisoryLock("snapshot", (str(index),)) for index in range(12)]
+    with ExitStack() as acquired:
+        for key in keys[::2]:
+            assert acquired.enter_context(key.hold())
+        assert AdvisoryLock.held(keys) == {key for key in keys if key.is_held()} == set(keys[::2])
+    assert AdvisoryLock.held(keys) == set()
 
 
 def test_postgres_bulk_lock_probe_uses_one_catalogue_snapshot(monkeypatch) -> None:
     """Verify SQL binding and result mapping without starting a database server."""
-    keys = [record_lock_key("messaging.Channel", index, "sync") for index in range(12)]
+    keys = [AdvisoryLock("snapshot", (str(index),)) for index in range(12)]
     database = MagicMock(vendor="postgresql")
     cursor = database.cursor.return_value.__enter__.return_value
-    cursor.fetchall.return_value = [_advisory_pair(key.name) for key in keys[::2]]
+    cursor.fetchall.return_value = [key._pair for key in keys[::2]]
     monkeypatch.setattr(locks, "connection", database)
-    assert locks.PostgresAdvisoryLockBackend().held(keys) == set(keys[::2])
+    assert AdvisoryLock.held([*keys, keys[0]]) == set(keys[::2])
     cursor.execute.assert_called_once()
-    sql, params = cursor.execute.call_args.args
-    assert "objsubid = 2" in sql and "current_database()" in sql and "AND granted" in sql
-    assert params == (*[part for key in keys for part in _advisory_pair(key.name)], False)
+    query, params = cursor.execute.call_args.args
+    assert "objsubid = 2" in query and "current_database()" in query and "AND granted" in query
+    assert params == (*[part for key in keys for part in key._pair], False)
 
 
+@pytest.mark.usefixtures("sqlite_lock_connection")
 def test_local_blocking_acquire_waits_for_another_threads_release() -> None:
     """A blocking acquire waits for the holder and then owns the key."""
 
-    backend = LocalLockBackend()
-    key = record_lock_key("integrate.Credential", 7, "refresh")
-    holder = backend.try_acquire(key)
-    assert holder is not None
+    key = AdvisoryLock("test", ("wait",))
     acquired = threading.Event()
-    handles = []
+    release = threading.Event()
 
     def wait_for_key() -> None:
-        handles.append(backend.acquire(key))
-        acquired.set()
+        with key.hold(blocking=True) as held:
+            if held:
+                acquired.set()
+                release.wait(5)
 
     waiter = threading.Thread(target=wait_for_key)
-    waiter.start()
-    assert not acquired.wait(0.1)
-    holder.release()
-    assert acquired.wait(5)
-    waiter.join(5)
-    assert backend.is_held(key) is True
-    handles[0].release()
-    assert backend.is_held(key) is False
+    try:
+        with key.hold() as held:
+            assert held
+            waiter.start()
+            assert not acquired.wait(0.1)
+        assert acquired.wait(5)
+        assert key.is_held()
+    finally:
+        release.set()
+        waiter.join(5)
+    assert not key.is_held()
 
 
+@pytest.mark.usefixtures("sqlite_lock_connection")
 def test_local_blocking_acquire_refuses_the_holders_own_key() -> None:
     """Waiting on a key this thread holds could never end, so it fails fast."""
 
-    backend = LocalLockBackend()
-    key = record_lock_key("integrate.Credential", 8, "refresh")
-    holder = backend.try_acquire(key)
-    assert holder is not None
-    with pytest.raises(RuntimeError, match="not reentrant"):
-        backend.acquire(key)
-    holder.release()
+    key = AdvisoryLock("test", ("reentrant",))
+    with key.hold() as held:
+        assert held
+        with key.hold() as skipped:
+            assert not skipped
+        with pytest.raises(RuntimeError, match="not reentrant"), key.hold(blocking=True):
+            pytest.fail("blocking acquisition reentered its own lock")
+    assert not key.is_held()
 
 
 @pytest.mark.django_db
 def test_task_lock_blocking_acquires_a_free_key() -> None:
     """``blocking=True`` yields an owned key and releases it on exit."""
 
-    key = record_lock_key("integrate.Credential", 9, "refresh")
-    with task_lock(key, blocking=True) as acquired:
+    key = AdvisoryLock("record", ("integrate.credential", "9", "refresh"))
+    with key.hold(blocking=True) as acquired:
         assert acquired is True
-        assert task_lock_is_held(key) is True
-    assert task_lock_is_held(key) is False
-
-
-def test_postgres_advisory_pair_uses_positive_int4_values() -> None:
-    """Advisory keys stay in the pg_locks-friendly non-negative int4 range."""
-
-    pair = _advisory_pair("angee:record:messaging.Channel:42:sync")
-
-    assert len(pair) == 2
-    assert all(0 <= value < 2**31 for value in pair)
+        assert key.is_held() is True
+    assert key.is_held() is False
 
 
 @pytest.mark.django_db(transaction=True)
@@ -143,14 +145,12 @@ def test_postgres_advisory_probe_tracks_pair_lock_across_processes_only(key_kind
 
     if connection.vendor != "postgresql":
         pytest.skip("PostgreSQL advisory lock behavior")
-    backend = locks.PostgresAdvisoryLockBackend()
     nonce = uuid.uuid4().hex
     key = (
-        record_lock_key("messaging.Channel", nonce, "sync")
+        AdvisoryLock("record", ("messaging.channel", nonce, "sync"))
         if key_kind == "bridge"
-        else LockKey("fake_live-account", (nonce,))
+        else AdvisoryLock("fake_live-account", (nonce,))
     )
-    advisory_key = _advisory_pair(key.name)
     params = _postgres_process_params()
     context = multiprocessing.get_context("spawn")
 
@@ -158,19 +158,15 @@ def test_postgres_advisory_probe_tracks_pair_lock_across_processes_only(key_kind
         parent_pipe, child_pipe = context.Pipe()
         process = context.Process(
             target=hold_postgres_advisory_lock,
-            args=(params, advisory_key, pair, child_pipe),
+            args=(params, key._pair, pair, child_pipe),
         )
         process.start()
         try:
             assert parent_pipe.poll(10), "spawned lock holder did not report readiness"
             assert parent_pipe.recv() == "held"
-            assert backend.is_held(key) is expected_held
-            handle = backend.try_acquire(key)
-            if expected_held:
-                assert handle is None
-            else:
-                assert handle is not None
-                handle.release()
+            assert key.is_held() is expected_held
+            with key.hold() as acquired:
+                assert acquired is not expected_held
         finally:
             if process.is_alive():
                 parent_pipe.send("release")
@@ -197,8 +193,7 @@ def test_postgres_advisory_probe_ignores_same_pair_in_other_database() -> None:
     marker = f"Angee task lock cross-database test {database_name}"
     admin_params = {**params, "dbname": "postgres"}
     other_params = {**params, "dbname": database_name}
-    key = record_lock_key("messaging.Channel", uuid.uuid4().hex, "sync")
-    advisory_key = _advisory_pair(key.name)
+    key = AdvisoryLock("test", (uuid.uuid4().hex,))
 
     with psycopg.connect(**admin_params, autocommit=True) as admin, admin.cursor() as cursor:
         try:
@@ -207,12 +202,10 @@ def test_postgres_advisory_probe_ignores_same_pair_in_other_database() -> None:
                 sql.SQL("COMMENT ON DATABASE {} IS {}").format(sql.Identifier(database_name), sql.Literal(marker))
             )
             with psycopg.connect(**other_params, autocommit=True) as other, other.cursor() as other_cursor:
-                other_cursor.execute("SELECT pg_advisory_lock(%s, %s)", advisory_key)
-                backend = locks.PostgresAdvisoryLockBackend()
-                assert backend.is_held(key) is False
-                handle = backend.try_acquire(key)
-                assert handle is not None
-                handle.release()
+                other_cursor.execute("SELECT pg_advisory_lock(%s, %s)", key._pair)
+                assert not key.is_held()
+                with key.hold() as acquired:
+                    assert acquired
         finally:
             cursor.execute(
                 "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = %s",
@@ -228,27 +221,27 @@ def test_postgres_blocking_acquire_waits_for_another_session() -> None:
 
     if connection.vendor != "postgresql":
         pytest.skip("PostgreSQL advisory lock behavior")
-    backend = locks.PostgresAdvisoryLockBackend()
-    key = record_lock_key("integrate.Credential", uuid.uuid4().hex, "refresh")
+    key = AdvisoryLock("test", (uuid.uuid4().hex,))
     context = multiprocessing.get_context("spawn")
     parent_pipe, child_pipe = context.Pipe()
     process = context.Process(
         target=hold_postgres_advisory_lock,
-        args=(_postgres_process_params(), _advisory_pair(key.name), True, child_pipe),
+        args=(_postgres_process_params(), key._pair, True, child_pipe),
     )
     process.start()
     try:
         assert parent_pipe.poll(10), "spawned lock holder did not report readiness"
         assert parent_pipe.recv() == "held"
-        assert backend.try_acquire(key) is None
+        with key.hold() as acquired:
+            assert not acquired
         release = threading.Timer(0.5, parent_pipe.send, args=("release",))
         started = time.monotonic()
         release.start()
-        handle = backend.acquire(key)
-        assert time.monotonic() - started >= 0.4
-        assert backend.is_held(key) is True
-        handle.release()
-        assert backend.is_held(key) is False
+        with key.hold(blocking=True) as acquired:
+            assert acquired
+            assert time.monotonic() - started >= 0.4
+            assert key.is_held()
+        assert not key.is_held()
     finally:
         process.join(timeout=10)
         if process.is_alive():
@@ -265,31 +258,29 @@ def test_postgres_blocking_acquire_refuses_this_sessions_own_key() -> None:
 
     if connection.vendor != "postgresql":
         pytest.skip("PostgreSQL advisory lock behavior")
-    backend = locks.PostgresAdvisoryLockBackend()
-    key = record_lock_key("integrate.Credential", uuid.uuid4().hex, "refresh")
-    holder = backend.try_acquire(key)
-    assert holder is not None
-    try:
-        with pytest.raises(RuntimeError, match="not reentrant"):
-            backend.acquire(key)
-    finally:
-        holder.release()
+    key = AdvisoryLock("test", (uuid.uuid4().hex,))
+    with key.hold() as holder:
+        assert holder
+        with pytest.raises(RuntimeError, match="not reentrant"), key.hold(blocking=True):
+            pytest.fail("blocking acquisition reentered its own lock")
     # The refusal took no nested session lock: one release frees the key.
-    assert backend.is_held(key) is False
+    assert not key.is_held()
 
 
 @pytest.mark.django_db
 def test_task_lock_releases_after_context() -> None:
-    """The context helper releases an acquired lock when the task body exits."""
+    """The context releases the lock after the work's failed transaction rolls back."""
 
-    key = record_lock_key("messaging.Channel", 42, "sync")
+    key = AdvisoryLock("test", ("release",))
 
-    with task_lock(key) as acquired:
+    with pytest.raises(DatabaseError, match="angee_lock_test_missing_table"), key.hold() as acquired:
         assert acquired is True
-        with task_lock(key) as reacquired:
+        with key.hold() as reacquired:
             assert reacquired is False
+        with transaction.atomic(), connection.cursor() as cursor:
+            cursor.execute("SELECT * FROM angee_lock_test_missing_table")
 
-    with task_lock(key) as acquired_again:
+    with key.hold() as acquired_again:
         assert acquired_again is True
 
 
@@ -297,17 +288,14 @@ def test_task_lock_releases_after_context() -> None:
 def test_task_lock_reports_held_state() -> None:
     """Read-side lock checks use the same database-selected backend."""
 
-    key = record_lock_key("messaging.Channel", 84, "sync")
+    key = AdvisoryLock("test", ("liveness",))
 
-    assert task_lock_is_held(key) is False
-    with task_lock(key) as acquired:
+    assert key.is_held() is False
+    with key.hold() as acquired:
         assert acquired is True
-        assert task_lock_is_held(key) is True
-    assert task_lock_is_held(key) is False
+        assert key.is_held() is True
+    assert key.is_held() is False
 
 
-def test_task_lock_backend_matches_the_native_database() -> None:
-    backend = locks.get_lock_backend()
-    expected = locks.PostgresAdvisoryLockBackend if connection.vendor == "postgresql" else LocalLockBackend
-    assert isinstance(backend, expected)
-    assert backend.cross_process is (connection.vendor == "postgresql")
+def test_cross_process_capability_matches_the_native_database() -> None:
+    assert locks.task_locks_are_cross_process() is (connection.vendor == "postgresql")

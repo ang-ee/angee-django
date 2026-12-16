@@ -12,7 +12,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.utils import timezone
 from rebac import system_context
 
-from angee.base.locks import task_lock, task_locks_are_cross_process
+from angee.base.locks import task_locks_are_cross_process
 from angee.integrate.impl import LiveBridgeImpl
 from angee.integrate.live import PairingState, SessionLoggedOut
 from angee.integrate.models import Bridge, IntegrationRuntimeStatus
@@ -69,7 +69,7 @@ def run_bridge_session_job(
         if impl.session_isolation == "process" and not in_child:
             if not task_locks_are_cross_process():
                 raise ImproperlyConfigured("Process-isolated live sessions require cross-process task locks.")
-            with task_lock(bridge.live_session_host_lock_key()) as acquired:
+            with bridge.live_session_host_lock_key().hold() as acquired:
                 if not acquired:
                     return {"ok": True, "skipped": True, "reason": "session-already-hosted"}
                 try:

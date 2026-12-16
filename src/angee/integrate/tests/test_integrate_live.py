@@ -17,7 +17,6 @@ from django.core.exceptions import ImproperlyConfigured
 from django.utils import timezone
 from rebac import system_context
 
-from angee.base.locks import task_lock_is_held
 from angee.integrate.live import PairingState
 from angee.integrate.models import Bridge, IntegrationRuntimeStatus
 from angee.integrate.session import PASSWORD_SKIPPED, LiveSession, PasswordSkipped
@@ -877,9 +876,9 @@ def test_live_backend_holds_account_lock_key() -> None:
 
     bridge = Channel()
     assert bridge.live_account_lock_key("fake_live", "account-1").name == "angee:fake_live-account:account-1"
-    with bridge.live_account_lock("fake_live", "account-1") as acquired:
+    with bridge.live_account_lock_key("fake_live", "account-1").hold() as acquired:
         assert acquired
-        assert task_lock_is_held(bridge.live_account_lock_key("fake_live", "account-1"))
+        assert bridge.live_account_lock_key("fake_live", "account-1").is_held()
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1147,8 +1146,8 @@ def test_native_session_crash_is_visible_and_retried(
     monkeypatch.setattr(session_runner, "task_locks_are_cross_process", lambda: True)
 
     def crash(_host: Any) -> Any:
-        assert task_lock_is_held(channel.live_session_host_lock_key())
-        assert not task_lock_is_held(channel.sync_lock_key())
+        assert channel.live_session_host_lock_key().is_held()
+        assert not channel.sync_lock_key().is_held()
         raise SessionProcessError(2)
 
     monkeypatch.setattr(session_runner.BridgeSessionProcess, "run", crash)
@@ -1187,7 +1186,6 @@ def test_process_session_rejects_local_lock_backend(live_tables: Any, monkeypatc
 def test_session_host_deduplicates_startup(live_tables: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """A starting host prevents a second parent and extra reconciler dispatches."""
 
-    from angee.base.locks import task_lock
     from angee.integrate import session_runner
     from angee.integrate import tasks as tasks_module
 
@@ -1195,7 +1193,7 @@ def test_session_host_deduplicates_startup(live_tables: Any, monkeypatch: pytest
     monkeypatch.setattr(FakeLiveChannelBackend, "session_isolation", "process")
     monkeypatch.setattr(session_runner, "task_locks_are_cross_process", lambda: True)
     monkeypatch.setattr(tasks_module, "task_locks_are_cross_process", lambda: True)
-    with task_lock(channel.live_session_host_lock_key()) as acquired:
+    with channel.live_session_host_lock_key().hold() as acquired:
         assert acquired
         assert (
             tasks_module.run_bridge_session(channel._meta.label_lower, channel.pk)["reason"] == "session-already-hosted"
@@ -1295,7 +1293,7 @@ def test_stalled_native_shutdown_exits_before_releasing_locks(
             return False
 
     def exit_child() -> Any:
-        assert task_lock_is_held(channel.sync_lock_key())
+        assert channel.sync_lock_key().is_held()
         assert closed == []
         raise ForcedExit()
 

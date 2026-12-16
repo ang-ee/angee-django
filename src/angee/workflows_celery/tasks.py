@@ -3,7 +3,7 @@
 from celery import shared_task
 from rebac import SubjectRef
 
-from angee.base.locks import LockKey, task_lock
+from angee.base.locks import AdvisoryLock
 from angee.workflows.execution import executor
 from angee.workflows_celery.constants import (
     CANCEL_TASK,
@@ -51,5 +51,5 @@ def wake_records(content_type_id: int, object_id: int) -> int:
 @shared_task(name=TICK_TASK)
 def tick() -> dict[str, int]:
     """Recover due rows on the shared worker, using the database clock."""
-    with task_lock(LockKey("workflows", ("tick",))) as acquired:
+    with AdvisoryLock("workflows", ("tick",)).hold() as acquired:
         return executor.tick() if acquired else {}
