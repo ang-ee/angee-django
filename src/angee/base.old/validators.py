@@ -16,17 +16,12 @@ def get_type_adapter(type_: Any) -> TypeAdapter[Any]:
 
 
 def validate_value(type_: Any, value: Any, *, field: str, context: dict[str, Any] | None = None) -> Any:
-    """Validate a typed value with error paths rooted at the owning field.
-
-    ``context`` reaches Pydantic validators as ``ValidationInfo.context``.
-    """
-
+    """Validate a typed value with error paths rooted at the owning field."""
     try:
         return get_type_adapter(type_).validate_python(value, context=context)
     except PydanticValidationError as error:
         messages: dict[str, list[str]] = {}
         for issue in error.errors(include_url=False, include_context=False, include_input=False):
-            location = ".".join(str(part) for part in issue["loc"])
-            path = f"{field}.{location}" if location else field
-            messages.setdefault(path, []).append(str(issue["msg"]))
+            path = ".".join((field, *map(str, issue["loc"])))
+            messages.setdefault(path, []).append(issue["msg"])
         raise ValidationError(messages) from None

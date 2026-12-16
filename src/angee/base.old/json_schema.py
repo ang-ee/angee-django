@@ -60,11 +60,8 @@ def check_schema(schema: dict[str, Any] | bool) -> None:
         Draft202012Validator.check_schema(schema)
         references = LocalSchemaReferences(schema)
         pending = list(schema_nodes(schema))
-        visited: set[int] = set()
+        checked = set(map(id, pending))
         for node in pending:
-            if id(node) in visited:
-                continue
-            visited.add(id(node))
             if "$schema" in node and node["$schema"].rstrip("#") != Draft202012Validator.META_SCHEMA["$id"]:
                 raise ValidationError("JSON Schema declarations require Draft 2020-12.")
             if node is not schema and "$id" in node:
@@ -74,8 +71,12 @@ def check_schema(schema: dict[str, Any] | bool) -> None:
                     target = references.resolve(node[keyword])
                     if target is None:
                         raise ValidationError(f"Unresolved or non-local JSON Schema reference {node[keyword]!r}.")
-                    Draft202012Validator.check_schema(target)
-                    pending.extend(schema_nodes(target))
+                    # Native validation covers every subschema, but a pointer can also target literal data.
+                    if id(target) not in checked:
+                        Draft202012Validator.check_schema(target)
+                        extra = list(schema_nodes(target))
+                        checked.update(map(id, extra))
+                        pending.extend(extra)
     except SchemaError as error:
         raise ValidationError(f"Invalid JSON Schema: {error.message}") from error
     except UnknownDialect as error:

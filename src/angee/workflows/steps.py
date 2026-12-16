@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, PydanticInvalidForJsonSchema
 from rebac import system_context
 
 from angee.base.implementations import ImplBase, check_impl_registry, impl_registry, resolve_impl_class
-from angee.base.json_schema import check_schema, validate, validator
+from angee.base.json_schema import check_schema, validate
 from angee.base.serialization import canonical_json, strip_null_bytes
 from angee.base.validators import get_type_adapter, validate_value
 from angee.decisions.contracts import DecisionRequest
@@ -120,7 +120,7 @@ class Done(Settlement):
         if step.output_model is Any:
             schema = step.output_schema(config=config, outcomes={outcome})
             if schema:
-                validate(validator(schema), output)
+                validate(schema, output)
         if len(canonical_json(output).encode()) > STEP_OUTPUT_MAX_BYTES:
             limit = STEP_OUTPUT_MAX_BYTES // 1024 // 1024
             raise ValidationError(f"The output of step {step.key!r} is over {limit} MiB.")

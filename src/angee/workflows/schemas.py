@@ -69,9 +69,9 @@ def schemas_match(source: dict[str, Any], target: dict[str, Any]) -> bool:
     return left is not None and right is not None and canonical_json(left) == canonical_json(right)
 
 
-def _prefix_references(schema: dict[str, Any], prefix: str) -> None:
+def _prefix_references(nodes: Iterable[dict[str, Any]], prefix: str) -> None:
     """Relocate proved root pointers at native schema locations in a copied schema."""
-    for node in {id(node): node for node in schema_nodes(schema)}.values():
+    for node in {id(node): node for node in nodes}.values():
         if "$ref" in node:
             node["$ref"] = prefix + node["$ref"][1:]
 
@@ -142,7 +142,7 @@ def schema_at(
             root = embed_schema({key: value for key, value in schema.items() if key != "$id"}, definitions)
         except ValidationError:
             return None
-        _prefix_references(projected, root["$ref"])
+        _prefix_references(nodes, root["$ref"])
         projected["$defs"] = definitions
     return projected
 
@@ -352,7 +352,7 @@ def embed_schema(
             target = references.resolve(reference)
             if isinstance(target, dict) and id(target) not in identities:
                 raise ValidationError("Composed schemas cannot relocate references into literal data.")
-    _prefix_references(embedded, prefix)
+    _prefix_references(nodes, prefix)
     constraint: dict[str, Any] = {"$ref": prefix}
     for part in reversed(path):
         if isinstance(part, str):
