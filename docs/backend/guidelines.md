@@ -1492,9 +1492,16 @@ those models ([shared test graph](../../tests/models.py)).
   attribute holds. An owner's one writer may move it earlier later, never later
   (`Party.backdate_creation`); a reader that means "arrived here" reads an arrival
   fact of its own, never this stamp.
-- **Optimistic lock:** `OptimisticLockMixin` counts instance saves. A verb that
-  accepts a client's `expected_revision` passes it to `save()` and maps
-  `StaleRevisionError` to its conflict result; queryset updates never bump.
+- **Optimistic locking.** [`OptimisticLockMixin`](../../src/angee/base/models/locks.py)
+  compares the loaded revision on each nonempty instance update, including
+  partial saves. Preserve a client's `expected_revision` across reloads by
+  passing it to `save()` or checking it under the record lock. Map
+  `StaleRevisionError` to a conflict. When the counter was deferred, supply the
+  original expectation. Reserve `unconditional=True` for operations that
+  deliberately tolerate intervening writes. Reload after a bulk insert or
+  upsert, or after overriding a stale partial edit, before ordinary saves.
+  Reading the counter alone cannot refresh other loaded fields. Queryset
+  updates do not advance the revision automatically.
 - **Idempotent creation:** the concrete changeset manager owns
   `Changeset.objects.claim(scope, key, *, fingerprint)`. A new claim returns
   `None`; a matching replay returns its changeset and `created_row`; reusing the

@@ -28,7 +28,7 @@ def test_instance_save_bumps_the_committed_revision(model, guarded):
     assert row.revision == 1
     stale = model.objects.get(pk=row.pk)
     row.title = "first"
-    row.save(expected_revision=1 if guarded else None)
+    row.save(expected_revision=1 if guarded else None, unconditional=not guarded)
     assert row.revision == 2
     stale.title = "second"
     if guarded:
@@ -37,29 +37,115 @@ def test_instance_save_bumps_the_committed_revision(model, guarded):
         assert (caught.value.expected, caught.value.current) == (1, 2)
         assert stale.revision == 1
     else:
-        stale.save()
+        stale.save(unconditional=True)
         assert stale.revision == 3
     row.refresh_from_db()
     assert (row.title, row.revision) == (("first", 2) if guarded else ("second", 3))
 
 
-@pytest.mark.parametrize("guarded", [False, True])
-def test_partial_save_bumps_revision_without_writing_other_dirty_fields(guarded):
+@pytest.mark.parametrize("options", [{}, {"expected_revision": 1}, {"unconditional": True}])
+def test_partial_save_bumps_revision_without_writing_other_dirty_fields(options):
     row = RevisionRow.objects.create()
     row.title, row.other = "changed", "must not persist"
-    row.save(update_fields=["title"], expected_revision=1 if guarded else None)
+    row.save(update_fields=["title"], **options)
     assert row.revision == 2
     row.refresh_from_db()
     assert (row.title, row.other, row.revision) == ("changed", "retained", 2)
 
 
-def test_deferred_save_preserves_unloaded_columns_and_bumps_revision():
+def test_deferred_save_requires_an_expectation_without_reading_a_new_baseline(django_assert_num_queries):
     row = RevisionRow.objects.create()
     partial = RevisionRow.objects.only("id", "title").get(pk=row.pk)
     partial.title = "changed"
-    partial.save()
+    with django_assert_num_queries(0), pytest.raises(ValidationError, match="deferred"):
+        partial.save()
+    partial.save(expected_revision=1)
     row.refresh_from_db()
     assert (row.title, row.other, row.revision) == ("changed", "retained", 2)
+
+
+@pytest.mark.parametrize("model", [RevisionRow, RevisionChild, RenamedRevisionRow])
+def test_default_save_compares_the_loaded_counter_even_after_assignment(model):
+    row = model.objects.create(**({"id": 11, "child_id": 77} if model is RevisionChild else {}))
+    stale = model.objects.get(pk=row.pk)
+    row.title = "winner"
+    row.save(update_fields=["title"])
+    setattr(stale, model.REVISION_FIELD, 2)
+    with pytest.raises(StaleRevisionError) as caught:
+        stale.save()
+    assert (caught.value.expected, caught.value.current) == (1, 2)
+    stale.refresh_from_db()
+    stale.save()
+    stale.save(update_fields=["title"])
+    assert getattr(stale, model.REVISION_FIELD) == 4
+
+
+def test_disjoint_partial_writes_share_one_revision():
+    first = RevisionRow.objects.create()
+    stale = RevisionRow.objects.get(pk=first.pk)
+    first.title = "first"
+    first.save(update_fields=["title"])
+    stale.refresh_from_db(fields=["other"])
+    stale.other = "second"
+    with pytest.raises(StaleRevisionError):
+        stale.save(update_fields=["other"])
+    stale.save(update_fields=["other"], unconditional=True)
+    stale.refresh_from_db()
+    assert (stale.title, stale.other, stale.revision) == ("first", "second", 3)
+
+
+@pytest.mark.parametrize("options", [{"unconditional": True}, {"expected_revision": 2}])
+def test_overriding_one_field_cannot_certify_other_stale_fields(options):
+    row = RevisionRow.objects.create()
+    stale = RevisionRow.objects.get(pk=row.pk)
+    row.title = "winner"
+    row.save()
+    stale.other = "deliberate"
+    stale.save(update_fields=["other"], **options)
+    assert stale.revision == 3
+    with pytest.raises(StaleRevisionError):
+        stale.save()
+    stale.refresh_from_db()
+    assert (stale.title, stale.other) == ("winner", "deliberate")
+    stale.save()
+    assert stale.revision == 4
+
+
+def test_reading_the_counter_alone_does_not_certify_older_fields():
+    row = RevisionRow.objects.create()
+    stale = RevisionRow.objects.get(pk=row.pk)
+    deferred = RevisionRow.objects.only("title").get(pk=row.pk)
+    row.title = "winner"
+    row.save()
+    stale.refresh_from_db(fields=["revision"])
+    assert deferred.revision == stale.revision == 2
+    with pytest.raises(StaleRevisionError):
+        stale.save()
+    with pytest.raises(ValidationError, match="deferred"):
+        deferred.save()
+    assert RevisionRow.objects.get(pk=row.pk).title == "winner"
+
+
+def test_bulk_results_need_a_stored_snapshot_before_ordinary_edits():
+    row, = RevisionRow.objects.bulk_create([RevisionRow()])
+    with pytest.raises(ValidationError, match="refresh"):
+        row.save()
+    row.refresh_from_db()
+    row.save()
+    assert row.revision == 2
+
+
+def test_an_explicit_client_revision_overrides_the_fresh_instance():
+    row = RevisionRow.objects.create()
+    row.save()
+    fresh = RevisionRow.objects.get(pk=row.pk)
+    with pytest.raises(StaleRevisionError) as caught:
+        fresh.save(expected_revision=1)
+    assert (caught.value.expected, caught.value.current) == (1, 2)
+    with pytest.raises(ValidationError):
+        fresh.save(expected_revision=2, unconditional=True)
+    fresh.save()
+    assert fresh.revision == 3
 
 
 @pytest.mark.parametrize("guarded", [False, True])
@@ -68,7 +154,7 @@ def test_a_renamed_counter_keeps_the_revision_contract(guarded):
     row = RenamedRevisionRow.objects.create()
     stale = RenamedRevisionRow.objects.get(pk=row.pk)
     row.title = "first"
-    row.save(update_fields=["title"], expected_revision=1 if guarded else None)
+    row.save(update_fields=["title"], expected_revision=1 if guarded else None, unconditional=not guarded)
     assert row.save_count == 2
     row.require_revision(2)
     stale.title = "second"
@@ -105,14 +191,16 @@ def test_empty_partial_save_checks_committed_revision_without_writing(model, dja
 
 
 @pytest.mark.parametrize("model", [RevisionRow, RevisionChild])
-@pytest.mark.parametrize("save_kwargs", [{}, {"expected_revision": 1}, {"expected_revision": 1, "update_fields": []}])
+@pytest.mark.parametrize("save_kwargs", [
+    {}, {"unconditional": True}, {"expected_revision": 1}, {"expected_revision": 1, "update_fields": []},
+])
 def test_vanished_revision_owner_is_not_resurrected(model, save_kwargs):
     row = model.objects.create(**({"id": 11, "child_id": 77} if model is RevisionChild else {}))
     RevisionRow.objects.filter(pk=row.id).delete()
     with pytest.raises(StaleRevisionError) as caught:
         row.save(**save_kwargs)
     assert caught.value.current is None
-    assert caught.value.expected == save_kwargs.get("expected_revision")
+    assert caught.value.expected == (None if save_kwargs.get("unconditional") else 1)
     assert not RevisionRow.objects.exists()
     assert not RevisionChild.objects.exists()
 
@@ -189,7 +277,7 @@ def test_unguarded_save_signals_receive_expression_then_committed_integer():
     pre_save.connect(capture, sender=RevisionRow)
     post_save.connect(capture, sender=RevisionRow)
     try:
-        row.save()
+        row.save(unconditional=True)
     finally:
         pre_save.disconnect(capture, sender=RevisionRow)
         post_save.disconnect(capture, sender=RevisionRow)
@@ -200,7 +288,8 @@ def test_unguarded_save_signals_receive_expression_then_committed_integer():
 @POSTGRES_LOCK
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("model", [RevisionRow, RevisionChild])
-def test_two_writers_with_the_same_revision_commit_exactly_once(model):
+@pytest.mark.parametrize("save_kwargs", [{}, {"expected_revision": 1}])
+def test_two_writers_with_the_same_revision_commit_exactly_once(model, save_kwargs):
     row = model.objects.create(**({"id": 11, "child_id": 77} if model is RevisionChild else {}))
     start = Barrier(2)
 
@@ -211,7 +300,7 @@ def test_two_writers_with_the_same_revision_commit_exactly_once(model):
             candidate.title = title
             start.wait(timeout=5)
             try:
-                candidate.save(expected_revision=1)
+                candidate.save(**save_kwargs)
             except StaleRevisionError as error:
                 return ("stale", error.expected, error.current)
             return ("saved", title, candidate.revision)

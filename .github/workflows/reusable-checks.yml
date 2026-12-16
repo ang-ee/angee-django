@@ -791,6 +791,7 @@ jobs:
 
           from angee.base.addons import is_angee_addon
           from angee.base.models.append_only import AppendOnlyModel
+          from angee.base.models.locks import OptimisticLockMixin
 
           if "resources" in get_commands():
               call_command("resources", "load", "--include-demo")
@@ -802,7 +803,8 @@ jobs:
               for model in apps.get_models():
                   if model._meta.managed and is_angee_addon(model._meta.app_config):
                       try:
-                          for row in model._base_manager.only("pk")[:1]:
+                          fields = ("pk", model.REVISION_FIELD) if issubclass(model, OptimisticLockMixin) else ("pk",)
+                          for row in model._base_manager.only(*fields)[:1]:
                               loaded += 1
                               if not issubclass(model, AppendOnlyModel):
                                   row.save()

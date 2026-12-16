@@ -303,7 +303,7 @@ def require_revision(*, expected: Any, current: int | None, minimum: int = 1) ->
 
 
 class OptimisticLockMixin(PersistenceMixin, models.Model):
-    """Count instance saves and optionally compare the revision in the UPDATE.
+    """Compare the loaded revision on instance updates and advance it atomically.
 
     Compose before the model base. Inserts start at one; nonempty updates bump
     through a database expression, including partial and deferred saves. Bulk
@@ -324,6 +324,7 @@ class OptimisticLockMixin(PersistenceMixin, models.Model):
     """Name of the model field holding the save counter."""
 
     revision = models.PositiveIntegerField(default=1, editable=False)
+    _loaded_revision: int | None = None
 
     class Meta:
         abstract = True
@@ -333,10 +334,36 @@ class OptimisticLockMixin(PersistenceMixin, models.Model):
 
         require_revision(expected=expected, current=getattr(self, self.REVISION_FIELD))
 
-    def save(self, *, expected_revision: int | None = None, **kwargs: Any) -> None:
-        """Save atomically, rejecting a competing update when an expectation is supplied."""
+    @classmethod
+    def from_db(cls, db: str, field_names: Collection[str], values: Collection[Any], *, fetch_mode: Any = None) -> Self:
+        """Remember the observed counter independently of later field assignments."""
+
+        row = super().from_db(db, field_names, values, fetch_mode=fetch_mode)
+        row._loaded_revision = row.__dict__.get(cls.REVISION_FIELD)
+        return row
+
+    def refresh_from_db(
+        self, using: str | None = None, fields: Iterable[str] | None = None,
+        from_queryset: models.QuerySet[Any] | None = None,
+    ) -> None:
+        """Only a full reload renews the snapshot, never a lazy counter read."""
+
+        super().refresh_from_db(using=using, fields=fields, from_queryset=from_queryset)
+        if fields is None:
+            self._loaded_revision = self.__dict__.get(self.REVISION_FIELD)
+
+    def save(
+        self, *, expected_revision: int | None = None, unconditional: bool = False, **kwargs: Any,
+    ) -> None:
+        """Use the client's explicit revision, otherwise the one observed at load.
+
+        A writer deliberately applying its change regardless of intervening edits
+        passes unconditional=True. An empty save checks only an explicit expectation.
+        """
 
         if expected_revision is not None:
+            if unconditional:
+                raise ValidationError({"expected_revision": "An unconditional write cannot require a revision."})
             validate_revision(expected_revision)
             if self._state.adding:
                 raise ValidationError({"expected_revision": "An expected revision requires an existing row."})
@@ -356,9 +383,16 @@ class OptimisticLockMixin(PersistenceMixin, models.Model):
                     require_revision(expected=expected_revision, current=current)
                 return
         previous = self.__dict__.get(counter, models.DEFERRED)
+        baseline = self._loaded_revision
         existing = not self._state.adding
         kwargs["using"] = using
         if existing:
+            if expected_revision is None and not unconditional:
+                if baseline is None:
+                    raise ValidationError({
+                        "expected_revision": "Revision deferred or unknown. Supply it or refresh the row.",
+                    })
+                expected_revision = baseline
             if update_fields is not None:
                 kwargs["update_fields"] = update_fields | {counter}
             kwargs["force_update"] = True
@@ -374,8 +408,18 @@ class OptimisticLockMixin(PersistenceMixin, models.Model):
                     setattr(self, counter, expected_revision + 1)
                 elif existing:
                     setattr(self, counter, F(counter) + 1)
+                # An override can advance the stored counter past intervening
+                # edits. It cannot certify the instance's untouched columns.
+                partial = existing and update_fields is not None
+                if not unconditional and (not partial or expected_revision == baseline):
+                    self._loaded_revision = getattr(self, counter)
                 super().save(**kwargs)
+                if unconditional:
+                    saved = getattr(self, counter)
+                    if not partial or (baseline is not None and saved == baseline + 1):
+                        self._loaded_revision = saved
         except Exception as error:
+            self._loaded_revision = baseline
             if previous is models.DEFERRED:
                 self.__dict__.pop(counter, None)
             else:
