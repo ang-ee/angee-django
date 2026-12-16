@@ -33,11 +33,11 @@ from angee.base.fields.state import StateField
 from angee.base.managers import AngeeManager
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
+from angee.base.models.identity import actor_user_id, instance_actor
 from angee.base.models.locks import ImmutableFieldsMixin, RowLockMixin, RowLockQuerySet
 from angee.base.models.stages import Stage as StagePrimitive
 from angee.base.models.stages import StagedModelMixin
 from angee.base.models.transitions import StateTransitions, StateTransitionsMixin
-from angee.base.models.identity import actor_user_id, instance_actor
 from angee.base.querysets import AngeeQuerySet, reader_queryset
 from angee.projects.models import Task as ProjectTask
 from angee.projects.models import TaskManager as ProjectTaskManager
@@ -1338,13 +1338,19 @@ class TaskWork(StagedModelMixin[Stage], StateTransitionsMixin, Composable, exten
         self.save(update_fields=("stage", "updated_at"))
         return self
 
+    def _lock_lifecycle(self, *fields: str) -> None:
+        """Load the queue binding and stage projection inputs under the task lock."""
+
+        super()._lock_lifecycle("queue", "stage", "cycle", "triaged_at", *fields)
+
     def complete(self, *, feedback: str = "") -> Any:
         """Move to the first completed stage, or use the base verb without a queue."""
 
         with transaction.atomic():
+            self._lock_lifecycle()
             if self.queue_id is None:
                 return super().complete(feedback=feedback)
-            previous, _following = self.stage_transition(manual=True, lock=True)
+            previous, _following = self.stage_transition(manual=True)
             if previous is not None and previous.category == "completed":
                 return self
             self.validate_action("complete")
@@ -1353,7 +1359,7 @@ class TaskWork(StagedModelMixin[Stage], StateTransitionsMixin, Composable, exten
                 previous, stage, manual=True, admitted=False, adding=self._state.adding
             )
             self.stage = stage
-            self.save(update_fields=("stage", "updated_at"))
+            self.save(update_fields=("stage", "updated_at"), unconditional=True)
             return self
 
     @transaction.atomic
@@ -1364,17 +1370,19 @@ class TaskWork(StagedModelMixin[Stage], StateTransitionsMixin, Composable, exten
             reason_member = self.TaskDroppedReason(reason)
         except ValueError as error:
             raise ValidationError({"reason": "Choose duplicate, declined, or obsolete."}) from error
+        self._lock_lifecycle()
         if self.queue_id is None:
             return super().drop(reason_member)
         self.validate_action("drop")
         category = "duplicate" if reason_member == self.TaskDroppedReason.DUPLICATE else "canceled"
         stage = self._stage_for_category(category)
-        self.stage_transition(target=stage, manual=True, admitted=category == "duplicate", lock=True)
+        self.stage_transition(target=stage, manual=True, admitted=category == "duplicate")
         self.stage = stage
         self.dropped_reason = reason_member
         self.save(
             update_fields=("stage", "dropped_reason", "updated_at"),
             admitted_stage=stage if category == "duplicate" else None,
+            unconditional=True,
         )
         return self
 
@@ -1382,15 +1390,16 @@ class TaskWork(StagedModelMixin[Stage], StateTransitionsMixin, Composable, exten
     def reopen(self) -> Any:
         """Move to the queue-owned default stage, or use the base verb without a queue."""
 
+        self._lock_lifecycle()
         if self.queue_id is None:
             return super().reopen()
         self.validate_action("reopen")
         stage = self.resolve_default_stage()
         if stage is None:
             raise ValidationError({"stage": "Queue has no default stage."})
-        self.stage_transition(target=stage, manual=True, lock=True)
+        self.stage_transition(target=stage, manual=True)
         self.stage = stage
-        self.save(update_fields=("stage", "updated_at"))
+        self.save(update_fields=("stage", "updated_at"), unconditional=True)
         return self
 
     @classmethod

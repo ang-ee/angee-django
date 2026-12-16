@@ -7,7 +7,8 @@ from django.core.exceptions import ValidationError
 from rebac import actor_context, system_context
 
 from angee.base.exceptions import TransitionNotAllowed
-from angee.work.testing.campaign import Stage, Task, make_task, persisted_state
+from angee.base.models.locks import StaleRevisionError
+from angee.work.testing.campaign import Stage, Task, invoke, make_task, persisted_state
 from angee.work.testing.campaign import work_case as work_case
 
 
@@ -62,13 +63,32 @@ def test_partial_save_uses_persisted_stage_for_guard_and_projection(work_case, l
     monkeypatch.setattr("angee.work.models.timezone.now", lambda: datetime(2026, 1, 2, tzinfo=UTC))
     with actor_context(actor):
         stale.title = "Unrelated change"
-        stale.save(update_fields=["title"])
+        with pytest.raises(StaleRevisionError):
+            stale.save(update_fields=["title"])
+        assert persisted_state(stale) == before
+        stale.save(update_fields=["title"], unconditional=True)
     after = persisted_state(stale)
     # An edit updates audit time, but must retain the rule's completion receipt.
     before.pop("updated_at")
     after.pop("updated_at")
     assert after == before
     assert Task._base_manager.get(pk=stale.pk).title == "Unrelated change"
+
+
+@pytest.mark.parametrize(
+    ("verb", "category", "status"),
+    [("complete", "unstarted", "done"), ("drop", "unstarted", "dropped"), ("reopen", "completed", "open")],
+)
+def test_lifecycle_verb_preserves_an_intervening_title_edit(work_case, verb, category, status):
+    actor, queue = work_case
+    stale = make_task(queue, category=category)
+    with actor_context(actor):
+        current = Task.objects.get(pk=stale.pk)
+        current.title = "New title"
+        current.save(update_fields=["title"])
+        invoke(stale, verb)
+        stored = Task.objects.get(pk=stale.pk)
+    assert (stored.title, stored.status, stored.revision) == ("New title", status, current.revision + 1)
 
 
 def test_partial_save_of_null_stage_does_not_write_inferred_default(work_case):

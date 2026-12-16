@@ -10,7 +10,7 @@ import pytest
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.db import connection
+from django.db import connection, transaction
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -346,6 +346,25 @@ def test_completing_a_repeating_task_creates_its_next_task_once() -> None:
     assert Task._base_manager.get(repeated_from=repetition).due_date == date(2026, 12, 18)
 
 
+def test_completion_repeats_the_stored_task_without_its_unsaved_edits() -> None:
+    owner = _user("repeat-stored-owner")
+    project = _project(owner)
+    task = _task(owner, project, title="Published title", due_date=date(2026, 12, 4), due_rule=WEEKLY)
+
+    with actor_context(owner):
+        pending = Task.objects.get(pk=task.pk)
+        pending.title = "Unsaved title"
+        pending.due_rule = None
+        pending.complete()
+
+    stored = _reload(task)
+    repetition = Task._base_manager.get(repeated_from=task)
+    assert (stored.title, stored.status, stored.due_rule) == ("Published title", "done", task.due_rule)
+    assert (repetition.title, repetition.due_rule, repetition.due_date) == (
+        stored.title, stored.due_rule, date(2026, 12, 11),
+    )
+
+
 def test_a_rule_repeating_from_completion_dates_the_next_task_from_the_stored_completion() -> None:
     owner = _user("repeat-completion")
     project = _project(owner)
@@ -419,6 +438,37 @@ def test_a_failed_repetition_keeps_the_completion_and_is_logged(
     assert _reload(task).status == "done"
     assert not Task._base_manager.filter(repeated_from=task).exists()
     assert "repetition could not be created" in caplog.text
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_repetition_database_failure_leaves_the_outer_transaction_usable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = _user("repeat-database-failure")
+    project = _project(owner)
+    task = _task(owner, project, due_date=date(2026, 12, 4), due_rule=WEEKLY)
+    create_repetition = Task.create_repetition
+
+    def fail_after_inserting(row: Any) -> Any:
+        repetition = create_repetition(row)
+        assert repetition is not None
+        title = Task._meta.get_field("title")
+        table = title.model._meta.db_table
+        pk = title.model._meta.pk.column
+        quote = connection.ops.quote_name
+        with connection.cursor() as cursor:
+            cursor.execute(f"UPDATE {quote(table)} SET {quote(title.column)} = NULL WHERE {quote(pk)} = %s", [
+                repetition.pk,
+            ])
+        return repetition
+
+    monkeypatch.setattr(Task, "create_repetition", fail_after_inserting)
+    with actor_context(owner), transaction.atomic():
+        Task.objects.get(pk=task.pk).complete()
+        later = Task.objects.create(project=project, title="Save after repetition failure")
+    assert _reload(task).status == "done"
+    assert not Task._base_manager.filter(repeated_from=task).exists()
+    assert Task._base_manager.filter(pk=later.pk).exists()
 
 
 def test_the_recurrence_upgrade_keeps_the_date_and_turns_count_into_until() -> None:

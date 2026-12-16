@@ -380,6 +380,78 @@ def test_the_template_flag_refuses_work_history_and_moves_rule_dates() -> None:
     assert Task._base_manager.get(pk=follower.pk).due_date == dated
 
 
+@pytest.mark.django_db(transaction=True)
+def test_a_failed_template_change_rolls_back_the_project_and_rule_dates(monkeypatch: pytest.MonkeyPatch) -> None:
+    owner = _user("template-rollback")
+    with actor_context(owner):
+        project = Project.objects.create(title="Live project")
+        phase = Milestone.objects.create(project=project, name="Launch", due_rule=WEEK_AFTER_CREATION)
+        task = Task.objects.create(project=project, title="Follow up", due_rule=WEEK_AFTER_CREATION)
+    revisions = [row.revision for row in (project, phase, task)]
+    history_counts = [row.history.count() for row in (project, phase, task)]
+    dates = (phase.target_date, task.due_date)
+    assert all(dates)
+    save_due_rule = Task.save_due_rule
+
+    def fail_after_writing(row: Any, **kwargs: Any) -> bool:
+        assert save_due_rule(row, **kwargs)
+        raise RuntimeError("Could not finish the rule updates")
+
+    monkeypatch.setattr(Task, "save_due_rule", fail_after_writing)
+    assert connection.get_autocommit()
+    with actor_context(owner), pytest.raises(RuntimeError, match="Could not finish the rule updates"):
+        project.is_template = True
+        project.save(update_fields=("is_template",), expected_revision=project.revision)
+
+    assert project.revision == revisions[0]
+    for row in (project, phase, task):
+        row.refresh_from_db()
+    assert not project.is_template
+    assert (phase.target_date, task.due_date) == dates
+    assert [row.revision for row in (project, phase, task)] == revisions
+    assert [row.history.count() for row in (project, phase, task)] == history_counts
+
+
+def test_a_partial_template_change_resolves_against_written_anchors() -> None:
+    owner = _user("template-written-anchors")
+    with actor_context(owner):
+        project = Project.objects.create(title="Live project")
+        project.set_due_anchor("first_slot", FIRST_SLOT)
+        project.is_template = True
+        project.save(update_fields=("is_template",))
+        task = Task.objects.create(project=project, title="Follow up", due_rule=FIRST_SLOT_DAY)
+        project.is_template = False
+        project.due_anchors = {}
+        project.save(update_fields=("is_template",))
+
+    project.refresh_from_db()
+    task.refresh_from_db()
+    assert "first_slot" in project.due_anchors
+    assert task.due_date == date(2026, 12, 10)
+
+
+@pytest.mark.parametrize("manager_name", ["objects", "_base_manager"])
+def test_collection_writes_cannot_bypass_the_template_save(manager_name: str) -> None:
+    owner = _user("template-collection-write")
+    manager = getattr(Project, manager_name)
+    with actor_context(owner):
+        project = Project.objects.create(title="Live project")
+        project.is_template = True
+        for write in (
+            lambda: manager.filter(pk=project.pk).update(is_template=True),
+            lambda: manager.bulk_update([project], ("is_template",)),
+            lambda: manager.bulk_create([project]),
+            lambda: manager.bulk_create(
+                [Project(pk=project.pk, title=project.title)],
+                update_conflicts=True, update_fields=["is_template"], unique_fields=["pk"],
+            ),
+        ):
+            with pytest.raises(ValueError, match=r"Project\.is_template requires validation"):
+                write()
+    project.refresh_from_db()
+    assert not project.is_template
+
+
 def test_the_copy_resolves_every_row_against_one_anchor_map() -> None:
     owner = _user("template-cost")
 

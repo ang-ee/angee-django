@@ -47,7 +47,7 @@ from angee.base.models.refs import RecordRefMixin
 from angee.base.models.rules import lock_binding_targets
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.models.trash import TrashMixin, TrashQuerySet
-from angee.base.querysets import MergeableQuerySet, scoped_relation_read
+from angee.base.querysets import MergeableQuerySet, row_lock_queryset, scoped_relation_read
 from angee.base.validators import validate_value
 from angee.integrate.mixins import StatedRecordMixin
 from angee.messaging.models import AudienceMember, ThreadedModelMixin
@@ -61,8 +61,16 @@ from angee.projects.events import (
 from angee.projects.inputs import MilestoneTemplate, TaskOrder
 from angee.provenance.context import changeset, changeset_model, require_changeset
 from angee.provenance.contrib.angee.history import HistoryMixin
-from angee.provenance.contrib.angee.managers import AngeeHistoryManager, AngeeHistoryMergeableUnscopedManager
-from angee.provenance.contrib.angee.querysets import AngeeHistoryMergeableUnscopedQuerySet, AngeeHistoryQuerySet
+from angee.provenance.contrib.angee.managers import (
+    AngeeHistoryManager,
+    AngeeHistoryMergeableUnscopedManager,
+    AngeeHistoryUnscopedManager,
+)
+from angee.provenance.contrib.angee.querysets import (
+    AngeeHistoryMergeableUnscopedQuerySet,
+    AngeeHistoryQuerySet,
+    AngeeHistoryUnscopedQuerySet,
+)
 from angee.provenance.statements import Aspect, SourceKind, StatementRecords
 from angee.scheduling.due import Anchor, Due, DueRule, DueStatus, Term
 from angee.scheduling.fields import DueRuleField
@@ -399,30 +407,69 @@ class ProjectSetupState(StrEnum):
     COMPLETE = "complete"
 
 
-class ProjectQuerySet[ProjectT: Project](OwnerQuerySet[ProjectT], AngeeHistoryQuerySet[ProjectT]):
-    """Project rows with the shared ownership release contract."""
+class ProjectWriteQuerySet[ProjectT: Project](models.QuerySet[ProjectT]):
+    """Keep template validation and date resolution on the instance write path."""
+
+    protect_folder = False
+    """The unscoped manager permits Django's folder deletion to clear the foreign key."""
+
+    def _require_instance_save(self, fields: Iterable[str]) -> None:
+        names = set(fields)
+        if "is_template" in names:
+            raise ValueError("Project.is_template requires validation and date resolution through save().")
+        if self.protect_folder and {"folder", "folder_id"}.intersection(names):
+            raise ValueError("Project.folder requires both-end authorization through save().")
 
     def update(self, **kwargs: Any) -> int:
-        """Keep parent-folder access changes on the both-end authorization path."""
+        """Refuse writes that bypass the Project save contract."""
 
-        if {"folder", "folder_id"}.intersection(kwargs):
-            raise ValueError("Project.folder requires both-end authorization through save().")
+        self._require_instance_save(kwargs)
         return super().update(**kwargs)
 
     def bulk_update(self, objs: Any, fields: Any, *args: Any, **kwargs: Any) -> int:
-        """Refuse folder changes that bypass instance authorization."""
+        """Refuse writes that bypass the Project save contract."""
 
-        if {"folder", "folder_id"}.intersection(fields):
-            raise ValueError("Project.folder requires both-end authorization through save().")
+        fields = tuple(fields)
+        self._require_instance_save(fields)
         return super().bulk_update(objs, fields, *args, **kwargs)
 
-    def bulk_create(self, objs: Iterable[ProjectT], *args: Any, **kwargs: Any) -> list[ProjectT]:
-        """Require target authorization for every new parent-folder attachment."""
+    def bulk_create(
+        self, objs: Iterable[ProjectT], batch_size: int | None = None, ignore_conflicts: bool = False,
+        update_conflicts: bool = False, update_fields: Iterable[str] | None = None,
+        unique_fields: Iterable[str] | None = None,
+    ) -> list[ProjectT]:
+        """Keep template and checked folder writes out of native inserts and upserts."""
 
         objs = tuple(objs)
-        if any(project.folder_id is not None for project in objs):
-            raise ValueError("Projects with folders require instance authorization through save().")
-        return super().bulk_create(objs, *args, **kwargs)
+        fields = tuple(update_fields) if update_fields is not None else None
+        if update_conflicts:
+            self._require_instance_save(fields or ())
+        if any(project.is_template for project in objs):
+            self._require_instance_save(("is_template",))
+        if self.protect_folder and any(project.folder_id is not None for project in objs):
+            self._require_instance_save(("folder",))
+        return super().bulk_create(objs, batch_size, ignore_conflicts, update_conflicts, fields, unique_fields)
+
+
+class ProjectQuerySet[ProjectT: Project](
+    ProjectWriteQuerySet[ProjectT], OwnerQuerySet[ProjectT], AngeeHistoryQuerySet[ProjectT],
+):
+    """Project rows with the shared ownership release and folder access contracts."""
+
+    protect_folder = True
+
+
+class ProjectUnscopedQuerySet[ProjectT: Project](
+    ProjectWriteQuerySet[ProjectT], AngeeHistoryUnscopedQuerySet[ProjectT],
+):
+    """Retain template validation on tracked Django base-manager writes."""
+
+
+_ProjectBaseManagerBase = AngeeHistoryUnscopedManager.from_queryset(ProjectUnscopedQuerySet)
+
+
+class ProjectBaseManager[ProjectT: Project](_ProjectBaseManagerBase[ProjectT]):
+    """Importable captured base manager with the Project template contract."""
 
 
 _ProjectManagerBase = AngeeHistoryManager.from_queryset(ProjectQuerySet)
@@ -1041,6 +1088,8 @@ class Project(
 ):
     """A bounded endeavor whose access is owned by direct ReBAC grants."""
 
+    _angee_base = ProjectBaseManager()
+
     sqid_prefix = "prj_"
     owned_relations = ("milestones",)
     rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
@@ -1471,42 +1520,49 @@ class Project(
         )
         return milestones.readable_count_subquery(actor=actor)
 
-    def save(self, *args: Any, **kwargs: Any) -> None:
-        """Require target authority before a folder edit can widen project access; guard the template flag.
+    def save_base(
+        self, raw: bool = False, force_insert: bool | tuple[type[models.Model], ...] = False,
+        force_update: bool = False, using: str | None = None, update_fields: Iterable[str] | None = None,
+    ) -> None:
+        """Save with template validation and due-rule resolution in one transaction.
 
-        A project becoming a template is validated (:meth:`validate_becoming_template`),
-        and its rule-dated rows re-resolve whenever the flag changes: a template
-        supplies no due anchors, so its rules wait.
+        Django has already selected the written columns for ordinary saves. Folder
+        edits compare against the same locked row and require both endpoints' authority.
         """
 
-        update_fields = kwargs.get("update_fields")
-        flag_changed = False
-        if update_fields is None or "is_template" in update_fields:
-            stored = None if self._state.adding else (
-                type(self)._base_manager.filter(pk=self.pk).values_list("is_template", flat=True).first()
-            )
-            flag_changed = stored is not None and stored != self.is_template
-            if self.is_template and (self._state.adding or flag_changed):
+        fields = frozenset(update_fields) if update_fields is not None else None
+        flag_is_written = fields is None or "is_template" in fields
+        folder_is_written = fields is None or bool({"folder", "folder_id"}.intersection(fields))
+        if raw or not (flag_is_written or folder_is_written):
+            super().save_base(raw, force_insert, force_update, using, fields)
+            return
+        if self._state.adding:
+            if flag_is_written and self.is_template:
                 self.validate_becoming_template()
-        folder_is_written = update_fields is None or bool({"folder", "folder_id"}.intersection(update_fields))
-        previous: Any = None
-        previous_folder_id = None
-        if not self._state.adding and folder_is_written:
-            previous = type(self)._base_manager.filter(pk=self.pk).only("folder").first()
-            previous_folder_id = previous.folder_id if previous is not None else None
-        folder_changed = folder_is_written and (self._state.adding or previous_folder_id != self.folder_id)
-        if folder_changed:
-            if self._state.adding and self.folder_id is not None:
+            if folder_is_written and self.folder_id is not None:
                 require_target_binding_access(self.folder)
-            elif not self._state.adding:
-                if previous_folder_id is not None:
-                    previous_folder: Any = previous.folder
-                    require_binding_access(project=self, target=previous_folder)
+            super().save_base(raw, force_insert, force_update, using, fields)
+            return
+
+        using = using or router.db_for_write(type(self), instance=self)
+        with transaction.atomic(using=using, savepoint=False):
+            # These writes retain the project key. A task completing under its own
+            # row lock may still need to insert a repetition referencing the project.
+            rows = row_lock_queryset(type(self), no_key=True).using(using)
+            previous = rows.filter(pk=self.pk).only("is_template", "folder").first()
+            flag_changed = flag_is_written and previous is not None and previous.is_template != self.is_template
+            if flag_changed and self.is_template:
+                self.validate_becoming_template()
+            if folder_is_written and (previous is None or previous.folder_id != self.folder_id):
+                if previous is not None and previous.folder_id is not None:
+                    require_binding_access(project=self, target=previous.folder)
                 if self.folder_id is not None:
                     require_binding_access(project=self, target=self.folder)
-        super().save(*args, **kwargs)
-        if flag_changed:
-            self.resolve_due_rules()
+            super().save_base(raw, force_insert, force_update, using, fields)
+            if flag_changed:
+                # Partial saves may carry old or unsaved anchors. Resolve against
+                # the values that were actually persisted.
+                type(self)._base_manager.using(using).get(pk=self.pk).resolve_due_rules()
 
     def pause(self, *, expected_revision: int | None = None) -> Project:
         """Pause this project, idempotently."""
@@ -2463,22 +2519,25 @@ class Task(
             assignments.objects.copy([(self, repetition)])
         return repetition
 
-    def _completes(self, update_fields: Any) -> bool:
-        """Whether this save moves a repeating task's stored status to done."""
+    def _completes(self, update_fields: frozenset[str] | None) -> bool:
+        """Whether this save intends to move the stored status to done."""
 
-        if self._state.adding or self.status != self.TaskStatus.DONE or self.due_rule is None:
-            return False
-        if update_fields is not None and "status" not in update_fields:
+        written = self.__dict__ if update_fields is None else update_fields
+        if self._state.adding or "status" not in written or self.status != self.TaskStatus.DONE:
             return False
         stored = type(self)._base_manager.filter(pk=self.pk).values_list("status", flat=True).first()
         return stored is not None and stored != self.TaskStatus.DONE
 
     def _repeat_after_completion(self) -> None:
-        """Create the repetition in its own savepoint: if it fails, the completion stands and the failure is logged."""
+        """Repeat from the stored task in a savepoint, independently of completion."""
 
         try:
             with transaction.atomic():
-                self.create_repetition()
+                stored = type(self)._base_manager.filter(
+                    pk=self.pk, status=self.TaskStatus.DONE, due_rule__isnull=False,
+                ).first()
+                if stored is not None:
+                    stored.create_repetition()
         except Exception:  # noqa: BLE001 -- the person's completion outranks the rule's consequence
             logger.exception("Task %s was completed, but its repetition could not be created.", self.pk)
 
@@ -2611,16 +2670,9 @@ class Task(
         (:meth:`_repeat_after_completion`).
         """
 
-        completing = self._completes(kwargs.get("update_fields"))
-        self._save_row(*args, **kwargs)
-        if completing and self.status == self.TaskStatus.DONE:
-            self._repeat_after_completion()
-
-    def _save_row(self, *args: Any, **kwargs: Any) -> None:
-        """Authorize project moves and assignment before revalidating task structure."""
-
         fields = kwargs.get("update_fields")
-        using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
+        if fields is not None:
+            kwargs["update_fields"] = fields = frozenset(fields)
         guard = (
             type(self).ordering_write(
                 rows=type(self).system_queryset().filter(pk=self.pk),
@@ -2630,30 +2682,29 @@ class Task(
             else nullcontext()
         )
         with guard:
+            completing = self._completes(fields)
             if self._state.adding or fields is None or {"parent", "parent_id", "sub_sort_order"}.intersection(fields):
                 self._default_root_subrank()
-            update_fields = kwargs.get("update_fields")
             deferred = self.get_deferred_fields()
-            project_is_written = (update_fields is None and "project_id" not in deferred) or (
-                update_fields is not None and bool({"project", "project_id"}.intersection(update_fields))
+            project_is_written = (fields is None and "project_id" not in deferred) or (
+                fields is not None and bool({"project", "project_id"}.intersection(fields))
             )
-            assignee_is_written = (update_fields is None and "assignee_id" not in deferred) or (
-                update_fields is not None and bool({"assignee", "assignee_id"}.intersection(update_fields))
+            assignee_is_written = (fields is None and "assignee_id" not in deferred) or (
+                fields is not None and bool({"assignee", "assignee_id"}.intersection(fields))
             )
+            check_project = project_is_written and self.project_id is not None
+            check_assignee = assignee_is_written and self.assignee_id is not None
             previous_project_id, previous_assignee_id = None, None
-            if not self._state.adding and (project_is_written or assignee_is_written):
+            if not self._state.adding and (check_project or check_assignee):
                 previous_project_id, previous_assignee_id = (
                     type(self).system_queryset().filter(pk=self.pk).values_list("project_id", "assignee_id").get()
                 )
-            project = self.project
-            if project_is_written and project is not None:
-                if self._state.adding or self.project_id != previous_project_id:
-                    actor, bypass = self.effective_actor(strict=True)
-                    if not bypass and not project.with_actor(actor).has_access("write"):
-                        raise PermissionDenied("Write access to the project is required to add a task.")
-            if assignee_is_written and self.assignee_id is not None:
-                if self._state.adding or self.assignee_id != previous_assignee_id:
-                    self.validate_record_access_subject("assignee", self.assignee)
+            if check_project and self.project_id != previous_project_id:
+                actor, bypass = self.effective_actor(strict=True)
+                if not bypass and not self.project.with_actor(actor).has_access("write"):
+                    raise PermissionDenied("Write access to the project is required to add a task.")
+            if check_assignee and self.assignee_id != previous_assignee_id:
+                self.validate_record_access_subject("assignee", self.assignee)
             assignment_actor = None
             if self._state.adding and self.assignee_id is not None:
                 actor, bypass = self.effective_actor(strict=True)
@@ -2661,26 +2712,24 @@ class Task(
                     assignment_actor = actor
 
             self._normalize_insert_lifecycle()
-            update_fields = kwargs.get("update_fields")
             structure_fields = {"project", "project_id", "milestone", "milestone_id", "parent", "parent_id"}
-            if self._state.adding or update_fields is None or structure_fields.intersection(update_fields):
-                with transaction.atomic(using=using):
-                    self._validate_structure()
-                    super().save(*args, **kwargs)
-                    # The persisted candidate lets REBAC evaluate every composed share arm.
-                    # A refusal rolls the insert and its transactional side effects back.
-                    if (
-                        assignment_actor is not None
-                        and (
-                            self.container_owns_items()
-                            or self.owner_id is None
-                            or self.assignee_id != actor_user_id(assignment_actor)
-                        )
-                        and not self.has_access("share")
-                    ):
-                        raise PermissionDenied("Share access to the task is required to assign it.")
-                return
+            if self._state.adding or fields is None or structure_fields.intersection(fields):
+                self._validate_structure()
             super().save(*args, **kwargs)
+            # An insert holds the ordering transaction. The persisted candidate
+            # lets REBAC evaluate every composed share arm before that transaction commits.
+            if (
+                assignment_actor is not None
+                and (
+                    self.container_owns_items()
+                    or self.owner_id is None
+                    or self.assignee_id != actor_user_id(assignment_actor)
+                )
+                and not self.has_access("share")
+            ):
+                raise PermissionDenied("Share access to the task is required to assign it.")
+        if completing:
+            self._repeat_after_completion()
 
     @classmethod
     def hand_actions(cls) -> tuple[str, ...]:
@@ -2725,9 +2774,7 @@ class Task(
                 raise ValidationError(error)
 
     def complete(self, *, feedback: str = "") -> Task:
-        """Mark this task done, idempotently preserving its first completion time.
-
-        """
+        """Mark this task done, idempotently preserving its first completion time."""
 
         with transaction.atomic():
             self._lock_lifecycle()
@@ -2738,16 +2785,19 @@ class Task(
             self.done_at = self.done_at or timezone.now()
             cast(Any, self).dropped_reason = None
             self.dropped_at = None
-            self.save(update_fields=("status", "done_at", "dropped_reason", "dropped_at", "updated_at"))
+            self.save(
+                update_fields=("status", "done_at", "dropped_reason", "dropped_at", "updated_at"),
+                unconditional=True,
+            )
         return self
 
-    def _lock_lifecycle(self) -> None:
+    def _lock_lifecycle(self, *fields: str) -> None:
         """Hold this row's lock and load its stored lifecycle, so a concurrent verb replays."""
 
         if self.pk is None:
             return
         self.refresh_from_db(
-            fields=("status", "done_at", "dropped_at", "dropped_reason"),
+            fields=("status", "done_at", "dropped_at", "dropped_reason", *fields),
             from_queryset=type(self).system_queryset(lock=("self",)),
         )
 
@@ -2772,7 +2822,10 @@ class Task(
             cast(Any, self).dropped_reason = str(reason_member)
             self.dropped_at = self.dropped_at or timezone.now()
             self.done_at = None
-            self.save(update_fields=("status", "dropped_reason", "dropped_at", "done_at", "updated_at"))
+            self.save(
+                update_fields=("status", "dropped_reason", "dropped_at", "done_at", "updated_at"),
+                unconditional=True,
+            )
         return self
 
     def reopen(self) -> Task:
@@ -2792,7 +2845,10 @@ class Task(
             self.done_at = None
             cast(Any, self).dropped_reason = None
             self.dropped_at = None
-            self.save(update_fields=("status", "done_at", "dropped_reason", "dropped_at", "updated_at"))
+            self.save(
+                update_fields=("status", "done_at", "dropped_reason", "dropped_at", "updated_at"),
+                unconditional=True,
+            )
         return self
 
     def promote_to_project(self, *, expected_revision: int | None = None) -> Project:
