@@ -474,7 +474,23 @@ them together, and so does the key repair, alone. The rules
 own keys from its value, so a row the key repair has not reached decides as it
 will; `PartyManager`'s readers of the person-matching key (the twins
 `suggest_for` proposes, the holders read, `_land_handles`, the same-person links)
-read the stored column, which is current once provision has run. Changing
+read the stored column, which is current once provision has run.
+
+Twins span an address family (`Handle.address_family`): one email address is
+one address on email and iMessage, and one E.164 number one address on phone,
+WhatsApp, iMessage, Signal and Telegram, so a contact card's number suggests its
+party for the WhatsApp or Signal account on it. Signal and Telegram read a value
+as a number only when it starts with `+`; a username or account id, like the
+phone rule's fallback digits, is an address on its own platform only. Twins are
+the resolved handles of one live party in the handle creator's partition
+(`HandleQuerySet.address_twins`): one such party is suggested at `1.0`, which
+decides the handle's party; several holding the address (a household line, a
+switchboard) are each a `0.3` suggestion for review. The scheduled
+`reconcile_suggestions` runs the same rule (`_reconcile_twins`) for unresolved
+handles it has not yet judged, so addresses imported history brought in without
+asking are reached too; a judged handle is never asked again. The family is a
+suggestion signal only: the holders read, the holding blocker and the
+same-person links still compare one platform's addresses. Changing
 what `Handle.spelling_key_of`, `Handle.normalize_value` or
 `Handle.normalize_email_domain` returns means bumping
 `Handle.NORMALIZATION_VERSION`; a test pins the rule's outputs for a fixed

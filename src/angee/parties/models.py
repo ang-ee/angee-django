@@ -1130,7 +1130,19 @@ class Handle(
     ACCOUNT_PLATFORMS: ClassVar[tuple[str, ...]] = ("email", "phone")
     """Platforms whose value is itself an account's address: an email address, a phone number."""
 
-    NORMALIZATION_VERSION: ClassVar[int] = 3
+    EMAIL_ADDRESS_PLATFORMS: ClassVar[tuple[str, ...]] = ("email", "imessage")
+    """Platforms whose value may be an email address: the email rule reads it when it contains ``@``."""
+
+    PHONE_ADDRESS_PLATFORMS: ClassVar[tuple[str, ...]] = ("imessage", "phone", "signal", "telegram", "whatsapp")
+    """Platforms whose value may be a phone number (:meth:`reads_as_phone`)."""
+
+    NUMBER_SHAPED_PLATFORMS: ClassVar[tuple[str, ...]] = ("signal", "telegram")
+    """Phone-address platforms that also carry usernames and account ids.
+
+    A value on one of them is a number only when it starts with ``+``.
+    """
+
+    NORMALIZATION_VERSION: ClassVar[int] = 4
     """The version of the normalization rule; bump it whenever the rule returns something else.
 
     The rule is :meth:`spelling_key_of`, :meth:`normalize_value` and
@@ -1230,13 +1242,14 @@ class Handle(
         case, its domain in one spelling) and additionally collapses dots and plus-tags in Gmail
         local parts for both ``gmail.com`` and ``googlemail.com`` domains, so a
         provider's aliases match one person while each stays a handle of its own.
-        Phone and
-        WhatsApp values parse without an assumed region and format as E.164; values
-        require a leading country code and must be possible and valid. Anything
-        unparseable, invalid, or region-unknown falls back to its digits so
-        punctuation still does not fork the same contact point. iMessage carries
-        either kind of address, so it routes by value shape — the email rule when
-        the value contains ``@``, the phone rule otherwise. It is read where a
+        A value the phone rule reads (:meth:`reads_as_phone`) parses without an
+        assumed region and formats as E.164; values require a leading country code
+        and must be possible and valid. Anything unparseable, invalid, or
+        region-unknown falls back to its digits so punctuation still does not fork
+        the same contact point. iMessage carries either kind of address, so it
+        routes by value shape — the email rule when the value contains ``@``, the
+        phone rule otherwise; Signal and Telegram carry a number only when the value
+        starts with ``+``, and keep a username or account id as it is. It is read where a
         person is looked up or suggested; which handle an address lands on is the
         spelling key's, but for two sites still open for a ruling, where it picks
         the handle a provider's alias lands on: a directory adoption's
@@ -1249,13 +1262,13 @@ class Handle(
         """
 
         normalized = (value or "").strip().lower()
-        if platform in (cls.Platform.EMAIL, cls.Platform.IMESSAGE) and "@" in normalized:
+        if platform in cls.EMAIL_ADDRESS_PLATFORMS and "@" in normalized:
             # An address's case and trimming are the spelling key's, from the value as given.
             local, _, domain = cls.spelling_key_of(cls.Platform.EMAIL, value).rpartition("@")
             if domain in ("gmail.com", "googlemail.com"):
                 local = local.split("+", 1)[0].replace(".", "")
             return f"{local}@{domain}"
-        if platform in (cls.Platform.PHONE, cls.Platform.WHATSAPP, cls.Platform.IMESSAGE):
+        if cls.reads_as_phone(platform, normalized):
             try:
                 number = parse(normalized, None)
             except NumberParseException:
@@ -1269,18 +1282,73 @@ class Handle(
     def is_fallback_key(cls, platform: str, key: str) -> bool:
         """Whether a person-matching key is the phone rule's fallback, a value's bare digits, not a number it read.
 
-        The phone rule (phone, WhatsApp, an iMessage value with no ``@``) gives an
-        E.164 number, which starts with ``+``; a value it cannot read as a valid
-        number falls back to its digits, which distinct numbers share
-        (``1-800-FLOWERS`` and ``1-800-COLLECT`` are both ``1800``). Such a key
-        still groups handles for a suggestion, and names no one address, so a
-        person's merge never takes it for another spelling (:meth:`validate_merge`).
+        The phone rule (:meth:`reads_as_phone`) gives an E.164 number, which starts with
+        ``+``; a value it cannot read as a valid number falls back to its digits, which
+        distinct numbers share (``1-800-FLOWERS`` and ``1-800-COLLECT`` are both
+        ``1800``). Such a key still groups handles for a suggestion, and names no one
+        address, so a person's merge never takes it for another spelling
+        (:meth:`validate_merge`).
         """
 
-        phone_rule = platform in (cls.Platform.PHONE, cls.Platform.WHATSAPP) or (
-            platform == cls.Platform.IMESSAGE and "@" not in key
+        return cls.reads_as_phone(platform, key) and not key.startswith("+")
+
+    @classmethod
+    def reads_as_phone(cls, platform: str, value: str) -> bool:
+        """Whether the phone rule reads this value: a number on a platform that carries one.
+
+        Phone and WhatsApp values are always numbers, and an iMessage value is one
+        when it has no ``@``. Signal and Telegram (:attr:`NUMBER_SHAPED_PLATFORMS`)
+        also carry usernames and account ids, so their value is a number only when
+        it starts with ``+``.
+        """
+
+        value = (value or "").strip()
+        if platform not in cls.PHONE_ADDRESS_PLATFORMS or "@" in value:
+            return False
+        return platform not in cls.NUMBER_SHAPED_PLATFORMS or value.startswith("+")
+
+    @classmethod
+    def address_family(cls, platform: str, key: str) -> str:
+        """The address space a person-matching key names: ``"email_address"``, ``"phone_number"`` or its platform.
+
+        One email address key is one address on every :attr:`EMAIL_ADDRESS_PLATFORMS`
+        platform, and one E.164 number (a phone-rule key with ``+``) one address on
+        every :attr:`PHONE_ADDRESS_PLATFORMS` platform: a contact card's number and
+        the WhatsApp, iMessage or Signal account on it reach the same person. Every
+        other key (a username, an account id, the phone rule's :meth:`is_fallback_key`
+        digits) names an address on its own platform only. Handles are twins when
+        their family and key are equal; :meth:`address_family_expression` is this
+        rule in SQL.
+        """
+
+        if platform in cls.EMAIL_ADDRESS_PLATFORMS and "@" in key:
+            return "email_address"
+        if platform in cls.PHONE_ADDRESS_PLATFORMS and key.startswith("+"):
+            return "phone_number"
+        return platform
+
+    @classmethod
+    def address_family_expression(cls, prefix: str = "") -> models.Case:
+        """:meth:`address_family` as a SQL expression over the handle at ``prefix``."""
+
+        return models.Case(
+            models.When(
+                models.Q(**{
+                    f"{prefix}platform__in": cls.EMAIL_ADDRESS_PLATFORMS,
+                    f"{prefix}normalized_value__contains": "@",
+                }),
+                then=models.Value("email_address"),
+            ),
+            models.When(
+                models.Q(**{
+                    f"{prefix}platform__in": cls.PHONE_ADDRESS_PLATFORMS,
+                    f"{prefix}normalized_value__startswith": "+",
+                }),
+                then=models.Value("phone_number"),
+            ),
+            default=models.F(f"{prefix}platform"),
+            output_field=models.CharField(),
         )
-        return phone_rule and not key.startswith("+")
 
     @staticmethod
     def normalize_email_domain(domain: str) -> str:
