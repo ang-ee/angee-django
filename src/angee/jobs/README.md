@@ -93,8 +93,14 @@ Use `--json` for the same fields or `--timeout` to change the 10-second budget.
 Plain status exits 0 for a partial sample and 2 if nothing could be observed
 or the deadline elapsed.
 
-Use `python manage.py jobs status --check coverage` for
-[staged lane changes](../../../docs/howto/getstarted.md#stage-celery-lane-changes).
+For every [staged lane change](../../../docs/howto/getstarted.md#stage-celery-lane-changes),
+run `python manage.py jobs status --check coverage --layout-from /path/to/angee.yaml`
+against the newly applied file. The checker reads `services.django.env` and
+compares its lane settings and any local layout with the render. An unreadable
+or invalid render or a stale checker gives exit 2. Without the file, a stale
+shell and unrestarted workers could agree on the previous layout. Each stage
+changes the shared Python environment. Restart every worker, including
+`celery-agents`, before checking.
 
 | Exit | Meaning |
 | --- | --- |
@@ -112,17 +118,43 @@ repeated queue within a role makes the layout unknown. Overlap across roles is
 valid during staging. Names containing layout delimiters cannot be certified.
 
 The [collector](status.py) needs remote control and one unprefixed Redis
-broker (`redis://` or `rediss://`, Kombu 5.7.x). Sentinel and other transports
-give unknown. The private reply consumer cannot restore deliveries. It reads the
+broker (`redis://` or `rediss://`) with ack emulation and exactly Kombu 5.7.0.
+Other releases, Sentinel and other transports give unknown. The isolated
+reply consumer cannot track or restore deliveries, even on close. It reads the
 unacknowledged total and reports the split by routing key only after a complete
-bounded scan. An incomplete scan gives exit 2 on the check. Counts can change
+bounded scan. An incomplete scan gives exit 2 on the check. The 32 MiB value
+budget applies after Redis returns each HSCAN batch. COUNT is a hint, so a
+single reply can exceed that memory budget. Counts can change
 during collection. The check cannot establish a drain or observe Django or beat.
 
 Deploy the code, re-render with `angee stack update --template` and restart
-changed services. No migration or routing change is required. Until every worker
+all workers. No migration or routing change is required. Until every worker
 is upgraded and the layout is present, keep the manual gate in the staged
 runbook. Older workers' accepted work is unobservable. A missing worker may
 be starting, stopping or slow to reply.
+
+#### Verifying a Kombu upgrade
+
+Before bumping Kombu, run the remote-control test below from the framework
+root. CI skips it without `ANGEE_TEST_CHANNEL_REDIS_URL`. It seeds expired
+deliveries and watches for writes. Use only a fresh disposable Redis.
+
+```sh
+(
+  set -eu
+  id=$(docker run --rm -d -p 127.0.0.1::6379 redis:7-alpine)
+  trap 'docker rm -f "$id" >/dev/null' EXIT
+  addr=$(docker port "$id" 6379/tcp)
+  ANGEE_TEST_CHANNEL_REDIS_URL="redis://$addr/0" \
+    uv run --locked python -m angee.base.testing.host angee.jobs \
+    ./tests/test_status.py::test_redis_snapshot_never_restores
+)
+```
+
+Review the candidate's Redis priority reads, QoS, polling and close paths.
+Update the exact version in [status.py](status.py) alongside the lock in
+the candidate change, then repeat the probe and run the full status module.
+Keep the new gate only if both pass. Update the supported version here.
 
 ### Recovery after early acknowledgement
 

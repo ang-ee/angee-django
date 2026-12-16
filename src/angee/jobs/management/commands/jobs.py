@@ -2,6 +2,7 @@
 
 import json
 import math
+from pathlib import Path
 from threading import TIMEOUT_MAX
 from typing import Any
 
@@ -18,7 +19,9 @@ class Command(BaseCommand):
         commands = parser.add_subparsers(dest="subcommand", required=True)
         status = commands.add_parser("status", help="Take a fresh worker and broker snapshot.")
         status.add_argument("--check", choices=["coverage"])
-        status.add_argument("--layout", help="Override ANGEE_JOB_LAYOUT for this check.")
+        layout = status.add_mutually_exclusive_group()
+        layout.add_argument("--layout", help="Override ANGEE_JOB_LAYOUT for this check.")
+        layout.add_argument("--layout-from", metavar="PATH", help="Check against the current rendered angee.yaml.")
         status.add_argument("--timeout", type=float, default=10, help="Total seconds (default 10).")
         status.add_argument("--json", action="store_true")
 
@@ -27,7 +30,8 @@ class Command(BaseCommand):
         if not math.isfinite(timeout) or not 0 < timeout <= TIMEOUT_MAX:
             self.stderr.write("Invalid timeout")
             raise SystemExit(2)
-        result = snapshot(layout=options["layout"], timeout=timeout)
+        path = options["layout_from"]
+        result = snapshot(layout=Path(path) if path is not None else options["layout"], timeout=timeout)
         if options["json"]:
             self.stdout.write(json.dumps(result))
         else:

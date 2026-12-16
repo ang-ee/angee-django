@@ -3595,7 +3595,7 @@ def _worker_queues(stack: dict[str, Any]) -> set[str]:
 @pytest.mark.parametrize("bulk", [0, 1])
 @pytest.mark.parametrize("staged", ["none", "agents", "bulk", "workflows"])
 def test_lane_coverage_and_worker_compatibility(settings, mode, routing, workflows, agents, bulk, staged):
-    from angee.jobs.lanes import check_lanes, check_worker
+    from angee.jobs.lanes import Layout, check_lanes, check_worker
 
     stack = _render_dev_stack(
         _runtime_mode=mode,
@@ -3621,6 +3621,7 @@ def test_lane_coverage_and_worker_compatibility(settings, mode, routing, workflo
     subscriptions = _worker_queues(stack)
     producer = services["django"]["env"]
     layout = producer["ANGEE_JOB_LAYOUT"]
+    assert Layout.parse(layout) is not None
     entries = layout.split(";")
     expected_layout = {}
     for key in (*lanes, "ANGEE_CONTROL_QUEUE", "ANGEE_JOB_QUEUES"):
@@ -3691,6 +3692,7 @@ def test_workflow_capacity_question_rejects_invalid_queues(path: Path) -> None:
         (True, 0, "reports, reports ", "duplicate"),
         (True, 0, "reports,more,reports", "duplicate"),
         (True, 0, "reports, ", "empty"),
+        (True, 0, "reports,", "empty"),
         (True, 0, ",reports", "empty"),
         (True, 0, "one,,two", "empty"),
         (True, 0, " ", "empty"),

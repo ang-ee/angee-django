@@ -2,13 +2,14 @@
 
 import hashlib
 import json
+import logging
 import os
 import threading
 import time
 from contextlib import nullcontext
 from io import StringIO
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import kombu
 import pytest
@@ -63,6 +64,7 @@ def replies(layout=LAYOUT, routing=ROUTING):
 
 @pytest.fixture
 def broker(settings, monkeypatch, caplog, capsys):
+    caplog.set_level(logging.DEBUG)
     settings.ANGEE_JOB_LAYOUT = LAYOUT
     settings.ANGEE_CONTROL_QUEUE = "control"
     settings.ANGEE_JOB_QUEUES = "custom,celery"
@@ -108,6 +110,7 @@ def status(*args, check=True, as_json=True):
 
 
 def test_isolated_inspect_and_complete_scan(broker, monkeypatch):
+    assert logging.getLogger("kombu").isEnabledFor(logging.DEBUG)
     monkeypatch.setenv("CELERY_BROKER_URL", URL.replace("redis:", "rediss:"))
     broker.channel.client.hscan.side_effect = [
         (7, {b"a": b'[{},"","bulk"]'}),
@@ -135,6 +138,22 @@ def test_isolated_inspect_and_complete_scan(broker, monkeypatch):
     broker.connect.assert_called_once_with(max_retries=1)
     broker.close.assert_called_once()
     broker.channel.client.hscan.assert_called_with("unacked", cursor=7, count=500)
+
+
+def test_late_reply_never_writes_unacked(broker):
+    assert status()[0] == 0
+    transport = broker.calls[0][4].transport
+    # Simulate Channel.close reading a BRPOP after the reply consumer was cancelled.
+    channel = object.__new__(transport.Channel)
+    channel._qos = None
+    channel.conn_or_acquire = MagicMock()
+    transport.channels = [channel]
+    transport._reject_inbound_message(
+        {"properties": {"delivery_tag": "late", "delivery_info": {"exchange": "reply", "routing_key": "ticket"}}}
+    )
+    channel.qos.ack("late")
+    channel.qos.restore_by_tag("late")
+    channel.conn_or_acquire.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -294,6 +313,52 @@ def test_unknown_inventory_source_is_redacted(broker, settings):
     assert status()[0] == 2
 
 
+def write_render(tmp_path, layout):
+    manifest = tmp_path / "angee.yaml"
+    manifest.write_text(
+        f"services:\n  django:\n    env:\n      ANGEE_JOB_LAYOUT: '{layout}'\n      ANGEE_CONTROL_QUEUE: control\n"
+    )
+    return str(manifest)
+
+
+def test_render_rejects_stale_shell_and_workers(broker, settings, tmp_path):
+    staged = LAYOUT + ";bulk=prefork:bulk"
+    dedicated = staged.replace(",bulk", "")
+    settings.ANGEE_JOB_LAYOUT = dedicated
+    settings.ANGEE_BULK_QUEUE = "bulk"
+    broker.replies = replies(dedicated, dict(ROUTING, bulk="bulk"))
+    assert status()[0] == 0  # The old shell and the unrestarted workers agree.
+    args = ("--layout-from", write_render(tmp_path, staged))
+    code, result = status(*args)
+    assert code == 2 and "checker layout differs from render" in result["findings"]
+    settings.ANGEE_JOB_LAYOUT = staged
+    assert status(*args)[0] == 2  # Shell routing is still stale.
+    settings.ANGEE_BULK_QUEUE = ""
+    assert status(*args)[0] == 1  # Only the workers are stale now.
+    broker.replies = replies(staged)
+    assert status(*args)[0] == 0
+
+
+def test_render_uses_normalized_layout(broker, settings, tmp_path):
+    manifest = write_render(tmp_path, NORMAL)
+    for layout in (LAYOUT, None):
+        settings.ANGEE_JOB_LAYOUT = layout
+        assert status("--layout-from", manifest)[0] == 0
+    call_command("jobs", "status", "--check", "coverage", layout_from=manifest, stdout=StringIO())
+
+
+@pytest.mark.parametrize(
+    "content", [None, "SECRET-REPLY: [", "services: {}", "services: {django: {env: {ANGEE_JOB_LAYOUT: []}}}"]
+)
+def test_bad_render_never_falls_back_to_shell(broker, tmp_path, content):
+    manifest = tmp_path / "angee.yaml"
+    if content is not None:
+        manifest.write_text(content)
+    for as_json in (True, False):
+        assert status("--layout-from", str(manifest), as_json=as_json)[0] == 2
+    broker.connect.assert_not_called()
+
+
 def test_staged_enable_and_bulk_removal(broker, settings):
     staged = LAYOUT + ";bulk=prefork:bulk"
     dedicated = staged.replace(",bulk", "")
@@ -319,17 +384,20 @@ def test_staged_enable_and_bulk_removal(broker, settings):
     assert status("--layout", NORMAL)[0] == 0
 
 
-@pytest.mark.parametrize("case", ["amqp", "sentinel", "prefix", "version"])
+@pytest.mark.parametrize("case", ["amqp", "sentinel", "prefix", "no_ack", "5.7.1", "5.7.0rc1", "5.8.0"])
 def test_unsupported_broker(broker, monkeypatch, case):
     if case == "prefix":
         monkeypatch.setitem(app.conf.broker_transport_options, "global_keyprefix", "private")
-    elif case == "version":
-        monkeypatch.setattr(kombu, "VERSION", (5, 8, 0))
+    elif case == "no_ack":
+        monkeypatch.setitem(app.conf.broker_transport_options, "ack_emulation", False)
+    elif case.startswith("5."):
+        monkeypatch.setattr(kombu, "__version__", case)
     else:
         monkeypatch.setenv("CELERY_BROKER_URL", URL.replace("redis", case))
     assert status()[0] == 2
     code, diagnostic = status(check=False, as_json=False)
     assert code == 2 and "unsupported" in diagnostic
+    assert "not answering" not in diagnostic
     assert not broker.connect.called
 
 
@@ -386,6 +454,7 @@ def test_unknown_evidence_is_redacted(broker, case, monkeypatch):
                 assert "worker@host" in str(data) and "deadline" in str(data)
             if case == "connect":
                 assert "RuntimeError" in str(data)
+                assert data["workers"] == []
     if case == "iterations":
         assert scan.call_count == 2000
 
@@ -403,7 +472,9 @@ def test_cli_abandons_stalled_connection(broker):
 
 
 @pytest.mark.django_db
-def test_panel_in_memory_only(settings, monkeypatch, django_assert_num_queries):
+def test_panel_in_memory_only(settings, monkeypatch, django_assert_num_queries, caplog):
+    caplog.set_level(logging.DEBUG)
+    assert logging.getLogger("kombu").isEnabledFor(logging.DEBUG)
     settings.ANGEE_JOB_ROLE = "control"
     settings.ANGEE_JOB_LAYOUT = LAYOUT
     settings.ANGEE_CONTROL_QUEUE = "control"
@@ -455,6 +526,19 @@ def test_panel_in_memory_only(settings, monkeypatch, django_assert_num_queries):
             raise RuntimeError("SECRET-REPLY")
 
     assert handler(Broken()) == {"v": 1, "error": "RuntimeError"}
+    assert "SECRET-" not in caplog.text
+
+
+def test_panel_retries_concurrent_request_changes(monkeypatch):
+    consumer = SimpleNamespace(pool=TaskPool(limit=1), task_consumer=SimpleNamespace(queues=[]))
+    panel = SimpleNamespace(consumer=consumer)
+    changing = MagicMock()
+    changing.__iter__.side_effect = [RuntimeError("changed size"), iter(())]
+    monkeypatch.setattr(state, "active_requests", changing)
+    handler = Panel.data["angee_jobs"]
+    assert handler(panel)["active"] == []
+    changing.__iter__.side_effect = [RuntimeError("changed size")] * 3
+    assert handler(panel) == {"v": 1, "error": "RuntimeError"}
 
 
 @pytest.mark.slow

@@ -8,7 +8,7 @@ from celery.worker.components import Pool
 from django_compose.provision import require_provisioned
 
 from angee.jobs import drain
-from angee.jobs.inspect import pool_name
+from angee.jobs.inspection import pool_name
 from angee.jobs.lanes import check_worker
 
 

@@ -5,11 +5,13 @@ import ssl
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from functools import cached_property
+from pathlib import Path
 from threading import Thread
 from time import monotonic
 from typing import Any
 
 import kombu
+import yaml
 from celery.app.control import Control
 from celery.app.defaults import DEFAULTS
 from django.conf import settings
@@ -17,15 +19,27 @@ from kombu.transport import redis
 from pydantic import ValidationError
 
 from angee.jobs.celery import app
-from angee.jobs.inspect import Reply
+from angee.jobs.inspection import Reply
 from angee.jobs.kinds import CONTRACTS, JobKind
 from angee.jobs.lanes import Layout, incompatible_kinds, queue_kinds, rendered_queues, routing, valid_name
 
 
 class _EvidenceQoS(redis.QoS):
-    """An idle pidbox reply consumer must never restore task deliveries."""
+    """Never track or restore deliveries, even when close rejects a late pidbox reply."""
 
     restore_at_shutdown = False
+
+    def append(self, message: Any, delivery_tag: str) -> None:
+        pass
+
+    def ack(self, delivery_tag: str) -> None:
+        pass
+
+    def reject(self, delivery_tag: str, requeue: bool = False) -> None:
+        pass
+
+    def restore_by_tag(self, tag: str, client: Any = None, leftmost: bool = False) -> None:
+        pass
 
     def restore_visible(self, *args: Any, **kwargs: Any) -> None:
         pass
@@ -117,10 +131,12 @@ class _Evidence:
     """Mutable only during collection. No worker response is flattened by hostname."""
 
     expected: Layout | None = None
+    layout_error: str | None = None
     by_queue: dict[str, set[JobKind]] = field(default_factory=dict)
     routes: dict[str, str] = field(default_factory=dict)
     names: set[str] = field(default_factory=set)
     replies: list[Any] = field(default_factory=list, repr=False)
+    asked: bool = False
     ready: dict[str, int] = field(default_factory=dict)
     unacked: int | None = None
     split: dict[str, int] | None = None
@@ -129,9 +145,27 @@ class _Evidence:
     @cached_property
     def workers(self) -> list[Worker]:
         # Read only after the broadcast ends, including an interrupted collection.
+        if not self.asked:
+            return []
         return _inventory(self.replies, set(self.expected.roles) if self.expected else set())
 
-    def collect(self, layout: str | None, deadline: float) -> None:
+    def _read_render(self, path: Path, routes: dict[str, str]) -> None:
+        """Bind the checker to this stage without importing the stack's other settings."""
+        try:
+            with path.open("rb") as stream:
+                env = yaml.safe_load(stream)["services"]["django"]["env"]
+            self.expected = Layout.parse(env["ANGEE_JOB_LAYOUT"])
+        except OSError, ValueError, KeyError, TypeError, yaml.YAMLError:
+            self.layout_error = "cannot read rendered layout"
+            return
+        if not self.expected:
+            self.layout_error = "invalid rendered layout"
+        elif settings.ANGEE_JOB_LAYOUT is not None and Layout.parse(settings.ANGEE_JOB_LAYOUT) != self.expected:
+            self.layout_error = "checker layout differs from render"
+        elif any(env.get(CONTRACTS[JobKind(kind)].lane_setting, "") != target for kind, target in routes.items()):
+            self.layout_error = "checker routing differs from render"
+
+    def collect(self, layout: str | Path | None, deadline: float) -> None:
         def check_time() -> None:
             if monotonic() >= deadline:
                 raise _DeadlineReached
@@ -141,7 +175,13 @@ class _Evidence:
             check_time()
 
         try:
-            self.expected = Layout.parse(settings.ANGEE_JOB_LAYOUT if layout is None else layout)
+            routes = routing()
+            if isinstance(layout, Path):
+                self._read_render(layout, routes)
+                if self.layout_error:
+                    return
+            else:
+                self.expected = Layout.parse(settings.ANGEE_JOB_LAYOUT if layout is None else layout)
             by_queue = queue_kinds()
             # The stack default remains a required physical queue across host overrides.
             by_queue.setdefault(DEFAULTS["task_default_queue"], set())
@@ -151,15 +191,16 @@ class _Evidence:
                     names.update(subscriptions)
             if not all(map(valid_name, names)):
                 raise ValueError("Invalid queue name")
-            self.by_queue, self.names, self.routes = by_queue, names, routing()
+            self.by_queue, self.names, self.routes = by_queue, names, routes
             url = app.conf.broker_url
             options = app.conf.broker_transport_options
             if (
-                kombu.VERSION[:2] != (5, 7)
+                kombu.__version__ != "5.7.0"
                 or not isinstance(url, str)
                 or not url.startswith(("redis://", "rediss://"))
                 or ";" in url
                 or options.get("global_keyprefix")
+                or not options.get("ack_emulation", True)
                 or app.conf.broker_transport not in (None, "redis", "rediss")
                 or app.conf.broker_read_url != url
                 or app.conf.broker_write_url != url
@@ -179,6 +220,7 @@ class _Evidence:
                 # via the app producer pool. A private Control uses the supplied channel.
                 control = Control(app=app)
                 control.mailbox.producer_pool = None
+                self.asked = True
                 control.broadcast(
                     "angee_jobs", reply=True, timeout=1.0, limit=None, connection=connection, callback=received
                 )
@@ -218,7 +260,7 @@ def _inventory(replies: list[Any], roles: set[str]) -> list[Worker]:
     return workers
 
 
-def snapshot(*, layout: str | None = None, timeout: float = 10) -> dict[str, Any]:
+def snapshot(*, layout: str | Path | None = None, timeout: float = 10) -> dict[str, Any]:
     """Take one sample. A blocked connect or pidbox publish cannot hold the CLI open."""
     deadline = monotonic() + timeout
     evidence = _Evidence()
@@ -248,7 +290,9 @@ def _report(evidence: _Evidence) -> dict[str, Any]:
     unknown: list[str] = []
     failures: list[str] = []
     hints: list[str] = []
-    if not expected:
+    if evidence.layout_error:
+        unknown.append(evidence.layout_error)
+    elif not expected:
         unknown.append("no expected layout")
     if evidence.broker != "ok":
         unknown.append(f"broker {evidence.broker}")

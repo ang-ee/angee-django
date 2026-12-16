@@ -71,6 +71,21 @@ class Reply(_Fields):
         return value
 
 
+def _request_sets() -> dict[str, set[Any]]:
+    """Pool threads can resize Celery's WeakSets during iteration."""
+    for _ in range(3):
+        try:
+            active = set(worker_state.active_requests)
+            return {
+                "active": active,
+                "reserved": set(worker_state.reserved_requests) - active,
+                "scheduled": set(worker_state.scheduled_requests),
+            }
+        except RuntimeError:
+            continue
+    raise RuntimeError("Worker request sets kept changing")
+
+
 @inspect_command()
 def angee_jobs(state: Any) -> dict[str, Any]:
     """Summarize subscriptions and deliveries without serializing requests or queue definitions."""
@@ -79,12 +94,7 @@ def angee_jobs(state: Any) -> dict[str, Any]:
         layout = Layout.parse(settings.ANGEE_JOB_LAYOUT)
         counts: dict[str, dict[str, int]] = defaultdict(lambda: dict(active=0, reserved=0, scheduled=0))
         sample: list[Active] = []
-        active = set(worker_state.active_requests)
-        for category, requests in (
-            ("active", active),
-            ("reserved", set(worker_state.reserved_requests) - active),
-            ("scheduled", set(worker_state.scheduled_requests)),
-        ):
+        for category, requests in _request_sets().items():
             for request in requests:
                 queue = (request.delivery_info or {}).get("routing_key") or "?"
                 counts[queue][category] += 1
