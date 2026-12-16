@@ -1,0 +1,97 @@
+name: IAM pilot report
+
+# Reports Django-style lint findings for angee.iam on any PR that touches it.
+# It never fails the PR: the author decides which findings to fix.
+on:
+  pull_request:
+    paths:
+      - "src/angee/iam/**"
+      - ".github/iam-pilot/**"
+      - ".github/workflows/iam-pilot-report.yml"
+
+concurrency:
+  group: iam-pilot-report-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      IAM: src/angee/iam
+      RUFF_CONFIG: .github/iam-pilot/ruff.toml
+      SEMGREP_CONFIG: .github/iam-pilot/semgrep.yml
+      RUFF: ruff@0.17.4
+      SEMGREP: semgrep@1.189.0
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+
+      - name: Count findings on the base branch
+        run: |
+          git worktree add ../base "${{ github.event.pull_request.base.sha }}"
+          # Use this PR's rules on both sides, so the counts compare like with like.
+          mkdir -p ../base/.github/iam-pilot && cp .github/iam-pilot/* ../base/.github/iam-pilot/
+          (cd ../base && uvx "$RUFF" check "$IAM" --config "$RUFF_CONFIG" --output-format=concise --no-cache --exit-zero) > ruff-base.txt
+          (cd ../base && uvx "$SEMGREP" scan --config "$SEMGREP_CONFIG" "$IAM" --emacs --metrics=off -q) > semgrep-base.txt || true
+
+      - name: Ruff (annotations)
+        run: uvx "$RUFF" check "$IAM" --config "$RUFF_CONFIG" --output-format=github --no-cache --exit-zero
+
+      - name: Count findings on this PR
+        run: |
+          uvx "$RUFF" check "$IAM" --config "$RUFF_CONFIG" --output-format=concise --no-cache --exit-zero > ruff-head.txt
+          uvx "$SEMGREP" scan --config "$SEMGREP_CONFIG" "$IAM" --emacs --metrics=off -q > semgrep-head.txt || true
+
+      - name: Write the report
+        run: |
+          count() { grep -cE '^[^ ].*:[0-9]+:[0-9]+:' "$1" || true; }
+          rules() { grep -oE ': [A-Z]+[0-9]+ |\[(iam-[a-z-]+)\]|iam-[a-z-]+' "$1" | tr -d ' :[]' | sort | uniq -c | sort -rn; }
+          {
+            echo "<!-- iam-pilot-report -->"
+            echo "### IAM pilot lint report"
+            echo
+            echo "Not blocking. Decide per finding: fix, or leave with a reason."
+            echo
+            echo "| Tool | Base | This PR |"
+            echo "|---|---|---|"
+            echo "| ruff | $(count ruff-base.txt) | $(count ruff-head.txt) |"
+            echo "| semgrep | $(count semgrep-base.txt) | $(count semgrep-head.txt) |"
+            echo
+            echo "<details><summary>By rule (this PR)</summary>"
+            echo
+            echo '```'
+            rules ruff-head.txt
+            rules semgrep-head.txt
+            echo '```'
+            echo "</details>"
+            echo
+            echo "<details><summary>All findings (this PR)</summary>"
+            echo
+            echo '```'
+            cat ruff-head.txt semgrep-head.txt | grep -E ':[0-9]+:' || true
+            echo '```'
+            echo "</details>"
+          } > report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post or update the PR comment
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          id=$(gh api "repos/${{ github.repository }}/issues/$PR/comments" --paginate \
+            --jq '.[] | select(.body | startswith("<!-- iam-pilot-report -->")) | .id' | head -1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$id" -F body=@report.md
+          else
+            gh pr comment "$PR" --repo "${{ github.repository }}" --body-file report.md
+          fi
