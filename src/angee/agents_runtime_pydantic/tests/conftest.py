@@ -64,6 +64,8 @@ class AcpWire:
 
     def normalize(self, value: Any, key: str = "") -> Any:
         if isinstance(value, dict):
+            if key in {"info", "agentInfo"} and value.get("name") == "angee" and "version" in value:
+                value = {**value, "version": "<version>"}
             return {
                 k: self.normalize(v, k) for k, v in value.items() if k not in {"timestamp", "createdAt", "updatedAt"}
             }
@@ -105,13 +107,34 @@ class AcpWire:
         assert path.read_bytes() == recorded, f"ACP wire drift in {scenario}. Review before ANGEE_ACP_WIRE_UPDATE=1."
 
 
+class _WireSocket(WebsocketCommunicator):
+    """Record in receive order, including frames still queued when the application exits."""
+
+    wire: AcpWire | None = None
+    name: str
+
+    async def receive_output(self, timeout: float = 1) -> Any:
+        output = await super().receive_output(timeout)
+        if self.wire:
+            if output["type"] == "websocket.close":
+                self.wire.record(self.name, close=output["code"])
+            elif output["type"] == "websocket.send":
+                self.wire.record(self.name, dir="in", message=json.loads(output.get("text") or output["bytes"]))
+        return output
+
+    async def disconnect(self, code: int = 1000, timeout: float = 1) -> None:
+        await super().disconnect(code, timeout)
+        while self.wire and not self.output_queue.empty():
+            await self.receive_output()
+
+
 class Peer:
     """Keep interleaved replies and updates while driving a real communicator."""
 
     def __init__(self, application: Any, agent: Any, cookie: bytes, version: int, wire: AcpWire | None = None) -> None:
         self.connection_args = application, agent, cookie, version, wire
         self.wire = wire
-        self.socket = WebsocketCommunicator(
+        self.socket = _WireSocket(
             application,
             f"{ACP_PATH}{agent.sqid}/",
             headers=[
@@ -130,8 +153,9 @@ class Peer:
     async def connect(self, *, boolean_config: bool = False) -> dict[str, Any]:
         assert await self.socket.connect(timeout=5) == (True, None)
         if self.wire:
-            self.name = next(self.wire.sockets)
-            self.wire.record(self.name, connect=True)
+            self.socket.wire = self.wire
+            self.socket.name = next(self.wire.sockets)
+            self.wire.record(self.socket.name, connect=True)
         params = {"protocolVersion": self.version}
         params.update(
             {"info": {"name": "test", "version": "1"}, "capabilities": {}}
@@ -145,8 +169,6 @@ class Peer:
 
     async def reconnect_after_reset(self) -> Peer:
         assert await self.socket.receive_output(timeout=5) == {"type": "websocket.close", "code": 1011}
-        if self.wire:
-            self.wire.record(self.name, close=1011)
         await self.socket.disconnect()
         fresh = Peer(*self.connection_args)
         await fresh.connect()
@@ -156,7 +178,7 @@ class Peer:
         self.next_id += 1
         message = {"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}
         if self.wire:
-            self.wire.record(self.name, dir="out", message=message)
+            self.wire.record(self.socket.name, dir="out", message=message)
         payload = json.dumps(message) + "\n"
         if binary:
             await self.socket.send_to(bytes_data=payload.encode())
@@ -166,8 +188,6 @@ class Peer:
 
     async def receive(self) -> None:
         payload = json.loads(await self.socket.receive_from(timeout=5))
-        if self.wire:
-            self.wire.record(self.name, dir="in", message=payload)
         self.events.append(payload)
         if payload.get("method") == "session/update":
             self.updates.append(payload["params"]["update"])
@@ -229,7 +249,7 @@ class Peer:
         params = {"sessionId": session_id, **({"_meta": meta} if meta is not None else {})}
         message = {"jsonrpc": "2.0", "method": "session/cancel", "params": params}
         if self.wire:
-            self.wire.record(self.name, dir="out", message=message)
+            self.wire.record(self.socket.name, dir="out", message=message)
         await self.socket.send_json_to(message)
 
     async def settlements(self, count: int) -> None:

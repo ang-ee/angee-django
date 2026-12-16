@@ -19,6 +19,31 @@ pytestmark = pytest.mark.django_db(transaction=True)
 AgentSession = apps.get_model("agents", "AgentSession")
 
 
+def test_wire_normalizes_only_the_server_build():
+    wire = AcpWire()
+    info = {"name": "angee", "version": "9.8.7"}
+    assert wire.normalize({"info": info, "version": "1"}) == {
+        "info": {"name": "angee", "version": "<version>"},
+        "version": "1",
+    }
+
+
+def test_wire_records_unread_frames(chat):
+    agent, owner, application, _ = chat
+    wire = AcpWire()
+    peer = Peer(application, agent, _cookie(owner), 2, wire)
+
+    async def scenario():
+        await peer.connect()
+        request = await peer.send("session/list", {})
+        assert not await peer.socket.receive_nothing(timeout=5)
+        await peer.socket.disconnect()
+        assert wire.frames[-1]["dir"] == "in"
+        assert wire.frames[-1]["message"]["id"] == request
+
+    asyncio.run(scenario())
+
+
 def test_stop_pending(chat: Any) -> None:
     agent, owner, application, _ = chat
     session = AgentSession.objects.start(agent, user=owner, context={})

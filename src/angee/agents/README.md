@@ -225,7 +225,8 @@ acceptance or response release. V2 also closes with 1011 if a turn this
 socket echoed disappears before the client receives its ending. Reconnect
 and rebuild the transcript with load (v1) or resume with `replayFrom` set to
 `{"type": "start"}` (v2). Reuse the original key for an uncertain prompt.
-An unkeyed prompt whose response was lost may already be committed; resume with replay and look for it before resending.
+An unkeyed prompt whose response was lost may already be committed;
+resume with replay and look for it before resending.
 An invalid session closes with 4401 and requires authentication.
 
 The [web client](web/src/useAcpRuntime.ts) keeps an uncertain v2 draft key
@@ -414,6 +415,8 @@ the workflow tick. ACP reloads pending rows under the viewer's permissions
 on resume, before advancing brackets and every 30 seconds. Each tick also
 checks the newest visible turn on every attached session. An idle v2 viewer
 recovers missed prompts on the next turn event or tick, whichever comes first.
+V1 only picks up the newest visible turn on a tick. It does not backfill
+earlier missed prompts. Use `session/load` to recover the full transcript.
 A deleted turn ends its v1 waiter. See [ACP prompts](#acp-prompts) for v2
 replay after deletion. Loss of read access detaches the session.
 

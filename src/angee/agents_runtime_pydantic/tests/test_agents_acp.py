@@ -1423,6 +1423,7 @@ def test_v2_resume_mid_second_queued_turn_keeps_its_bracket_open(
     chat: Any, runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     agent, owner, application, _ = chat
+    wire = AcpWire()
     cookie = _cookie(owner)
     release = threading.Event()
     monkeypatch.setattr("angee.agents.sessions.SESSION_UPDATE_FLUSH_SECONDS", 0)
@@ -1433,7 +1434,7 @@ def test_v2_resume_mid_second_queued_turn_keeps_its_bracket_open(
         emit(_chunk(" and end"))
 
     async def scenario() -> None:
-        first = Peer(application, agent, cookie, 2)
+        first = Peer(application, agent, cookie, 2, wire)
         await first.connect()
         sid = await first.new()
         for text in ("One", "Two"):
@@ -1446,7 +1447,7 @@ def test_v2_resume_mid_second_queued_turn_keeps_its_bracket_open(
             while not any(u.get("status") == "pending" for u in first.updates):
                 await first.receive()
             await first.socket.disconnect()
-            replay = Peer(application, agent, cookie, 2)
+            replay = Peer(application, agent, cookie, 2, wire)
             await replay.connect()
             await replay.resume(sid)
             assert [u.get("state", u["sessionUpdate"]) for u in replay.updates] == [
@@ -1465,12 +1466,13 @@ def test_v2_resume_mid_second_queued_turn_keeps_its_bracket_open(
             await worker
 
     asyncio.run(scenario())
+    wire.check("resume-queued")
 
 
 @pytest.mark.parametrize("full_replay", [False, True])
 def test_v2_pending_cancellation_waits_for_its_own_bracket_live_and_on_resume(chat: Any, full_replay: bool) -> None:
     agent, owner, application, _ = chat
-    wire = AcpWire() if full_replay else None
+    wire = AcpWire()
     cookie = _cookie(owner)
 
     async def scenario() -> None:
@@ -1523,8 +1525,7 @@ def test_v2_pending_cancellation_waits_for_its_own_bracket_live_and_on_resume(ch
         await history.socket.disconnect()
 
     asyncio.run(scenario())
-    if wire:
-        wire.check("cancel-queued")
+    wire.check("cancel-queued" if full_replay else "cancel-queued-snapshot")
 
 
 @pytest.mark.parametrize("version", [1, 2])
@@ -2195,12 +2196,14 @@ def test_a_record_nested_past_the_document_bound_is_skipped_as_invalid_json(capl
 
 
 @pytest.mark.parametrize("version", [1, 2], ids=["v1", "v2"])
-@pytest.mark.parametrize("path", ["timer", "reload", "delete", "reload_deleted", "projection"])
-def test_pending_reconciliation(chat: Any, version: int, path: str, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("path", ["timer", "reload", "delete", "reload_deleted", "projection", "journal"])
+def test_pending_reconciliation(
+    chat: Any, version: int, path: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     """Recover missed endings. A deleted v2 echo requires a fresh transcript."""
     agent, owner, application, _ = chat
     cookie = _cookie(owner)
-    if path in ("timer", "projection"):
+    if path in ("timer", "projection", "journal"):
         monkeypatch.setattr(acp_server, "ACP_PENDING_RECONCILE_SECONDS", 0.1)
     if path != "delete":
         disconnect_publishers(AgentTurn)
@@ -2217,20 +2220,25 @@ def test_pending_reconciliation(chat: Any, version: int, path: str, monkeypatch:
                 await peer.response(request)
                 await peer.state("running")
             turn = await database_sync_to_async(lambda: session.turns.with_actor(owner).get())()
-            deleted = path in ("delete", "reload_deleted", "projection")
+            deleted = path in ("delete", "reload_deleted", "projection", "journal")
 
             def remove() -> None:
                 with system_context(reason="fixtures.load"):
                     AgentTurn.system_queryset().filter(pk=turn.pk).delete()
 
-            if path == "projection":
-                original = AgentTurn.acp_projection
+            if path in ("projection", "journal"):
+                original = SessionAgent._db
 
-                def project(current: Any, *args: Any, **kwargs: Any) -> Any:
-                    remove()
-                    return original(current, *args, **kwargs)
+                async def project(adapter: Any, operation: Any, *args: Any, **kwargs: Any) -> Any:
+                    if operation.__name__ == "acp_projection":
+                        monkeypatch.setattr(SessionAgent, "_db", original)
+                        await database_sync_to_async(remove)()
+                        if path == "journal":
+                            # Deletion after authorization surfaces at the journal's get().
+                            raise AgentTurn.DoesNotExist
+                    return await original(adapter, operation, *args, **kwargs)
 
-                monkeypatch.setattr(AgentTurn, "acp_projection", project)
+                monkeypatch.setattr(SessionAgent, "_db", project)
             elif deleted:
                 await database_sync_to_async(remove)()
             else:
@@ -2259,6 +2267,7 @@ def test_pending_reconciliation(chat: Any, version: int, path: str, monkeypatch:
             await peer.socket.disconnect()
 
     asyncio.run(scenario())
+    assert "ACP change follower failed" not in caplog.text
 
 
 @pytest.mark.parametrize("deleted_on_resume", [False, True], ids=["settled", "deleted_on_resume"])
@@ -2326,7 +2335,7 @@ def test_unknown_marker_and_advice_reach_acp_clients(chat, runner, version, admi
         await peer.connect()
         sid = await peer.new()
         meta = {"angee": {"idempotencyKey": "write", "context": {"kind": "list", "type": "agents/agent"}}}
-        request = await peer.prompt(sid, "Do it", meta=meta)
+        request = await peer.prompt(sid, "Do it", meta=meta if wire else None)
         if version == 2:
             await peer.response(request)
         session = await _row(sid, owner)
@@ -3302,7 +3311,7 @@ def test_v2_missed_admission_at_a_reused_index_precedes_the_next_bracket(chat: A
 @pytest.mark.parametrize("queued", [False, True], ids=["foreground", "queued"])
 def test_v2_deleted_echo_requires_replay_after_index_reuse(chat: Any, queued: bool) -> None:
     agent, owner, application, _ = chat
-    wire = AcpWire() if not queued else None
+    wire = AcpWire()
     cookie = _cookie(owner)
     session = AgentSession.objects.start(agent, user=owner, context={})
     sid = str(session.sqid)
@@ -3356,8 +3365,7 @@ def test_v2_deleted_echo_requires_replay_after_index_reuse(chat: Any, queued: bo
             await peer.socket.disconnect()
 
     asyncio.run(scenario())
-    if wire:
-        wire.check("deleted-echo")
+    wire.check("deleted-echo-queued" if queued else "deleted-echo")
 
 
 def test_v2_retry_responses_survive_revocation_and_reattachment(
@@ -3501,18 +3509,23 @@ def test_v2_no_replay_resume_keeps_unrelated_history_skipped(
     asyncio.run(scenario())
 
 
-def test_observer_drain_failure_closes_1011(chat, monkeypatch, caplog):
+@pytest.mark.parametrize(
+    "error",
+    [OperationalError("private diagnostic"), PermissionDenied("private diagnostic"), RequestError.invalid_params()],
+    ids=["db", "access", "rpc"],
+)
+def test_observer_drain_failure_closes_1011(chat, monkeypatch, caplog, error):
     original = SessionAgent._db
 
     async def fail_classification(adapter, operation, *args, **kwargs):
         # The first pending read after the response belongs to _drain's _classify.
         if operation.__name__ == "read":
             monkeypatch.setattr(SessionAgent, "_db", original)
-            raise OperationalError("private diagnostic")
+            raise error
         return await original(adapter, operation, *args, **kwargs)
 
     monkeypatch.setattr(SessionAgent, "_db", fail_classification)
-    _check_delivery_reset(chat, caplog, "observer")
+    _check_delivery_reset(chat, caplog, "observer", error=type(error))
 
 
 def _fail_update(monkeypatch, error):
@@ -3538,7 +3551,62 @@ def test_resume_delivery_failure_closes_1011(chat, monkeypatch, caplog, version)
     _check_delivery_reset(chat, caplog, "resume", version)
 
 
-def _check_delivery_reset(chat, caplog, failure, version=2):
+def test_prompt_waiting_for_lock_does_not_post_after_1011(chat, monkeypatch):
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    peer = Peer(application, agent, _cookie(owner), 2)
+    send = WebsocketTransport.send
+    waiting = asyncio.Event()
+    transports = asyncio.Queue()
+
+    async def capture(transport, message):
+        transports.put_nowait(transport)
+        await send(transport, message)
+
+    monkeypatch.setattr(WebsocketTransport, "send", capture)
+
+    async def scenario():
+        await peer.connect()
+        try:
+            sid = str(session.sqid)
+            await peer.resume(sid)
+            transport = transports.get_nowait()
+            adapter = transport.consumer.adapter
+            acquire = adapter.lock.acquire
+
+            async def observe_wait():
+                waiting.set()
+                return await acquire()
+
+            async with adapter.lock:
+                monkeypatch.setattr(adapter.lock, "acquire", observe_wait)
+                task = asyncio.create_task(adapter.prompt(sid, [acp_server.v2.TextContentBlock(text="Late")]))
+                await asyncio.wait_for(waiting.wait(), timeout=5)
+                await transport.close(code=1011)
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=5)
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+    assert not session.turns.exists()
+
+
+def test_lost_keyed_response_after_echo_closes_1011(chat, monkeypatch, caplog):
+    send = AgentACPConsumer.send
+
+    async def lose_response(consumer, text_data=None, **kwargs):
+        if text_data and "messageId" in json.loads(text_data).get("result", {}):
+            monkeypatch.setattr(AgentACPConsumer, "send", send)
+            raise ConnectionError("lost prompt response")
+        await send(consumer, text_data=text_data, **kwargs)
+
+    monkeypatch.setattr(AgentACPConsumer, "send", lose_response)
+    _check_delivery_reset(chat, caplog, "response")
+
+
+def _check_delivery_reset(chat, caplog, failure, version=2, error=OperationalError):
+    caplog.set_level("DEBUG", logger=acp_server.__name__)
     agent, owner, application, _ = chat
     session = AgentSession.objects.start(agent, user=owner, context={})
     sid = str(session.sqid)
@@ -3559,13 +3627,17 @@ def _check_delivery_reset(chat, caplog, failure, version=2):
             request = await peer.prompt(sid, "Once", meta=meta)
             if failure == "observer":
                 await peer.result(request)
+            elif failure == "response":
+                await peer.receive()
+                assert peer.updates[-1]["sessionUpdate"] == "user_message"
+                assert request not in peer.responses
         fresh = await peer.reconnect_after_reset()
         claim = await database_sync_to_async(drivers.claim)(session)
         await database_sync_to_async(session.settle_turn)(claim, TurnOutcome(kind="completed", text="Recovered"))
         clean = Peer(application, agent, cookie, version, wire)
         try:
             await fresh.resume(sid)
-            if failure == "prompt":
+            if failure in ("prompt", "response"):
                 result = await fresh.result(await fresh.prompt(sid, "Once", meta=meta))
                 assert result == {"messageId": f"{claim.turn.sqid}:user", "_meta": {"angee": {"settled": "end_turn"}}}
             await clean.connect()
@@ -3579,27 +3651,37 @@ def _check_delivery_reset(chat, caplog, failure, version=2):
     asyncio.run(scenario())
     assert session.turns.count() == 1
     warnings = [r.message for r in caplog.records if r.name == acp_server.__name__ and r.levelname == "WARNING"]
-    assert len(warnings) == 1
-    assert "ACP delivery failed; closing 1011" in warnings[0]
-    assert sid in warnings[0] and "OperationalError" in warnings[0]
+    if failure == "response":
+        # The transport itself closed before the SDK could release the response.
+        assert not warnings
+    else:
+        assert len(warnings) == 1
+        assert "ACP delivery failed; closing 1011" in warnings[0]
+        assert sid in warnings[0] and error.__name__ in warnings[0] and "\n" not in warnings[0]
+        assert any(r.levelname == "DEBUG" and "acp_server.py" in r.message for r in caplog.records)
     assert "private diagnostic" not in caplog.text
     if wire:
         wire.check(f"{failure}-reset")
 
 
-def test_permission_denied_keeps_its_handling(chat, monkeypatch, caplog):
+@pytest.mark.parametrize(
+    ("error", "code", "data"),
+    [(PermissionDenied(), -32000, {"code": "PERMISSION_DENIED"}), (RequestError.invalid_params(), -32602, None)],
+    ids=["access", "rpc"],
+)
+def test_permission_denied_keeps_its_handling(chat, monkeypatch, caplog, error, code, data):
     agent, owner, application, _ = chat
     session = AgentSession.objects.start(agent, user=owner, context={})
     session.post("History")
     peer = Peer(application, agent, _cookie(owner), 2)
-    _fail_update(monkeypatch, PermissionDenied())
+    _fail_update(monkeypatch, error)
 
     async def scenario():
         await peer.connect()
         try:
             reply = await peer.response(await peer.send_resume(str(session.sqid)))
-            assert reply["error"]["code"] == -32000
-            assert reply["error"]["data"] == {"code": "PERMISSION_DENIED"}
+            assert reply["error"]["code"] == code
+            assert reply["error"].get("data") == data
             await peer.resume(str(session.sqid))
         finally:
             await peer.socket.disconnect()
@@ -3625,6 +3707,7 @@ def reconcile_tick(monkeypatch):
         await advance.wait()
 
     async def tick():
+        complete.clear()
         advance.set()
         await asyncio.wait_for(complete.wait(), timeout=5)
 
@@ -3663,6 +3746,73 @@ def test_idle_viewer_recovers_a_missed_admission_within_one_reconcile(chat, reco
 
     asyncio.run(scenario())
     wire.check("idle-missed")
+
+
+def test_v1_head_check_only_delivers_the_newest_missed_turn(chat, reconcile_tick):
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    peer = Peer(application, agent, _cookie(owner), 1)
+
+    def missed():
+        with drivers.drop_commit_callbacks():
+            for prompt in ("Earlier", "Newest"):
+                session.post(prompt)
+                session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text=f"Answer {prompt}"))
+
+    async def scenario():
+        await peer.connect()
+        try:
+            await peer.resume(str(session.sqid))
+            await database_sync_to_async(missed)()
+            await reconcile_tick()
+            await reconcile_tick()
+            await peer.receive()
+            await peer.receive()
+            assert [u["content"]["text"] for u in peer.updates] == ["Newest", "Answer Newest"]
+            assert await peer.socket.receive_nothing()
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_head_check_handles_deleted_session(chat, reconcile_tick, version):
+    agent, owner, application, _ = chat
+    peer = Peer(application, agent, _cookie(owner), version)
+    disconnect_publishers(AgentTurn)
+
+    def remove(session):
+        with drivers.drop_commit_callbacks(), system_context(reason="test missed transcript deletion"):
+            AgentSession.system_queryset().get(pk=session.pk).delete()
+
+    async def scenario():
+        await peer.connect()
+        try:
+            sid = await peer.new()
+            request = await peer.prompt(sid, "Pending")
+            session = await _row(sid, owner)
+            await _wait_turn(session)
+            if version == 2:
+                await peer.result(request)
+                await peer.state("running")
+            await database_sync_to_async(remove)(session)
+            if version == 1:
+                await reconcile_tick()
+                assert (await peer.response(request))["error"]["code"] == -32002
+            else:
+                # A deleted v2 echo ends reconciliation before the next sleep.
+                tick = asyncio.create_task(reconcile_tick())
+                try:
+                    assert await peer.socket.receive_output(timeout=5) == {"type": "websocket.close", "code": 1011}
+                finally:
+                    tick.cancel()
+                    await asyncio.gather(tick, return_exceptions=True)
+            assert "revoked" not in str(peer.notifications)
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
 
 
 def test_head_check_respects_index_reuse(chat, reconcile_tick):

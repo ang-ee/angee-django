@@ -31,7 +31,7 @@
         },
         "info": {
           "name": "angee",
-          "version": "3.0.0"
+          "version": "<version>"
         },
         "protocolVersion": 2
       }
@@ -135,7 +135,7 @@
         },
         "info": {
           "name": "angee",
-          "version": "3.0.0"
+          "version": "<version>"
         },
         "protocolVersion": 2
       }
@@ -278,7 +278,7 @@
         },
         "info": {
           "name": "angee",
-          "version": "3.0.0"
+          "version": "<version>"
         },
         "protocolVersion": 2
       }

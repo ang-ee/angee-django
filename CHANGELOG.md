@@ -12,9 +12,11 @@ live in code docstrings.
 
 - **[ACP delivery recovery](src/angee/agents/README.md#acp-prompts).**
   Internal delivery failures now close the socket with 1011 instead of
-  returning `-32603` or leaving the transcript stalled. Idle viewers check
-  for missed turns every 30 seconds. Restart ASGI normally. No migration,
-  stack re-render or web update is required.
+  returning `-32603` or leaving the transcript stalled. Prompts waiting on
+  the connection lock stop when the socket closes. Every 30 seconds idle
+  v2 viewers recover missed turns and v1 checks only the newest turn.
+  Restart ASGI normally. No migration, stack re-render or web update is
+  required.
 
 - **[Stop requests cancellation of remote MCP calls](src/angee/agents/README.md#tool-effects).**
   Workers send `notifications/cancelled` for plain calls in flight. Tools
