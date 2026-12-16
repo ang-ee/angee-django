@@ -55,16 +55,14 @@ def test_renewal_coexists_with_key_share(claim):
         assert future.result(timeout=1) == [models.Renewal.RENEWED]
 
 
-def test_renewal_cannot_revive_a_claim_expiring_between_statements(session):
-    session.post("Just alive")
-    with drivers.short_turn_lease(0.3):
-        claim = drivers.claim(session)
+def test_renewal_cannot_revive_a_claim_expiring_between_statements(claim, monkeypatch):
     before = claim.turn.deadline_at
+    ticks = drivers.database_clock(claim.turn.started_at, monkeypatch)
 
     def cross(execute, sql, params, many, context):
         result = execute(sql, params, many, context)
         if "FOR NO KEY UPDATE" in sql:
-            sleep(0.35)
+            ticks["db"] = (before - claim.turn.started_at).total_seconds()
         return result
 
     with connection.execute_wrapper(cross):
@@ -292,32 +290,34 @@ def test_native_guard_busy_during_renewal_is_a_proven_refusal(claim):
             assert sink.finish(wait=0).stopped is None
 
 
-@pytest.mark.slow
-def test_blocked_tool_keeps_stopping_unrenewed_until_expiry(session):
+def test_blocked_tool_keeps_stopping_unrenewed_until_expiry(session, monkeypatch):
     turn = session.post("Block")
     session.post("Wait behind the blocked call")
     release, entered = Event(), Event()
 
     with (
-        drivers.short_turn_lease(1.6),
-        drivers.live_keeper() as keeper,
         drivers.async_runner(during=drivers.blocked_tool(release, entered=entered)),
         ThreadPoolExecutor(1) as pool,
     ):
         future, _ = submit(pool, lambda: sessions.run_next_turn(session.pk))
         try:
             assert entered.wait(2)
-            sleep(0.35)
+            turn.refresh_from_db()
+            ticks = drivers.database_clock(turn.started_at, monkeypatch)
+            ticks["db"] = 5
+            assert drivers.lease_round(sessions.keeper).renewed == 1
             turn.refresh_from_db()
             assert turn.deadline_at - turn.started_at > models.TURN_LEASE
             session.cancel_turn(turn)
             before = turn.deadline_at
-            keeper.wake()
-            sleep(0.25)
+            expiry = (before - turn.started_at).total_seconds()
+            ticks["db"] = expiry - 1
+            assert drivers.lease_round(sessions.keeper).lost == 1
             turn.refresh_from_db()
             assert turn.status == models.TurnStatus.STOPPING and turn.deadline_at == before
+            assert drivers.sweep()["expired"] == 0
             assert not future.done() and not session.claim_turn()
-            sleep(1.45)
+            ticks["db"] = expiry
             assert drivers.sweep()["expired"] == 1
         finally:
             release.set()

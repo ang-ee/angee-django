@@ -33,6 +33,7 @@ from angee.agents.models import TurnStatus
 from angee.agents.runners import TurnStopped
 from angee.agents.testing import drivers
 from angee.agents.testing.drivers import runner as runner  # noqa: F401
+from angee.agents.testing.drivers import wait_until
 from angee.base import transactions
 from angee.base.testing.queries import statement_body
 from angee.graphql import publishing
@@ -57,13 +58,6 @@ def renew(*claims):
 
 def deadline(claim):
     return AgentTurn._base_manager.values_list("deadline_at", flat=True).get(pk=claim.turn_id)
-
-
-def wait_until(check, timeout=1.5):
-    end = monotonic() + timeout
-    while not check():
-        assert monotonic() < end, "Timed out waiting for a keeper transition"
-        sleep(0.01)
 
 
 @pytest.mark.parametrize("governed", [False, True])
@@ -170,24 +164,18 @@ def test_renewal_requires_the_lease_scope(claim, django_assert_num_queries):
         AgentTurn.renew_claims([claim])
 
 
-def database_clock(start, monkeypatch):
-    ticks = {"db": 0}
-
-    def now(expression, compiler, connection):
-        return compiler.compile(Value(start + timedelta(seconds=ticks["db"])))
-
-    monkeypatch.setattr(Now, f"as_{connection.vendor}", now)
+def execution_clock(start, monkeypatch, *, local=0):
+    """Step database time independently of the task and keeper's monotonic clock."""
+    ticks = drivers.database_clock(start, monkeypatch)
+    ticks["local"] = local
+    for owner in (sessions, lease_keeper):
+        monkeypatch.setattr(owner, "monotonic", lambda: ticks["local"])
     return ticks
 
 
 @pytest.fixture
 def clock(claim, monkeypatch):
-    """Step database time independently of the task and keeper's monotonic clock."""
-    ticks = database_clock(claim.turn.started_at, monkeypatch)
-    ticks["local"] = 0
-    for owner in (sessions, lease_keeper):
-        monkeypatch.setattr(owner, "monotonic", lambda: ticks["local"])
-    return ticks
+    return execution_clock(claim.turn.started_at, monkeypatch)
 
 
 def test_clock_step_after_update_cannot_outlive_the_sweep(claim, clock):
@@ -268,7 +256,7 @@ def test_settlement_retry_cannot_publish_after_keeper_confirms_expiry(session, r
     def expire_during_backoff(delay):
         (sink,) = sessions.keeper.executions.values()
         frozen = sink.finish(wait=0)
-        ticks = database_clock(sink.claim.turn.started_at, monkeypatch)
+        ticks = drivers.database_clock(sink.claim.turn.started_at, monkeypatch)
         ticks["db"] = 60.1
         assert drivers.lease_round(sessions.keeper).lost == 1
         assert sink.finish(wait=0) is frozen and frozen.stopped is None
@@ -400,15 +388,25 @@ def test_validation_narrowing_keeps_creation_and_extension_rules(session, claim)
     assert seen == [claim.turn_id]
 
 
-@pytest.mark.parametrize("duration", [0.7, pytest.param(5, marks=pytest.mark.slow)])
-def test_renewal_extends_across_several_lease_periods(session, runner, duration):
+@pytest.mark.parametrize("rounds", [1, 7])
+def test_renewal_extends_across_several_lease_periods(session, runner, monkeypatch, rounds):
     turn = session.post("Quiet")
-    runner.during_turn = lambda *args: sleep(duration)
-    with drivers.short_turn_lease(1.5), drivers.live_keeper():
-        sessions.run_next_turn(session.pk)
+    started = monotonic()
+    ticks = execution_clock(timezone.now(), monkeypatch, local=started)
+    step = models.TURN_LEASE / 2
+
+    def renew_during_turn(active, running, emit):
+        for index in range(1, rounds + 1):
+            elapsed = (step * index).total_seconds()
+            ticks.update(db=elapsed, local=started + elapsed)
+            emit.require_live()
+            assert drivers.lease_round(sessions.keeper).renewed == 1
+
+    runner.during_turn = renew_during_turn
+    sessions.run_next_turn(session.pk)
     turn.refresh_from_db()
     assert turn.status == TurnStatus.COMPLETED
-    assert turn.deadline_at - turn.started_at > timedelta(seconds=duration + 1)
+    assert turn.deadline_at - turn.started_at == step * rounds + models.TURN_LEASE
 
 
 def test_liveness_reports_both_facts(claim, caplog):
@@ -602,7 +600,9 @@ def test_registration_failure_then_success(session, runner):
         first.refresh_from_db()
         assert first.status == TurnStatus.FAILED and not keeper.executions
         assert first.error == protocol.TURN_RUNTIME_FAILURE_MESSAGE
-        runner.during_turn = lambda *args: sleep(0.35)
+        runner.during_turn = lambda active, running, emit: wait_until(
+            lambda: deadline(emit.claim) > running.deadline_at
+        )
         sessions.run_next_turn(session.pk)
     second.refresh_from_db()
     assert second.status == TurnStatus.COMPLETED
@@ -643,7 +643,8 @@ def test_unregister_runs_on_every_exit_after_register(session, runner, mode):
 def test_warm_shutdown_keeps_renewing(session, pool, method, delay, tmp_path):
     turn = session.post("Drain")
     module = f"""
-import os, signal, time
+import os, signal
+from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 from celery import shared_task
@@ -657,11 +658,16 @@ on_shutdown_requested(marker.touch, dispatch_uid="test.warm")
 
 def during_turn(active, running, emit):
     os.kill(int(os.environ["PROBE_PARENT"]), signal.SIGTERM)
-    until = time.monotonic() + 2
-    while not marker.exists():
-        assert time.monotonic() < until
-        time.sleep(0.01)
-    time.sleep(0.9)
+    drivers.wait_until(marker.exists)
+    running.refresh_from_db(fields=["deadline_at"])
+    target = running.deadline_at + timedelta(seconds=0.6)
+
+    def renewed():
+        running.refresh_from_db(fields=["deadline_at"])
+        return running.deadline_at > target
+
+    drivers.wait_until(renewed)
+    Path("renewed").touch()
     emit.require_live()
 
 @shared_task
@@ -669,7 +675,7 @@ def trial():
     sessions.keeper.renew = 0.1
     runner = drivers.FakeRunner()
     runner.during_turn = during_turn
-    with drivers.short_turn_lease(1.6), patch.object(drivers.PydanticAIRuntime, "session_runner", return_value=runner):
+    with patch.object(drivers.PydanticAIRuntime, "session_runner", return_value=runner):
         sessions.run_next_turn({session.pk})
 
 @worker_ready.connect
@@ -678,12 +684,13 @@ def ready(**kwargs):
 """
     output = run_worker(tmp_path, module, pool=pool, method=method, delay=delay)
     assert (tmp_path / "warm").exists() and "WorkerLostError" not in output, output
+    assert (tmp_path / "renewed").exists(), output
     turn.refresh_from_db()
     if delay:
         assert turn.status == TurnStatus.COMPLETED, output
     else:
         assert (turn.status, turn.error) == (TurnStatus.FAILED, protocol.TURN_SHUTDOWN_MESSAGE), output
-    assert turn.deadline_at - turn.started_at > timedelta(seconds=2.2)
+    assert turn.deadline_at - turn.started_at > models.TURN_LEASE + timedelta(seconds=0.6)
 
 
 def test_drain_interrupts_outside_lock_and_renews_through_settlement(claim):
@@ -981,19 +988,22 @@ def test_dead_keeper_is_restarted_by_the_next_register(claim):
                 second.require_live()
 
 
-def test_previously_renewing_worker_disappears(session):
-    session.post("Disappear")
-    with drivers.short_turn_lease(1.3), drivers.live_keeper() as keeper:
-        sink = sessions.TurnExecution(drivers.claim(session), started=monotonic())
-        with drivers.registered(keeper, sink):
-            wait_until(lambda: deadline(sink.claim) > sink.claim.turn.deadline_at)
-            drivers.kill_keeper(keeper)
-            sleep(1.32)
-            with pytest.raises(TurnStopped, match="horizon"):
-                sink.require_live()
-            assert drivers.sweep()["expired"] == 1
-    sink.claim.turn.refresh_from_db()
-    assert sink.claim.turn.status == TurnStatus.FAILED
+def test_previously_renewing_worker_disappears(claim, clock):
+    sink = sessions.TurnExecution(claim, started=0)
+    with drivers.live_keeper() as keeper, drivers.registered(keeper, sink):
+        clock.update(db=5, local=5)
+        keeper.wake()
+        wait_until(lambda: deadline(claim) > claim.turn.deadline_at)
+        drivers.kill_keeper(keeper)
+        clock.update(db=60, local=60)
+        sink.require_live()
+        assert drivers.sweep()["expired"] == 0
+        clock.update(db=65, local=65)
+        with pytest.raises(TurnStopped, match="horizon"):
+            sink.require_live()
+        assert drivers.sweep()["expired"] == 1
+    claim.turn.refresh_from_db()
+    assert claim.turn.status == TurnStatus.FAILED
 
 
 def test_failed_batch_and_callback_do_not_block_other_claims(claim):
