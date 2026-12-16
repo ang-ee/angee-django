@@ -11,6 +11,7 @@ dependencies = [
     "celery[redis] @ git+https://github.com/celery/celery.git@0e500e09c40ad4fde502b5f3c9c45914fcee4e5c",
     "django-celery-beat @ git+https://github.com/celery/django-celery-beat.git@b5e3443d647baf910c0168f25b512dd388ba669e",
     "angee-base>=3,<4",
+    "pyyaml>=6",
 ]
 dynamic = ["entry-points"]
 

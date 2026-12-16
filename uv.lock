@@ -1248,6 +1248,7 @@ dependencies = [
     { name = "celery", extra = ["redis"] },
     { name = "django-celery-beat" },
     { name = "django-compose" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
@@ -1256,6 +1257,7 @@ requires-dist = [
     { name = "celery", extras = ["redis"], git = "https://github.com/celery/celery.git?rev=0e500e09c40ad4fde502b5f3c9c45914fcee4e5c" },
     { name = "django-celery-beat", git = "https://github.com/celery/django-celery-beat.git?rev=b5e3443d647baf910c0168f25b512dd388ba669e" },
     { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
+    { name = "pyyaml", specifier = ">=6" },
 ]
 
 [[package]]

@@ -1,7 +1,10 @@
 """Celery routes by task name. Worker safety follows physical queues across route changes."""
 
+import hashlib
+import re
 from collections import defaultdict
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any
 
 from django.conf import settings
@@ -10,6 +13,45 @@ from django.utils.module_loading import import_string
 
 from angee.jobs import drain
 from angee.jobs.kinds import CONTRACTS, JobKind
+
+LANE_KINDS = frozenset(k for k, contract in CONTRACTS.items() if contract.lane_setting)
+
+
+@dataclass(frozen=True)
+class Layout:
+    """The template's exact role subscriptions, independent of declaration order."""
+
+    roles: dict[str, tuple[str, frozenset[str]]]
+
+    @classmethod
+    def parse(cls, value: str | None) -> Layout | None:
+        if not isinstance(value, str):
+            return None
+        roles = {}
+        for entry in value.split(";"):
+            match = re.fullmatch(r"([\w.-]+)=(prefork|threads):([^;=]+)", entry)
+            if not match:
+                return None
+            role, pool, names = match.groups()
+            queues = names.split(",")
+            if role in roles or len(set(queues)) != len(queues) or not all(map(valid_name, queues)):
+                return None
+            roles[role] = pool, frozenset(queues)
+        return cls(roles)
+
+    def __str__(self) -> str:
+        return ";".join(
+            f"{role}={pool}:{','.join(sorted(queues))}" for role, (pool, queues) in sorted(self.roles.items())
+        )
+
+    @property
+    def fingerprint(self) -> str:
+        return hashlib.sha256(str(self).encode()).hexdigest()[:12]
+
+
+def valid_name(name: str) -> bool:
+    """Keep diagnostic names printable and exclude URLs."""
+    return bool(name.strip()) and name.isprintable() and "://" not in name
 
 
 def rendered_queues() -> set[str] | None:
@@ -37,7 +79,12 @@ def route(name: str, args: Any, kwargs: Any, options: Any, task: Any = None, **k
     return {"queue": queue} if queue else None
 
 
-def _queue_kinds() -> dict[str, set[JobKind]]:
+def routing() -> dict[str, str]:
+    """Show all configurable lanes, including those using the default queue."""
+    return {kind.value: queue_for(kind) or "" for kind in sorted(LANE_KINDS)}
+
+
+def queue_kinds() -> dict[str, set[JobKind]]:
     """Include permanent subscriptions even with publication disabled."""
     queues: dict[str, set[JobKind]] = defaultdict(set)
     queues[_default_queue()].add(JobKind.DEFAULT)
@@ -58,7 +105,7 @@ def check_lanes(**kwargs: Any) -> list[checks.Error]:
     for name, kind in settings.ANGEE_JOB_KINDS.items():
         if kind not in JobKind or not name or any(char in name for char in "*?[]"):
             errors.append(checks.Error(f"Invalid ANGEE_JOB_KINDS entry {name!r}: {kind!r}.", id="jobs.E001"))
-    for queue, kinds in sorted(_queue_kinds().items()):
+    for queue, kinds in sorted(queue_kinds().items()):
         if len(kinds) > 1:
             owners = ", ".join(CONTRACTS[k].lane_setting or k.value for k in sorted(kinds))
             errors.append(checks.Error(f"Queue {queue!r} conflicts across {owners}.", id="jobs.E002"))
@@ -77,17 +124,37 @@ def check_lanes(**kwargs: Any) -> list[checks.Error]:
     return errors
 
 
+def _worker_kinds(queue: str, by_queue: dict[str, set[JobKind]]) -> set[JobKind]:
+    if JobKind.DEFAULT in by_queue.get(queue, set()):
+        return by_queue[queue].union(kind for kind in JobKind if kind != JobKind.LIVE)
+    return by_queue.get(queue, set())
+
+
+def incompatible_kinds(
+    pool: str,
+    queues: Iterable[str],
+    *,
+    by_queue: dict[str, set[JobKind]] | None = None,
+) -> dict[str, list[JobKind]]:
+    """Include every possible default delivery even while dedicated lanes are routed."""
+    if by_queue is None:
+        by_queue = queue_kinds()
+    conflicts = {}
+    for queue in sorted(queues):
+        kinds = sorted(kind for kind in _worker_kinds(queue, by_queue) if pool not in CONTRACTS[kind].pools)
+        if kinds:
+            conflicts[queue] = kinds
+    return conflicts
+
+
 def check_worker(pool: str, queues: Iterable[str]) -> None:
     """Every kind on every subscribed queue must admit the worker's pool."""
-    by_queue = _queue_kinds()
-    default = _default_queue()
-    by_queue[default].update(kind for kind in JobKind if kind != JobKind.LIVE)
-    for queue in sorted(queues) or [default]:
-        kinds = by_queue.get(queue, set())
-        incompatible = sorted(kind for kind in kinds if pool not in CONTRACTS[kind].pools)
-        if incompatible:
-            raise SystemExit(f"Queue {queue!r} carries {', '.join(incompatible)} jobs, incompatible with {pool}.")
-        if JobKind.AGENT in kinds and settings.ANGEE_JOBS_STOP_GRACE is not None:
+    by_queue = queue_kinds()
+    subscriptions = sorted(queues) or [_default_queue()]
+    for queue, incompatible in incompatible_kinds(pool, subscriptions, by_queue=by_queue).items():
+        raise SystemExit(f"Queue {queue!r} carries {', '.join(incompatible)} jobs, incompatible with {pool}.")
+    for queue in subscriptions:
+        if settings.ANGEE_JOBS_STOP_GRACE is not None and JobKind.AGENT in _worker_kinds(queue, by_queue):
             required = drain.delay_seconds() + CONTRACTS[JobKind.AGENT].min_grace
             try:
                 grace = float(settings.ANGEE_JOBS_STOP_GRACE)

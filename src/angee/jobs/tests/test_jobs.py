@@ -166,7 +166,8 @@ if __name__ == "__main__":
 def test_workflow_app_discovery_leaves_celery_unconstructed() -> None:
     """App discovery must finish autoconfig before Celery selects its task base."""
 
-    environment = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path))
+    environment = os.environ.copy()
+    environment["PYTHONPATH"] = os.pathsep.join(sys.path)
     environment.pop("DJANGO_SETTINGS_MODULE", None)
     script = "import sys; import angee.workflows_agents.apps; assert 'angee.jobs.celery' not in sys.modules"
     result = subprocess.run(

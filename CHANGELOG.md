@@ -10,6 +10,15 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[Jobs status and worker coverage](src/angee/jobs/README.md#worker-coverage).**
+  `python manage.py jobs status --check coverage --layout-from angee.yaml`
+  verifies live workers against the applied render and exits 2 if the
+  checker still uses an old layout or routing. Broker evidence requires
+  Kombu 5.7.0 and Redis ack emulation. Re-render with
+  `angee stack update --template` and restart all workers. Keep the
+  manual subscription checks until the layout is present and all workers
+  are upgraded. Mixed versions give exit 2. No migration or routing change.
+
 - **[Chat shows Stopping…](src/angee/agents/README.md#stop-and-acknowledgement).**
   Stop stays disabled while the turn winds down. ACP v2 also tells other
   tabs when the foreground turn is stopping, including on resume and replay.
