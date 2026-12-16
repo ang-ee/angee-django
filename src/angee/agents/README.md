@@ -722,6 +722,19 @@ delivers the next head and ACP refreshes within 30 seconds.
    that job and leaves held services stopped. Follow the appropriate mode,
    then the common checks below.
 
+   Keep the database and the broker running throughout; only application
+   services are held.
+
+   A job whose declared prerequisite is a held service is refused with
+   "declared prerequisite is not ready in the current runtime". Don't start
+   the held service to get past this. Instead, run that job's own definition
+   without dependencies:
+   - **Docker mode:** `docker compose -f "$ANGEE_ROOT/docker-compose.yaml" run --rm --no-deps -T <job>`;
+   - **process mode:** the job's command from the provision environment, as in
+     `host_manage` below.
+
+   Then continue with the next `job run`.
+
    **Process mode.** Update the shared checkout and the host's source
    slots together. The operator updates the host `.venv` and composes the
    runtime. For one-shot checks, run from the provision job's `source://app`
