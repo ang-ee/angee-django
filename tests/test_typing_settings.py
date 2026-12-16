@@ -50,7 +50,7 @@ def test_declared_settings_types_preserve_native_errors_and_warm_dependencies(tm
     )
     config = tmp_path / "mypy.ini"
     config.write_text(
-        "[mypy]\nplugins = angee.base.typing\n"
+        "[mypy]\nplugins = django_compose.typing\n"
         f"mypy_path = {tmp_path},{root},{root / 'src'}\ncache_dir = {tmp_path / 'cache'}\n"
         "ignore_missing_imports = True\n"
         "[mypy.plugins.django-stubs]\ndjango_settings_module = fixture_settings\n"
