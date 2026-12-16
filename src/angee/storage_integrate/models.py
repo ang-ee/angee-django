@@ -325,19 +325,9 @@ class Mount(Bridge, inherits="integrate.Integration"):
         return cast(MountBackend, self.live_impl)
 
     def _next_sync_at(self, *, now: Any) -> Any:
-        """Continue a sync that stopped at its time budget at once; otherwise poll only when enabled.
+        """Manual mounts opt into intervals. Bridge owns unfinished sync continuations."""
 
-        A completed run that reported ``budget_exhausted`` left the rest of its
-        source unread, so it is due again now, whether or not the mount polls.
-        Manual mounts otherwise stay unscheduled unless ``poll_enabled``.
-        """
-
-        scheduled = super()._next_sync_at(now=now)
-        if scheduled is None:
-            return None
-        if self.sync_stage == self.SyncStage.COMPLETED and self.sync_budget_exhausted:
-            return now
-        return scheduled if self.config.get("poll_enabled") else None
+        return super()._next_sync_at(now=now) if self.config.get("poll_enabled") else None
 
     def sync(self) -> int:
         """Reconcile the external source into this mount's storage drive, then close the backend's readers."""

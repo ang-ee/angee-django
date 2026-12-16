@@ -234,6 +234,17 @@ def test_live_session_lost_lock_exits_for_clean_restart(live_tables: Any, monkey
         assert session.run() == PairingState.STARTING
 
 
+def test_empty_live_queue_names_the_backend_at_configuration(settings, monkeypatch):
+    from angee.integrate.registry import live_session_queues
+
+    monkeypatch.setattr(FakeLiveChannelBackend, "session_queue", "")
+    settings.ANGEE_JOB_QUEUES = "celery,test-live"
+    errors = run_checks(tags=["jobs"])
+    assert not any(e.id == "integrate.E005" for e in errors)
+    assert any("FakeLiveChannelBackend" in e.msg and "session_queue" in e.msg for e in errors)
+    assert live_session_queues() == {"test-live"}
+
+
 def test_live_queues_cover_each_registered_backend(settings):
     from angee.integrate.registry import live_session_queues
 

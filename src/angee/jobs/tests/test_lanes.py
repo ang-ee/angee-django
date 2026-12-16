@@ -68,6 +68,29 @@ def test_job_checks_refuse_ambiguous_lanes(lanes, setting, value):
     assert any(e.id.startswith("jobs.E") and setting in e.msg for e in run_checks(tags=["jobs"]))
 
 
+def test_enabled_lanes_require_rendered_consumers(lanes):
+    lanes.ANGEE_AGENT_QUEUE = "turns"
+    lanes.ANGEE_BULK_QUEUE = ""
+    lanes.ANGEE_JOB_QUEUES = "celery, control , workflows ,agents"
+    errors = [e for e in run_checks(tags=["jobs"]) if e.id == "jobs.E003"]
+    assert len(errors) == 1
+    assert "ANGEE_AGENT_QUEUE" in errors[0].msg and "turns" in errors[0].msg
+    for queues in (None, "control,workflows,turns"):
+        lanes.ANGEE_JOB_QUEUES = queues
+        assert not run_checks(tags=["jobs"])
+
+
+def test_default_queue_follows_celery_configuration(lanes, monkeypatch):
+    monkeypatch.setitem(celery_app.conf, "task_default_queue", "general")
+    lanes.ANGEE_AGENT_QUEUE = "general"
+    assert any(e.id == "jobs.E002" and "general" in e.msg for e in run_checks(tags=["jobs"]))
+    lanes.ANGEE_AGENT_QUEUE = "agents"
+    for queues in ("", "general"):
+        with pytest.raises(SystemExit, match="general.*default"):
+            worker("threads", queues)
+    worker("threads", "celery")
+
+
 class CustomPool(TaskPool):
     pass
 

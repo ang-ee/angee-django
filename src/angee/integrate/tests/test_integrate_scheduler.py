@@ -35,6 +35,7 @@ from angee.integrate.scheduler import enqueue_due_bridges
 from angee.integrate.states import StreamDefinition
 from angee.integrate.sync import current_progress_bridge
 from angee.integrate.testing.records import make_integration
+from angee.jobs.testing import capture_task_sends
 from angee.jobs.testing import routed_tasks as routed_tasks
 
 Integration = apps.get_model("integrate", "Integration")
@@ -522,15 +523,18 @@ class SyncStageMachine(RuleBasedStateMachine):
 
     @rule()
     def scan(self) -> None:
-        """A fresh or declined scheduled admission claims the next interval; recovering a queue keeps its claim."""
+        """Only an ordinary poll advances the interval. A resend keeps the same occurrence."""
         now = self.tick()
         with transaction.atomic():
             row = SchedulerBridge.objects.lock_if_supported().get(pk=self.pk)
             claim, progress = row.next_sync_at, row.sync_progress
-            admitted = row.admit_due_sync(now=now)
-        recovering = admitted and self.stage == Bridge.SyncStage.QUEUED
+            occurrence = row.admit_due_sync(now=now)
+        recovering = self.stage in (Bridge.SyncStage.QUEUED, Bridge.SyncStage.SYNCING)
         assert self.fetch().next_sync_at == (claim if recovering else now + timedelta(seconds=60))
-        self.admit(admitted, now, progress)
+        expected = self.token if self.stage == Bridge.SyncStage.QUEUED else now
+        if occurrence is not None:
+            assert occurrence == expected
+        self.admit(occurrence is not None, expected, progress)
 
     @rule(kind=st.sampled_from(("current", "superseded", "contended")))
     def deliver(self, kind: str) -> None:
@@ -964,6 +968,108 @@ def test_enqueue_due_bridges_claims_and_queues_rows(
     future.refresh_from_db()
     assert due.next_sync_at == now + timedelta(seconds=120)
     assert future.next_sync_at == now + timedelta(seconds=1)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("interval", [60, 3600])
+def test_stale_queue_resends_the_original_occurrence(capture_tasks, interval):
+    now = timezone.now()
+    with system_context(reason="fixtures.load"):
+        bridge = make_integration("backlog", model=SchedulerBridge, poll_interval=interval, next_sync_at=now)
+    assert enqueue_due_bridges(now=now)["enqueued"] == 1
+    bridge.refresh_from_db()
+    claim, progress = bridge.next_sync_at, bridge.sync_progress
+    assert enqueue_due_bridges(now=bridge.updated_at + timedelta(seconds=299))["enqueued"] == 0
+    for _ in range(2):
+        updated = bridge.updated_at
+        assert enqueue_due_bridges(now=updated + timedelta(seconds=301))["enqueued"] == 1
+        bridge.refresh_from_db()
+        assert bridge.updated_at > updated
+        assert (bridge.next_sync_at, bridge.sync_progress) == (claim, progress)
+    copies = [payload["kwargs"] for task, payload in capture_tasks if task == "integrate.sync_bridge_now"]
+    assert len(copies) == 3 and all(copy["timestamp"] == now.isoformat() for copy in copies)
+    assert not integrate_tasks.sync_bridge_now(**copies[0])["skipped"]
+    assert integrate_tasks.sync_bridge_now(**copies[-1])["stale"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_failed_resend_does_not_invalidate_the_waiting_message(capture_tasks):
+    now = timezone.now()
+    with system_context(reason="fixtures.load"):
+        bridge = make_integration("waiting", model=SchedulerBridge, lifecycle=IntegrationLifecycle.PAUSED)
+    assert bridge.request_sync(now=now)
+    with capture_task_sends(error=RuntimeError("offline")), pytest.raises(RuntimeError, match="offline"):
+        enqueue_due_bridges(now=now + timedelta(minutes=6))
+    bridge.refresh_from_db()
+    assert bridge.sync_queue_token_matches(now)
+    assert not integrate_tasks.sync_bridge_now(**capture_tasks[-1][1]["kwargs"])["skipped"]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("lifecycle", [IntegrationLifecycle.PAUSED, IntegrationLifecycle.CONNECTED])
+def test_lost_sync_attempt_recovers_without_claiming_an_interval(capture_tasks, lifecycle):
+    now = timezone.now()
+    claim = None if lifecycle == IntegrationLifecycle.PAUSED else now + timedelta(hours=1)
+    with system_context(reason="fixtures.load"):
+        bridge = make_integration("killed", model=SchedulerBridge, lifecycle=lifecycle, next_sync_at=claim)
+    assert bridge.request_sync(now=now)
+    assert bridge.mark_sync_started(now=now)
+    bridge.refresh_from_db()
+    stale = bridge.updated_at + timedelta(seconds=300)
+    assert enqueue_due_bridges(now=stale - timedelta(seconds=1))["enqueued"] == 0
+    with bridge.sync_lock() as acquired:
+        assert acquired
+        assert enqueue_due_bridges(now=stale)["enqueued"] == 0
+    assert enqueue_due_bridges(now=stale)["enqueued"] == 1
+    bridge.refresh_from_db()
+    assert bridge.next_sync_at == claim
+    assert bridge.sync_progress["interrupted_at"] == stale.isoformat()
+    assert bridge.sync_queue_token_matches(stale)
+    assert capture_tasks[-1][1]["kwargs"]["timestamp"] == stale.isoformat()
+    assert bridge.claim_dispatch(42, now=stale)
+    assert enqueue_due_bridges(now=stale + timedelta(hours=1))["enqueued"] == 0
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("lifecycle", [IntegrationLifecycle.PAUSED, IntegrationLifecycle.CONNECTED])
+def test_budget_exhaustion_arms_one_continuation(capture_tasks, lifecycle):
+    now = timezone.now()
+    with system_context(reason="fixtures.load"):
+        bridge = make_integration(
+            "unfinished",
+            model=SchedulerBridge,
+            lifecycle=lifecycle,
+            config={"detached_progress": True},
+        )
+    assert bridge.request_sync(now=now)
+    assert not integrate_tasks.sync_bridge_now(**capture_tasks[-1][1]["kwargs"])["skipped"]
+    bridge.refresh_from_db()
+    assert bridge.sync_budget_exhausted
+    assert bridge.next_sync_at == bridge.last_sync_completed_at
+    tick = bridge.last_sync_completed_at + timedelta(seconds=1)
+    if lifecycle == IntegrationLifecycle.PAUSED:
+        with bridge.sync_lock() as acquired:
+            assert acquired
+            assert enqueue_due_bridges(now=tick)["enqueued"] == 0
+    assert enqueue_due_bridges(now=tick)["enqueued"] == 1
+    assert enqueue_due_bridges(now=tick)["enqueued"] == 0
+    bridge.refresh_from_db()
+    if lifecycle == IntegrationLifecycle.PAUSED:
+        assert bridge.next_sync_at is None
+    with system_context(reason="fixtures.load"):
+        bridge.config = {}
+        bridge.save(update_fields=["config", "updated_at"])
+    assert not integrate_tasks.sync_bridge_now(**capture_tasks[-1][1]["kwargs"])["skipped"]
+    bridge.refresh_from_db()
+    assert not bridge.sync_budget_exhausted
+    if lifecycle == IntegrationLifecycle.PAUSED:
+        assert bridge.next_sync_at is None
+        assert enqueue_due_bridges(now=tick + timedelta(days=1))["enqueued"] == 0
+    else:
+        assert bridge.next_sync_at == bridge.last_sync_completed_at + timedelta(seconds=bridge.poll_interval)
+        with system_context(reason="fixtures.load"):
+            bridge.pause()
+        assert enqueue_due_bridges(now=tick + timedelta(days=1))["enqueued"] == 0
 
 
 @pytest.mark.django_db(transaction=True)

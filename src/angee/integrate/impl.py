@@ -408,7 +408,7 @@ class LiveBridgeImpl(BridgeImpl):
         undelivered start from outliving the next reconciler tick.
         """
 
-        if not self.session_queue:
+        if not self.session_queue.strip():
             raise ImproperlyConfigured(
                 f"{type(self).__name__} must define session_queue; a long-lived session on the "
                 "shared prefork queue is killed by the global time limit and starves the pool."

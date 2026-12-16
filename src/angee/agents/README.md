@@ -357,8 +357,10 @@ in queue order. After all closes and stops, each survivor reconciles once.
 ### Delivery and control
 
 Every public queue operation reserves at most the final pending head under
-the session lock. `agents.run_session(session_id, turn_id)` runs on the general
-worker and verifies the named head. A duplicated or delayed delivery cannot
+the session lock. `agents.run_session(session_id, turn_id)` verifies the named head.
+The [Jobs router](../jobs/README.md#workers-and-routing) sends turns to
+`celery-agents` (eight threads by default) or the general prefork worker
+when the lane is off. Both workers can drain earlier deliveries. A duplicated or delayed delivery cannot
 claim a successor. A legacy delivery with just the session id can still claim
 the head. A broker error leaves the committed post and its reservation intact.
 
@@ -687,6 +689,8 @@ delivers the next head and ACP refreshes within 30 seconds.
 
    ```sh
    angee --root "$ANGEE_ROOT" stop celery-worker celery-control
+   angee --root "$ANGEE_ROOT" stop celery-agents     # when present
+   angee --root "$ANGEE_ROOT" stop celery-bulk       # optional
    angee --root "$ANGEE_ROOT" stop celery-workflows  # optional
    angee --root "$ANGEE_ROOT" stop celery-queues     # optional
    angee --root "$ANGEE_ROOT" service list
@@ -845,6 +849,8 @@ delivers the next head and ACP refreshes within 30 seconds.
 
    ```sh
    angee --root "$ANGEE_ROOT" start celery-worker
+   angee --root "$ANGEE_ROOT" start celery-agents     # when present
+   angee --root "$ANGEE_ROOT" start celery-bulk       # optional
    angee --root "$ANGEE_ROOT" start celery-workflows  # optional
    angee --root "$ANGEE_ROOT" start celery-queues     # optional
    ```

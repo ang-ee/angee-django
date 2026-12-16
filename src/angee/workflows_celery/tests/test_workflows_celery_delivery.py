@@ -141,6 +141,18 @@ def test_only_cancellation_uses_control_for_workflow_sends(
     ]
 
 
+@pytest.mark.django_db(transaction=True)
+def test_redispatch_routes_to_workflow_queue(celery_scheduler, execution_actor, routed_tasks, settings):
+    workflow = load_workflow(document("entry"), actor=execution_actor)
+    run = WorkflowRun.objects.start(workflow, actor=execution_actor)
+    with system_context(reason="fixtures.load"):
+        StepRun.objects.filter(run=run).update(dispatched_at=Now() - timedelta(minutes=2))
+    routed_tasks.clear()
+    settings.ANGEE_WORKFLOW_QUEUE = "workflows"
+    assert CeleryScheduler().redispatch() == 1
+    assert routed_tasks == [("workflows.execute", "workflows")]
+
+
 class BulkEcho(MapEcho):
     """A bulk body that accepts no configuration."""
 

@@ -10,16 +10,32 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[Stage Celery lanes before routing](docs/howto/getstarted.md#stage-celery-lane-changes).**
+  Re-render existing stacks with `angee stack update` and
+  `--input celery_lane_routing=false` first. Verify subscriptions before
+  publishing and expand the general worker before retiring a lane.
+  Agents default to eight threads. Bulk stays off until explicitly enabled
+  after deploying drain-aware bridge sync (#807) everywhere. No migration.
+  `celery_queues` rejects empty entries, duplicates and all five reserved
+  names, including `workflows` even at zero workflow capacity.
+  Missing enabled lanes (`jobs.E003`) or declared live queues (`integrate.E005`)
+  block provision and stack startup. Blank session queues warn by backend.
+- **[Bridge recovery](src/angee/integrate/README.md)** preserves queued
+  occurrences across resends and gives abandoned attempts a new token.
+  An unfinished requested sync continues after a drain or timeout, even
+  while paused, without starting a new polling interval. No migration or
+  stack re-render is needed for the recovery changes.
 - **[Jobs routes by kind](src/angee/jobs/README.md#workers-and-routing).**
-  Addons register exact task names. Agent and bulk routing stay off by
-  default. Hosts with a workflow queue and no control lane now receive
+  Addons register exact task names. A host's own `CELERY_TASK_ROUTES`
+  disables kind routing unless it includes `angee.jobs.lanes.route`.
+  The workflow adapter's `workflow_queue()` and the agents, webforms and
+  workflow checklists autoconfig `settings(namespace)` hooks were removed.
+  Hosts with a workflow queue and no control lane now receive
   `workflows.tick` on `celery`. Restart beat to refresh stored routes.
   Workers refuse unsupported pools, incompatible subscriptions and insufficient
   declared stop grace for turns. Decision mail's final channel retry waits
   40 minutes. Redis visibility stays at 3,600 seconds.
-  No migration is required. Run `angee stack update` to trim and validate
-  extra queues and check live backend coverage. Remove reserved names from
-  `celery_queues` before upgrading.
+  No migration is required.
 - **[Workflow steps can declare a bulk workload](src/angee/workflows_celery/README.md).**
   Celery can route stream stages, rescans and archive execution to a separate
   prefork queue on initial delivery and recovery. If classification reads

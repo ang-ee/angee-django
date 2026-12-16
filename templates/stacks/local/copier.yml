@@ -228,6 +228,23 @@ celery_concurrency:
   validator: '{% if celery_concurrency < 1 %}Run at least one worker process.{% endif %}'
   help: Number of prefork processes of the shared Celery worker; each loads the whole application.
 
+celery_agents_concurrency:
+  type: int
+  default: 8
+  validator: '{% if celery_agents_concurrency < 0 or celery_agents_concurrency > 8 %}Choose between 0 and 8 agent threads.{% endif %}'
+  help: Agent worker threads. Zero uses the shared worker.
+
+celery_bulk_concurrency:
+  type: int
+  default: 0
+  validator: '{% if celery_bulk_concurrency < 0 %}Use a nonnegative bulk worker concurrency.{% endif %}'
+  help: Dedicated prefork processes for bulk work. Set to 1 only after deploying drain-aware bridge sync.
+
+celery_lane_routing:
+  type: bool
+  default: true
+  help: Route to dedicated workers. Disable while adding or removing agents, bulk or workflow capacity.
+
 celery_workflow_concurrency:
   type: int
   default: 0

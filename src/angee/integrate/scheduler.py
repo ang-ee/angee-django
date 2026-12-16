@@ -67,12 +67,15 @@ def enqueue_due_bridges(*, now: datetime | None = None) -> dict[str, int]:
                         .filter(pk=pk)
                         .first()
                     )
-                    if bridge is None or not bridge.admit_due_sync(now=timestamp):
+                    if bridge is None or (occurrence := bridge.admit_due_sync(now=timestamp)) is None:
                         skipped += 1
                         continue
                 try:
-                    bridge.request_sync(now=timestamp, persist=False)
+                    bridge.request_sync(now=occurrence, persist=False)
                 except Exception:
+                    # Only a fresh admission can be reset. A failed resend leaves older copies valid.
+                    if occurrence != timestamp:
+                        raise
                     with transaction.atomic():
                         reset = model._default_manager.lock_if_supported().filter(pk=pk).first()
                         if reset is not None and reset.sync_queue_token_matches(timestamp):

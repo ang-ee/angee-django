@@ -14,12 +14,16 @@ domain adapters own protocol parsing and ingest policy.
 | Adapter contract and bounded execution | [BridgeImpl](impl.py) and [stream driver](streams.py) |
 | Operator actions and inspection | [Console schema](schema.py), [Streams views](web/src/IntegrationStreams.tsx) and [Integration permissions](permissions.zed) |
 
-Manual requests and scheduled polls share `Bridge.mark_sync_queued` admission.
-A live sync lock or retained workflow run keeps its progress and declines a new
-task; a declined scheduled poll still claims its interval
-(`Bridge.admit_due_sync`). A stale syncing marker without either owner remains
-recoverable. Callers use `Bridge.request_sync`'s result to report whether they
-queued work.
+Manual requests and scheduled polls share locked admission on `Bridge`.
+A live sync lock or retained workflow run keeps ownership. After 300 seconds
+without an update the [scheduler](scheduler.py) resends a queued occurrence
+with the same token and workflow request key. The first delivery to start
+consumes it. An abandoned `SYNCING` attempt with no lock or run owner gets
+an interruption marker and a new token without claiming another interval.
+A completed attempt reporting `budget_exhausted` after a drain or timeout
+is due again immediately, even on a paused connection. Admission consumes
+that continuation. Finishing on a paused connection never starts an interval.
+`Bridge.request_sync` returns whether it queued work.
 `Integration.request_sync` requests every bridge capability of one integration
 and counts the syncs it queued.
 
