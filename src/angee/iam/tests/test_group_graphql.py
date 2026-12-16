@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 from django.apps import apps
-from rebac import memberships, roles, system_context
+from rebac import roles, system_context
 
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
@@ -20,6 +20,9 @@ pytestmark = pytest.mark.django_db
 LIST = "{ groups(order_by: [{name: asc}]) { id name } }"
 GET = "query($id: String!) { groups_by_pk(id: $id) { id name } }"
 CREATE = 'mutation { insert_groups_one(object: {name: "Sales"}) { id name } }'
+MEMBERS = "query($id: String!) { groups_by_pk(id: $id) { assignment_subject members { label subject } } }"
+ADD = "mutation($id: ID!, $s: String!) { add_group_member(group_id: $id, subject: $s) }"
+REMOVE = "mutation($id: ID!, $s: String!) { remove_group_member(group_id: $id, subject: $s) }"
 RENAME = 'mutation($id: String!) { update_groups_by_pk(pk_columns: {id: $id}, _set: {name: "Money"}) { name } }'
 
 
@@ -32,12 +35,13 @@ def console() -> Any:
 def people() -> dict[str, Any]:
     with system_context(reason="test setup"):
         ana = User.objects.create_user("ana")
+        bob = User.objects.create_user("bob")
         root = User.objects.create_user("root")
         finance = Group.objects.create(name="Finance")
         Group.objects.create(name="Legal")
-        memberships.grant(subject=ana, container=finance)
+        finance.members.add(ana)
         roles.grant(actor=root, role="angee/role:admin")
-    return {"ana": ana, "root": root, "finance": finance}
+    return {"ana": ana, "bob": bob, "root": root, "finance": finance}
 
 
 def run(schema: Any, query: str, user: Any, **variables: Any) -> Any:
@@ -86,3 +90,32 @@ def test_current_user_is_the_signed_in_user_or_null(people: dict[str, Any]) -> N
 
     assert result_data(run(public, query, people["ana"]))["current_user"] == {"username": "ana"}
     assert result_data(run(public, query, None))["current_user"] is None
+
+
+def members(console: Any, user: Any, group: Any) -> list[str]:
+    found = result_data(run(console, MEMBERS, user, id=group.sqid))["groups_by_pk"]
+    return [m["label"] for m in found["members"]]
+
+
+def test_admin_adds_and_removes_a_member(console: Any, people: dict[str, Any]) -> None:
+    root, bob, finance = people["root"], people["bob"], people["finance"]
+    bob_subject = f"auth/user:{bob.sqid}"
+
+    result_data(run(console, ADD, root, id=finance.sqid, s=bob_subject))
+    after_add = members(console, root, finance)
+    result_data(run(console, REMOVE, root, id=finance.sqid, s=bob_subject))
+
+    assert after_add == ["ana", "bob"]
+    assert members(console, root, finance) == ["ana"]
+
+
+def test_member_sees_members_but_cannot_change_them(console: Any, people: dict[str, Any]) -> None:
+    ana, bob, finance = people["ana"], people["bob"], people["finance"]
+
+    found = result_data(run(console, MEMBERS, ana, id=finance.sqid))["groups_by_pk"]
+    refused = run(console, ADD, ana, id=finance.sqid, s=f"auth/user:{bob.sqid}")
+
+    assert found["assignment_subject"] == f"auth/group:{finance.sqid}#member"
+    assert found["members"] == [{"label": "ana", "subject": f"auth/user:{ana.sqid}"}]
+    assert denied(refused)
+    assert members(console, people["root"], finance) == ["ana"]
