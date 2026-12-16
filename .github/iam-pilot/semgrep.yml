@@ -1,0 +1,54 @@
+rules:
+  - id: iam-inline-query-in-resolver
+    message: Inline query building in the GraphQL layer. Move it to a QuerySet/Manager method and call that.
+    severity: WARNING
+    languages: [python]
+    paths:
+      include: ["**/schema.py", "**/views*.py"]
+    patterns:
+      - pattern-either:
+          - pattern: $M.objects.$Q(...)
+          - pattern: $X.$Q(...).$R(...)
+      - metavariable-regex:
+          metavariable: $Q
+          regex: ^(filter|exclude|get|annotate|aggregate|values|values_list|update|delete|create|bulk_create|bulk_update|raw|extra|select_related|prefetch_related|order_by)$
+  - id: iam-orm-in-module-function
+    message: Module-level function queries the ORM. Put it on the Manager/QuerySet (or Model) instead.
+    severity: WARNING
+    languages: [python]
+    paths:
+      include: ["**/*.py"]
+      exclude: ["**/models.py", "**/migrations/**", "**/compose_migrations/**", "**/tests/**", "**/management/**"]
+    patterns:
+      - pattern-inside: |
+          def $F(...):
+            ...
+      - pattern-not-inside: |
+          class $C(...):
+            ...
+      - pattern-not-inside: |
+          class $C:
+            ...
+      - pattern-either:
+          - pattern: $X.objects.$Q(...)
+          - pattern: $X.$Q(...)
+      - metavariable-regex:
+          metavariable: $Q
+          regex: ^(filter|exclude|annotate|aggregate|select_for_update|bulk_create|bulk_update|raw|extra|get_or_create|update_or_create)$
+  - id: iam-bypass-save-or-raw-sql
+    message: Bypasses Model.save()/signals or uses raw SQL. Keep it inside a QuerySet/Manager method with a reason.
+    severity: WARNING
+    languages: [python]
+    paths:
+      include: ["**/*.py"]
+      exclude: ["**/models.py", "**/migrations/**", "**/compose_migrations/**", "**/tests/**"]
+    patterns:
+      - pattern-either:
+          - pattern: $X.filter(...).update(...)
+          - pattern: $M.objects.update(...)
+          - pattern: $X.bulk_create(...)
+          - pattern: $X.bulk_update(...)
+          - pattern: $X.raw(...)
+          - pattern: $X.extra(...)
+          - pattern: django.db.connection.cursor(...)
+          - pattern: django.db.models.expressions.RawSQL(...)
