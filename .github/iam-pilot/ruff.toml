@@ -11,3 +11,7 @@ max-complexity = 10
 [lint.per-file-ignores]
 "**/signals.py" = ["TID251"]
 "**/tests/**" = ["PLR0913","PLR0917","C90","PLC0415"]
+[lint.isort]
+# VS Code runs ruff from the IAM folder, where the repo's relative `src` paths
+# don't resolve. Name our own package so imports sort the same everywhere.
+known-first-party = ["angee"]
