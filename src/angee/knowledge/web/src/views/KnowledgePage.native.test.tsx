@@ -356,18 +356,20 @@ test("search can retry a request failure and shows available results if the vect
 test("the wiki lands on its vault's route and a vault link opens that vault in place", async () => {
   const f = fixture();
   await waitFor(() => expect(f.router.state.location.pathname).toBe("/knowledge/vaults/vlt_a"));
-  const picker = await screen.findByRole("combobox", { name: "Vault: Reference" });
+  await screen.findByRole("combobox", { name: "Vault: Reference" });
   const searchbox = screen.getByRole("searchbox", { name: "Search Knowledge" });
   fireEvent.change(searchbox, { target: { value: "Draft question" } });
 
   await act(async () => f.router.navigate({ to: "/knowledge/vaults/vlt_b" }));
-  await screen.findByRole("combobox", { name: "Vault: Research" });
+  const picker = await screen.findByRole("combobox", { name: "Vault: Research" });
+  const tree = await screen.findByRole("tree");
   await act(async () => f.router.navigate({ to: "/knowledge/pg_c" }));
   await screen.findByDisplayValue("Gamma");
   await act(async () => f.router.history.back());
-  // The same wiki page stays mounted across vault and page routes, with its draft.
+  // The same wiki page stays mounted across a vault's route and its pages, with its draft and navigator.
   expect((await screen.findByRole<HTMLInputElement>("searchbox", { name: "Search Knowledge" })).value).toBe("Draft question");
   expect(screen.getByRole("combobox", { name: "Vault: Research" })).toBe(picker);
+  expect(screen.getByRole("tree")).toBe(tree);
 });
 
 test("a filtered mount keeps the page-selection placeholder", async () => {
