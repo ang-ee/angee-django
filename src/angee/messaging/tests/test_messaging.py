@@ -2439,12 +2439,14 @@ def test_fragment_upsert_survives_oversized_text(channel: Any) -> None:
     """
 
     del channel
-    huge = "word " * 400_000  # ~2 MB, well past _SEARCH_MAX_BYTES
+    huge = "word " * 400_000  # ~2 MB, well past the search vector input bound
     with system_context(reason="test oversized fragment"):
         fragment = Fragment.objects.upsert(text=huge)
         again = Fragment.objects.upsert(text=huge)
+        fragment.refresh_from_db(fields=["search"])
     assert fragment.pk is not None
     assert again.pk == fragment.pk
+    assert (fragment.search is not None) == (connection.vendor == "postgresql")
 
 
 def test_ingest_rejects_oversized_message_metadata(channel: Any) -> None:

@@ -19,7 +19,7 @@ from pgvector.django import CosineDistance
 from rebac import system_context
 
 from angee.agents.models import InferenceModelUse
-from angee.base.search import SEARCH_CONFIG
+from angee.base.expressions import SEARCH_CONFIG
 from angee.knowledge.retrieval import (
     MAX_SEARCH_PAGE_SIZE,
     RetrievalBackend,

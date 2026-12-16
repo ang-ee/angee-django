@@ -4,12 +4,26 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from django.contrib.postgres.search import SearchVector
 from django.db import models
 from django.db.models.functions import SHA256
+
+from angee.base.serialization import strip_null_bytes
 
 if TYPE_CHECKING:
     from django.db.backends.base.base import BaseDatabaseWrapper
     from django.db.models.sql.compiler import SQLCompiler, _AsSqlType
+
+
+SEARCH_CONFIG = "simple"
+SEARCH_MAX_BYTES = 512 * 1024
+
+
+def search_vector(text: str) -> SearchVector:
+    """Index a UTF-8 prefix below PostgreSQL's vector size limit."""
+
+    bounded = strip_null_bytes(text).encode("utf-8")[:SEARCH_MAX_BYTES].decode("utf-8", errors="ignore")
+    return SearchVector(models.Value(bounded), config=SEARCH_CONFIG)
 
 
 class JSONArraySubquery(models.Subquery):

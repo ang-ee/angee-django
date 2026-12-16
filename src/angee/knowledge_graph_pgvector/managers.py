@@ -17,9 +17,9 @@ from rebac import system_context
 from semantic_text_splitter import MarkdownSplitter
 
 from angee.agents.models import InferenceModelUse
+from angee.base.expressions import search_vector
 from angee.base.managers import AngeeManager
 from angee.base.querysets import AngeeQuerySet
-from angee.base.search import search_vector
 from angee.jobs.enqueue import enqueue_task
 from angee.knowledge_graph_pgvector.checks import require_database
 from angee.knowledge_graph_pgvector.constants import (

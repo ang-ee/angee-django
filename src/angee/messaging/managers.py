@@ -48,7 +48,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.contrib.postgres.search import SearchQuery
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.mail import DNS_NAME, make_msgid
-from django.db import IntegrityError, NotSupportedError, models, transaction
+from django.db import IntegrityError, NotSupportedError, connections, models, transaction
 from django.db.models.deletion import ProtectedError
 from django.db.models.functions import MD5, Coalesce, Greatest
 from django.db.models.lookups import In
@@ -73,6 +73,7 @@ from rebac.field_visibility import mark_denied_fields
 from rebac.relation_loading import relation_actor
 from rebac.resources import model_resource_type
 
+from angee.base.expressions import SEARCH_CONFIG, search_vector
 from angee.base.fields.email import EmailField
 from angee.base.locks import task_locks_are_cross_process
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
@@ -97,7 +98,6 @@ from angee.base.querysets import (
     scoped_relation_read,
 )
 from angee.base.refs import generic_pointer_model, generic_pointer_target
-from angee.base.search import SEARCH_CONFIG, stamp_search_vector
 from angee.base.serialization import STRINGIFIED_JSON, canonical_json, strip_null_bytes
 from angee.base.signals import mute_changes, publish_change
 from angee.graphql.actions import ActionResult, ActionSelectionInput, many_actions, validate_action_selection
@@ -812,7 +812,9 @@ class FragmentManager[FragmentT: Fragment](_FragmentManagerBase[FragmentT]):
                 defaults={"text": text, "kind": kind, "created_by_id": created_by_id},
             )
             if created:
-                stamp_search_vector(self.model._base_manager.filter(pk=fragment.pk), text)
+                rows = self.model._base_manager.filter(pk=fragment.pk)
+                if connections[rows.db].vendor == "postgresql":
+                    rows.update(search=search_vector(text))
         return fragment
 
 
