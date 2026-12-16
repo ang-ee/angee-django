@@ -1,0 +1,69 @@
+{
+  "dynamicI18nKeyFamilies": [
+    {
+      "namespace": "operatorJobs",
+      "owner": "Workers coverage verdict",
+      "prefix": "status.",
+      "values": [
+        "certified",
+        "failed",
+        "unknown",
+        "stale"
+      ]
+    },
+    {
+      "namespace": "operatorJobs",
+      "owner": "Workers joined worker state",
+      "prefix": "worker.",
+      "values": [
+        "ok",
+        "missing",
+        "missingStale",
+        "draining",
+        "extra",
+        "duplicate",
+        "older_worker",
+        "worker_error",
+        "malformed"
+      ]
+    },
+    {
+      "namespace": "operatorJobs",
+      "owner": "JobsBeatState",
+      "prefix": "beat.state.",
+      "values": [
+        "missing",
+        "disabled",
+        "never_run",
+        "last_recorded_scheduling_attempt"
+      ]
+    },
+    {
+      "namespace": "operatorJobs",
+      "owner": "JobsInflightKey",
+      "prefix": "inflight.",
+      "values": [
+        "turns_pending",
+        "turns_pending_dispatched",
+        "turns_claimed",
+        "turns_awaiting_approval",
+        "turns_expired_unswept",
+        "turns_failed_recent_shutdown",
+        "turns_failed_recent_lost",
+        "turns_failed_recent_other",
+        "steps_ready",
+        "steps_ready_dispatched",
+        "steps_running",
+        "steps_past_deadline",
+        "attempts_failed_recent",
+        "attempts_repeat_interrupted",
+        "bridges_limit",
+        "bridges_queued",
+        "bridges_syncing",
+        "bridges_stale",
+        "bridges_failed_recent",
+        "unknown"
+      ]
+    }
+  ]
+}

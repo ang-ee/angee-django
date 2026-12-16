@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from enum import StrEnum
 from time import monotonic
 from typing import Any
 
@@ -76,6 +77,18 @@ def _read(deadline: float) -> Iterator[None]:
         yield
 
 
+class BeatState(StrEnum):
+    """Stable observation names with the existing jobs status text and JSON values."""
+
+    missing = "missing"
+    disabled = "disabled"
+    never_run = "never run"
+    last_recorded_scheduling_attempt = "last recorded scheduling attempt"
+
+    # The text command prints the observation dictionary.
+    __repr__ = str.__repr__
+
+
 def beat_sample() -> tuple[datetime, dict[str, dict[str, object]]]:
     """Read database time even with no periodic rows, in the same statement as the control entries."""
     entries = {
@@ -96,16 +109,16 @@ def beat_sample() -> tuple[datetime, dict[str, dict[str, object]]]:
     for i, (name, interval) in enumerate(entries.items()):
         last = data[f"last{i}"]
         if not data[f"present{i}"]:
-            beat[name] = {"state": "missing"}
+            beat[name] = {"state": BeatState.missing}
         elif not data[f"enabled{i}"]:
-            beat[name] = {"state": "disabled"}
+            beat[name] = {"state": BeatState.disabled}
         elif not last:
-            beat[name] = {"state": "never run"}
+            beat[name] = {"state": BeatState.never_run}
         else:
             age = (now - last).total_seconds()
             seconds = interval.total_seconds() if isinstance(interval, timedelta) else interval
             stale = isinstance(seconds, (int, float)) and age > seconds + 240
-            beat[name] = {"state": "last recorded scheduling attempt", "age_seconds": age, "stale": stale}
+            beat[name] = {"state": BeatState.last_recorded_scheduling_attempt, "age_seconds": age, "stale": stale}
     return now, beat
 
 

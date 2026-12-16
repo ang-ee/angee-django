@@ -125,7 +125,8 @@ beforeEach(() => {
   runtime = join(root, "runtime");
   web = join(root, "web");
   addon = join(root, "addon");
-  write(join(web, "package.json"), '{"dependencies":{}}');
+  // Keep the sibling addon outside Vite's default allowance even when TMPDIR is inside a workspace.
+  write(join(web, "package.json"), '{"dependencies":{},"workspaces":[]}');
   write(join(web, "index.html"), '<html><head></head><body><script type="module" src="/main.ts"></script></body></html>');
   write(join(web, "main.ts"), 'import appearance from "virtual:angee-appearance"; console.log(appearance);');
   write(join(addon, "package.json"), JSON.stringify({ name: "@demo/theme", exports: { "./themes": "./src/themes.mjs" } }));

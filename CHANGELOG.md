@@ -10,6 +10,16 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[Operator Workers](src/angee/operator_jobs/README.md).** The new
+  `angee.operator_jobs` bridge adds read-only worker coverage, queues,
+  in-flight counts, recent failures and beat history. Refresh releases the
+  request's idle database connection, keeps timed-out collectors visible and
+  uses a versioned cache. Only fresh observations can indicate draining.
+  The console uses enum codes for translated labels and shows **Unknown**
+  for unfamiliar codes. Regenerate console clients with the updated schema.
+  New full-profile projects include it. Existing hosts enable the addon,
+  update dependency locks and restart the application. No migration or
+  further stack re-render is needed once the worker layout is deployed.
 - **[Job maintenance reports](src/angee/jobs/README.md#maintenance-reports).**
   `jobs status` adds database time, beat history and in-flight counts.
   `--report quiesced` and `--report drained=<queue> --since <time>` list
