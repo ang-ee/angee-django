@@ -4461,7 +4461,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         """Return the handle ``source``'s identity statement on ``party`` cites: the one an adoption found them by."""
 
         handle_model = apps.get_model("parties", "Handle")
-        statements = party.statements.model
+        statements = self.handle_statements().model
         stated = (
             statements._base_manager.filter(
                 subject_id=party.pk,
@@ -4555,6 +4555,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         self,
         *parties: Any | None,
         parsed: ParsedContact | ParsedOrganization | None = None,
+        handle_ids: Iterable[int] = (),
     ) -> None:
         """Lock the mapped contact aggregates of ``parties`` before a caller rechecks or lands one.
 
@@ -4569,14 +4570,14 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         associations = apps.get_model("parties", "Party").objects
         rows = sorted((party for party in parties if party is not None), key=lambda row: row.pk)
         ids = [row.pk for row in rows]
-        handle_ids = (
-            set(associations.handle_statements().filter(subject_id__in=ids).values_list("handle_id", flat=True))
-            if ids
-            else set()
-        )
+        handles = set(handle_ids)
+        if ids:
+            handles.update(
+                associations.handle_statements().filter(subject_id__in=ids).values_list("handle_id", flat=True)
+            )
         if parsed is not None:
-            handle_ids.update(self.contact_handle_ids([parsed]))
-        associations.lock_identity_rows(party_ids=ids, handle_ids=handle_ids)
+            handles.update(self.contact_handle_ids([parsed]))
+        associations.lock_identity_rows(party_ids=ids, handle_ids=handles)
         if not rows:
             return
         employee = apps.get_model("parties", "RelationshipKind").employee()
@@ -4729,6 +4730,53 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             raise ValidationError("The prepared contact photo is no longer available.")
         return avatar
 
+    @staticmethod
+    def _contact_points(
+        parsed: ParsedContact | ParsedOrganization, through: Handle | None,
+    ) -> Iterator[tuple[str, str, str, str, bool]]:
+        """Yield the stored spelling, matching key and display fields for each contact point."""
+
+        handle_model = apps.get_model("parties", "Handle")
+        for platform, points in (("email", parsed.emails), ("phone", parsed.phones)):
+            for value, label, preferred in points:
+                normalized = handle_model.normalize_value(platform, value)
+                if through is not None and platform == through.platform and normalized == through.normalized_value:
+                    value = through.value
+                yield platform, value, normalized, label, preferred
+
+    def _lock_ingest_contact(
+        self,
+        target: Party | None,
+        parsed: ParsedContact | ParsedOrganization,
+        *,
+        linked: bool,
+        created_by_id: Any,
+        through: Handle | None = None,
+    ) -> None:
+        """Resolve mapped identities before taking any Party locks for this record.
+
+        A missing Handle has no row to lock. Inserting it can wait on the
+        unique key of another transaction whose commit needs a foreign-key
+        lock on a Party. Resolve or insert those exact identities inside
+        the record savepoint so a refused record leaves no Handle behind.
+        The locked claim verdict determines which display fields to write later.
+        """
+
+        if not linked:
+            self.lock_contact(target, parsed=parsed)
+            return
+        manager = apps.get_model("parties", "Handle").objects
+        identities = dict.fromkeys((platform, value) for platform, value, *_ in self._contact_points(parsed, through))
+        existing = manager.find_identities(identities)
+        missing = sorted(
+            (point for point in identities if point not in existing),
+            key=lambda point: (point[0], manager.model.spelling_key_of(*point) or point[1]),
+        )
+        ids = {handle.pk for handle in existing.values()}
+        for platform, value in missing:
+            ids.add(manager.upsert(platform=platform, value=value, created_by_id=created_by_id).pk)
+        self.lock_contact(target, parsed=parsed, handle_ids=ids)
+
     def _land_handles(
         self,
         party: Any,
@@ -4771,29 +4819,23 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             .values_list("handle__normalized_value", flat=True)
         )
         supported = []
-        for platform, points in (("email", parsed.emails), ("phone", parsed.phones)):
-            for value, label, preferred in points:
-                normalized = handle_model.normalize_value(platform, value)
-                if through is not None and platform == through.platform and normalized == through.normalized_value:
-                    value = through.value
-                claim = (platform, normalized) in claims
-                shown: dict[str, Any] = (
-                    {} if claim else {"display_name": display_name, "label": label, "is_preferred": preferred}
-                )
-                handle = handles.upsert(platform=platform, value=value, created_by_id=created_by_id, **shown)
-                mapped = {} if claim else {"label": label, "is_preferred": preferred}
-                dirty = [name for name, value in mapped.items() if getattr(handle, name) != value]
-                if dirty:
-                    for name in dirty:
-                        setattr(handle, name, mapped[name])
-                    handle.save(update_fields=(*dirty, "updated_at"))
-                confidence = self.model.CLAIM_CONFIDENCE if claim else 1.0
-                self.assert_handle(
-                    party, handle, asserted_by=source, link=link, evidence=[party], confidence=confidence
-                )
-                supported.append({"subject": party, "aspect": "handle", "handle": handle})
-                if platform == handle_model.Platform.EMAIL:
-                    landed.add(normalized)
+        for platform, value, normalized, label, preferred in self._contact_points(parsed, through):
+            claim = (platform, normalized) in claims
+            shown: dict[str, Any] = (
+                {} if claim else {"display_name": display_name, "label": label, "is_preferred": preferred}
+            )
+            handle = handles.upsert(platform=platform, value=value, created_by_id=created_by_id, **shown)
+            mapped = {} if claim else {"label": label, "is_preferred": preferred}
+            dirty = [name for name, value in mapped.items() if getattr(handle, name) != value]
+            if dirty:
+                for name in dirty:
+                    setattr(handle, name, mapped[name])
+                handle.save(update_fields=(*dirty, "updated_at"))
+            confidence = self.model.CLAIM_CONFIDENCE if claim else 1.0
+            self.assert_handle(party, handle, asserted_by=source, link=link, evidence=[party], confidence=confidence)
+            supported.append({"subject": party, "aspect": "handle", "handle": handle})
+            if platform == handle_model.Platform.EMAIL:
+                landed.add(normalized)
         for stating in (link, *replaces):
             party.statements.withdraw_unsupported(source, supported, aspect="handle", link=stating)
         return landed
@@ -4976,12 +5018,12 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             model = apps.get_model("parties", "Organization")
             target = self._linked_party(link, model)
             return self._ingest_organization(
-                parsed, link=link, created_by_id=created_by_id, target=target
+                parsed, link=link, created_by_id=created_by_id, target=target, linked=True,
             )
         target = self.contact_person(link)
         return self._ingest_contact(
             parsed, link=link, created_by_id=created_by_id, target=target, employer=employer,
-            contact_bound=contact_bound,
+            contact_bound=contact_bound, linked=True,
         )
 
     def _ingest_contact(
@@ -4997,13 +5039,16 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         adopts: bool = False,
         employer: Organization | None = None,
         contact_bound: bool = True,
+        linked: bool = False,
     ) -> Person:
         parsed = self.prepare_contact(parsed)
         people = apps.get_model("parties", "Person").objects
         source = link.asserting_source()
         pull = link.stream.direction == StreamDirection.PULL
         with transaction.atomic():
-            self.lock_contact(target, parsed=parsed)
+            if linked and target is not None:
+                through = self._adopted_through(target, source=source)
+            self._lock_ingest_contact(target, parsed, linked=linked, created_by_id=created_by_id, through=through)
             if adopts:
                 lookup = self.lookup_emails((value for value, _label, _preferred in parsed.emails), lookup=lookup)
             new = self._target_is_new(link, people.model, target, replaces=replaces, readmitted=adopts)
@@ -5023,7 +5068,8 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             if target is not None:
                 person.backdate_creation(parsed.created_at)
             parent = apps.get_model("parties", "Party")._base_manager.get(pk=person.pk)
-            through = through.canonical() if through is not None else self._adopted_through(parent, source=source)
+            if not linked:
+                through = through.canonical() if through is not None else self._adopted_through(parent, source=source)
             left = link.target if link.target_object_id and link.target_object_id != str(parent.pk) else None
             gone = left is not None and self.contact_people([link])[link.pk] is None
             if left is not None:
@@ -5158,13 +5204,14 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         link: RecordLink,
         created_by_id: Any,
         target: Organization | None,
+        linked: bool = False,
     ) -> Organization:
         parsed = self.prepare_contact(parsed)
         organizations = apps.get_model("parties", "Organization").objects
         name = parsed.display_name or parsed.legal_name
         source = link.asserting_source()
         with transaction.atomic():
-            self.lock_contact(target, parsed=parsed)
+            self._lock_ingest_contact(target, parsed, linked=linked, created_by_id=created_by_id)
             if self._target_is_new(link, organizations.model, target, readmitted=False):
                 raise ValidationError("Organizations are not matched yet: a record binds its own or a new one.")
             organization: Any = target or organizations.create(

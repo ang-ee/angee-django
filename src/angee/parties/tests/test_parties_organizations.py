@@ -618,6 +618,30 @@ def test_linked_company_relation_replaces_its_own_fallback_on_reference_pass(
         assert fallback.statements.current().get(link=link).status == "withdrawn"
 
 
+def test_linked_party_rolls_back_new_handles_when_a_contact_point_is_refused(
+    source: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    mapper = PartyFieldMapping()
+
+    with system_context(reason="tests.linked_party_rollback"):
+        channel = make_integration("linked-party-rollback", model=Channel)
+        stream = current_stream(channel, "contacts", kind=StreamKind.RECORD_REPLICA)
+        link = RecordLink.objects.observe(stream, "party")
+        email = "rollback@example.test"
+        with pytest.raises(ValidationError, match="value"):
+            mapper.apply_record(
+                {
+                    "kind": "person", "display_name": "Example", "tags": [],
+                    "work_email": email, "personal_email": "z" * 512 + "@example.test",
+                },
+                link=link, owner=channel.owner, config=None,
+            )
+        assert not Handle._base_manager.filter(value=email).exists()
+        link.refresh_from_db()
+        assert link.target is None
+
+
 def test_linked_organization_replays_stale_claims_below_the_competing_holds(
     source: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

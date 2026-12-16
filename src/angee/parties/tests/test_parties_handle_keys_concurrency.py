@@ -21,9 +21,17 @@ from rebac import system_context
 
 from angee.base.testing.locks import submit, wait_for_lock
 from angee.iam.testing import create_user
+from angee.integrate.states import StreamKind
+from angee.integrate.testing.records import current_stream, make_integration
+from angee.messaging.backends import ManualChannelBackend
 from angee.parties.managers import KeyRepair
+from angee.parties.mappings import PartyFieldMapping
+from angee.provenance.statements import SourceKind
 
+Address = apps.get_model("parties", "Address")
+Channel = apps.get_model("messaging", "Channel")
 Handle = apps.get_model("parties", "Handle")
+RecordLink = apps.get_model("integrate", "RecordLink")
 
 pytestmark = [
     pytest.mark.django_db(transaction=True),
@@ -124,6 +132,42 @@ def test_two_writers_of_two_spellings_of_one_new_address_make_one_handle() -> No
 
     assert landed.pk == held.pk
     assert list(Handle._base_manager.values_list("value", flat=True)) == ["Ada@Example.test"]
+
+
+@pytest.mark.parametrize("kind", ["person", "organization"])
+def test_linked_party_waits_for_a_new_handle_without_locking_its_party(
+    monkeypatch: pytest.MonkeyPatch, kind: str,
+) -> None:
+    """The handle inserter can check its deferred Party FK while the mapping waits on the spelling key."""
+
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    mapper = PartyFieldMapping()
+    values = {"kind": kind, "display_name": "Example", "tags": []}
+    with system_context(reason="tests.linked_party_lock_order"):
+        channel = make_integration("linked-party-lock-order", model=Channel)
+        stream = current_stream(channel, "contacts", kind=StreamKind.RECORD_REPLICA)
+        link = RecordLink.objects.observe(stream, "bound")
+        party = mapper.apply_record(values, link=link, owner=channel.owner, config=None)
+
+        def apply() -> Any:
+            return mapper.apply_record(
+                {**values, "email": "ada@example.test"},
+                link=RecordLink.objects.get(pk=link.pk),
+                owner=channel.owner,
+                config=None,
+            )
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with transaction.atomic():
+                held = Handle.objects.upsert(platform="email", value="Ada@Example.test")
+                # The database checks this reference at commit, after the contender reaches its lock wait.
+                Address.objects.create(party=party, street="1 Main Street")
+                contender, pid = submit(pool, apply)
+                wait_for_lock(pid, contender)
+            assert contender.result(timeout=10).pk == party.pk
+
+        handles = Handle._base_manager.filter(spelling_key="ada@example.test")
+        assert list(handles.values_list("pk", "party_id")) == [(held.pk, party.pk)]
 
 
 def _lockable(pk: Any) -> bool:
