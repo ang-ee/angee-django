@@ -12,6 +12,16 @@ from rebac import system_context
 
 from angee.agents.models import TurnStatus
 from angee.agents.protocol import turn_recovery_message
+from angee.jobs.tests.test_status import QUIET, status
+from angee.jobs.tests.test_status import broker as broker
+
+
+@pytest.mark.django_db(transaction=True)
+def test_pending_turn_blocks_quiesce_report(session, broker):
+    pending = session.post("SECRET-PROMPT")
+    code, data = status(*QUIET, check=False)
+    assert code == 1 and data["blockers"] == ["turns.pending: 1"]
+    assert pending.sqid in str(data["inflight"]["turns.pending"])
 
 
 @pytest.mark.django_db(transaction=True)

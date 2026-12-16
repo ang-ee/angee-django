@@ -405,9 +405,10 @@ def _maintenance(
     mode, separator, queue = report.partition("=")
     blockers: list[str] = []
     missing: list[str] = []
-    fences: list[str] = []
+    exempt = {JobKind.CONTROL, JobKind.LIVE}
+    fences = ["live bridge sessions keep running and are restarted by the reconciler"]
     if report == "quiesced":
-        fences = [
+        fences += [
             "Keep submissions, approval resumptions and workflow dispatch paused.",
             "Close ingress and wait for outstanding writes to commit.",
             "Django and beat are not observed.",
@@ -415,8 +416,8 @@ def _maintenance(
         if supplied:
             missing.append("Unexpected switch time")
     elif mode == "drained" and separator and queue:
-        fences = [
-            f"Restart Django and beat after {since.isoformat() if since else 'the switch'} "
+        fences += [
+            f"Restart every producer, including Django and beat, after {since.isoformat() if since else 'the switch'} "
             "with routing excluding the queue.",
             "Keep fallback consumers running.",
             "Repeat after broker restoration (visibility 3600 s) and a sweep cycle.",
@@ -443,14 +444,15 @@ def _maintenance(
             missing.append(f"{worker.node}: inconsistent active counts")
         if report == "quiesced":
             for task in reply.active:
-                if settings.ANGEE_JOB_KINDS.get(task.name) != JobKind.CONTROL:
+                if settings.ANGEE_JOB_KINDS.get(task.name) not in exempt:
                     blockers.append(f"{worker.node}: active {task.name} on {task.queue}")
             # v1 names only the first 50 active tasks and has no reserved names.
             for key, counts in reply.per_queue.items():
                 if counts.active > named[key] or counts.reserved:
+                    owners = evidence.by_queue.get(key)
                     if key == "?":
                         missing.append(f"{worker.node}: unknown delivery queue")
-                    elif evidence.by_queue.get(key) != {JobKind.CONTROL}:
+                    elif not owners or owners - exempt:
                         blockers.append(f"{worker.node}: active or reserved on {key}")
         elif queue:
             if queue in reply.routing.values():

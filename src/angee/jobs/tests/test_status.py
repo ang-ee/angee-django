@@ -660,17 +660,20 @@ def inventory(broker, settings, transactional_db):
 
 @pytest.mark.parametrize("args", [QUIET, DRAIN])
 @pytest.mark.parametrize("as_json", [False, True])
-def test_advisory_reports(inventory, args, as_json):
+def test_advisory_reports(inventory, args, as_json, settings, tmp_path):
+    settings.ANGEE_JOB_LAYOUT = None
+    args_from_render = ("--layout-from", write_render(tmp_path, LAYOUT))
     control = inventory.replies[1]["control@host"]
     control["active"] = [dict(name="tick", queue="control", started=None)]
     control["per_queue"]["control"] = dict(active=1, reserved=0, scheduled=1)
     inventory.channel._size.side_effect = lambda q: int(q == "celery")
-    code, output = status(*args, check=False, as_json=as_json)
+    code, output = status(*args, *args_from_render, check=False, as_json=as_json)
     assert code == 0
     text = str(output).lower()
     assert "no blocker observed in this sample" in text
     assert not any(word in text for word in ("safe", "quiesced", "drained", "certified"))
     assert "scheduled" in text and "ready" in text
+    assert "live bridge sessions keep running and are restarted by the reconciler" in text
     for word in (
         "django",
         "beat",
@@ -681,6 +684,23 @@ def test_advisory_reports(inventory, args, as_json):
         ),
     ):
         assert word in text
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_live_session_only_blocks_its_own_drain(inventory, settings, named):
+    settings.ANGEE_JOB_KINDS = {"integrate.run_bridge_session": "live"}
+    settings.ANGEE_JOB_EXPLICIT_QUEUES = {"live": f"{__name__}.live"}
+    settings.ANGEE_JOB_LAYOUT = LAYOUT + ";live=threads:live-session"
+    inventory.replies = replies(settings.ANGEE_JOB_LAYOUT)
+    worker = inventory.replies[-1]["live@host"]
+    worker["per_queue"]["live-session"] = dict(active=1, reserved=int(not named), scheduled=0)
+    if named:
+        worker["active"] = [dict(name="integrate.run_bridge_session", queue="live-session", started=None)]
+    code, data = status(*QUIET, check=False)
+    assert code == 0 and not data["blockers"]
+    if named:
+        assert "integrate.run_bridge_session" in str(data["workers"])
+    assert status("--report", "drained=live-session", "--since", SINCE, check=False)[0] == 1
 
 
 @pytest.mark.parametrize(

@@ -8,7 +8,8 @@ from django.utils import timezone
 from django.utils.module_loading import import_string
 from rebac import system_context
 
-from angee.workflows.states import AttemptResult, StepRunStatus
+from angee.workflows.runner import runner
+from angee.workflows.states import AttemptResult, RunStatus, StepRunStatus
 from angee.workflows.testing.drivers import load_workflow
 from angee.workflows.testing.steps import document
 
@@ -19,6 +20,39 @@ def test_other_scheduler(workflow_scheduler, settings, django_assert_num_queries
     with django_assert_num_queries(0):
         result = provider(now=timezone.now(), since=None)
     assert result.note == "steps are not Celery work"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("workflow_step_classes")
+def test_failed_run_preserves_dormant_sibling(celery_execution, settings):
+    actor, _ = celery_execution
+    workflow = load_workflow(
+        {
+            "nodes": {
+                "entry": {"step": "echo", "next": {"done": ["failure", "sibling"]}},
+                "failure": {"step": "reject"},
+                "sibling": {"step": "echo"},
+            }
+        },
+        key="dormant_sibling",
+        actor=actor,
+    )
+    run = apps.get_model("workflows", "WorkflowRun").objects.start(workflow, actor=actor)
+    steps = apps.get_model("workflows", "StepRun").system_queryset().filter(run=run)
+    assert runner.execute(steps.get(node_key="entry").pk)
+    assert steps.ready_for_delivery().filter(dispatches=1).count() == 2
+    assert runner.execute(steps.get(node_key="failure").pk)
+    run.refresh_from_db()
+    assert run.status == RunStatus.FAILED
+    assert runner.execute(steps.get(node_key="sibling").pk) is False
+    sibling = steps.get(node_key="sibling")
+    assert sibling.status == StepRunStatus.READY and sibling.dispatches == 1
+    assert not steps.ready_for_delivery().exists()
+
+    provider = import_string(settings.ANGEE_JOB_INFLIGHT["workflows_celery"])
+    evidence = {e.key: e for e in provider(now=timezone.now(), since=sibling.dispatched_at)}
+    assert (evidence["steps.ready_dispatched"].count, evidence["steps.ready_dispatched_before_switch"].count) == (0, 0)
+    assert not evidence["steps.ready_dispatched"].sample
 
 
 @pytest.mark.usefixtures("workflow_step_classes")

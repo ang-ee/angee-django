@@ -13,7 +13,10 @@ live in code docstrings.
 - **[Job maintenance reports](src/angee/jobs/README.md#maintenance-reports).**
   `jobs status` adds database time, beat history and in-flight counts.
   `--report quiesced` and `--report drained=<queue> --since <time>` list
-  blockers and manual fences. Exit 0 describes one sample only. Keep the
+  blockers and manual fences. Pass the current render with `--layout-from`.
+  Both reports exclude dormant READY steps on terminal runs. Live bridge
+  sessions remain visible without blocking a hold. Only a drain requires
+  valid bridge occurrence timestamps. Exit 0 describes one sample only. Keep the
   manual checks until all workers are upgraded and `angee stack update
   --template` has rendered the layout. Mixed versions give exit 2.
   No migration or additional re-render after the coverage rollout.

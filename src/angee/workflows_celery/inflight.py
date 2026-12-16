@@ -8,14 +8,14 @@ from django.db.models import Count, Max, Min, Q, Window
 from angee.jobs.inflight import SAMPLE_LIMIT, Evidence, NotApplicable, summarize
 from angee.jobs.kinds import JobKind
 from angee.workflows.scheduling import get_scheduler
-from angee.workflows.states import AttemptResult, StepRunStatus
+from angee.workflows.states import AttemptResult, RunStatus, StepRunStatus
 from angee.workflows_celery.delivery import CeleryScheduler
 
 _KINDS = frozenset({JobKind.WORKFLOW, JobKind.BULK})
 
 
 def steps(*, now: datetime, since: datetime | None) -> list[Evidence] | NotApplicable:
-    """A READY reservation can belong to either lane. Count it against both until redispatch."""
+    """Count READY reservations in active runs against both lanes, and every RUNNING claim."""
     if not isinstance(get_scheduler(), CeleryScheduler):
         return NotApplicable("steps are not Celery work")
     runs = apps.get_model("workflows", "StepRun")._base_manager
@@ -23,7 +23,9 @@ def steps(*, now: datetime, since: datetime | None) -> list[Evidence] | NotAppli
     sent = Q(dispatches__gt=0)
     before = sent & Q(dispatched_at__lte=since) if since else sent
     ready, ready_ids = summarize(
-        runs.filter(status=StepRunStatus.READY).order_by("-dispatches", "pk"),
+        runs.filter(status=StepRunStatus.READY)
+        .exclude(run__status__in=RunStatus.terminal_values())
+        .order_by("-dispatches", "pk"),
         "run",
         sent=Count("pk", filter=sent),
         oldest=Min("dispatched_at", filter=sent),

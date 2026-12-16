@@ -507,10 +507,13 @@ Upgrade angee-operator to v0.30.0 or later before re-rendering. The first
 stop still uses the old 10-second grace and, in process mode, group TERM.
 Pause new workflow dispatch as well. Keep these pauses and ingress closure
 in place through the hold. Using [host_manage](../../../docs/howto/getstarted.md#stage-celery-lane-changes)
-in the current provision environment, repeat the following observation.
+in the current provision environment, repeat the command for your runtime.
 
 ```sh
-host_manage jobs status --report quiesced
+# Process mode
+host_manage jobs status --report quiesced --layout-from "$ANGEE_ROOT/angee.yaml"
+# Docker with the read-only mount from host_manage
+host_manage jobs status --report quiesced --layout-from /angee.yaml
 ```
 
 Wait for **no blocker observed in this sample** and verify the printed
@@ -519,11 +522,28 @@ means work remains. Exit 2 means incomplete evidence. Ready depths and ETA
 deliveries are listed for follow-up. A waiting approval still requires the
 pause on resumptions. If another scheduler owns steps, check it separately.
 
-Until all workers understand the probe and the render carries
-`ANGEE_JOB_LAYOUT`, use the manual checks in the host shell for every
-installed addon. Mixed workers give exit 2. Use each model's
-`_base_manager` and wait for zero PENDING, RUNNING or STOPPING
-`agents.AgentTurn` rows and zero RUNNING `workflows.StepRun` rows.
+Live bridge sessions can keep running. The reconciler restarts them.
+On exit 2, including mixed workers or a render without `ANGEE_JOB_LAYOUT`,
+keep the manual checks as the gate. In the host shell, run each installed
+addon's query and wait for `False`. The first checks PENDING, RUNNING and
+STOPPING turns.
+
+```python
+from django.apps import apps
+from angee.agents.models import CLAIMED_TURN_STATUSES, TurnStatus
+
+AgentTurn = apps.get_model("agents", "AgentTurn")
+print(AgentTurn._base_manager.filter(status__in=(TurnStatus.PENDING, *CLAIMED_TURN_STATUSES)).exists())
+```
+
+```python
+from django.apps import apps
+from angee.workflows.states import StepRunStatus
+
+StepRun = apps.get_model("workflows", "StepRun")
+print(StepRun._base_manager.filter(status=StepRunStatus.RUNNING).exists())
+```
+
 The [workflow executor](../workflows/execution.py) commits a RUNNING claim
 before IO, whereas database steps settle in the claim transaction.
 

@@ -159,13 +159,18 @@ Keep the new gate only if both pass. Update the supported version here.
 ### Maintenance reports
 
 Use [host_manage](../../../docs/howto/getstarted.md#stage-celery-lane-changes)
-from the current provision environment. Plain status and the two reports
-include database time and [in-flight evidence](inflight.py). Addons append
+from the current provision environment. Pass the current render to both
+reports with `--layout-from "$ANGEE_ROOT/angee.yaml"` in process mode or
+`--layout-from /angee.yaml` with the read-only Docker mount.
+Plain status and the two reports include database time and
+[in-flight evidence](inflight.py). Addons append
 named providers to `ANGEE_JOB_INFLIGHT`. Each runs in its own transaction
 with a two-second PostgreSQL statement limit. If less than 2.5 seconds remain
 it is skipped as unknown. CLI samples show up to five pairs of public IDs.
 
-`recovery_behind` flags overdue claims or syncs eligible for stale recovery.
+`recovery_behind` flags overdue claims or unclaimed queued or syncing bridges
+whose last update was at least 300 seconds ago. The scheduler also checks
+discovery, lifecycle and desired state before recovery.
 Three or more interruptions of one step in 24 hours warrant investigation.
 Beat is a heuristic. Its last recorded scheduling attempt can lag and does
 not prove a send or successful recovery. `beat_stale` means the interval plus
@@ -183,11 +188,13 @@ Older workers can acknowledge accepted tasks before completion. Those tasks
 are unobservable on the broker and the reports exit 2.
 
 The [hold procedure](../agents/README.md#deploying-or-rolling-back-turn-leases)
-checks pending and claimed turns, running and dispatched READY steps, queued
-and active syncs, and active or reserved non-control jobs. Named active tasks
-use their declared kind. The worker gives only queue counts for reservations
-and active work beyond the first 50. Treat those as blockers outside the
-dedicated control queue. Ready counts and scheduled work remain visible.
+checks pending and claimed turns, all RUNNING steps, dispatched READY steps
+in active runs, and queued and active syncs. Named active tasks block the
+hold except for `control` and `live`. Live bridge sessions keep running and
+the reconciler restarts them. The worker gives only queue counts for
+reservations and active work beyond the first 50. These block the hold
+outside dedicated control and live queues. Ready counts and scheduled work
+remain visible. A drain still counts every delivery on the selected queue.
 
 ### Recovery after early acknowledgement
 
@@ -356,13 +363,21 @@ includes `ANGEE_JOB_LAYOUT` and all workers have been upgraded.
    subscriptions for `agents`, `bulk` and `workflows`. The old general worker
    consumes only `celery`, so `workflows` also loses coverage if the old
    template has no workflows worker.
-3. For each queue losing coverage, run the [report](#maintenance-reports)
-   in the refreshed environment, for example
-   `host_manage jobs status --report drained=bulk --since "$SWITCH_TIME"`.
+3. For each lane losing coverage, run the [report](#maintenance-reports)
+   in the refreshed environment. Replace `bulk` with the lane being retired
+   (`agents`, `bulk` or `workflows`). Use the command for your runtime.
+
+   ```sh
+   # Process mode
+   host_manage jobs status --report drained=bulk --since "$SWITCH_TIME" --layout-from "$ANGEE_ROOT/angee.yaml"
+   # Docker
+   host_manage jobs status --report drained=bulk --since "$SWITCH_TIME" --layout-from /angee.yaml
+   ```
+
    Check for remaining producer routes, ready or unacknowledged work and
    active, reserved or scheduled deliveries. Wait for PENDING turns and
-   dispatched READY steps stamped at or before the switch to be claimed
-   or reserved again under the new routing. Steps count against both
+   dispatched READY steps in active runs stamped at or before the switch
+   to be claimed or reserved again under the new routing. Steps count against both
    workflow and bulk lanes. A QUEUED bridge keeps its original occurrence
    on resend, so wait for a claim even if its update time advanced.
    Missing, malformed or offset-free occurrences make the sample incomplete.

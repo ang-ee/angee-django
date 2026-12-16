@@ -1381,7 +1381,7 @@ def test_bridge_inventory_resend_and_cutoff(bridge_inventory, capture_tasks, dja
         assert queued.oldest == old and bridge.sqid in str(queued.sample)
         assert result["bridges.syncing"].count == 2 and result["bridges.syncing"].blocks == {"quiesced"}
         assert result["bridges.stale"].count == 1 and result["bridges.stale"].recovery_behind
-        assert "eligible for stale recovery" in result["bridges.stale"].note
+        assert "unclaimed for 300 s" in result["bridges.stale"].note
         assert result["bridges.failed_recent"].count == 1
 
 
@@ -1393,6 +1393,9 @@ def test_bridge_inventory_unknown_token(bridge_inventory, token):
     )
     result = bridge_inventory(timezone.now(), timezone.now())
     assert result["bridges.queued_before_switch"].count is None and "SECRET-" not in str(result)
+    hold = bridge_inventory(timezone.now(), None)
+    assert hold["bridges.queued"].count == 1 and "bridges.queued_before_switch" not in hold
+    assert all(e.count is not None for e in hold.values())
 
 
 @pytest.mark.django_db

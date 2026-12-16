@@ -62,22 +62,32 @@ def inflight(*, now: datetime, since: datetime | None) -> list[Evidence]:
                 continue
             if oldest is None or stamp < oldest:
                 oldest = stamp
-            if since is None or stamp <= since:
+            if since is not None and stamp <= since:
                 before += 1
                 if len(before_ids) < SAMPLE_LIMIT:
                     before_ids.append(pair)
 
-    return [
+    evidence = [
         Evidence("bridges.queued", _BULK, queued, oldest, blocks=frozenset({"quiesced"}), sample=tuple(queued_ids)),
-        Evidence(
-            "bridges.queued_before_switch",
-            _BULK,
-            None if unknown else before,
-            oldest if before else None,
-            blocks=frozenset({"drained"}),
-            sample=tuple(before_ids),
-        ),
         Evidence("bridges.syncing", _BULK, syncing, blocks=frozenset({"quiesced"}), sample=tuple(syncing_ids)),
-        Evidence("bridges.stale", _BULK, stale, recovery_behind=True, note="eligible for stale recovery"),
+        Evidence(
+            "bridges.stale",
+            _BULK,
+            stale,
+            recovery_behind=True,
+            note=f"unclaimed for {(now - stale_before).total_seconds():g} s or longer",
+        ),
         Evidence("bridges.failed_recent", _BULK, failed),
     ]
+    if since is not None:
+        evidence.append(
+            Evidence(
+                "bridges.queued_before_switch",
+                _BULK,
+                None if unknown else before,
+                oldest if before else None,
+                blocks=frozenset({"drained"}),
+                sample=tuple(before_ids),
+            )
+        )
+    return evidence
