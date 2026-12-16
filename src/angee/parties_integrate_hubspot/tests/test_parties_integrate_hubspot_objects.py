@@ -21,9 +21,10 @@ from typing import Any
 import httpx2
 import pytest
 from django.apps import apps
-from django.db import connection, transaction
+from django.db import OperationalError, connection, transaction
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
+from psycopg.errors import DeadlockDetected
 from rebac import PermissionDenied, actor_context, system_context, to_subject_ref
 
 from angee.integrate.states import (
@@ -785,6 +786,25 @@ def test_a_projection_is_all_the_link_keeps_and_compares_and_the_mapping_is_hand
     assert read.source_hash == link.source_hash
     retained = _retained(link)
     assert [text for text in (SECRET, NOTED_AT, "hs_note_body", "hs_timestamp") if text in retained] == []
+
+
+def test_retry_after_finish_page_preserves_original_mapping_inputs(
+    hubspot: HubSpot, settings: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _register(settings, DigestNoteMapping)
+    sent = {"hs_note_body": SECRET, "hs_timestamp": NOTED_AT}
+    hubspot.server.add("notes", sent, modified=ago(days=1))
+    notes = _objects(hubspot, DigestNoteMapping)
+    finish = notes.backend.finish_page
+
+    def fail_once(*args: Any, **kwargs: Any) -> None:
+        finish(*args, **kwargs)
+        if len(RECEIVED) == 1:
+            raise OperationalError("cursor write deadlock") from DeadlockDetected()
+
+    monkeypatch.setattr(notes.backend, "finish_page", fail_once)
+    assert [page.count for page in notes.drain()] == [1]
+    assert [dict(record.properties) for record, _ in RECEIVED] == [sent, sent]
 
 
 def test_a_change_the_projection_hides_applies_nothing_and_one_it_shows_replays(

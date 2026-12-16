@@ -392,6 +392,19 @@ class FeedBackend(BridgeImpl, HttpClientMixin):
 
         return record.external_id if isinstance(record, RecordRefusal) else record.message.external_id
 
+    def prepare_page(self, stream: Any, page: StreamPage) -> None:
+        """Repair the feed horizon once per attempt, before record savepoints."""
+
+        self._landing_feed = self._feed_for_landing() if page.records else self.bridge
+
+    def _feed_for_landing(self) -> Any:
+        feed = self.bridge
+        if feed.live_since is None and feed.external_id and feed.discovery_ready:
+            # A robust on-commit receiver can fail after discovery committed.
+            with system_context(reason="posts.discovery.horizon"):
+                return feed.discovery_finished()
+        return feed
+
     def apply_record(self, stream: Any, record: ParsedPost | RecordRefusal) -> ApplyResult:
         """Land one record, with live classification independent of its stream."""
 
@@ -399,16 +412,12 @@ class FeedBackend(BridgeImpl, HttpClientMixin):
             raise SemanticError(record.code, details={"external_key": record.external_id})
         if not record.message.external_id:
             raise SemanticError("missing_external_id")
-        if self.bridge.live_since is None and self.bridge.external_id and self.bridge.discovery_ready:
-            # A robust on-commit receiver can fail after discovery committed.
-            # Repair before classification; NULL never makes backfilled records live.
-            with system_context(reason="posts.discovery.horizon"):
-                self.bridge.discovery_finished()
+        feed = self._landing_feed if stream is not None else self._feed_for_landing()
         (message,) = apps.get_model("messaging", "Message").posts.land(
-            self.bridge,
+            feed,
             [record],
-            owner_id=self.bridge.owner_id,
-            historical=self.bridge.is_historical(record),
+            owner_id=feed.owner_id,
+            historical=feed.is_historical(record),
             relations=False,
         )
         return ApplyResult(target=message)

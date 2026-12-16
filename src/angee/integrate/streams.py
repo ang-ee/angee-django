@@ -7,7 +7,7 @@ re-read by identity when supported; there is no durable work queue.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import nullcontext
 from contextvars import copy_context
@@ -16,12 +16,12 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from itertools import islice
-from time import monotonic
+from time import monotonic, sleep
 from typing import Any
 from urllib.parse import urlsplit
 
 from django.core.exceptions import ValidationError
-from django.db import DataError, close_old_connections, connection, connections, transaction
+from django.db import DataError, OperationalError, close_old_connections, connection, connections, transaction
 from django.utils import timezone
 from pydantic import ConfigDict, JsonValue, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
@@ -534,7 +534,7 @@ def advance_stream(
     transaction. Stream state is fenced after extraction.
     """
 
-    if connection.in_atomic_block:
+    if not transaction.get_autocommit():
         raise RuntimeError("Stream extraction must run outside a database transaction.")
     if page_bound < 1:
         raise ValueError("page_bound must be positive.")
@@ -557,7 +557,7 @@ def advance_stream(
             return reset_stream(stream, cursor=error.cursor)
         if page.resync_required:
             return reset_stream(stream, cursor={})
-        return _apply_page(stream, adapter, page, original_cursor=original_cursor)
+        return _apply_page(stream, adapter, page)
 
 
 def _apply_page(
@@ -565,7 +565,6 @@ def _apply_page(
     adapter: BridgeImpl,
     page: StreamPage,
     *,
-    original_cursor: dict[str, Any],
     advance_cursor: bool = True,
     reconcile_state: dict[str, Any] | None = None,
     force_apply: frozenset[str] = frozenset(),
@@ -579,8 +578,8 @@ def _apply_page(
     moved during extraction is.
     """
 
-    reapply = reapply or {}
-
+    if not transaction.get_autocommit():
+        raise RuntimeError("Page application must own its database transaction.")
     page = replace(page, cursor=_validated_cursor(page.cursor))
     adopting = stream.adopts_baseline()
     links = stream.links.model.objects
@@ -624,12 +623,62 @@ def _apply_page(
                     unsent = stopped
                     break
                 bases = link.sync_precondition
-                result: WriteBackResult | SemanticError
+                response: WriteBackResult | SemanticError
                 try:
-                    result = adapter.write_back(link, record.projection, expected_version=link.remote_version)
+                    response = adapter.write_back(link, record.projection, expected_version=link.remote_version)
                 except RemoteRejected as error:
-                    result = error
-                written[record.external_key] = (bases, result)
+                    response = error
+                written[record.external_key] = (bases, response)
+
+    deadline = sync_deadline()
+    committed = False
+
+    def mark_committed() -> None:
+        nonlocal committed
+        committed = True
+
+    retry_delays = iter((0.025, 0.050))
+    while True:
+        try:
+            result = _commit_page(
+                stream, adapter, page, evidence_rows=evidence_rows, written=written, held=held,
+                unsent=unsent, mark_committed=mark_committed, advance_cursor=advance_cursor,
+                reconcile_state=reconcile_state, force_apply=force_apply, reapply=reapply or {}, adopting=adopting,
+            )
+        except OperationalError as error:
+            if committed or getattr(error.__cause__, "sqlstate", None) not in {"40P01", "40001"}:
+                raise
+            delay = next(retry_delays, None)
+            if delay is None or (deadline is not None and monotonic() + delay >= deadline):
+                raise
+            sleep(delay)
+            if deadline is not None and monotonic() >= deadline:
+                raise
+        else:
+            if unsent is not None:
+                raise unsent
+            return result
+
+
+def _commit_page(
+    stream: Any,
+    adapter: BridgeImpl,
+    page: StreamPage,
+    *,
+    evidence_rows: Any,
+    written: Mapping[str, tuple[dict[str, Any], WriteBackResult | SemanticError]],
+    held: set[str],
+    unsent: IntegrationError | None,
+    mark_committed: Callable[[], None],
+    advance_cursor: bool,
+    reconcile_state: dict[str, Any] | None,
+    force_apply: frozenset[str],
+    reapply: Mapping[str, Mapping[str, Any]],
+    adopting: bool,
+) -> PageResult:
+    """Fence and settle one attempt using only the captured transport results."""
+
+    links = stream.links.model.objects
     count = 0
     failures: list[str] = []
     applied: list[ApplyResult] = []
@@ -642,8 +691,10 @@ def _apply_page(
     with (
         changeset(fresh=True, activity="pull", origin=stream),
         exempt_from_discovery() if written else nullcontext(),
-        transaction.atomic(),
+        transaction.atomic(durable=True),
     ):
+        # Run first so an on-commit failure cannot replay already committed work.
+        transaction.on_commit(mark_committed)
         current_changeset(record=True)
         locked = type(stream).objects.lock_current(stream, fenced_to=stream)
         adapter.prepare_page(locked, page)
@@ -837,8 +888,6 @@ def _apply_page(
                 exhausted=page.exhausted,
                 cursor_expires_at=page.cursor_expires_at,
             )
-    if unsent is not None:
-        raise unsent
     hashes = [record.source_hash for record in page.records] if locked.kind == StreamKind.RECORD_REPLICA else []
     progress = canonical_json_sha256([locked.generation, page.cursor, hashes])
     return PageResult(locked, count, page.exhausted, tuple(failures), progress=progress, appeared=appeared)
@@ -1072,7 +1121,7 @@ def reconcile_stream(stream: Any, adapter: BridgeImpl, *, page_bound: int = 100,
     stream (SyncStreamManager.bump_generation) drops it.
     """
 
-    if connection.in_atomic_block:
+    if not transaction.get_autocommit():
         raise RuntimeError("Remote enumeration must run outside a database transaction.")
     if page_bound < 1:
         raise ValueError("page_bound must be positive.")
@@ -1128,7 +1177,6 @@ def reconcile_stream(stream: Any, adapter: BridgeImpl, *, page_bound: int = 100,
                 locked,
                 adapter,
                 page,
-                original_cursor=original_cursor,
                 advance_cursor=False,
                 reconcile_state=state,
             ).stream
@@ -1147,7 +1195,6 @@ def reconcile_stream(stream: Any, adapter: BridgeImpl, *, page_bound: int = 100,
                     locked,
                     adapter,
                     page,
-                    original_cursor=original_cursor,
                     advance_cursor=False,
                     reconcile_state=next_state,
                 ).stream
@@ -1214,7 +1261,7 @@ def begin_stream_cycle(
     Conflicts require explicit resolution. Event feeds have no replica rescan.
     """
 
-    if connection.in_atomic_block:
+    if not transaction.get_autocommit():
         raise RuntimeError("Stream rescan must run outside a database transaction.")
     if page_bound < 1:
         raise ValueError("page_bound must be positive.")
@@ -1271,7 +1318,6 @@ def begin_stream_cycle(
             stream,
             adapter,
             StreamPage(records, original_cursor, exhausted=False),
-            original_cursor=original_cursor,
             advance_cursor=False,
             force_apply=force_apply,
             reapply=reapply,

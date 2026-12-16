@@ -17,7 +17,7 @@ from angee.integrate.constants import DISCOVERY_TASK, DISCOVERY_TASK_EXPIRES, EN
 from angee.integrate.models import Bridge
 from angee.integrate.registry import models_with
 from angee.integrate.session_runner import run_bridge_session_job
-from angee.integrate.sync_runner import run_bridge_sync_job
+from angee.integrate.sync_runner import SyncAdmissionError, run_bridge_sync_job
 from angee.jobs.scheduler import periodic_now
 
 logger = logging.getLogger(__name__)
@@ -45,7 +45,7 @@ def _flag_shutdown(**_kwargs: Any) -> None:
 
 @shared_task(
     name="integrate.sync_bridge_now",
-    autoretry_for=(Exception,),
+    autoretry_for=(SyncAdmissionError,),
     retry_backoff=True,
     retry_kwargs={"max_retries": 3},
 )

@@ -8,8 +8,9 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
+from celery.exceptions import Retry
 from django.apps import apps
-from django.db import close_old_connections, connection, connections, transaction
+from django.db import OperationalError, close_old_connections, connection, connections, transaction
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from hypothesis import settings
@@ -840,6 +841,80 @@ def test_stale_bridge_sync_task_payload_is_skipped(
     assert not bridge.sync_streams.model.objects.current_for_bridge(bridge, "records").exists()
     assert bridge.sync_stage == Bridge.SyncStage.QUEUED
     assert bridge.sync_progress == {"queued_at": second.isoformat()}
+
+
+@pytest.mark.parametrize("superseded", [False, True])
+def test_bridge_sync_retries_rolled_back_admission(
+    db: None, monkeypatch: pytest.MonkeyPatch, superseded: bool,
+) -> None:
+    now = timezone.now()
+    monkeypatch.setattr("angee.integrate.models.enqueue_task", lambda *_args, **_kwargs: None)
+    with system_context(reason="fixtures.load"):
+        bridge = make_integration("retry-admission", model=SchedulerBridge, config={"items": 9})
+    assert bridge.request_sync(now=now)
+
+    def fail_start(row: SchedulerBridge, **kwargs: Any) -> bool:
+        started = mark_started(row, **kwargs)
+        assert started and not row.sync_queue_token_matches(now)
+        raise OperationalError("database admission failed")
+
+    def retry(*, exc: Exception, **_kwargs: Any) -> None:
+        assert isinstance(exc, integrate_sync_runner.SyncAdmissionError)
+        raise Retry()
+
+    mark_started = SchedulerBridge.mark_sync_started
+    with monkeypatch.context() as patch:
+        patch.setattr(SchedulerBridge, "mark_sync_started", fail_start)
+        patch.setattr(integrate_tasks.sync_bridge_now, "retry", retry)
+        with pytest.raises(Retry):
+            integrate_tasks.sync_bridge_now(bridge._meta.label_lower, bridge.pk, now.isoformat())
+
+    bridge.refresh_from_db()
+    assert bridge.sync_queue_token_matches(now)
+    if superseded:
+        newer = now + timedelta(seconds=1)
+        assert bridge.request_sync(now=newer)
+    starts = []
+
+    def admit_once(row: SchedulerBridge, **kwargs: Any) -> bool:
+        starts.append(row.pk)
+        return mark_started(row, **kwargs)
+
+    monkeypatch.setattr(SchedulerBridge, "mark_sync_started", admit_once)
+    result = integrate_tasks.sync_bridge_now(bridge._meta.label_lower, bridge.pk, now.isoformat())
+    assert starts == ([] if superseded else [bridge.pk])
+
+    bridge.refresh_from_db()
+    if superseded:
+        assert result == {"ok": True, "items": 0, "skipped": True, "stale": True}
+        assert bridge.sync_queue_token_matches(newer)
+    else:
+        assert result == {"ok": True, "items": 9, "skipped": False}
+        assert bridge.sync_stage == Bridge.SyncStage.COMPLETED
+
+
+def test_bridge_sync_does_not_retry_a_failed_admitted_task(db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    now = timezone.now()
+    monkeypatch.setattr("angee.integrate.models.enqueue_task", lambda *_args, **_kwargs: None)
+    with system_context(reason="fixtures.load"):
+        bridge = make_integration("failed-admitted-sync", model=SchedulerBridge)
+    assert bridge.request_sync(now=now)
+
+    def fail_sync(row: SchedulerBridge) -> int:
+        assert row.sync_stage == Bridge.SyncStage.SYNCING
+        raise OperationalError("database failed after admission")
+
+    def unexpected_retry(**_kwargs: Any) -> None:
+        pytest.fail("The admitted task's queue token has already been consumed.")
+
+    monkeypatch.setattr(SchedulerBridge, "sync", fail_sync)
+    monkeypatch.setattr(integrate_tasks.sync_bridge_now, "retry", unexpected_retry)
+    with pytest.raises(OperationalError, match="database failed after admission"):
+        integrate_tasks.sync_bridge_now(bridge._meta.label_lower, bridge.pk, now.isoformat())
+
+    bridge.refresh_from_db()
+    assert bridge.sync_stage == Bridge.SyncStage.FAILED
+    assert not bridge.sync_queue_token_matches(now)
 
 
 @pytest.mark.django_db(transaction=True)

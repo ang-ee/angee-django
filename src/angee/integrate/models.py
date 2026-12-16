@@ -5155,6 +5155,11 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
             return SyncDispatch.DISPATCHED
         if not self.mark_sync_started(now=now):
             raise IntegrationError(_DISCOVERY_REQUIRED_MESSAGE)
+        return self.run_started_sync()
+
+    def run_started_sync(self) -> int | SyncDispatch:
+        """Execute an admitted sync and report its outcome without consuming another token."""
+
         try:
             with progress_bridge_context(self):
                 result = self.sync()

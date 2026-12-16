@@ -13,15 +13,17 @@ table) and feed backend live in ``tests.conftest``.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
 from django.apps import apps
-from django.db import connection
+from django.core.exceptions import ValidationError
+from django.db import OperationalError, connection
 from django.test.utils import CaptureQueriesContext
+from psycopg.errors import DeadlockDetected
 from rebac import (
     RelationshipTuple,
     actor_context,
@@ -34,6 +36,7 @@ from rebac import (
 from angee.base.testing.tables import store_column
 from angee.iam.testing import create_platform_admin, create_user
 from angee.integrate import scheduler
+from angee.integrate.streams import ApplyResult, StreamPage
 from angee.integrate.testing.records import make_integration
 from angee.messaging.backends import ParsedHandle, ParsedMessage, ParsedPart
 from angee.posts.backends import ParsedMetrics, ParsedPost, ParsedReaction
@@ -435,6 +438,50 @@ def test_feed_sync_overlays_post_metrics_and_public_payload(posts_tables: None) 
     # The public payload folds onto the shared messaging rows (same-row extension).
     assert message.is_original_post is True
     assert thread.subject_url == "https://youtu.be/p1"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("failure_at", ["page", "record"])
+def test_feed_landing_repairs_discovery_horizon_across_rollbacks(
+    posts_tables: None, monkeypatch: pytest.MonkeyPatch, failure_at: str,
+) -> None:
+    feed = _feed()
+    horizon = _AT - timedelta(minutes=1)
+    attempts = []
+    with system_context(reason="test lost discovery receiver"):
+        feed.external_id = "chan-1"
+        feed.discovery_completed_at = horizon
+        feed.live_since = None
+        feed.save(update_fields=("external_id", "discovery_completed_at", "live_since"))
+    StubFeedBackend.queue(feed, [_post("first"), _post("second")])
+
+    apply_record = StubFeedBackend.apply_record
+    finish_page = StubFeedBackend.finish_page
+
+    def apply_with_refusal(backend: StubFeedBackend, stream: Any, record: ParsedPost) -> ApplyResult:
+        result = apply_record(backend, stream, record)
+        if failure_at == "record" and record.message.external_id == "first":
+            raise ValidationError("refuse the first record")
+        return result
+
+    def finish_with_deadlock(
+        backend: StubFeedBackend, stream: Any, page: StreamPage, outcomes: Sequence[ApplyResult],
+    ) -> None:
+        finish_page(backend, stream, page, outcomes)
+        attempts.append(stream.pk)
+        if failure_at == "page" and len(attempts) == 1:
+            raise OperationalError("injected page deadlock") from DeadlockDetected("retry the page")
+
+    monkeypatch.setattr(StubFeedBackend, "apply_record", apply_with_refusal)
+    monkeypatch.setattr(StubFeedBackend, "finish_page", finish_with_deadlock)
+    with system_context(reason="test feed sync horizon"):
+        assert feed.sync() == (2 if failure_at == "page" else 1)
+        feed.refresh_from_db()
+
+    assert feed.live_since == horizon
+    assert len(attempts) == (2 if failure_at == "page" else 1)
+    expected = {"first", "second"} if failure_at == "page" else {"second"}
+    assert set(Message._base_manager.filter(channel_id=feed.pk).values_list("external_id", flat=True)) == expected
 
 
 @pytest.mark.django_db

@@ -26,7 +26,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 from math import isfinite
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 from django.apps import apps
 from django.conf import settings
@@ -142,15 +142,18 @@ class Feed(Composable, metaclass=RebacModelBase, inherits="messaging.Channel"):
 
         return self.probe_credential()
 
-    def discovery_finished(self) -> None:
-        """Stamp once after discovery, also called by landing to recover a lost receiver."""
+    def discovery_finished(self) -> Self:
+        """Stamp the discovery horizon and return the row for immediate use by the caller."""
 
         with transaction.atomic():
             row = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
             if row.live_since is None:
                 row.live_since = row.discovery_completed_at or timezone.now()
                 row.save(update_fields=("live_since", "updated_at"))
-            self.live_since = row.live_since
+            # The bound feed can outlive a rolled-back landing attempt.
+            horizon = row.live_since
+            transaction.on_commit(lambda: setattr(self, "live_since", horizon))
+        return row
 
     def is_historical(self, record: Any) -> bool:
         """Classify each post independently while history and live streams overlap."""

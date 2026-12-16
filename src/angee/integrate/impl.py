@@ -306,8 +306,9 @@ class BridgeImpl(IntegrationImpl):
     def prepare_page(self, stream: Any, page: StreamPage) -> None:
         """Lock the page's complete identity/target set before record savepoints.
 
-        This optional hook runs inside the page transaction: database work only,
-        in a canonical order. Fetch all remote facts during extraction.
+        This optional hook runs inside each page transaction attempt: database
+        work only, in a canonical order. Recreate any attempt-local adapter state
+        here. Fetch all remote facts during extraction.
         """
 
     def on_revalidated(self, stream: Any, links: Sequence[Any]) -> None:
@@ -337,10 +338,10 @@ class BridgeImpl(IntegrationImpl):
     def finish_page(self, stream: Any, page: StreamPage, outcomes: Sequence[ApplyResult]) -> None:
         """Finish domain batch relationships before the page cursor commits.
 
-        Runs once per page inside the page transaction, after the driver has decided
-        every record of the page; each applied record's link is already promoted.
-        ``outcomes`` are the applied records' results in page order. The cursor has
-        not advanced yet, so a raise here rolls the whole page back.
+        Runs inside each page transaction attempt, after the driver has decided
+        every record and promoted each applied record's link. ``outcomes`` lists
+        the applied results in page order. A raise here rolls the whole attempt
+        back. Perform database work only and register any external effects for commit.
         """
 
     def local_changes(self, stream: Any, *, keys: frozenset[str] | None = None) -> Iterable[LocalChange]:

@@ -46,6 +46,7 @@ from time import monotonic
 from typing import Any, ClassVar
 
 from django.apps import apps
+from django.db import transaction
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from angee.base.implementations import ImplBase, resolve_all_impl_classes, resolve_impl_class
@@ -729,9 +730,9 @@ class HubSpotDirectoryBackend(DirectoryBackend):
         return ApplyResult(target=target, mapped_payload=payload, dependency_digest=record.dependency_digest)
 
     def finish_page(self, stream: Any, page: StreamPage, outcomes: Sequence[ApplyResult]) -> None:
-        """Drop what HubSpot sent for the page's records, once the page is applied: nothing outlives its pass."""
+        """Retain the original provider values until this attempt commits."""
 
-        self._sent = {}
+        transaction.on_commit(self._sent.clear)
         super().finish_page(stream, page, outcomes)
 
     def on_absent(self, stream: Any, links: Sequence[Any]) -> dict[Any, ApplyResult] | None:

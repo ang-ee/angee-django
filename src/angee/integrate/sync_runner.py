@@ -7,13 +7,17 @@ from datetime import datetime
 from typing import Any
 
 from django.apps import apps
-from django.db import transaction
+from django.db import OperationalError, transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rebac import system_context
 
 from angee.integrate.models import Bridge
 from angee.integrate.sync import SyncDispatch
+
+
+class SyncAdmissionError(OperationalError):
+    """Database admission failed before it could consume a queued sync's token."""
 
 
 def run_bridge_sync_job(
@@ -28,23 +32,36 @@ def run_bridge_sync_job(
     now = _parse_timestamp(timestamp)
     model = _bridge_model(model_label)
     with system_context(reason="integrate.bridge_sync_job"), ExitStack() as locks:
-        with transaction.atomic():
-            bridge = model._default_manager.lock_if_supported().get(pk=pk)
-            if not bridge.discovery_ready:
-                return {"ok": False, "items": 0, "skipped": True, "reason": "connection-not-ready"}
-            if require_queue_token and not bridge.sync_queue_token_matches(now):
-                return {"ok": True, "items": 0, "skipped": True, "stale": True}
-            acquired = locks.enter_context(bridge.sync_lock())
-            if not acquired:
-                # The holder owns this bridge; this run declines. Clear our own queue
-                # claim so the stale-queue recovery stops re-queuing a row nobody will
-                # ever pick up — a live session holds the lock for its whole life.
-                bridge.release_sync_queue(now=now)
-                return {"ok": True, "items": 0, "skipped": True}
-            if require_queue_token and not bridge.sync_is_dispatched:
+        committed = False
+
+        def mark_committed() -> None:
+            nonlocal committed
+            committed = True
+
+        try:
+            with transaction.atomic():
+                if require_queue_token:
+                    transaction.on_commit(mark_committed)
+                bridge = model._default_manager.lock_if_supported().get(pk=pk)
+                if not bridge.discovery_ready:
+                    return {"ok": False, "items": 0, "skipped": True, "reason": "connection-not-ready"}
+                if require_queue_token and not bridge.sync_queue_token_matches(now):
+                    return {"ok": True, "items": 0, "skipped": True, "stale": True}
+                acquired = locks.enter_context(bridge.sync_lock())
+                if not acquired:
+                    # A live session holds the lock indefinitely. Clear our own claim so
+                    # stale-queue recovery does not keep enqueuing work nobody can pick up.
+                    bridge.release_sync_queue(now=now)
+                    return {"ok": True, "items": 0, "skipped": True}
+                dispatched = bridge.sync_is_dispatched
                 # Consume the token before another delivery can decline and clear it.
-                bridge.mark_sync_started(now=now)
-        items = bridge.run_sync(now=now)
+                if not dispatched and not bridge.mark_sync_started(now=now):
+                    return {"ok": False, "items": 0, "skipped": True, "reason": "connection-not-ready"}
+        except OperationalError as error:
+            if not require_queue_token or committed:
+                raise
+            raise SyncAdmissionError("Database failure while admitting a queued bridge sync.") from error
+        items = SyncDispatch.DISPATCHED if dispatched else bridge.run_started_sync()
     if items is SyncDispatch.DISPATCHED:
         return {"ok": True, "items": 0, "skipped": False, "dispatched": True}
     return {"ok": True, "items": items, "skipped": False}
@@ -80,4 +97,4 @@ def _parse_timestamp(value: str | datetime | None) -> datetime:
     return timestamp
 
 
-__all__ = ["run_bridge_sync_job"]
+__all__ = ["SyncAdmissionError", "run_bridge_sync_job"]

@@ -27,6 +27,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
+from psycopg import errors as pg_errors
 from rebac import system_context
 
 from angee.base.json import canonical_json
@@ -1664,6 +1665,84 @@ def test_finish_page_runs_after_every_applied_link_is_promoted(stream_bridge: Ch
     assert seen == [("a", True), ("b", True)]
     stream.refresh_from_db()
     assert stream.cursor == {"offset": 2}
+
+
+@pytest.mark.parametrize(
+    ("failure_at", "sqlstate", "attempts", "committed"),
+    [
+        ("finish", "40P01", 2, True),
+        ("commit", "40001", 2, True),
+        ("every_attempt", "40P01", 3, False),
+        ("finish", "55P03", 1, False),
+        ("on_commit", "40001", 1, True),
+    ],
+)
+def test_page_retry_replays_only_rolled_back_database_attempts(
+    stream_bridge: Channel,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_at: str,
+    sqlstate: str,
+    attempts: int,
+    committed: bool,
+) -> None:
+    stream = current_stream(
+        stream_bridge, "records", kind=StreamKind.RECORD_REPLICA, direction=StreamDirection.BIDIRECTIONAL
+    )
+    local = RecordLink.objects.observe(stream, "local")
+    RecordLink.objects.promote(local, source_payload={}, source_hash="base", mapped_payload={}, remote_version="v1")
+    SyncStream.objects.advance(stream, {}, exhausted=True)
+    records = (
+        RecordChange("local", {}, "base", "v1", mapped_payload={}, projection={"name": "local edit"}),
+        RecordChange("remote", {"name": "new"}, "new", mapped_payload={"name": "new"}),
+    )
+    prepared = []
+    effects = []
+
+    def fail() -> None:
+        raise OperationalError("page database failure") from pg_errors.lookup(sqlstate)("injected")
+
+    class RetryAdapter(MemoryAdapter):
+        def prepare_page(self, stream: Any, page: StreamPage) -> None:
+            prepared.append(stream.pk)
+            assert not AppliedRecord.objects.exists()
+            assert RecordLink.objects.get(pk=local.pk).remote_version == "v1"
+
+        def finish_page(self, stream: Any, page: StreamPage, outcomes: Sequence[ApplyResult]) -> None:
+            assert [outcome.bound_target.key for outcome in outcomes] == ["remote"]
+            transaction.on_commit(lambda: effects.append(stream.pk))
+            if failure_at == "on_commit":
+                transaction.on_commit(fail)
+            elif failure_at == "every_attempt" or (failure_at == "finish" and len(prepared) == 1):
+                fail()
+
+    if failure_at == "commit":
+        commit = connection.commit
+
+        def fail_first_commit() -> None:
+            if len(prepared) == 1:
+                fail()
+            commit()
+
+        monkeypatch.setattr(connection, "commit", fail_first_commit)
+
+    adapter = RetryAdapter(pages=[StreamPage(records, {"page": 1})])
+    if committed and failure_at != "on_commit":
+        result = advance_stream(stream, adapter)
+        assert result.count == 2
+        assert not result.failure_ids
+    else:
+        with pytest.raises(OperationalError, match="page database failure"):
+            advance_stream(stream, adapter)
+
+    assert adapter.extracted == 1
+    assert adapter.written == [("local", {"name": "local edit"}, "v1")]
+    assert prepared == [stream.pk] * attempts
+    assert effects == ([stream.pk] if committed else [])
+    assert AppliedRecord.objects.count() == int(committed)
+    stream.refresh_from_db()
+    assert stream.cursor == ({"page": 1} if committed else {})
+    local.refresh_from_db()
+    assert local.remote_version == ("v2" if committed else "v1")
 
 
 def test_message_metadata_refusal_quarantines_record_and_continues_page(stream_bridge: Channel) -> None:
