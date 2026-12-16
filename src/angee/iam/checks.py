@@ -14,7 +14,7 @@ from django.db import connections
 from django.utils.module_loading import import_string
 
 from angee.base.checks import check_sealed_permissions
-from angee.base.permissions import declared_rebac_definition
+from angee.base.rebac_schema import declared_rebac_definition
 from angee.iam.auth import SESSION_BACKEND
 
 ACCOUNT_PREVIEW = {"auth/user": ("manage",)}

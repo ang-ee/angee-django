@@ -27,7 +27,8 @@ from rebac.schema.introspection import permission_sources
 from rebac.schema.walker import WalkContext, eval_expr, find_permission, find_relation
 from rebac.types import SubjectRef
 
-from angee.base.permissions import candidate_relationships, declared_rebac_definition, effective_rebac_definition
+from angee.base.preflight import candidate_relationships
+from angee.base.rebac_schema import declared_rebac_definition, effective_rebac_definition
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
 

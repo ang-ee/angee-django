@@ -16,8 +16,15 @@ from rebac.managers import TrackedQuerySet
 
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.base import AngeeModel
-from angee.base.permissions import reader_queryset, relation_read_queryset, require_rebac_queryset
-from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, row_lock_paths, row_lock_queryset
+from angee.base.querysets import (
+    AngeeQuerySet,
+    AngeeUnscopedQuerySet,
+    reader_queryset,
+    relation_read_queryset,
+    require_rebac_queryset,
+    row_lock_paths,
+    row_lock_queryset,
+)
 from angee.integrate.testing.integration import Integration
 from tests.conftest import Drive, File
 from tests.mtidemo.models import MtiChild

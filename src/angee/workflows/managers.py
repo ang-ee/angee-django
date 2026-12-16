@@ -37,10 +37,16 @@ from angee.base.fields.text import ModelLabelField
 from angee.base.locks import LockKey
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.append_only import AppendOnlyQuerySet
-from angee.base.models.identity import public_id_of
+from angee.base.models.identity import actor_user_id, public_id_of
 from angee.base.models.locks import StaleRevisionError, require_revision
-from angee.base.permissions import actor_user_id, reader_queryset, relation_read_queryset
-from angee.base.querysets import AngeeQuerySet, by_key, query_batch_size, row_lock_paths
+from angee.base.querysets import (
+    AngeeQuerySet,
+    by_key,
+    query_batch_size,
+    reader_queryset,
+    relation_read_queryset,
+    row_lock_paths,
+)
 from angee.base.refs import RecordRef, generic_pointer_model, record_view_refs
 from angee.base.serialization import canonical_json_sha256
 from angee.base.signals import changes_muted, mute_changes, send_bulk_update

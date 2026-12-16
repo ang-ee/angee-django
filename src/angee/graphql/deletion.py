@@ -20,7 +20,7 @@ from rebac import PermissionDenied, RebacMixin, current_actor, system_context
 from angee.base.models.base import AngeeModel
 from angee.base.models.identity import public_id_of
 from angee.base.models.refs import record_refs_for_delete
-from angee.base.permissions import require_rebac_queryset
+from angee.base.querysets import require_rebac_queryset
 from angee.base.signals import starts_delete
 from angee.graphql.constants import PUBLIC_ID_FIELD_NAME
 from angee.graphql.data.contracts import DataResourceRoots, DataResourceTypeNames

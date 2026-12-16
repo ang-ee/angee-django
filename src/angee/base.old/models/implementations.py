@@ -16,8 +16,7 @@ from angee.base.fields.held import HeldValueMixin
 from angee.base.fields.implementation import ImplClassField
 from angee.base.implementations import ImplBase, resolve_all_impl_classes
 from angee.base.models.identity import public_id_of
-from angee.base.permissions import require_rebac_queryset
-from angee.base.querysets import row_lock_queryset
+from angee.base.querysets import require_rebac_queryset, row_lock_queryset
 
 if TYPE_CHECKING:
     from django.db.models.fetch_modes import FetchMode

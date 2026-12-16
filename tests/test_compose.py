@@ -26,9 +26,8 @@ from django_compose.serving import GENERATED_SENTINEL
 from graphql import concat_ast, specified_rules, validate
 
 from angee.base.build import PermissionIntegration, composed_grants
-from angee.base.models.base import AngeeModel
+from angee.base.models.base import AngeeModel, RecordGrant
 from angee.base.models.roles import role_anchor
-from angee.base.permissions import RecordGrant
 from angee.base.testing.host import render_project_entrypoint
 from angee.base.testing.packages import write_addon_distribution
 from angee.graphql.schema import GraphQLSchemas

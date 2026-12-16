@@ -12,7 +12,7 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import SubjectRef, system_context
 
-from angee.base.permissions import actor_user_id, user_subject_ref
+from angee.base.models.identity import actor_user_id, user_subject_ref
 
 User = get_user_model()
 Agent = apps.get_model("agents", "Agent")

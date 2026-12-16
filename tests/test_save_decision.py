@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from rebac import PermissionDenied, actor_context, system_context
 
-from angee.base.permissions import require_save_allowed
+from angee.base.preflight import require_save_allowed
 from tests.conftest import create_user
 from tests.scopedemo.models import FactoryCompanion, ScopedDoc, ValidatedDoc
 

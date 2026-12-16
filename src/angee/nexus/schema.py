@@ -12,7 +12,7 @@ from django.db.models import Prefetch
 from rebac import current_actor
 from strawberry import auto
 
-from angee.base.permissions import actor_user_id
+from angee.base.models.identity import actor_user_id
 from angee.base.prefetch import prefetched
 from angee.graphql.data.hasura import AngeeHasuraWriteBackend, hasura_model_resource, public_pk_decoder
 from angee.graphql.ids import require_instance_for_id

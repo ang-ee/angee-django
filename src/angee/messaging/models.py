@@ -72,7 +72,8 @@ from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.rules import PersistenceRulesMixin, lock_binding_targets
 from angee.base.models.trash import TrashMixin
-from angee.base.permissions import reader_queryset, require_rebac_queryset, user_subject_ref
+from angee.base.models.identity import user_subject_ref
+from angee.base.querysets import reader_queryset, require_rebac_queryset
 from angee.base.prefetch import ReaderBatch, ReaderMemo, prefetched, prefetched_objects
 from angee.base.refs import RecordRef
 from angee.base.serialization import strip_null_bytes

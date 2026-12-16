@@ -53,7 +53,7 @@ from rebac.schema import (
 from angee.base.grants import write_grants
 from angee.base.identity import canonical_subject_ref, public_subject_ref
 from angee.base.models.identity import public_id_for
-from angee.base.permissions import require_rebac_queryset
+from angee.base.querysets import require_rebac_queryset
 from angee.iam.identity import group_subject_type, user_label
 
 IAM_OVERVIEW_DEFAULT_PEEK_LIMIT = 6

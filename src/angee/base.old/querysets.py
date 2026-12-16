@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from importlib import import_module
 from itertools import batched
-from typing import TYPE_CHECKING, Any, Self, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Self, TypeVar, cast, overload
 
-from django.core.exceptions import EmptyResultSet
+from django.core.exceptions import EmptyResultSet, ImproperlyConfigured
 from django.db import connection, models
 from django.db.models.expressions import BaseExpression
 from django.db.models.functions import Coalesce, RowNumber
-from rebac import current_actor
+from rebac import SubjectRef, current_actor, current_evaluator, evaluator_scope
+from django.db.models.query import EmptyQuerySet
 from rebac.managers import RebacQuerySet, TrackedQuerySet
+from rebac.relation_loading import relation_actor
 from rebac.watch import KEY_CHUNK
 from rebac.watch import by_key as native_by_key
 
@@ -29,6 +32,101 @@ if TYPE_CHECKING:
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
 _QuerySetT = TypeVar("_QuerySetT", bound=models.QuerySet[Any])
+
+
+_AMBIENT: Any = object()
+
+
+def require_rebac_queryset[M: models.Model](model: type[M], *, actor: Any = _AMBIENT) -> RebacQuerySet[M]:
+    """Preserve the default manager's filters and require its native REBAC query contract.
+
+    A given ``actor`` is pinned, and an explicit ``None`` fails closed: it reads
+    nothing, whatever the ambient actor or system context. Without the argument,
+    REBAC's ambient scope answers: system context reads unscoped and an actorless
+    read fails closed.
+    """
+
+    queryset = model._default_manager.get_queryset()
+    if not isinstance(queryset, RebacQuerySet):
+        raise ImproperlyConfigured(f"{model._meta.label} requires a RebacQuerySet default manager.")
+    if actor is _AMBIENT:
+        return queryset
+    return queryset.with_actor(actor) if actor is not None else queryset.none()
+
+
+@overload
+def reader_queryset[Q: RebacQuerySet[Any]](source: Q, actor: Any) -> Q: ...
+
+
+@overload
+def reader_queryset[M: models.Model](source: type[M], actor: Any) -> RebacQuerySet[M]: ...
+
+
+def reader_queryset(source: type[models.Model] | RebacQuerySet[Any], actor: Any) -> RebacQuerySet[Any]:
+    """Read as a pinned actor when given, otherwise through REBAC's ambient scope.
+
+    An existing queryset retains its subtype and filters. Unlike
+    ``require_rebac_queryset(..., actor=None)``, an absent reader permits ambient
+    system work; without an ambient actor or system scope, reads fail closed.
+    """
+
+    rows = source if isinstance(source, RebacQuerySet) else require_rebac_queryset(source)
+    return (rows.with_actor(actor) if actor is not None else rows).with_action("read")
+
+
+def relation_read_queryset[M: models.Model](
+    model: type[M] | RebacQuerySet[M], source: models.QuerySet[Any],
+) -> RebacQuerySet[M]:
+    """``model``'s ``read`` queryset for the rows ``source`` relates to, read as ``source`` reads.
+
+    This is the one rule for an actorless relation read. The reader is REBAC's
+    ``relation_actor(source)``: the source's pinned actor, else the ambient one.
+    With neither, REBAC's ambient scope answers, as it does for ``source``
+    itself: system context reads unscoped and an actorless read fails closed.
+    An emptied ``source`` reads nothing, as it does itself. A read that names no
+    reader on purpose (``require_rebac_queryset(..., actor=None)``) is policy
+    only where its owner's docstring says so, as message pointers and permission
+    projections do.
+    """
+
+    if isinstance(source, EmptyQuerySet):
+        rows = model if isinstance(model, RebacQuerySet) else require_rebac_queryset(model)
+        return rows.none()
+    return reader_queryset(model, relation_actor(source))
+
+
+def scoped_relation_read[M: models.Model](
+    model: type[M] | RebacQuerySet[M], source: models.QuerySet[Any],
+) -> RebacQuerySet[M]:
+    """:func:`relation_read_queryset`, eagerly scoped for SQL subquery consumers.
+
+    An emptied ``source`` stays an empty, unscoped queryset: there is no reader to
+    resolve and no bypass to audit, so declaration-time expression probes compose
+    without a database.
+    """
+
+    related = relation_read_queryset(model, source)
+    return related if isinstance(source, EmptyQuerySet) else related.scoped()
+
+
+@contextmanager
+def ensure_evaluator_scope() -> Iterator[None]:
+    """Give work that continues its caller's the evaluator scope its permission reads share.
+
+    A scope the caller holds is kept; without one a fresh scope lasts for the
+    block. A request opens one. A task, a receiver that runs after commit and
+    code re-entered through an empty ``contextvars.Context`` have none, and
+    REBAC then compiles each read from the whole policy. A scope keeps what it
+    decided until it ends, so it serves one unit of work: a unit that reads as
+    another actor than its caller, one item of a loop over records or readers
+    above all, opens REBAC's own fresh ``evaluator_scope()`` instead.
+    """
+
+    if current_evaluator() is not None:
+        yield
+        return
+    with evaluator_scope():
+        yield
 
 
 def query_batch_size(queryset: models.QuerySet[Any], *, width: int = 1) -> int:

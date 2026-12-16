@@ -48,7 +48,7 @@ class BaseConfig(AppConfig):
         if getattr(conf.settings, "COMPOSE_SNAPSHOT", None) is not None:
             from django_compose.serving import artifact_path
 
-            from angee.base.permissions import bind_rebac_schema, declared_schema_path, merged_schema_relpath
+            from angee.base.rebac_schema import bind_rebac_schema, declared_schema_path, merged_schema_relpath
 
             for config in apps.get_app_configs():
                 if declared_schema_path(config) is not None:

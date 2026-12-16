@@ -36,7 +36,7 @@ from angee.base.fields.state import StateField
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
-from angee.base.models.identity import instances_from_public_ids
+from angee.base.models.identity import actor_user_id, instances_from_public_ids, user_subject_ref
 from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
 from angee.base.models.merge import MergeableMixin
 from angee.base.models.merge_references import MergePolicy
@@ -46,8 +46,7 @@ from angee.base.models.refs import RecordRefMixin
 from angee.base.models.rules import lock_binding_targets
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.models.trash import TrashMixin, TrashQuerySet
-from angee.base.permissions import actor_user_id, scoped_relation_read, user_subject_ref
-from angee.base.querysets import MergeableQuerySet
+from angee.base.querysets import MergeableQuerySet, scoped_relation_read
 from angee.base.serialization import strip_null_bytes
 from angee.base.validators import validate_value
 from angee.integrate.mixins import StatedRecordMixin

@@ -18,7 +18,8 @@ from angee.base.models.base import AngeeDataModel
 from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.trash import ArchiveMixin, ArchiveQuerySet, TrashMixin, TrashQuerySet
-from angee.base.permissions import effective_rebac_definition, require_rebac_queryset
+from angee.base.querysets import require_rebac_queryset
+from angee.base.rebac_schema import effective_rebac_definition
 from angee.graphql.access import is_gated_read_axis
 from angee.graphql.data.hasura import declared_hasura_resource_fields
 from angee.graphql.introspection import FieldPathError, require_field_for_path

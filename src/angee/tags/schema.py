@@ -31,7 +31,7 @@ from strawberry.types import get_object_definition
 from strawberry_django.fields.field import StrawberryDjangoField
 from strawberry_django.queryset import run_type_get_queryset
 
-from angee.base.permissions import require_rebac_queryset
+from angee.base.querysets import require_rebac_queryset
 from angee.base.refs import canonical_link_path
 from angee.graphql.data.hasura import (
     AngeeHasuraWriteBackend,

@@ -25,8 +25,7 @@ from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.identity import instance_from_public_id
 from angee.base.models.ownership import OwnerMixin
-from angee.base.permissions import require_rebac_queryset
-from angee.base.querysets import AngeeQuerySet
+from angee.base.querysets import AngeeQuerySet, require_rebac_queryset
 from angee.decisions.mixins import DecisionTargetMixin
 
 SCOPE_MEMBER_RELATION = "direct_member"

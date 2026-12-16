@@ -31,7 +31,7 @@ from angee.base.build import (
     merged_schemas,
     render_zed,
 )
-from angee.base.permissions import declared_schema_path
+from angee.base.rebac_schema import declared_schema_path
 from angee.base.testing.permissions import bind_test_permissions as _apply_emitted_schema_paths
 from angee.base.testing.permissions import installed_field_owners
 from angee.base.testing.permissions import permission_addon as _addon
@@ -418,7 +418,7 @@ def test_render_retains_authored_metadata_and_directives():
 
 
 def test_declared_source_rewrites_do_not_leave_stale_field_gates(tmp_path, monkeypatch):
-    from angee.base.permissions import declared_rebac_definition
+    from angee.base.rebac_schema import declared_rebac_definition
     from tests.scopedemo.models import Scope
 
     config = apps.get_app_config(Scope._meta.app_label)

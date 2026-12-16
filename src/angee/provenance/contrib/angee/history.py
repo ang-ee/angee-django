@@ -38,7 +38,7 @@ from angee.base.models.merge import MergeableMixin
 from angee.base.models.merge_references import MergeContractMixin
 from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.trash import TrashMixin
-from angee.base.permissions import candidate_relationships
+from angee.base.preflight import candidate_relationships
 from angee.provenance.context import changeset_model, write_group
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager, AngeeHistoryUnscopedManager
 from angee.provenance.history import BASELINE_REASON, UNLOADED

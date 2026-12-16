@@ -59,7 +59,7 @@ from angee.base.models.ownership import OwnerMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.transitions import StateTransitions, save_state, transition
 from angee.base.models.trash import ArchiveMixin, ArchiveQuerySet
-from angee.base.permissions import instance_actor
+from angee.base.models.identity import instance_actor
 from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, ClosedUpdateQuerySet
 from angee.base.refs import generic_pointer_target
 from angee.jobs.enqueue import enqueue_task

@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from rebac import current_actor
 
 from angee.base.pagination import valid_page_size
-from angee.base.permissions import actor_user_id
+from angee.base.models.identity import actor_user_id
 from angee.messaging.managers import MessageQuerySet
 
 

@@ -91,9 +91,10 @@ from angee.base.models.ownership import OwnerMixin, OwnerQuerySet
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.rules import system_write_reason
 from angee.base.models.transitions import StateTransitions, save_state, transition
-from angee.base.permissions import actor_user_id, instance_actor, require_rebac_queryset, require_save_allowed
+from angee.base.models.identity import actor_user_id, instance_actor
+from angee.base.preflight import require_save_allowed
 from angee.base.prefetch import ReaderBatch, ReaderMemo
-from angee.base.querysets import row_lock_queryset
+from angee.base.querysets import require_rebac_queryset, row_lock_queryset
 from angee.base.refs import generic_pointer_model, generic_pointer_target
 from angee.base.serialization import canonical_json, canonical_json_sha256, json_equal
 from angee.graphql.capabilities import held_permissions
@@ -2513,7 +2514,7 @@ class IntegrationManager[IntegrationT: Integration](_IntegrationManagerBase[Inte
         """Insert the row :meth:`build` prepares once its create is allowed, after native validation.
 
         An actor (or sudo) is required. The create is decided first
-        (:func:`~angee.base.permissions.require_save_allowed`), as the insert's
+        (:func:`~angee.base.preflight.require_save_allowed`), as the insert's
         actor, which :meth:`build` carries, so a caller the create gate refuses
         runs none of the row's field validators and learns nothing of the
         implementation key or a missing seeded default: when :meth:`build`

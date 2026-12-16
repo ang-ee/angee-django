@@ -16,10 +16,11 @@ from rebac.resources import model_for_resource_type, model_resource_type
 from rebac.schema import Definition
 from rebac.schema.walker import field_gated_actions
 
-from angee.base.models.identity import instance_from_public_id
+from angee.base.models.identity import instance_from_public_id, user_subject_ref
 from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.trash import TrashMixin
-from angee.base.permissions import effective_rebac_definition, require_rebac_queryset, user_subject_ref
+from angee.base.querysets import require_rebac_queryset
+from angee.base.rebac_schema import effective_rebac_definition
 from angee.graphql.data.contracts import DataResourceMetadata
 from angee.graphql.events import ChangeEvent, ChangePayload
 

@@ -45,7 +45,7 @@ from tests.scopedemo.models import FactoryDoc, Scope
 from angee.base.exceptions import DomainError, TransitionNotAllowed
 from angee.base.fields.state import StateField
 from angee.base.models.base import AngeeModel
-from angee.base.permissions import require_rebac_queryset
+from angee.base.querysets import require_rebac_queryset
 from angee.base.testing.packages import make_addon
 from angee.graphql.actions import session_user
 from angee.graphql.data import hasura as hasura_data

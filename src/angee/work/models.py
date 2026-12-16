@@ -37,8 +37,8 @@ from angee.base.models.locks import ImmutableFieldsMixin, RowLockMixin, RowLockQ
 from angee.base.models.stages import Stage as StagePrimitive
 from angee.base.models.stages import StagedModelMixin
 from angee.base.models.transitions import StateTransitions, StateTransitionsMixin
-from angee.base.permissions import actor_user_id, instance_actor, reader_queryset
-from angee.base.querysets import AngeeQuerySet
+from angee.base.models.identity import actor_user_id, instance_actor
+from angee.base.querysets import AngeeQuerySet, reader_queryset
 from angee.projects.models import Task as ProjectTask
 from angee.projects.models import TaskManager as ProjectTaskManager
 from angee.projects.models import TaskQuerySet as ProjectTaskQuerySet

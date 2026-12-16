@@ -36,9 +36,8 @@ from rebac.resources import model_resource_type
 
 from angee.base.exceptions import DomainError
 from angee.base.fields.relations import RetainedGenericRelation
-from angee.base.models.identity import instance_from_public_id
+from angee.base.models.identity import actor_user_id, instance_from_public_id
 from angee.base.models.trash import TrashMixin
-from angee.base.permissions import actor_user_id
 from angee.base.refs import generic_pointer_model
 from angee.messaging.evidence import authenticated_author_id
 

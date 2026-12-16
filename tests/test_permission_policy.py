@@ -16,7 +16,7 @@ from rebac import current_evaluator, evaluator_scope
 from rebac.mixins import RebacModelBase
 from rebac.schema import parse_zed, render_zed
 
-from angee.base import permissions
+from angee.base import rebac_schema
 from angee.base.build import extension_source_map
 from angee.base.checks import (
     check_parent_permission_drift,
@@ -26,13 +26,13 @@ from angee.base.checks import (
 )
 from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
-from angee.base.permissions import (
+from angee.base.querysets import ensure_evaluator_scope
+from angee.base.rebac_schema import (
     bind_rebac_schema,
     declared_rebac_definition,
     declared_rebac_schema,
     declared_schema_path,
     effective_rebac_definition,
-    ensure_evaluator_scope,
 )
 from angee.base.testing.permissions import bind_test_permissions, permission_addon, permissions_extension_addon
 from angee.graphql.access import is_gated_read_axis
@@ -108,7 +108,7 @@ def test_e056_accepts_framework_composition_without_database(monkeypatch):
     def forbid_backend():
         raise AssertionError("declaration check queried the policy backend")
 
-    monkeypatch.setattr(permissions, "backend", forbid_backend)
+    monkeypatch.setattr(rebac_schema, "backend", forbid_backend)
     errors = check_parent_permission_drift()
     assert errors == [], "\n".join(str(error) for error in errors)
     assert sum(check is check_parent_permission_drift for check in registry.registered_checks) == 1
@@ -190,7 +190,7 @@ def parent_access_check_model(tmp_path, monkeypatch):
         path = tmp_path / "parent_access.zed"
         monkeypatch.setattr(config, "rebac_schema", path, raising=False)
         monkeypatch.setattr("angee.base.checks.apps", isolated)
-        monkeypatch.setattr(permissions, "apps", isolated)
+        monkeypatch.setattr(rebac_schema, "apps", isolated)
 
         def bind(
             expression,
@@ -505,7 +505,7 @@ def test_e056_skips_only_guarded_bounded_models(parent_access_check_model, monke
     model, config = parent_access_check_model("anchor->write + other", direct_name=None)
     model.parent_bounded_only = True
     effective = parse_zed("definition probe/child { permission read = authenticated }")
-    monkeypatch.setattr(permissions, "backend", lambda: SimpleNamespace(schema=lambda: effective))
+    monkeypatch.setattr(rebac_schema, "backend", lambda: SimpleNamespace(schema=lambda: effective))
     assert model.uses_parent_permission("read", bounded=True) is False
     if guard == "classmethod":
         model.uses_parent_permission = classmethod(lambda cls, permission, *, bounded=False: True)
@@ -530,7 +530,7 @@ def test_requests_use_synced_policy_without_reading_artifacts(monkeypatch):
     schema = parse_zed(
         'definition probe/record {\npermission read = anonymous\npermission read__secret = anonymous\n}'
     )
-    monkeypatch.setattr('angee.base.permissions.backend', lambda: SimpleNamespace(schema=lambda: schema))
+    monkeypatch.setattr('angee.base.rebac_schema.backend', lambda: SimpleNamespace(schema=lambda: schema))
     def forbid_read(*args, **kwargs):
         raise AssertionError('request read permission artifacts')
     monkeypatch.setattr(Path, 'read_text', forbid_read)
@@ -548,7 +548,7 @@ def test_startup_snapshot_needs_no_policy_backend(tmp_path, monkeypatch):
     config = SimpleNamespace(path=str(tmp_path), rebac_schema=str(path))
     def forbid_backend():
         raise AssertionError('startup queried policy backend')
-    monkeypatch.setattr('angee.base.permissions.backend', forbid_backend)
+    monkeypatch.setattr('angee.base.rebac_schema.backend', forbid_backend)
     assert declared_rebac_schema(config).get_definition('probe/record') is not None
 
 
@@ -583,13 +583,13 @@ def test_schema_binding_retains_source_and_honors_a_new_authored_override(tmp_pa
 def test_field_declarations_reuse_one_native_parse_and_file_read(tmp_path, monkeypatch):
     from tests.scopedemo.models import Scope
 
-    config = permissions.apps.get_app_config(Scope._meta.app_label)
+    config = rebac_schema.apps.get_app_config(Scope._meta.app_label)
     path = tmp_path / "effective.zed"
     path.write_text("definition scopedemo/scope { permission read = anonymous }")
     monkeypatch.setattr(config, "rebac_schema", path, raising=False)
     parsed = []
     reads = []
-    native_parse = permissions.parse_zed
+    native_parse = rebac_schema.parse_zed
     native_read = Path.read_text
 
     def parse(text):
@@ -601,7 +601,7 @@ def test_field_declarations_reuse_one_native_parse_and_file_read(tmp_path, monke
             reads.append(source)
         return native_read(source, *args, **kwargs)
 
-    monkeypatch.setattr(permissions, "parse_zed", parse)
+    monkeypatch.setattr(rebac_schema, "parse_zed", parse)
     monkeypatch.setattr(Path, "read_text", read)
     first = declared_rebac_definition(Scope)
     assert first is not None

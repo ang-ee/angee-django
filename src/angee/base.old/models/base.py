@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import copy
-from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeVar, cast
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, Self, TypeVar, cast
 
 from django.core import checks
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, ValidationError
@@ -31,7 +32,7 @@ from rebac.schema.walker import find_permission
 from angee.base.fields.ordering import FractionalRankField
 from angee.base.grants import write_grants
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
-from angee.base.models.identity import PublicIdentity, SqidMixin, public_id_of
+from angee.base.models.identity import PublicIdentity, SqidMixin, instance_actor, public_id_of
 from angee.base.models.inputs import InputExtensionsMixin
 from angee.base.models.locks import RowLockMixin
 from angee.base.models.merge_references import (
@@ -43,20 +44,39 @@ from angee.base.models.merge_references import (
 )
 from angee.base.models.timestamps import TimestampMixin
 from angee.base.models.transitions import StateTransitionsMixin
-from angee.base.permissions import (
-    DirectRecordAccess,
-    RecordGrant,
-    declared_grants,
-    declared_rebac_definition,
-    effective_rebac_definition,
-    instance_actor,
-)
+from angee.base.rebac_schema import declared_rebac_definition, effective_rebac_definition
 from angee.base.querysets import row_lock_paths
 from angee.base.refs import RecordRef, render_reference
 from angee.base.signals import record_access_granted, record_access_revoked
 
 if TYPE_CHECKING:
     from rebac import ObjectRef
+
+
+class RecordGrant(NamedTuple):
+    """One relation on a record's share surface: the permission that manages it and the label people see.
+
+    A ``rebac_grantable`` value is a bare permission or this pair, its label a
+    message marked with ``gettext_noop``: ``{"reader": "share", "reviewer":
+    RecordGrant("share", gettext_noop("Reviewer"))}``. The label is the
+    source-language message. The composer renders it into the concrete model as a
+    literal and the resource metadata emits it as declared, never translated at
+    composition (:meth:`AngeeModel.record_access_label`); a lazy translation is
+    refused, since rendering it would fix whatever language composed the host. A
+    relation declared without a label is named after itself, as Django names a
+    field without a ``verbose_name``.
+    """
+
+    permission: str
+    label: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DirectRecordAccess:
+    """One direct declared-relation tuple on a shareable record."""
+
+    relation: str
+    subject: SubjectRef
 
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
@@ -271,7 +291,7 @@ class AngeeModel(
 
     Models opt in explicitly, for example ``{"reader": "share"}``, or
     ``{"reviewer": RecordGrant("share", gettext_noop("Reviewer"))}`` to name the
-    relation where people grant it (:class:`~angee.base.permissions.RecordGrant`);
+    relation where people grant it (:class:`~angee.base.models.base.RecordGrant`);
     the composer renders a labelled grant as its plain ``(permission, label)`` pair.
     The composer carries the declaration onto the concrete runtime class and masks
     inherited declarations on materialized child models, so an undeclared model
@@ -359,10 +379,41 @@ class AngeeModel(
         return str(self)
 
     @classmethod
+    def _declared_grants(cls) -> dict[str, RecordGrant]:
+        """Validate the record-share relations declared on this model itself.
+
+        Each value is a permission name, or a ``(permission, label)`` pair such as a
+        :class:`RecordGrant` or the composer's rendering of one, its label a message or ``None``.
+        """
+
+        raw = cls.__dict__.get("rebac_grantable", {})
+        if not isinstance(raw, Mapping):
+            raise ImproperlyConfigured(f"{cls._meta.label}.rebac_grantable must be a mapping.")
+        declaration: dict[str, RecordGrant] = {}
+        for relation, value in raw.items():
+            if not isinstance(relation, str) or not relation:
+                raise ImproperlyConfigured(
+                    f"{cls._meta.label}.rebac_grantable relation names must be non-empty strings."
+                )
+            if isinstance(value, tuple) and len(value) == 2:
+                grant = RecordGrant(*value)
+            else:
+                grant = RecordGrant(value)
+            if not isinstance(grant.permission, str) or not grant.permission:
+                raise ImproperlyConfigured(f"{cls._meta.label}.rebac_grantable[{relation!r}] must name a permission.")
+            if grant.label is not None and (type(grant.label) is not str or not grant.label):
+                raise ImproperlyConfigured(
+                    f"{cls._meta.label}.rebac_grantable[{relation!r}] label must be a non-empty message "
+                    "marked with gettext_noop."
+                )
+            declaration[relation] = grant
+        return declaration
+
+    @classmethod
     def get_rebac_grantable(cls) -> dict[str, str]:
         """Return and validate this model's declared record-share relations and their permissions."""
 
-        return {relation: grant.permission for relation, grant in declared_grants(cls).items()}
+        return {relation: grant.permission for relation, grant in cls._declared_grants().items()}
 
     @classmethod
     def record_access_permission(cls, relation: str) -> str:
@@ -389,7 +440,7 @@ class AngeeModel(
     @classmethod
     def _declared_grant(cls, relation: str) -> RecordGrant:
         try:
-            return declared_grants(cls)[relation]
+            return cls._declared_grants()[relation]
         except KeyError as error:
             raise ValueError(f"{cls._meta.label} does not declare grantable relation {relation!r}.") from error
 

@@ -72,12 +72,11 @@ from angee.base.hooks import resolve_hooks
 from angee.base.identity import public_data_id_field
 from angee.base.lineage import concrete_child, most_derived_concrete
 from angee.base.models.hierarchy import HierarchyQuerySet
-from angee.base.models.identity import instances_from_public_ids, public_id_for, public_id_of
+from angee.base.models.identity import actor_user_id, instances_from_public_ids, public_id_for, public_id_of
 from angee.base.models.timestamps import auto_now_stamps
 from angee.base.models.trash import ArchiveQuerySet
 from angee.base.pagination import clamp_page_size
-from angee.base.permissions import actor_user_id, reader_queryset
-from angee.base.querysets import MergeableQuerySet, by_key, query_batch_size, row_lock_queryset
+from angee.base.querysets import MergeableQuerySet, by_key, query_batch_size, reader_queryset, row_lock_queryset
 from angee.base.refs import generic_pointer_model
 from angee.base.serialization import canonical_json
 from angee.base.signals import MutedChanges, mute_changes, publish_change

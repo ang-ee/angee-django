@@ -8,7 +8,7 @@ from typing import Any
 from django.apps import apps
 from django.db import models
 
-from angee.base.permissions import relation_read_queryset
+from angee.base.querysets import relation_read_queryset
 from angee.messaging.managers import MessageQuerySet
 from angee.timeline.kinds import Presentation, RecordIdentity, TimelineKind
 

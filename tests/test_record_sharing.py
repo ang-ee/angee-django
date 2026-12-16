@@ -16,7 +16,7 @@ from rebac.schema.parser import parse_zed
 from angee.agents.models import Agent as AbstractAgent
 from angee.base.models import base as base_models
 from angee.base.models.identity import public_id_for
-from angee.base.permissions import RecordGrant
+from angee.base.models.base import RecordGrant
 from angee.graphql import sharing
 from angee.graphql.data import metadata
 from angee.graphql.sharing import RecordAccessType

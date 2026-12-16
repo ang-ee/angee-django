@@ -58,8 +58,8 @@ from angee.base.managers import AngeeManager
 from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.identity import public_id_for
 from angee.base.models.persistence import lock_subject_of
-from angee.base.permissions import candidate_relationships, require_rebac_queryset
-from angee.base.querysets import AngeeQuerySet
+from angee.base.preflight import candidate_relationships
+from angee.base.querysets import AngeeQuerySet, require_rebac_queryset
 from angee.base.signals import send_bulk_update
 from angee.checklists.contracts import (
     ATTENTION_STATUSES,

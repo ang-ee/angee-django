@@ -19,7 +19,7 @@ from strawberry.experimental.pydantic import input as pydantic_input
 from strawberry.scalars import JSON
 
 from angee.base.models.locks import StaleRevisionError
-from angee.base.permissions import require_rebac_queryset
+from angee.base.querysets import require_rebac_queryset
 from angee.base.prefetch import prefetched
 from angee.graphql.actions import (
     ActionResult,

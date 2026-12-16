@@ -44,7 +44,7 @@ from angee.base.addons import addon_contribution, addon_facts, is_angee_addon, o
 from angee.base.exceptions import DomainError
 from angee.base.fields.implementation import ImplClassField
 from angee.base.models.locks import StaleRevisionError
-from angee.base.permissions import require_rebac_queryset
+from angee.base.querysets import require_rebac_queryset
 from angee.base.serialization import json_bound_violation
 from angee.graphql.data.contracts import DataResourceMetadata
 from angee.graphql.data.metadata import (

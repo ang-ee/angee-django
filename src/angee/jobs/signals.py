@@ -6,7 +6,7 @@ from typing import Any
 
 from celery.signals import task_postrun, task_prerun
 
-from angee.base.permissions import ensure_evaluator_scope
+from angee.base.querysets import ensure_evaluator_scope
 
 _SCOPE = "angee_evaluator_scope"
 """Where a running task's request keeps the scope its prerun opened."""

@@ -6,8 +6,11 @@ from collections import defaultdict
 from collections.abc import Iterable
 from typing import Any, ClassVar, TypeVar, cast
 
+from django.contrib.auth import get_user_model
 from django.core.exceptions import FieldDoesNotExist, ValidationError
 from django.db import models
+from rebac import SubjectRef, current_actor, to_subject_ref, user_subject_type
+from rebac.backends import backend
 
 from angee.base.fields.identity import SqidField
 
@@ -189,3 +192,78 @@ def public_id_for(
     if issubclass(model, PublicIdentity):
         return model.public_id_from_pk(pk)
     return str(pk)
+
+
+def instance_actor(instance: models.Model) -> SubjectRef | None:
+    """Return the instance's pinned actor, falling back to the ambient actor.
+
+    Instance verbs and audit defaults share this resolution, including during
+    elevated writes. Plain Django models have only the ambient actor.
+    """
+
+    # Schema declarations also load before Django setup; the native mixin is model-defined.
+    from rebac import RebacMixin
+
+    actor = instance.actor() if isinstance(instance, RebacMixin) else None
+    return actor if actor is not None else current_actor()
+
+
+def user_subject_ref(*, user: models.Model | None = None, user_id: Any = None) -> SubjectRef:
+    """Return a user's canonical subject identity without loading a bare primary key.
+
+    A supplied row uses REBAC's native conversion. A bare key uses REBAC's user
+    subject type, the inverse of :func:`actor_user_id`. Callers requiring proof
+    that the user exists must read that row explicitly before constructing its ref.
+    """
+
+    if user is not None:
+        return to_subject_ref(user)
+    if user_id is None:
+        raise ValueError("A user or user_id is required to build a subject reference.")
+    return SubjectRef.of(user_subject_type(), str(user_id))
+
+
+def actor_user_id(actor: Any) -> Any | None:
+    """Return ``actor``'s user primary key, or ``None`` when no user backs it.
+
+    Model-backed REBAC subjects use the database primary key, so the canonical
+    actor id is already the value required by user foreign-key columns.
+    Non-user subjects return ``None``.
+    """
+
+    if actor is None or not actor.subject_id:
+        return None
+    if actor.subject_type != user_subject_type():
+        return None
+    pk = get_user_model()._meta.pk
+    if pk is None:
+        return None
+    try:
+        return pk.to_python(actor.subject_id)
+    except (TypeError, ValueError, ValidationError):
+        return None
+
+
+def subject_reaches_user(subject: models.Model | SubjectRef, user_id: Any) -> bool:
+    """Return whether ``subject`` resolves to, or contains, the user with ``user_id``.
+
+    A subject reaches a user when it is that user's own reference, a wildcard,
+    or a userset such as ``auth/group:7#member`` whose relation the user holds on
+    the referenced object. A record invariant that keeps one user out of its
+    holders composes this before a grant, an assignment, or an admission and
+    raises :class:`angee.base.exceptions.RecordAccessSubjectRefused` on ``True``.
+    ``user_id`` of ``None`` names nobody and is never reached.
+    """
+
+    if user_id is None:
+        return False
+    reference = to_subject_ref(subject)
+    if reference.subject_id == "*":
+        return True
+    user = user_subject_ref(user_id=user_id)
+    if reference == user:
+        return True
+    if not reference.optional_relation:
+        return False
+
+    return backend().check_access(subject=user, action=reference.optional_relation, resource=reference.object).allowed

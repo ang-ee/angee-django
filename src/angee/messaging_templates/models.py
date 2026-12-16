@@ -74,7 +74,7 @@ from angee.base.models.base import AngeeDataModel
 from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.rules import system_write_reason
 from angee.base.models.timestamps import update_fields_with_auto_now
-from angee.base.permissions import require_save_allowed
+from angee.base.preflight import require_save_allowed
 from angee.base.prefetch import InstancePrefetch
 from angee.base.querysets import ClosedUpdateQuerySet
 from angee.base.serialization import canonical_json_sha256
@@ -1852,7 +1852,7 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         Refused before anything is copied: a key outside :attr:`edited_fields`
         (``ValueError``), and a column the patch changes that the save's own
         gates refuse the reader, a deployment's ``write__<field>`` among them
-        (``PermissionDenied``, :func:`~angee.base.permissions.require_save_allowed`
+        (``PermissionDenied``, :func:`~angee.base.preflight.require_save_allowed`
         on this row). As the update's save, it asks only the columns whose value
         differs from the loaded row's, by Python equality on native values, so
         a column resent as it is stored, a JSON value as a new equal object or

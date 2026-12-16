@@ -42,16 +42,15 @@ from angee.base.fields.state import StateField
 from angee.base.lineage import most_derived_concrete
 from angee.base.managers import AngeeManager
 from angee.base.models.base import record_display_label
-from angee.base.models.identity import SqidMixin
+from angee.base.models.identity import SqidMixin, instance_actor
 from angee.base.models.locks import OptimisticLockMixin
 from angee.base.models.merge_references import MergeContractMixin
 from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.rules import system_write_reason
 from angee.base.models.timestamps import TimestampMixin, update_fields_with_auto_now
 from angee.base.models.trash import TrashMixin, TrashQuerySet
-from angee.base.permissions import instance_actor, reader_queryset, require_rebac_queryset
 from angee.base.prefetch import ReaderMemo
-from angee.base.querysets import by_key, query_batch_size
+from angee.base.querysets import by_key, query_batch_size, reader_queryset, require_rebac_queryset
 from angee.base.validators import validate_value
 from angee.provenance.bases import ChangesetHistory
 from angee.provenance.context import current_changeset

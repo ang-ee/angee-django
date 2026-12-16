@@ -53,14 +53,14 @@ from angee.base.lineage import concrete_child, concrete_child_accessor, concrete
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
-from angee.base.models.identity import instances_from_public_ids, public_id_of
+from angee.base.models.identity import actor_user_id, instances_from_public_ids, public_id_of
 from angee.base.models.locks import OptimisticLockMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.trash import TrashMixin, TrashQuerySet
-from angee.base.permissions import actor_user_id, candidate_relationships, require_save_allowed, scoped_relation_read
-from angee.base.querysets import row_lock_paths, row_lock_queryset
+from angee.base.preflight import candidate_relationships, require_save_allowed
+from angee.base.querysets import row_lock_paths, row_lock_queryset, scoped_relation_read
 from angee.base.signals import send_created_batch
 from angee.knowledge.markdown import MARKDOWN, wikilink_url
 from angee.knowledge.markdown import parse_wikilinks as parse_wikilinks

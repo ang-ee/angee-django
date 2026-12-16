@@ -27,7 +27,7 @@ from rebac.schema import PermRef
 from rebac.schema.parser import parse_zed
 
 from angee.base.build import render_zed
-from angee.base.permissions import bind_rebac_schema, declared_schema_path
+from angee.base.rebac_schema import bind_rebac_schema, declared_schema_path
 from angee.base.testing import host
 from angee.base.testing.packages import write_addon_distribution
 from angee.graphql.checks import check_graphql_schemas

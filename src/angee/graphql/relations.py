@@ -34,7 +34,7 @@ from strawberry_django.queryset import run_type_get_queryset
 
 from angee.base.models.base import record_display_label
 from angee.base.models.refs import RecordRefMixin
-from angee.base.permissions import relation_read_queryset
+from angee.base.querysets import relation_read_queryset
 from angee.base.prefetch import prefetched, prefetched_objects
 from angee.base.refs import RecordRef, redacted_reference, render_reference
 from angee.graphql.field_types import ReferenceDisplayRead

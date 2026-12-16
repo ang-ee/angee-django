@@ -13,7 +13,7 @@ from django_compose.artifacts import atomic_write
 from rebac import RelationshipTuple, to_object_ref, to_subject_ref, write_relationships
 from rebac.schema import resolve_schema_path
 
-from angee.base.permissions import bind_rebac_schema, declared_schema_path, merged_schema_relpath
+from angee.base.rebac_schema import bind_rebac_schema, declared_schema_path, merged_schema_relpath
 
 
 def installed_field_owners(app_configs: Iterable[AppConfig]) -> dict[str, dict[str, str]]:

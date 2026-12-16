@@ -16,7 +16,7 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from rebac import PermissionDenied, to_subject_ref
 
-from angee.base.permissions import actor_user_id
+from angee.base.models.identity import actor_user_id
 from angee.parties.managers import Signing
 
 

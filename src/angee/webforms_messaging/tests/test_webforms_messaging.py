@@ -21,7 +21,7 @@ from rebac.schema import parse_zed
 
 from angee.base.build import merged_schemas
 from angee.base.checks import check_stored_impl_keys
-from angee.base.permissions import declared_schema_path
+from angee.base.rebac_schema import declared_schema_path
 from angee.base.testing.permissions import installed_field_owners
 from angee.iam.testing import create_platform_admin, create_user
 from angee.messaging.backends import ParsedHandle, ParsedMessage, ParsedPart, ParsedThread

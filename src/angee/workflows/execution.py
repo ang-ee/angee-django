@@ -19,7 +19,7 @@ from rebac import SubjectRef, actor_context, generic_target, system_context
 from rebac.actors import is_sudo
 
 from angee.base.exceptions import exception_text
-from angee.base.permissions import ensure_evaluator_scope
+from angee.base.querysets import ensure_evaluator_scope
 from angee.base.signals import publish_change
 from angee.provenance.context import changeset
 from angee.provenance.evidence import EvidenceReference, ReferenceAdmissionDenied, readable_records

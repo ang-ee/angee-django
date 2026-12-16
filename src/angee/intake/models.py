@@ -36,7 +36,8 @@ from angee.base.fields.state import StateField
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.locks import OptimisticLockMixin
-from angee.base.permissions import actor_user_id, instance_actor, require_save_allowed
+from angee.base.models.identity import actor_user_id, instance_actor
+from angee.base.preflight import require_save_allowed
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.iam.models import UserAudience
 from angee.iam.roles import platform_admin_role, subject_has_role

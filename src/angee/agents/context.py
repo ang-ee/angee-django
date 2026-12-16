@@ -14,7 +14,7 @@ from rebac import SubjectRef, system_context
 from rebac.resources import model_for_resource_type, model_resource_type, stores_rows
 
 from angee.base.models.identity import instances_from_public_ids, public_id_of
-from angee.base.permissions import require_rebac_queryset
+from angee.base.querysets import require_rebac_queryset
 from angee.iam.roles import PrincipalGrantPage, principal_record_grants
 
 if TYPE_CHECKING:

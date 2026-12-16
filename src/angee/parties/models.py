@@ -58,12 +58,12 @@ from angee.base.lineage import concrete_child, concrete_child_models, most_deriv
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.hierarchy import HierarchyMixin
-from angee.base.models.identity import public_id_of
+from angee.base.models.identity import actor_user_id, instance_actor, public_id_of
 from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.merge import MergeableMixin, merge_maintenance
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.trash import TrashMixin
-from angee.base.permissions import actor_user_id, instance_actor, reader_queryset
+from angee.base.querysets import reader_queryset
 from angee.base.prefetch import prefetched
 from angee.integrate.mixins import LinkedRecordMixin, StatedRecordMixin
 from angee.integrate.models import Bridge, IntegrationCreateMode

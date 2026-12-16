@@ -47,8 +47,8 @@ from angee.base.implementations import ImplBase, resolve_all_impl_classes
 from angee.base.managers import AngeeManager
 from angee.base.models.base import record_display_label
 from angee.base.models.identity import public_id_of
-from angee.base.permissions import effective_rebac_definition, ensure_evaluator_scope
-from angee.base.querysets import AngeeQuerySet, by_key, row_lock_paths
+from angee.base.rebac_schema import effective_rebac_definition
+from angee.base.querysets import AngeeQuerySet, by_key, ensure_evaluator_scope, row_lock_paths
 from angee.base.signals import connect_for_models
 from angee.iam.identity import group_subject_type, user_display_label, user_label
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict

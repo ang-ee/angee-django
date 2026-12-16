@@ -50,14 +50,8 @@ from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin, OwnerQuerySet
 from angee.base.models.transitions import StateTransitions, save_state, transition
-from angee.base.permissions import (
-    actor_user_id,
-    candidate_relationships,
-    instance_actor,
-    require_save_allowed,
-    subject_reaches_user,
-    user_subject_ref,
-)
+from angee.base.models.identity import actor_user_id, instance_actor, subject_reaches_user, user_subject_ref
+from angee.base.preflight import candidate_relationships, require_save_allowed
 from angee.base.prefetch import InstancePrefetch, prefetched
 from angee.base.querysets import ClosedUpdateQuerySet
 from angee.base.serialization import STRINGIFIED_JSON, canonical_json_sha256

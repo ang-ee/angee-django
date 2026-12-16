@@ -20,7 +20,8 @@ from rebac.resources import model_resource_type
 from angee.base.fields.state import enum_member_for
 from angee.base.managers import AngeeManager
 from angee.base.models.hierarchy import HierarchyQuerySet
-from angee.base.permissions import actor_user_id, candidate_relationships
+from angee.base.models.identity import actor_user_id
+from angee.base.preflight import candidate_relationships
 from angee.base.querysets import AngeeQuerySet
 from angee.messaging.managers import ThreadManager, ThreadQuerySet
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager

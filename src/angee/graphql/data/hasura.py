@@ -66,8 +66,9 @@ from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.trash import ARCHIVE_FLAG_FIELD, TRASH_FLAG_FIELD, ArchiveMixin, TrashMixin
 from angee.base.pagination import MAX_PAGE_SIZE, valid_page_size
-from angee.base.permissions import declared_rebac_definition, relation_read_queryset, require_save_allowed
-from angee.base.querysets import AngeeQuerySet, row_lock_paths
+from angee.base.preflight import require_save_allowed
+from angee.base.rebac_schema import declared_rebac_definition
+from angee.base.querysets import AngeeQuerySet, relation_read_queryset, row_lock_paths
 from angee.graphql.access import assert_no_gated_read_fields
 from angee.graphql.capabilities import permission_expression
 from angee.graphql.constants import PUBLIC_ID_FIELD_NAME
@@ -419,7 +420,7 @@ class AngeeHasuraWriteBackend:
         what the backend did not decode and sets many-to-many values aside)
         gives the values the manager would build the row from, and that row is
         rehearsed through its save
-        (:func:`~angee.base.permissions.require_save_allowed`), which sees what
+        (:func:`~angee.base.preflight.require_save_allowed`), which sees what
         the save sets (an owner, a scope, a user it defaults). A caller the gate
         refuses gets the save's refusal before any field validator,
         ``clean()``, uniqueness or constraint check runs. The rule's limit:

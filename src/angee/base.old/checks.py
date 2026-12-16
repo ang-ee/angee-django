@@ -35,7 +35,7 @@ from angee.base.models.base import AngeeModel
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
-from angee.base.permissions import (
+from angee.base.rebac_schema import (
     composed_rebac_schema,
     declared_rebac_definition,
     declared_rebac_schema,

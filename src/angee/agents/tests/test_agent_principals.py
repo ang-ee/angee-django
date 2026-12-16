@@ -10,7 +10,7 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import actor_context, system_context, to_subject_ref
 
-from angee.base.permissions import actor_user_id
+from angee.base.models.identity import actor_user_id
 from angee.integrate_vcs.testing import REPOS, make_vcs_bridge
 
 Agent = apps.get_model("agents", "Agent")

@@ -19,7 +19,7 @@ from rebac.managers import RebacQuerySet
 from angee.base.fields.ordering import FractionalRankField
 from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.rules import lock_binding_targets, retained_null, system_write_reason
-from angee.base.permissions import instance_actor
+from angee.base.models.identity import instance_actor
 from angee.base.prefetch import InstancePrefetch
 from angee.base.querysets import AngeeQuerySetMixin, query_batch_size
 

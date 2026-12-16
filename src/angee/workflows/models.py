@@ -31,16 +31,15 @@ from angee.base.fields.state import StateField
 from angee.base.fields.text import DiagnosticTextField, ModelLabelField
 from angee.base.models.append_only import AppendOnlyModel, AppendOnlyQuerySet
 from angee.base.models.base import AngeeDataModel
-from angee.base.models.identity import public_id_for
+from angee.base.models.identity import actor_user_id, public_id_for, user_subject_ref
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.roles import role_anchor
 from angee.base.models.timestamps import update_fields_with_auto_now
-from angee.base.permissions import actor_user_id, require_rebac_queryset, user_subject_ref
 from angee.base.prefetch import InstancePrefetch, ReaderBatch, ReaderMemo
-from angee.base.querysets import row_lock_paths
+from angee.base.querysets import require_rebac_queryset, row_lock_paths
 from angee.base.refs import RecordRef, generic_pointer_model
 from angee.base.serialization import canonical_json, strip_null_bytes
 from angee.base.signals import publish_change

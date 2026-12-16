@@ -382,7 +382,7 @@ def test_effective_policy_is_used_at_install_publication_and_database_checks(ref
     r = references
     workflow = install(r)
     effective = parse_zed("definition referencepermissions/reference { permission read = anonymous }")
-    monkeypatch.setattr("angee.base.permissions.backend", lambda: SimpleNamespace(schema=lambda: effective))
+    monkeypatch.setattr("angee.base.rebac_schema.backend", lambda: SimpleNamespace(schema=lambda: effective))
     assert not check_reference_permissions()
     assert not check_reference_permissions(databases=["default"])
     assert len(check_workflow_reference_admission(databases=["default"])) == 2

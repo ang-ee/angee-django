@@ -18,7 +18,7 @@ from django.apps import apps
 from django.core.exceptions import ValidationError
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from angee.base.permissions import instance_actor
+from angee.base.models.identity import instance_actor
 from angee.messaging.backends import ParsedHandle, ParsedMessage, ParsedPart, ParsedThread
 from angee.webforms.models import SLUG
 from angee.webforms.targets import DeliveryRefused, FormTarget

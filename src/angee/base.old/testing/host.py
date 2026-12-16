@@ -187,7 +187,7 @@ def _check() -> None:
         from rebac import backend
         from rebac.schema import Schema
 
-        from angee.base.permissions import declared_rebac_schema
+        from angee.base.rebac_schema import declared_rebac_schema
 
         call_command("rebac", "check", skip_checks=True)
         # Native build-zed checks cross-app collisions, but drops field backings.

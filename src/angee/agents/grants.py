@@ -20,7 +20,7 @@ from rebac.types import RelationshipFilter
 
 from angee.agents.reader_role import RESOURCE_READER_ROLE
 from angee.base.grants import write_grants
-from angee.base.permissions import actor_user_id
+from angee.base.models.identity import actor_user_id
 from angee.mcp.tool_tags import RESOURCE_READER_TOOL_TAG
 
 TOOL_GRANT_RESOURCE_TYPE = "agents/tool_grant"

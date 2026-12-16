@@ -20,7 +20,8 @@ from strawberry.types.field import StrawberryField
 from strawberry_django.fields.field import StrawberryDjangoField
 
 from angee.base.managers import AngeeManager
-from angee.base.permissions import declared_rebac_definition, require_rebac_queryset
+from angee.base.querysets import require_rebac_queryset
+from angee.base.rebac_schema import declared_rebac_definition
 
 _ACTOR = "_angee_permission_actor"
 

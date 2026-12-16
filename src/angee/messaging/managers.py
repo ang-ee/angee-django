@@ -77,18 +77,11 @@ from angee.base.fields.email import EmailField
 from angee.base.locks import task_locks_are_cross_process
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.base import AngeeModel
-from angee.base.models.identity import instances_from_public_ids
+from angee.base.models.identity import actor_user_id, instances_from_public_ids
 from angee.base.models.ownership import OwnerQuerySet
 from angee.base.models.rules import lock_binding_targets, system_write_reason
 from angee.base.models.trash import TrashQuerySet
 from angee.base.pagination import InvalidKeysetCursor, KeysetOrder, KeysetPage
-from angee.base.permissions import (
-    actor_user_id,
-    reader_queryset,
-    relation_read_queryset,
-    require_rebac_queryset,
-    scoped_relation_read,
-)
 from angee.base.prefetch import InstancePrefetch, ReaderMemo, prefetched_objects
 from angee.base.querysets import (
     AngeeQuerySet,
@@ -97,7 +90,11 @@ from angee.base.querysets import (
     MergeableUnscopedQuerySet,
     by_key,
     query_batch_size,
+    reader_queryset,
+    relation_read_queryset,
+    require_rebac_queryset,
     row_lock_queryset,
+    scoped_relation_read,
 )
 from angee.base.refs import generic_pointer_model, generic_pointer_target
 from angee.base.search import SEARCH_CONFIG, stamp_search_vector

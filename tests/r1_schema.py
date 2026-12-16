@@ -20,7 +20,7 @@ from django.utils import timezone
 from rebac import generic_target
 from rebac.resources import model_resource_type
 
-from angee.base.permissions import declared_rebac_definition
+from angee.base.rebac_schema import declared_rebac_definition
 from tests.r1_schema_snapshot import APP_MODELS, MODELS
 
 APPS = ('tags', 'storage', 'messaging', 'extraction', 'projects', 'proposals')

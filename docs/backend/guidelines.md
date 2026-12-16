@@ -249,7 +249,7 @@ Use these owners instead of maintaining another contract in an addon:
   the hint's attribute through `prefetched(row, to_attr, build)`, which builds the
   hint only for a row loaded another way, so it reads its own value through the
   same prefetch; each hint factory declares its `to_attr` once.
-- Actorless relation reads use [`relation_read_queryset`](../../src/angee/base/permissions.py): ambient system scope reads unscoped; no actor outside system scope fails closed; read-nothing exceptions require a documented policy.
+- Actorless relation reads use [`relation_read_queryset`](../../src/angee/base/querysets.py): ambient system scope reads unscoped; no actor outside system scope fails closed; read-nothing exceptions require a documented policy.
 - Model-backed `hasura_model_resource(...)` surfaces expose sqid public identity. Use
   `AngeeDataModel`/`SqidMixin` for concrete rows. For third-party Django models
   that Angee exposes but does not own, pass an explicit sqid public identity
@@ -1064,7 +1064,7 @@ data through REBAC, never a queryset bypass.
   one trigger admission, one record's checklist refresh, one person's mail,
   and any callable handed to `Context().run`. Work that continues its
   caller's keeps the caller's scope through
-  [`ensure_evaluator_scope`](../../src/angee/base/permissions.py), which opens
+  [`ensure_evaluator_scope`](../../src/angee/base/querysets.py), which opens
   one only when none is current; a step body
   ([`Runner._run_body`](../../src/angee/workflows/runner.py)) is the reference.
 - **Structural reads use Django's `_base_manager`, including in consumers.**
@@ -1138,7 +1138,7 @@ data through REBAC, never a queryset bypass.
   refuse runs none of its field validators, `clean()`, uniqueness or constraint
   checks: `require_access("create")` or `rebac.check_new` when the create gate
   reads only the candidate's own fields, and
-  [`require_save_allowed`](../../src/angee/base/permissions.py) (REBAC's
+  [`require_save_allowed`](../../src/angee/base/preflight.py) (REBAC's
   `check_save` rehearsal) when it reads what `save()` sets (an owner, a scope,
   a user). The rule's limit: validation a model performs in its own `save()`,
   before the save gate, runs before the decision; a model that needs the
@@ -2436,7 +2436,7 @@ the same canonical ancestor either way.
 
 Models opt into direct sharing with `rebac_grantable`, mapping each relation to
 the permission required to manage it, and optionally to the label people see
-where it is granted: a [`RecordGrant`](../../src/angee/base/permissions.py)
+where it is granted: a [`RecordGrant`](../../src/angee/base/models/base.py)
 whose label is a message marked with `gettext_noop`. The label is the
 source-language message: the composer renders it and the resource metadata
 emits it as declared, never translated at composition (`record_access_label`).
@@ -2449,7 +2449,7 @@ accepts grants only on its lineage head; GraphQL must not infer that rule from
 Workflow fields. A `validate_record_access_subject()` override that keeps one
 user out of a record's holders raises the foundation-owned
 [`RecordAccessSubjectRefused`](../../src/angee/base/exceptions.py) when
-[`subject_reaches_user`](../../src/angee/base/permissions.py), the one predicate for
+[`subject_reaches_user`](../../src/angee/base/models/identity.py), the one predicate for
 whether a subject reference resolves to, or contains, that user, answers true;
 it never decodes wildcards or usersets itself.
 

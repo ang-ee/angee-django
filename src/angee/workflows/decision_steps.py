@@ -10,8 +10,7 @@ from rebac import PermissionDenied, RebacMixin, actor_context, system_context
 
 from angee.base.models.identity import public_id_of
 from angee.base.models.persistence import PersistenceMixin
-from angee.base.permissions import require_rebac_queryset
-from angee.base.querysets import row_lock_paths, row_lock_queryset
+from angee.base.querysets import require_rebac_queryset, row_lock_paths, row_lock_queryset
 from angee.decisions.contracts import DecisionContext, DecisionProposal, DecisionRequest
 from angee.provenance.evidence import EvidenceReference
 from angee.provenance.statements import StatementsMixin

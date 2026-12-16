@@ -29,7 +29,8 @@ from rebac.schema.walker import field_gated_actions
 
 from angee.base.fields.state import StateField
 from angee.base.models.identity import instances_from_public_ids, public_id_for
-from angee.base.permissions import effective_rebac_definition, require_rebac_queryset
+from angee.base.querysets import require_rebac_queryset
+from angee.base.rebac_schema import effective_rebac_definition
 from angee.base.refs import generic_pointer_model
 from angee.decisions.mixins import DecisionTargetMixin
 from angee.graphql.data.metadata import data_resource_contributions

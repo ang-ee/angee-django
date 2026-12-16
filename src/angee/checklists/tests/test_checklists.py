@@ -45,7 +45,7 @@ from strawberry import auto
 from tests.checklistdemo.models import CraneInspection, Inspection, Notice, Report, Shipment
 from tests.mtidemo.models import MtiParent
 
-from angee.base.permissions import bind_rebac_schema
+from angee.base.rebac_schema import bind_rebac_schema
 from angee.base.signals import change_published
 from angee.checklists import contracts as checklist_contracts
 from angee.checklists import managers as checklist_managers
@@ -954,7 +954,7 @@ def test_bounded_results_admit_only_requested_readable_parents(world: Any) -> No
     ),
 )
 def test_bounded_results_keep_a_stricter_authored_policy(world: Any, expression: str) -> None:
-    from angee.base.permissions import effective_rebac_definition
+    from angee.base.rebac_schema import effective_rebac_definition
 
     _record(world, "owner", "risk")
     override = _override("read", SchemaOverride.KIND_TIGHTEN, expression)
@@ -962,7 +962,7 @@ def test_bounded_results_keep_a_stricter_authored_policy(world: Any, expression:
         # Treat the real effective rule as the authored declaration: equality
         # alone is insufficient proof that a parent reader can read the result.
         definition = effective_rebac_definition(ChecklistResult)
-        with patch("angee.base.permissions.declared_rebac_definition", return_value=definition):
+        with patch("angee.base.rebac_schema.declared_rebac_definition", return_value=definition):
             assert not ChecklistResult.objects.for_parents(
                 Inspection,
                 [world.inspection.pk],

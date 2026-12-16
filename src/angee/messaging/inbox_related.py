@@ -9,7 +9,7 @@ from django.db import models
 from django.db.models import F, Prefetch, Q, Subquery, Value
 from django.db.models.functions import Cast
 
-from angee.base.permissions import relation_read_queryset
+from angee.base.querysets import relation_read_queryset
 from angee.messaging.inbox import InboxPage, InboxSearch, MessageInbox
 
 

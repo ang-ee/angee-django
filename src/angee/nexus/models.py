@@ -32,7 +32,7 @@ from rebac import current_actor
 
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.merge_references import MergePolicy
-from angee.base.permissions import actor_user_id
+from angee.base.models.identity import actor_user_id
 from angee.nexus.managers import CadenceManager, TieManager
 from angee.provenance.contrib.angee.history import HistoryMixin, ModelHistory
 

@@ -29,7 +29,8 @@ from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.derived import DerivedFrom
 from angee.base.models.locks import OptimisticLockMixin
 from angee.base.models.ownership import OwnerMixin
-from angee.base.permissions import actor_user_id, reader_queryset, require_rebac_queryset
+from angee.base.models.identity import actor_user_id
+from angee.base.querysets import reader_queryset, require_rebac_queryset
 from angee.base.prefetch import ReaderBatch, ReaderMemo
 from angee.base.refs import RecordRef, record_view_refs
 from angee.base.signals import publish_change

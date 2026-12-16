@@ -25,7 +25,7 @@ from rebac.field_visibility import check_field_access
 from strawberry.types.nodes import SelectedField
 
 from angee.base.models.identity import public_id_for
-from angee.base.permissions import require_rebac_queryset
+from angee.base.querysets import require_rebac_queryset
 from angee.base.refs import generic_pointer_model
 from angee.checklists.contracts import ChecklistWait
 from angee.checklists.managers import (

@@ -15,7 +15,7 @@ from import_export import fields, widgets
 from pydantic import ValidationError as PydanticValidationError
 
 from angee.base.fields.text import ModelLabelField
-from angee.base.permissions import composed_rebac_schema
+from angee.base.rebac_schema import composed_rebac_schema
 from angee.resources.entries import ResourceGroup
 from angee.resources.exceptions import DatabaseRequired, ResourceLoadError
 from angee.resources.kinds import ResourceEntryKind

@@ -23,7 +23,8 @@ from rebac.schema import AllowedSubject, ConstBinding, FieldBinding, PermArrow, 
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeModel
 from angee.base.models.persistence import PersistenceMixin
-from angee.base.permissions import actor_user_id, declared_rebac_definition, instance_actor
+from angee.base.models.identity import actor_user_id, instance_actor
+from angee.base.rebac_schema import declared_rebac_definition
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
 

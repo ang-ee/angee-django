@@ -60,10 +60,9 @@ from rebac.actors import is_sudo
 from angee.base.conf import get_callables
 from angee.base.managers import AngeeUnscopedManager
 from angee.base.models.base import AngeeModel
-from angee.base.models.identity import instances_from_public_ids, public_id_of
+from angee.base.models.identity import instance_actor, instances_from_public_ids, public_id_of
 from angee.base.models.merge_references import MergePolicy, Reference, named_in_relationships, references
 from angee.base.models.trash import TrashMixin
-from angee.base.permissions import instance_actor
 from angee.base.querysets import AngeeUnscopedQuerySet, CanonicalQuerySet
 from angee.base.signals import pre_merge
 

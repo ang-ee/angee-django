@@ -8,7 +8,7 @@ import pytest
 from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
 from rebac.backends import backend
 
-from angee.base.permissions import candidate_relationships
+from angee.base.preflight import candidate_relationships
 from tests.conftest import create_user
 from tests.scopedemo.models import SCOPE_MEMBER_RELATION, Scope, ScopedDocChild
 
