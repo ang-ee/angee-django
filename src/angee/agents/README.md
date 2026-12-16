@@ -47,6 +47,14 @@ read. Other access can come from permission policy or grants the viewer cannot
 see. Sharing a record uses the viewer's native Share permissions and applies
 to all sessions of the agent.
 
+A conversation's view stays in effect until a later prompt attaches another:
+the web chat attaches a view only when it changed, so later prompts inherit it
+(`AgentTurn.view_in_effect`). In-process runtimes give native tools the admitted
+view, and a tool's view-bound argument the model omits takes the viewed record
+as the arguments validate, before the call is admitted to the journal; Knowledge
+searches default to the open vault this way.
+[Toolset implementation](../agents_runtime_pydantic/toolsets.py)
+
 Session settings apply to one native conversation. The creator or an agent
 operator can turn eligible tools off and back on between turns. Turning a tool
 on restores its existing eligibility, including approval requirements. An

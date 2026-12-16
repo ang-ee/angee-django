@@ -1798,6 +1798,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
     record_representation: str | None = None,
     record_search_fields: Sequence[str] | None = None,
     context_fields: Sequence[str] | None = None,
+    summary_fields: Sequence[str] | None = None,
 ) -> HasuraResource:
     """Build a Hasura resource and attach Angee's model-resource metadata.
 
@@ -1864,7 +1865,9 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
     filter names and emit canonical query paths. Resources that omit it retain
     the standard single representation-field search.
     ``context_fields`` declares the readable fields whose native widgets render
-    the compact record-header facts line.
+    the compact record-header facts line. ``summary_fields`` declares the
+    readable fields a bounded list read returns for each row (the generated MCP
+    readers); omitted, the reader returns the representation and state fields.
 
     A groupable resource's ``<res>_group`` carries ``rows(limit, order_by)``:
     each group's first page read through the list root's own scoped read, filter
@@ -2368,6 +2371,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
         record_representation=record_representation,
         record_search_fields=(tuple(record_search_fields) if record_search_fields is not None else None),
         context_fields=(tuple(context_fields) if context_fields is not None else None),
+        summary_fields=(tuple(summary_fields) if summary_fields is not None else None),
         compile_filter=compile_filter,
     )
 
@@ -2647,6 +2651,7 @@ def attach_hasura_resource_metadata(
     record_representation: str | None = None,
     record_search_fields: tuple[str, ...] | None = None,
     context_fields: tuple[str, ...] | None = None,
+    summary_fields: tuple[str, ...] | None = None,
     compile_filter: Callable[[Any], Callable[[Any], Any]] | None = None,
 ) -> HasuraResource:
     """Attach the native bundle and Angee-only policy for final projection."""
@@ -2681,6 +2686,7 @@ def attach_hasura_resource_metadata(
             record_representation=record_representation,
             record_search_fields=record_search_fields,
             context_fields=context_fields,
+            summary_fields=summary_fields,
             lines_declaration=lines,
             save_argument_names=("expected_revision",) if lines is not None else (),
         ),

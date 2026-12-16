@@ -365,6 +365,11 @@ class DataResourceMetadata:
     record_search_fields: tuple[str, ...] = ()
     context_fields: tuple[str, ...] = ()
     """Readable fields rendered as the record header's compact facts line."""
+    summary_fields: Annotated[tuple[str, ...], Field(exclude=True)] = ()
+    """Readable fields a bounded list read returns per row, as declared; empty takes the reader's default.
+
+    Server-side only: the generated MCP readers consume it, so the browser artifact omits it.
+    """
     subject_field: str | None = None
     subtitle: DataResourceSubtitleMetadata | None = None
     grantable: tuple[GrantableRelationMetadata, ...] = ()

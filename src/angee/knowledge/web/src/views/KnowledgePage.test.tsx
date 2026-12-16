@@ -10,12 +10,13 @@ import { PrimaryPaneTestHost, ShellPageTestProviders } from "@angee/app/testing"
 import { createUiTestProviders } from "@angee/ui/testing";
 import { createRouteHref, ModalsHost, ToastProvider } from "@angee/ui";
 
-const route = vi.hoisted(() => ({ id: null as string | null, navigate: vi.fn(), search: {}, preview: { viewAs: null as string | null, pending: false } }));
+const route = vi.hoisted(() => ({ id: null as string | null, vault: null as string | null, navigate: vi.fn(), search: {}, preview: { viewAs: null as string | null, pending: false } }));
 vi.mock("@tanstack/react-router", async (original) => ({
   ...(await original<typeof import("@tanstack/react-router")>()), useNavigate: () => route.navigate,
 }));
 vi.mock("@angee/ui", async (original) => ({
   ...(await original<typeof import("@angee/ui")>()), useRouteRecordId: () => route.id,
+  useRouteParam: (name: string) => (name === "vault" ? route.vault : null) ?? undefined,
   useRouteSearch: () => route.search, useRuntimeViewAs: () => route.preview,
 }));
 // The independent native form is exercised in KnowledgePageView.test.tsx.
@@ -32,13 +33,14 @@ const { Provider, clearClients } = createUiTestProviders({ resources: [
   testDataResource("knowledge.Page", { query: pageQuery.contract }),
   testDataResource("knowledge.Vault", { query: vaultQuery.contract }),
 ], queryClientConfig: { defaultOptions: { queries: { retry: false, staleTime: Infinity } } } });
-const href = createRouteHref([{ name: "knowledge.home", path: "/knowledge" }, { name: "knowledge.page", path: "/knowledge/$id" }, { name: "knowledge.settings", path: "/knowledge/settings" }]);
+const href = createRouteHref([{ name: "knowledge.home", path: "/knowledge" }, { name: "knowledge.page", path: "/knowledge/$id" },
+  { name: "knowledge.vault", path: "/knowledge/vaults/$vault" }, { name: "knowledge.settings", path: "/knowledge/settings" }]);
 const folder: KnowledgePageDetail = { revision: 1,
   id: "pg_parent", title: "Projects", kind: "folder", icon: "", vault: "vlt_1", vault_label: "Reference",
   permissions: ["write", "delete"], parent: null, copied_from: null, is_trashed: false, has_children: true, ancestors: [], wikilinks: [], backlinks: [],
   markdown: null, updated_at: "2026-10-20", created_by_label: "Author",
 };
-beforeEach(() => { route.id = null; route.navigate.mockReset(); route.preview = { viewAs: null, pending: false }; });
+beforeEach(() => { route.id = null; route.vault = null; route.navigate.mockReset(); route.preview = { viewAs: null, pending: false }; });
 afterEach(() => { cleanup(); clearClients(); });
 
 function fixture(options: {
@@ -94,6 +96,24 @@ test("the existing New menu creates a subpage under the open page and keeps a fa
   expect(f.custom).toHaveBeenCalledWith(expect.objectContaining({ meta: expect.objectContaining({ gqlMutation: KnowledgeCreatePage,
     gqlVariables: { vault: "vlt_1", parent: folder.id, kind: "note", title: "My child" } }) }));
   expect(screen.queryByText("New page here")).toBeNull();
+});
+
+test("the vault route opens its vault without reading it as a page or moving the route", async () => {
+  route.vault = "vlt_1";
+  route.id = "vlt_1"; // the vault route's own trailing parameter
+  const f = fixture();
+  await screen.findByText("Projects");
+  expect(await screen.findByRole("searchbox", { name: "Search Knowledge" })).toBeTruthy();
+  expect(screen.queryByTestId("detail")).toBeNull();
+  expect(f.custom.mock.calls.some(([call]) => call.meta?.gqlQuery === PageDocument)).toBe(false);
+  expect(route.navigate).not.toHaveBeenCalled();
+});
+
+test("a mounted collection keeps its own route instead of landing on a vault route", async () => {
+  fixture({ scope: { title: { exact: "Projects" } } });
+  await screen.findByRole("combobox", { name: "Vault: Reference" });
+  await waitFor(() => expect(screen.queryByText("Projects")).toBeTruthy());
+  expect(route.navigate).not.toHaveBeenCalled();
 });
 
 test("a direct page still opens without access to any vault", async () => {
@@ -170,7 +190,8 @@ test("vault search keeps the initial vault and a clearable picker through pendin
   expect(screen.getByText("Projects")).toBeTruthy();
   fireEvent.change(input, { target: { value: "" } });
   expect(await screen.findByRole("option", { name: "Reference" })).toBeTruthy();
-  expect(route.navigate).not.toHaveBeenCalled();
+  // Only the landing: the wiki opens its first vault at that vault's route.
+  expect(route.navigate.mock.calls).toEqual([[{ to: "/knowledge/vaults/vlt_1", replace: true }]]);
   const requests = f.custom.mock.calls.filter(([call]) => call.meta?.gqlQuery === KnowledgePages);
   expect(requests.length).toBeGreaterThan(0);
   expect(requests.every(([call]) => Filter.from(pageQuery.fromWhere(call.meta?.gqlVariables?.where))

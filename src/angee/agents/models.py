@@ -4787,6 +4787,26 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             for call in map(ToolCallUpdate.model_validate, saved._folded_tool_calls())
         )
 
+    def view_in_effect(self) -> dict[str, Any]:
+        """Return the view this conversation last attached, up to and including this turn.
+
+        The web chat attaches a view to a prompt only when it differs from the one it last sent,
+        so a later prompt inherits the earlier view, as the model's own history does. The value
+        is the retained ``context``; a caller admits it for its use (``admitted_view_context``).
+        """
+
+        if self.context:
+            return dict(self.context)
+        earlier = (
+            type(self).objects.system_context(reason="agents.turn.view_in_effect")
+            .filter(session_id=self.session_id, index__lt=self.index)
+            .exclude(context={})
+            .order_by("-index")
+            .values_list("context", flat=True)
+            .first()
+        )
+        return dict(earlier or {})
+
     def tool_calls(self, *names: str) -> tuple[ToolCall, ...]:
         """Return named ACP calls in call order, optionally selecting by tool key (``title``).
 

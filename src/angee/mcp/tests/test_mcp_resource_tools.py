@@ -8,10 +8,13 @@ from typing import Any
 
 import pytest
 from django.apps import apps
+from django.core.exceptions import ImproperlyConfigured
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
 from angee.graphql.data.contracts import (
+    DataQueryField,
+    DataQueryFilter,
     DataResourceFieldMetadata,
     DataResourceRoots,
 )
@@ -20,9 +23,11 @@ from angee.mcp.graphql import (
     ACTOR_EXECUTION_META,
     DEFAULT_QUERY_LIMIT,
     MAX_QUERY_LIMIT,
+    GraphQLTool,
     _CompiledTool,
     register_graphql_tools,
     require_actor_tool,
+    view_default_arguments,
 )
 from angee.mcp.resource_tools import (
     _resource_projections,
@@ -52,9 +57,11 @@ def test_generated_resource_names_projections_and_order(monkeypatch: pytest.Monk
 
     assert [spec.name for spec in specs] == ["query_alpha", "read_alpha", "query_zeta", "read_zeta"]
     assert [entry.name for entry in catalogue] == ["alpha", "zeta"]
-    assert specs[0].fields == ("sqid", "title", "optional_secret")
-    assert specs[1].fields == ("sqid", "title", "body", "optional_secret")
+    assert specs[0].fields == ("sqid", "title", "status")
+    assert specs[1].fields == ("sqid", "title", "body", "optional_secret", "status")
     assert specs[0].search_fields == ("title", "body")
+    assert specs[0].filter_fields == ("status",)
+    assert specs[1].filter_fields == ()
     assert all("secret" not in spec.fields for spec in specs)
     assert all(spec.tags == frozenset({RESOURCE_READER_TOOL_TAG}) for spec in specs)
 
@@ -70,13 +77,141 @@ def test_projection_reads_the_backing_field_of_an_aliased_wire_name(monkeypatch:
             *(replace(field, name=aliases.get(field.name, field.name)) for field in resource.fields),
             DataResourceFieldMetadata(name="computed", kind="scalar", scalar="String", readable=True),
         ),
+        summary_fields=("title", "optional_credential", "computed"),
     )
     monkeypatch.setattr("angee.mcp.resource_tools.declared_rebac_definition", lambda model: PROBE_DECLARATION)
 
     summary, detail, _search = _resource_projections(resource)
 
     assert summary == ("sqid", "title", "optional_credential", "computed")
-    assert detail == ("sqid", "title", "content", "optional_credential", "computed")
+    assert detail == ("sqid", "title", "content", "optional_credential", "status", "computed")
+
+
+def test_summary_defaults_to_representation_and_state_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Undeclared, a row summary names the record and where it stands: representation, then state fields."""
+
+    monkeypatch.setattr("angee.mcp.resource_tools.declared_rebac_definition", lambda model: PROBE_DECLARATION)
+    resource = _resource("probes")
+
+    assert _resource_projections(resource)[0] == ("sqid", "title", "status")
+    # Without a representation the state fields remain; the public id is always first.
+    assert _resource_projections(replace(resource, record_representation=None))[0] == ("sqid", "status")
+
+
+@pytest.mark.parametrize(
+    ("declared", "message"),
+    [
+        (("title", "body"), r"not \['body'\]"),  # unbounded text stays with read_*
+        (("title", "secret"), r"not \['secret'\]"),  # a gated non-null leaf cannot project
+        (("title",) * 9, "at most 8"),
+    ],
+)
+def test_declared_summary_must_be_bounded_readable_leaves(
+    monkeypatch: pytest.MonkeyPatch, declared: tuple[str, ...], message: str,
+) -> None:
+    """A declared summary names projectable bounded leaves only, so a wrong declaration fails E001."""
+
+    monkeypatch.setattr("angee.mcp.resource_tools.declared_rebac_definition", lambda model: PROBE_DECLARATION)
+
+    with pytest.raises(ImproperlyConfigured, match=message):
+        _resource_projections(replace(_resource("probes"), summary_fields=declared))
+
+
+def test_generated_query_filters_compose_the_resource_where(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A filter uses the resource's operators and value map, beside search in one ``where``."""
+
+    schemas = _FakeSchemas((_resource("probes"),))
+    monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(lambda cls: schemas))
+    specs, _catalogue = resource_tool_specs(schemas)  # type: ignore[arg-type]
+    server = FastMCP(name="resource-filter-test")
+    register_graphql_tools(server, list(specs))
+    query = _tool_map(server)["query_probes"]
+    assert isinstance(query, _CompiledTool)
+
+    status = query.parameters["properties"]["filter"]["properties"]["status"]
+    # The resource offers isNull too; a list tool keeps equality, membership and ranges.
+    assert status == {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "exact": {"type": "string", "enum": ["OPEN", "DONE"]},
+            "inList": {"type": "array", "items": {"type": "string", "enum": ["OPEN", "DONE"]}},
+        },
+    }
+    assert query._variables({"filter": {"status": {"inList": ["OPEN", "DONE"]}}}) == {
+        "limit": DEFAULT_QUERY_LIMIT,
+        "where": {"status": {"_in": ["open", "done"]}},
+    }
+    assert query._variables({"search": "needle", "filter": {"status": {"exact": "DONE"}}})["where"] == {
+        "_and": [
+            {"_or": [{"title": {"_ilike": "%needle%"}}, {"body": {"_ilike": "%needle%"}}]},
+            {"status": {"_eq": "done"}},
+        ]
+    }
+    for requested, message in (
+        ({"body": {"exact": "x"}}, "Cannot filter by 'body'"),
+        ({"status": {"isNull": True}}, "accepts exact, inList"),
+        ({"status": {"exact": "open"}}, "takes one of: OPEN, DONE"),
+        ({"status": {"inList": "OPEN"}}, "inList takes a list"),
+        ({"status": {}}, "needs one or more of"),
+        (["status"], "object keyed by field"),
+    ):
+        with pytest.raises(ToolError, match=message):
+            query._variables({"filter": requested})
+
+
+def test_filter_fields_need_a_resource_list_query(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Filters compile only onto a resource's list root, for a field it filters."""
+
+    schemas = _FakeSchemas((_resource("probes"),))
+    monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(lambda cls: schemas))
+    server = FastMCP(name="resource-filter-refusals")
+    listing = GraphQLTool(
+        operation="probes", name="list_probes", fields=("sqid",), limit_arg="limit", description="List.",
+        schema="console",
+    )
+
+    with pytest.raises(ImproperlyConfigured, match="cannot filter by 'secret'"):
+        register_graphql_tools(server, [replace(listing, filter_fields=("secret",))])
+    # The title only matches text (iContains), which a list filter does not offer.
+    with pytest.raises(ImproperlyConfigured, match="offers no list filter on 'title'"):
+        register_graphql_tools(server, [replace(listing, filter_fields=("title",))])
+    with pytest.raises(ImproperlyConfigured, match="apply only to a list query"):
+        register_graphql_tools(server, [GraphQLTool(
+            operation="probes_by_pk", name="read_probe", fields=("sqid",), id_arg="id",
+            description="Read.", schema="console", filter_fields=("status",),
+        )])
+
+
+def test_view_defaults_bind_optional_arguments_to_one_viewed_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A view binding publishes in the actor contract; only an omitted optional argument takes a viewed record."""
+
+    schemas = _FakeSchemas((_resource("probes"),))
+    monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(lambda cls: schemas))
+    server = FastMCP(name="resource-view-defaults")
+    listing = GraphQLTool(
+        operation="probes", name="list_probes", fields=("sqid",), limit_arg="limit", args=("offset",),
+        description="List.", schema="console", view_defaults={"offset": "tests/probes"},
+    )
+    register_graphql_tools(server, [listing])
+    tool = _tool_map(server)["list_probes"]
+
+    assert tool.meta == {"angee": {"execution_context": "actor", "view_defaults": {"offset": "tests/probes"}}}
+    assert require_actor_tool(tool) is True
+    viewed = {"kind": "record", "type": "tests/probes", "sqid": "prb_1"}
+    assert view_default_arguments(tool, {}, viewed) == {"offset": "prb_1"}
+    assert view_default_arguments(tool, {"offset": 3}, viewed) == {"offset": 3}
+    for other in (
+        None,
+        {"kind": "list", "type": "tests/probes", "sqids": ["prb_1"]},
+        {"kind": "record", "type": "tests/other", "sqid": "oth_1"},
+    ):
+        assert view_default_arguments(tool, {}, other) == {}
+    with pytest.raises(ImproperlyConfigured, match=r"view_defaults \['sqid'\] must name optional arguments"):
+        register_graphql_tools(server, [GraphQLTool(
+            operation="probes_by_pk", name="read_probe", fields=("sqid",), id_arg="id",
+            description="Read.", schema="console", view_defaults={"sqid": "tests/probes"},
+        )])
 
 
 def test_generated_query_limits_and_search_mapping(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -188,6 +323,21 @@ def test_resource_tool_system_check_reports_console_schema_drift(monkeypatch: py
     assert len(errors) == 1
     assert errors[0].id == "angee.mcp.E001"
     assert "missing console root" in errors[0].msg
+
+
+def test_resource_tool_system_check_compiles_every_generated_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A filter the final ``where`` cannot evaluate fails E001, not the first turn that builds the server."""
+
+    resource = _resource("probes")
+    drifted = DataQueryField(kind="scalar", scalar="Boolean", filter=DataQueryFilter("archived", ("exact",), "Boolean"))
+    resource = replace(resource, query=replace(resource.query, fields={**resource.query.fields, "archived": drifted}))
+    schemas = _FakeSchemas((resource,))
+    monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(lambda cls: schemas))
+
+    errors = check_resource_tool_specs()
+
+    assert [error.id for error in errors] == ["angee.mcp.E001"]
+    assert "cannot filter by 'archived'" in errors[0].msg
 
 
 def test_generated_tools_and_check_follow_the_declared_policy_without_a_database(django_db_blocker: Any) -> None:

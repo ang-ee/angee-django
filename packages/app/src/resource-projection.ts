@@ -22,7 +22,7 @@ import {
   childRoutesByParentName,
   fullRoutePath,
   inheritedRouteFact,
-  routeChildHasTrailingParam,
+  isRecordRoute,
   trailingRouteParamName,
 } from "./route-paths";
 
@@ -147,7 +147,7 @@ export function resourceRouteIndex(
       );
     }
     const recordRoutes = (childrenByParentName.get(route.name) ?? [])
-      .filter((candidate) => routeChildHasTrailingParam(candidate, route));
+      .filter((candidate) => isRecordRoute(candidate, route));
     if (recordRoutes.length > 1) throw new Error(`Route "${route.name}" has multiple record routes.`);
     const recordRoute = recordRoutes[0];
     const recordParam = recordRoute
@@ -614,7 +614,7 @@ function menuRouteShowPath(
   if (!route) return undefined;
   const child = childrenByParentName
     .get(route.name)
-    ?.find((candidate) => routeChildHasTrailingParam(candidate, route));
+    ?.find((candidate) => isRecordRoute(candidate, route));
   return child ? fullRoutePath(child, route) : undefined;
 }
 

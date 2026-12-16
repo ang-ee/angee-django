@@ -28,7 +28,7 @@ and a remote client cannot infer whether a change committed.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -76,6 +76,7 @@ from strawberry_django.fields.field import StrawberryDjangoField
 from angee.base.permissions import actor_user_id, declared_rebac_definition
 from angee.graphql.access import assert_no_gated_read_fields
 from angee.graphql.actions import ActionResult
+from angee.graphql.data.query import hasura_comparison_operator
 from angee.graphql.introspection import django_model
 from angee.graphql.schema import GraphQLSchemas
 from angee.mcp.protocol import PUBLIC_SOURCES_META, WRITTEN_RECORDS_META
@@ -98,6 +99,12 @@ DEFAULT_QUERY_LIMIT = 25
 
 MAX_QUERY_LIMIT = 50
 """Maximum rows a caller may request from a collection tool."""
+
+FILTER_OPERATORS = ("exact", "inList", "gte", "lte")
+"""Canonical filter operators a list tool offers: equality, membership and an inclusive range.
+
+Each passes its operand through unchanged, so the resource's own ``where`` evaluator decides.
+"""
 
 ACTOR_EXECUTION_META: dict[str, Any] = {"angee": {"execution_context": "actor"}}
 """Native ``Tool.meta`` of a tool that runs under the ambient REBAC actor outside a FastMCP request."""
@@ -354,7 +361,13 @@ class GraphQLTool:
     object), ``fixed`` injects constant GraphQL arguments the agent never sees
     (e.g. ``confirm`` on a delete).
     ``search_fields`` adds one optional text query mapped into a Hasura ``where``
-    ``_or`` over the named string fields. List-returning queries must declare
+    ``_or`` over the named string fields. ``filter_fields`` names fields of the
+    operation's resource (``DataResourceMetadata.query``) offered through one
+    optional ``filter`` argument, keyed by field, with the resource's own
+    :data:`FILTER_OPERATORS` (``{"status": {"inList": ["OPEN"]}}``). Enum operands
+    are the symbols the tool returns, translated through the filter's value map;
+    relations take public ids. Search and filters combine with ``_and`` in the
+    same ``where``, evaluated by the resource's scoped read. List-returning queries must declare
     ``limit_arg``; the compiler applies :data:`DEFAULT_QUERY_LIMIT` and
     :data:`MAX_QUERY_LIMIT`. ``open_world`` declares whether the operation can
     communicate beyond the deployment; queries default closed-world. ``tags``
@@ -380,6 +393,7 @@ class GraphQLTool:
     args: tuple[str, ...] = ()
     fixed: dict[str, Any] = field(default_factory=dict)
     search_fields: tuple[str, ...] = ()
+    filter_fields: tuple[str, ...] = ()
     open_world: bool = False
     tags: frozenset[str] = frozenset()
     result_metadata: dict[str, tuple[str, ...]] = field(default_factory=dict)
@@ -388,6 +402,10 @@ class GraphQLTool:
     """On a mutation with ``source_label``: the record it returns was created or changed, published under
     :data:`WRITTEN_RECORDS_META` so a caller (a workflow step) can record what the call wrote.
     ``created_or_changed`` reads the projected ``write_operation`` the mutation sets on the record it returns."""
+    view_defaults: dict[str, str] = field(default_factory=dict)
+    """Optional argument → REBAC resource type: when the caller omits the argument and is viewing one record
+    of that type, :func:`view_default_arguments` passes the record's public id (``{"vault": "knowledge/vault"}``).
+    Published under ``Tool.meta["angee"]["view_defaults"]``; a transport without a view passes nothing."""
 
 
 def register_graphql_tools(server: Any, specs: list[GraphQLTool]) -> None:
@@ -478,6 +496,25 @@ def project_row(projections: tuple[_Projection, ...], row: dict[str, Any]) -> di
     return {projection.key: projection.value(row) for projection in projections}
 
 
+class _FilterPlan(BaseModel):
+    """One filterable field of a compiled list tool: its ``where`` key, operators and operand domain."""
+
+    field: str
+    operators: dict[str, str]
+    """Offered canonical operator → Hasura comparison spelling."""
+    symbols: tuple[str, ...] = ()
+    """Enum symbols the agent may pass; empty for an open scalar domain."""
+    values: dict[str, Any] = {}
+    """The resource's value map from a returned enum symbol to its filter operand."""
+
+    def operand(self, name: str, value: Any) -> Any:
+        """Check one enum symbol against the domain and map it to the filter's operand."""
+
+        if self.symbols and value not in self.symbols:
+            raise ToolError(f"filter {name!r} takes one of: {', '.join(self.symbols)}.")
+        return self.values.get(value, value)
+
+
 class _CompiledTool(Tool):
     """A FastMCP tool that runs a GraphQL operation under the request actor.
 
@@ -502,6 +539,7 @@ class _CompiledTool(Tool):
     limit_wire_arg: str | None = None
     fixed: dict[str, Any] = {}
     search_fields: tuple[str, ...] = ()
+    filters: dict[str, _FilterPlan] = {}
     result_metadata: dict[str, tuple[str, ...]] = {}
     record_source: tuple[str, str] | None = None
     writes: str | None = None
@@ -576,10 +614,16 @@ class _CompiledTool(Tool):
                 variables["pagination"] = {"limit": value}
             elif self.limit_wire_arg:
                 variables[self.limit_wire_arg] = value
+        clauses: list[dict[str, Any]] = []
         search = str(args.pop("search", "") or "").strip() if self.search_fields else ""
         if search:
-            clauses = [{name: {"_ilike": f"%{search}%"}} for name in self.search_fields]
-            variables["where"] = clauses[0] if len(clauses) == 1 else {"_or": clauses}
+            matches = [{name: {"_ilike": f"%{search}%"}} for name in self.search_fields]
+            clauses.append(matches[0] if len(matches) == 1 else {"_or": matches})
+        requested = args.pop("filter", None) if self.filters else None
+        if requested:
+            clauses.append(self._filter_where(requested))
+        if clauses:
+            variables["where"] = clauses[0] if len(clauses) == 1 else {"_and": clauses}
         if self.id_arg and sqid is not None:
             variables[self.id_arg] = {"id": str(sqid)} if self.id_arg_is_input else str(sqid)
         for agent_name, wire in self.passthrough_args.items():
@@ -594,6 +638,32 @@ class _CompiledTool(Tool):
             variables[self.flatten_arg] = obj
         variables.update(self.fixed)
         return variables
+
+    def _filter_where(self, requested: Any) -> dict[str, Any]:
+        """Translate the agent's ``filter`` into the resource's Hasura comparisons, refusing what it does not offer."""
+
+        if not isinstance(requested, dict):
+            raise ToolError("filter must be an object keyed by field.")
+        where: dict[str, Any] = {}
+        for name, conditions in requested.items():
+            plan = self.filters.get(name)
+            if plan is None:
+                raise ToolError(f"Cannot filter by {name!r}. Filterable fields: {', '.join(sorted(self.filters))}.")
+            if not isinstance(conditions, dict) or not conditions:
+                raise ToolError(f"filter {name!r} needs one or more of: {', '.join(plan.operators)}.")
+            comparison: dict[str, Any] = {}
+            for operator, operand in conditions.items():
+                wire = plan.operators.get(operator)
+                if wire is None:
+                    raise ToolError(f"filter {name!r} accepts {', '.join(plan.operators)}, not {operator!r}.")
+                if operator == "inList":
+                    if not isinstance(operand, list):
+                        raise ToolError(f"filter {name!r} inList takes a list.")
+                    comparison[wire] = [plan.operand(name, item) for item in operand]
+                else:
+                    comparison[wire] = plan.operand(name, operand)
+            where[plan.field] = comparison
+        return where
 
     def _project(self, row: dict[str, Any]) -> dict[str, Any]:
         """Project one GraphQL node into the agent shape (snake keys, id→sqid, nesting)."""
@@ -620,7 +690,8 @@ def _compile(spec: GraphQLTool) -> _CompiledTool:
     flatten_fields = _flatten_fields(field, spec)
     id_arg_is_input = _id_arg_is_input(field, spec)
     limit_wire_arg = _limit_wire_arg(field, spec)
-    parameters = _input_schema(field, spec)
+    filters, filter_schema = _filter_plan(spec, schemas, field)
+    parameters = _input_schema(field, spec, filter_schema)
     document = _document(
         op_type,
         spec,
@@ -636,7 +707,7 @@ def _compile(spec: GraphQLTool) -> _CompiledTool:
         parameters=parameters,
         output_schema=_output_schema(node, leaves, is_list),
         annotations=ToolAnnotations(readOnlyHint=(op_type == "query"), openWorldHint=spec.open_world),
-        meta=ACTOR_EXECUTION_META,
+        meta=_tool_meta(spec, parameters),
         tags=set(spec.tags),
         schema_name=spec.schema,
         op_type=op_type,
@@ -655,6 +726,7 @@ def _compile(spec: GraphQLTool) -> _CompiledTool:
         limit_wire_arg=limit_wire_arg,
         fixed=spec.fixed,
         search_fields=spec.search_fields,
+        filters=filters,
         result_metadata=spec.result_metadata,
         record_source=_record_source(spec, schemas, node, leaves, op_type),
         writes=spec.writes,
@@ -810,6 +882,80 @@ def _limit_wire_arg(field: Any, spec: GraphQLTool) -> str | None:
     return spec.limit_arg if spec.limit_arg in field.args else "pagination"
 
 
+def _filter_plan(
+    spec: GraphQLTool, schemas: GraphQLSchemas, field: Any,
+) -> tuple[dict[str, _FilterPlan], dict[str, Any] | None]:
+    """Resolve ``filter_fields`` against the operation's resource filters and its final ``where`` input."""
+
+    if not spec.filter_fields:
+        return {}, None
+    resource = next(
+        (item for item in schemas.resources(spec.schema) if item.roots.list_name == spec.operation), None,
+    )
+    if resource is None:
+        raise ImproperlyConfigured(
+            f"MCP tool {spec.name!r}: filter_fields need {spec.operation!r} to be a resource list."
+        )
+    where = assert_input_object_type(get_named_type(field.args["where"].type))
+    plans: dict[str, _FilterPlan] = {}
+    properties: dict[str, Any] = {}
+    for name in spec.filter_fields:
+        query_field = resource.query.fields.get(name)
+        declared = query_field.filter if query_field is not None else None
+        if declared is None or declared.field not in where.fields:
+            raise ImproperlyConfigured(f"MCP tool {spec.name!r}: {spec.operation} cannot filter by {name!r}.")
+        comparison = assert_input_object_type(get_named_type(where.fields[declared.field].type))
+        operators = {
+            operator: wire
+            for operator in FILTER_OPERATORS
+            if operator in declared.operators and (wire := hasura_comparison_operator(operator)) in comparison.fields
+        }
+        if not operators:
+            raise ImproperlyConfigured(f"MCP tool {spec.name!r}: {spec.operation} offers no list filter on {name!r}.")
+        domain = (query_field.values if query_field is not None else ()) or declared.values
+        symbols = tuple(item.value for item in domain)
+        plans[name] = _FilterPlan(
+            field=declared.field,
+            operators=operators,
+            symbols=symbols,
+            values={item.from_value: item.to_value for item in declared.value_map},
+        )
+        properties[name] = {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                operator: _filter_operand_schema(
+                    comparison.fields[wire].type, symbols, public_id=query_field is not None and (
+                        query_field.relation is not None or declared.field == resource.query.identity.field
+                    ),
+                )
+                for operator, wire in operators.items()
+            },
+        }
+    return plans, {
+        "type": "object",
+        "additionalProperties": False,
+        "description": (
+            "Narrow rows by field. Each key names a field and maps operators to values: "
+            "exact (equals), inList (any of), gte and lte (inclusive range). "
+            "Enum fields take the values this tool returns; relations take public ids."
+        ),
+        "properties": properties,
+    }
+
+
+def _filter_operand_schema(gql_type: Any, symbols: tuple[str, ...], *, public_id: bool) -> dict[str, Any]:
+    """Describe one comparison operand: the enum symbols when the domain is closed, else its scalar."""
+
+    nullable = get_nullable_type(gql_type)
+    if isinstance(nullable, GraphQLList):
+        return {"type": "array", "items": _filter_operand_schema(nullable.of_type, symbols, public_id=public_id)}
+    if symbols:
+        return {"type": "string", "enum": list(symbols)}
+    schema, _ = _json_type(nullable)
+    return {**schema, "description": "Public id."} if public_id else schema
+
+
 def _validate(spec: GraphQLTool, field: Any, node: Any, *, op_type: str, is_list: bool) -> None:
     """Fail fast with a clear message when a spec names a field or arg the schema lacks.
 
@@ -823,8 +969,10 @@ def _validate(spec: GraphQLTool, field: Any, node: Any, *, op_type: str, is_list
     if op_type == "query" and is_list and not spec.limit_arg:
         raise ImproperlyConfigured(f"MCP tool {spec.name!r}: list query {spec.operation!r} must declare limit_arg.")
     _validate_fields(spec, node, spec.fields, depth=1)
+    if spec.filter_fields and not (op_type == "query" and is_list):
+        raise ImproperlyConfigured(f"MCP tool {spec.name!r}: filter_fields apply only to a list query.")
     driven = [arg for arg in (_limit_wire_arg(field, spec), spec.id_arg, spec.flatten) if arg]
-    if spec.search_fields:
+    if spec.search_fields or spec.filter_fields:
         driven.append("where")
     driven += [_arg_wire(field, name) for name in spec.args]
     driven += list(spec.fixed)
@@ -870,7 +1018,7 @@ def _validate_fields(spec: GraphQLTool, node: Any, fields: tuple[ProjectionSpec,
         )
 
 
-def _input_schema(field: Any, spec: GraphQLTool) -> dict[str, Any]:
+def _input_schema(field: Any, spec: GraphQLTool, filter_schema: dict[str, Any] | None = None) -> dict[str, Any]:
     """Build the tool's JSON input schema from the one arg the spec drives."""
 
     properties: dict[str, Any] = {}
@@ -888,6 +1036,8 @@ def _input_schema(field: Any, spec: GraphQLTool) -> dict[str, Any]:
             "type": "string",
             "description": "Case-insensitive text contained in a searchable summary field.",
         }
+    if filter_schema:
+        properties["filter"] = filter_schema
     if spec.id_arg:
         properties["sqid"] = {"type": "string", "description": "Public id of the target record."}
         required.append("sqid")
@@ -922,7 +1072,7 @@ def _document(
     """Render the GraphQL operation document with variable defs and the selection set."""
 
     used = [arg for arg in (limit_wire_arg, spec.id_arg, spec.flatten) if arg]
-    if spec.search_fields:
+    if spec.search_fields or spec.filter_fields:
         used.append("where")
     used += [_arg_wire(field, name) for name in spec.args]
     used += list(spec.fixed)
@@ -981,6 +1131,39 @@ def _json_type(gql_type: Any) -> tuple[dict[str, Any], bool]:
     if isinstance(gql_type, GraphQLInputObjectType):
         return {"type": "object"}, False
     return {}, False
+
+
+def _tool_meta(spec: GraphQLTool, parameters: dict[str, Any]) -> dict[str, Any]:
+    """Publish the actor execution contract, with the view-bound defaults of optional arguments."""
+
+    if not spec.view_defaults:
+        return ACTOR_EXECUTION_META
+    unbound = [
+        argument for argument in spec.view_defaults
+        if argument not in parameters["properties"] or argument in parameters["required"]
+    ]
+    if unbound:
+        raise ImproperlyConfigured(f"MCP tool {spec.name!r}: view_defaults {unbound} must name optional arguments.")
+    return {"angee": {**ACTOR_EXECUTION_META["angee"], "view_defaults": dict(spec.view_defaults)}}
+
+
+def view_default_arguments(tool: Tool, arguments: Mapping[str, Any], view: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Fill a tool's omitted view-bound arguments from the one record the caller is viewing.
+
+    The tool declares the binding (``GraphQLTool.view_defaults``); an argument the caller passed always
+    wins. The caller owns which view is in effect and admits it first, as the agents runtime does for a
+    conversation's attached view; the filled call still runs the tool's own scoped read.
+    """
+
+    filled = dict(arguments)
+    contract = (tool.meta or {}).get("angee")
+    defaults = contract.get("view_defaults") if isinstance(contract, dict) else None
+    if not defaults or not view or view.get("kind") != "record" or not isinstance(sqid := view.get("sqid"), str):
+        return filled
+    for argument, resource_type in defaults.items():
+        if filled.get(argument) in (None, "") and view.get("type") == resource_type:
+            filled[argument] = sqid
+    return filled
 
 
 def require_actor_tool(tool: Tool) -> bool:

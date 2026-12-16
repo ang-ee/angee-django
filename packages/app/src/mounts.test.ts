@@ -39,6 +39,16 @@ describe("mountRoutes", () => {
       .toEqual({ state: { exact: "active" } });
   });
 
+  test("a child projecting another model stays with its owner while the mount takes the record child", () => {
+    const wiki = resolveRoutePaths([
+      ...resourcePageRoutes("wiki.home", "/wiki", List, "wiki.Page", { detailName: "wiki.page" }),
+      { name: "wiki.vault", path: "vaults/$vault", parent: "wiki.home", recordModel: "wiki.Vault" },
+    ]);
+    const mounted = mountRoutes(wiki, [{ id: "desk.contracts", route: "wiki.home", path: "/desk/contracts", by: "desk" }]);
+    expect(mounted.families).toEqual([new Map([["wiki.home", "desk.contracts"], ["wiki.page", "desk.contracts.record"]])]);
+    expect(mounted.routes.find((route) => route.name === "desk.contracts.record")?.path).toBe("/desk/contracts/$id");
+  });
+
   test("a page without a record child mounts alone", () => {
     const mounted = mountRoutes(routes, [{ id: "desk.home", route: "iam.home", path: "/desk/home", by: "desk" }]);
     expect(mounted.routes.slice(routes.length)).toEqual([
