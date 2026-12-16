@@ -6,12 +6,14 @@ from typing import Any
 
 from django.conf import settings
 from django.core import checks
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from angee.agents.constants import InferenceDeploymentApproval
-from angee.base.validators import get_type_adapter
 
 SETTING = "ANGEE_INFERENCE_APPROVED_DEPLOYMENTS"
+_APPROVALS: TypeAdapter[dict[str, list[InferenceDeploymentApproval]] | None] = TypeAdapter(
+    dict[str, list[InferenceDeploymentApproval]] | None,
+)
 
 
 def check_approved_deployments(app_configs: Any = None, **kwargs: Any) -> list[checks.CheckMessage]:
@@ -23,9 +25,7 @@ def check_approved_deployments(app_configs: Any = None, **kwargs: Any) -> list[c
 
     del app_configs, kwargs
     try:
-        get_type_adapter(dict[str, list[InferenceDeploymentApproval]] | None).validate_python(
-            getattr(settings, SETTING, None),
-        )
+        _APPROVALS.validate_python(getattr(settings, SETTING, None))
     except ValidationError as error:
         issue = error.errors(include_url=False, include_input=False)[0]
         location = ".".join(str(part) for part in issue["loc"])

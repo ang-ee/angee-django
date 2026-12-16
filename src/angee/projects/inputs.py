@@ -7,7 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from angee.base.validators import validate_value
+from angee.base.exceptions import django_validation_errors
 from angee.scheduling.due import DueRule
 
 
@@ -29,7 +29,8 @@ class MilestoneTemplate(BaseModel):
     def values(cls, value: Any) -> dict[str, Any]:
         """Translate template errors into the standard model validation contract."""
 
-        return validate_value(cls, value, field="milestones").model_dump()
+        with django_validation_errors("milestones"):
+            return cls.model_validate(value).model_dump()
 
 
 class TaskOrder(BaseModel):

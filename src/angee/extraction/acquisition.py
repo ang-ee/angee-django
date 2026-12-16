@@ -19,13 +19,13 @@ from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 from pydantic_ai.settings import ThinkingLevel
 from rebac import to_subject_ref
 
 from angee.agents.backends import InferenceBackend
+from angee.base.exceptions import django_validation_errors
 from angee.base.models.identity import actor_user_id
-from angee.base.validators import validate_value
 from angee.extraction.contracts import (
     DocumentPart,
     ExtractionPartKind,
@@ -83,6 +83,9 @@ def _acquisition_error(
         raise ValidationError(message, code=code) from error
 
 
+_DOCUMENT_PART = TypeAdapter(DocumentPart)
+
+
 class PartCarrier(BaseModel):
     """A protected acquisition envelope; workflow rows retain no document values."""
 
@@ -126,7 +129,8 @@ class PartCarrier(BaseModel):
     def read(self, file: Any) -> DocumentPart:
         """Read one protected part envelope from its immutable storage carrier."""
         content = file.read_verified(max_bytes=settings.ANGEE_EXTRACTION_MAX_BYTES, expected_digest=self.content_hash)
-        return validate_value(DocumentPart, json.loads(content), field="part")
+        with django_validation_errors("part"):
+            return _DOCUMENT_PART.validate_json(content)
 
 
 class SourceSnapshot(BaseModel):

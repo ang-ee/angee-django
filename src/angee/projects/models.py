@@ -31,6 +31,7 @@ from rebac import (
 from rebac.backends import backend
 from rebac.field_backing import canonical_model
 
+from angee.base.exceptions import django_validation_errors
 from angee.base.fields.ordering import FractionalRankExhausted, FractionalRankField
 from angee.base.fields.state import StateField
 from angee.base.fields.text import strip_null_bytes
@@ -48,7 +49,6 @@ from angee.base.models.rules import lock_binding_targets
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.models.trash import TrashMixin, TrashQuerySet
 from angee.base.querysets import MergeableQuerySet, row_lock_queryset, scoped_relation_read
-from angee.base.validators import validate_value
 from angee.integrate.mixins import StatedRecordMixin
 from angee.messaging.models import AudienceMember, ThreadedModelMixin
 from angee.projects.access import require_binding_access, require_target_binding_access
@@ -630,10 +630,12 @@ class ProjectManager[ProjectT: Project](_ProjectManagerBase[ProjectT]):
         actor_id = actor_user_id(actor)
         if actor_id is None and not bypass:
             raise ValidationError({"idempotency_key": "Creating from a template requires a user actor."})
-        named = {
-            self.model.due_anchor_name(name): validate_value(Anchor, value, field=f"anchors.{name}").as_json()
-            for name, value in sorted((anchors or {}).items()) if value is not None
-        }
+        named = {}
+        for name, value in sorted((anchors or {}).items()):
+            if value is not None:
+                key = self.model.due_anchor_name(name)
+                with django_validation_errors(f"anchors.{name}"):
+                    named[key] = Anchor.model_validate(value).as_json()
         values = dict(values or {})
         roles = {str(role): person for role, person in sorted((role_mapping or {}).items())}
         with changeset(fresh=True), transaction.atomic():
@@ -1382,7 +1384,8 @@ class Project(
         """
 
         name = self.due_anchor_name(name)
-        anchor = validate_value(Anchor, value, field="value").as_json() if value is not None else None
+        with django_validation_errors("value"):
+            anchor = Anchor.model_validate(value).as_json() if value is not None else None
         actor, bypass = self.effective_actor(strict=True)
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
@@ -2144,7 +2147,8 @@ class Task(
         """Place a board drop in the persisted project order under native admission."""
 
         if task_order is not None:
-            order = validate_value(TaskOrder, task_order, field="task_order")
+            with django_validation_errors("task_order"):
+                order = TaskOrder.model_validate(task_order)
             with type(self).ordering_write(rows=type(self).system_queryset().filter(pk=self.pk)):
                 actor, bypass = self.effective_actor(strict=True)
                 project_id = type(self).system_queryset().values_list("project_id", flat=True).get(pk=self.pk)

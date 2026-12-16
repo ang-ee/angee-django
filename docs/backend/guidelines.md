@@ -601,9 +601,10 @@ Use these owners instead of maintaining another contract in an addon:
   support; [`ImplBase.config_form_spec()`](../../src/angee/base/implementations.py) projects the
   same declaration for transport-neutral forms. Dynamic factories
   resolve through `parse_config()` at runtime; `normalize_config()` serializes
-  that parsed model with its wire aliases. Typed implementation values share
-  [`get_type_adapter`](../../src/angee/base/validators.py)'s cached native adapter
-  and Django field-path errors. Explicit
+  that parsed model with its wire aliases. Parse values through the declared Pydantic model
+  or an adapter owned by the addon. At Django boundaries,
+  [`django_validation_errors`](../../src/angee/base/exceptions.py) preserves
+  field paths, aliases and indexes. Explicit
   config parsing rejects non-empty values without a model; model-row validation
   still leaves undeclared legacy config alone. Generated choice metadata stays
   deterministic.

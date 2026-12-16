@@ -10,7 +10,7 @@ from typing import Any, Literal, Self
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 from rebac import SubjectRef, to_subject_ref
 from rebac.managers import RebacQuerySet
 from rebac.resources import model_resource_type
@@ -141,6 +141,9 @@ class EvidenceReference(BaseModel):
         """
 
         return self.model.lower(), self.id
+
+
+evidence_references_adapter: TypeAdapter[list[EvidenceReference]] = TypeAdapter(list[EvidenceReference])
 
 
 def _readable(

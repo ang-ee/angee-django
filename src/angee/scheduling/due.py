@@ -40,11 +40,12 @@ from pydantic import (
     ConfigDict,
     Field,
     PlainSerializer,
+    TypeAdapter,
     field_serializer,
     model_validator,
 )
 
-from angee.base.validators import validate_value
+from angee.base.exceptions import django_validation_errors
 from angee.scheduling.recurrence import Recurrence
 from angee.scheduling.zones import ZoneName, get_zone_info, require_aware
 
@@ -135,7 +136,8 @@ class _Value(BaseModel):
 
         if value is None or value == {}:
             return None
-        return cast(Self, validate_value(cls, value, field=cls.__name__))
+        with django_validation_errors(cls.__name__):
+            return cls.model_validate(value)
 
 
 def _in_zone(moment: dt.datetime, zone: dt.tzinfo) -> dt.datetime:
@@ -351,6 +353,15 @@ class Counter(_Value):
             return self.at + dt.timedelta(microseconds=int((days * _MICROSECONDS_PER_DAY).to_integral_value()))
         except OverflowError:
             return None
+
+
+_ANCHORS: TypeAdapter[dict[str, Anchor | None]] = TypeAdapter(dict[str, Anchor | None])
+_COUNTERS: TypeAdapter[dict[str, Counter]] = TypeAdapter(dict[str, Counter])
+
+
+def _counter_readings(counters: Mapping[str, Counter] | None) -> dict[str, Counter]:
+    with django_validation_errors("counters"):
+        return _COUNTERS.validate_python(counters or {})
 
 
 class Repeat(_Value):
@@ -660,7 +671,7 @@ class Due(_Value):
         resolved = [term for term in self.terms if term.origin is not None]
         if not resolved or (self.combine == "latest" and self.pending):
             return None
-        readings = validate_value(dict[str, Counter], dict(counters or {}), field="counters")
+        readings = _counter_readings(counters)
         statuses = [term._get_status(now=now, counters=readings) for term in resolved]
         pick = max if self.combine == "earliest" else min
         return pick(statuses, key=_SEVERITY.index)
@@ -703,8 +714,9 @@ class DueRule(_Value):
         ``anchors`` and ``counters``.
         """
 
-        known = validate_value(dict[str, Anchor | None], dict(anchors), field="anchors")
-        states = validate_value(dict[str, Counter], dict(counters or {}), field="counters")
+        with django_validation_errors("anchors"):
+            known = _ANCHORS.validate_python(anchors)
+        states = _counter_readings(counters)
         terms = tuple(
             TermDue._resolve(term, known.get(term.anchor), states.get(term.counter) if term.counter else None)
             for term in self.terms

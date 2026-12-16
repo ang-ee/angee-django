@@ -41,7 +41,7 @@ from rebac.models import active_relationship_model
 from rebac.resources import model_resource_type
 from rebac.types import RelationshipFilter, SubjectRef
 
-from angee.base.exceptions import RecordAccessSubjectRefused
+from angee.base.exceptions import RecordAccessSubjectRefused, django_validation_errors
 from angee.base.fields.ordering import FractionalRankField
 from angee.base.fields.state import StateField
 from angee.base.grants import write_grants
@@ -56,7 +56,6 @@ from angee.base.models.identity import actor_user_id, instance_actor, subject_re
 from angee.base.preflight import candidate_relationships, require_save_allowed
 from angee.base.prefetch import InstancePrefetch, prefetched
 from angee.base.querysets import ClosedUpdateQuerySet
-from angee.base.validators import validate_value
 from angee.iam.identity import user_label_expression
 from angee.messaging.models import ThreadedModelMixin
 from angee.money.fields import MoneyField
@@ -214,7 +213,8 @@ class RoundManager[T: Round](_RoundManagerBase[T]):
     ) -> T:
         """Resume a round with the same target, name and declared settings."""
 
-        round_template: RoundTemplate = validate_value(RoundTemplate, template, field="template")
+        with django_validation_errors("template"):
+            round_template = RoundTemplate.model_validate(template)
         target_field = {"projects.project": "project", "projects.task": "task"}.get(target._meta.label_lower)
         if target_field is None:
             raise ValidationError({"target": "Choose a project or task."})

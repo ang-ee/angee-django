@@ -15,14 +15,14 @@ from django.core import checks
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db.models import Q
 from django.utils import timezone
-from pydantic import BaseModel, ConfigDict, PydanticInvalidForJsonSchema
+from pydantic import BaseModel, ConfigDict, PydanticInvalidForJsonSchema, TypeAdapter
 from rebac import system_context
 
+from angee.base.exceptions import django_validation_errors
 from angee.base.fields.text import strip_null_bytes
 from angee.base.implementations import ImplBase, check_impl_registry, impl_registry, resolve_impl_class
 from angee.base.json import canonical_json
 from angee.base.json_schema import check_schema, validate
-from angee.base.validators import get_type_adapter, validate_value
 from angee.decisions.contracts import DecisionRequest
 from angee.workflows.scheduling import ExecutionLimits, get_scheduler
 from angee.workflows.states import (
@@ -38,6 +38,19 @@ STEP_OUTPUT_MAX_BYTES = 2 * 1024 * 1024
 
 SETTLEMENT_ALLOWANCE = timedelta(minutes=2)
 """How much of an IO claim a long external call leaves for settling its answer, at most half the step's timeout."""
+
+
+_OUTCOME: TypeAdapter[Outcome] = TypeAdapter(Outcome)
+_OUTCOMES: TypeAdapter[dict[Outcome, str]] = TypeAdapter(dict[Outcome, str])
+_UNTIL: TypeAdapter[datetime | None] = TypeAdapter(datetime | None)
+_WAITING_KIND = TypeAdapter(WaitingKind)
+_ERROR = TypeAdapter(str)
+
+
+@cache
+def _step_adapter(model: Any) -> TypeAdapter[Any]:
+    """Share parsing, serialization and schema generation for a declared step input or output."""
+    return TypeAdapter(Any if model is None else model)
 
 
 class Retryable(Exception):
@@ -110,14 +123,17 @@ class Done(Settlement):
     outcome: str = DONE_OUTCOME
 
     def check(self, step: type[Step], *, config: Any = None) -> Done:
-        outcome = validate_value(Outcome, self.outcome, field="outcome")
+        with django_validation_errors("outcome"):
+            outcome = _OUTCOME.validate_python(self.outcome)
         if (outcome == ERROR_OUTCOME and outcome not in step.outcomes_for(config)
                 or outcome not in step.available_outcomes(config)):
             raise ValidationError(f"Step {step.key!r} does not offer success outcome {outcome!r}.")
         if outcome in step.empty_outcomes:
             return Done(outcome=outcome)
-        parsed = validate_value(step.output_model, {} if self.output is None else self.output, field="output")
-        output = strip_null_bytes(get_type_adapter(step.output_model).dump_python(parsed, mode="json", by_alias=True))
+        adapter = _step_adapter(step.output_model)
+        with django_validation_errors("output"):
+            parsed = adapter.validate_python({} if self.output is None else self.output)
+        output = strip_null_bytes(adapter.dump_python(parsed, mode="json", by_alias=True))
         if step.output_model is Any:
             schema = step.output_schema(config=config, outcomes={outcome})
             if schema:
@@ -144,10 +160,12 @@ class Wait(Settlement):
             raise ValueError("A wait deadline requires an aware datetime.")
 
     def check(self, step: type[Step], *, config: Any = None) -> Wait:
-        until = validate_value(datetime | None, self.until, field="until")
+        with django_validation_errors("until"):
+            until = _UNTIL.validate_python(self.until)
         if until is not None and timezone.is_naive(until):
             raise ValidationError("A wait deadline requires an aware datetime.")
-        waiting_kind = validate_value(WaitingKind, self.waiting_kind, field="waiting_kind")
+        with django_validation_errors("waiting_kind"):
+            waiting_kind = _WAITING_KIND.validate_python(self.waiting_kind)
         if waiting_kind not in (WaitingKind.TIME, WaitingKind.RECORD):
             raise ValidationError("A consumer wait must be a time or record wait.")
         return replace(self, until=until, state=step.serialize_state(self.state), waiting_kind=waiting_kind)
@@ -185,7 +203,8 @@ class Fail(Settlement):
     error: str = ""
 
     def check(self, step: type[Step], *, config: Any = None) -> Fail:
-        return replace(self, error=validate_value(str, self.error, field="error"))
+        with django_validation_errors("error"):
+            return replace(self, error=_ERROR.validate_python(self.error))
 
     def transition(self, rows: Any, step_run: Any, attempt: Any) -> int:
         return rows.fail_attempt(step_run, attempt, error=self.error)
@@ -305,9 +324,9 @@ class EmptyOutput(BaseModel):
 class Step[I, O, C](ImplBase):
     """A step with explicit execution mode and typed input, output and config.
 
-    ``None`` input/output parameters accept arbitrary JSON. Typed values share
-    the base validation owner's cached adapters and ``ImplBase``'s config parsing
-    and field-path errors. Step schema projections are cached by their declared type.
+    A missing input or output model accepts arbitrary JSON. Steps reuse the
+    declared type's adapter for parsing, serialization and schema generation.
+    ImplBase owns config parsing.
     """
 
     config_form_spec_json_fields = True
@@ -354,7 +373,8 @@ class Step[I, O, C](ImplBase):
             raise ImproperlyConfigured("A step mode must be DATABASE or IO.")
         if "timeout" not in cls.__dict__ and cls.mode != cast(type[Step], super(cls, cls)).mode:
             cls.timeout = timedelta(minutes=5) if cls.mode == StepMode.IO else Step.timeout
-        cls.outcomes = validate_value(dict[Outcome, str], cls.outcomes, field="outcomes")
+        with django_validation_errors("outcomes"):
+            cls.outcomes = _OUTCOMES.validate_python(cls.outcomes)
         for base in get_original_bases(cls):
             origin = get_origin(base)
             if (
@@ -381,7 +401,7 @@ class Step[I, O, C](ImplBase):
     @cache
     def _schema(cls, model: Any, mode: Literal["validation", "serialization"]) -> dict[str, Any]:
         try:
-            schema = get_type_adapter(model).json_schema(mode=mode)
+            schema = _step_adapter(model).json_schema(mode=mode)
         except (KeyError, PydanticInvalidForJsonSchema) as error:
             raise ValidationError(f"Cannot generate step schema: {error}") from error
         check_schema(schema)
@@ -464,7 +484,8 @@ class Step[I, O, C](ImplBase):
         """Compose failure routing, validating every hook result at publication."""
         outcomes = cls.outcomes_for(config)
         if validate:
-            outcomes = validate_value(dict[Outcome, str], outcomes, field="outcomes")
+            with django_validation_errors("outcomes"):
+                outcomes = _OUTCOMES.validate_python(outcomes)
         return cls._with_error_outcome(outcomes)
 
     @staticmethod
@@ -473,13 +494,14 @@ class Step[I, O, C](ImplBase):
 
     @classmethod
     def parse_input(cls, value: Any) -> Any:
-        """Parse admitted input using the inherited validation-error owner."""
-        return validate_value(cls.input_model, value, field="input")
+        """Report invalid input under the input field."""
+        with django_validation_errors("input"):
+            return _step_adapter(cls.input_model).validate_python(value)
 
     @classmethod
     def normalize_input(cls, value: Any) -> Any:
         """Return JSON input after applying its model's defaults and validation."""
-        return get_type_adapter(cls.input_model).dump_python(cls.parse_input(value), mode="json", by_alias=True)
+        return _step_adapter(cls.input_model).dump_python(cls.parse_input(value), mode="json", by_alias=True)
 
     @staticmethod
     def done(output: Any = None, *, outcome: str = DONE_OUTCOME) -> Done:
@@ -489,7 +511,7 @@ class Step[I, O, C](ImplBase):
     @classmethod
     def serialize_state(cls, state: Any) -> Any:
         """Serialize a continuation checkpoint once at the body boundary."""
-        return strip_null_bytes(get_type_adapter(Any).dump_python({} if state is None else state, mode="json"))
+        return strip_null_bytes(_step_adapter(Any).dump_python({} if state is None else state, mode="json"))
 
     @classmethod
     def check(cls, settlement: Settlement, *, config: Any = None) -> Settlement:

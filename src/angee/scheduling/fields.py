@@ -6,9 +6,9 @@ from typing import Any
 
 from django.core.exceptions import ValidationError
 from django.db import models
+from pydantic import ValidationError as PydanticValidationError
 from strawberry.scalars import JSON
 
-from angee.base.validators import validate_value
 from angee.graphql.field_types import register_field_type
 from angee.scheduling.due import DueRule
 from angee.scheduling.recurrence import Recurrence
@@ -120,16 +120,13 @@ class DueRuleField(models.JSONField):
         if value in self.empty_values:
             return None
         try:
-            rule = validate_value(DueRule, value, field=self.name)
-        except ValidationError as error:
-            raise ValidationError(
-                [
-                    f"{path.removeprefix(f'{self.name}.')}: {message}" if path != self.name else message
-                    for path, messages in error.message_dict.items()
-                    for message in messages
-                ],
-                code="invalid",
-            ) from None
+            rule = DueRule.model_validate(value)
+        except PydanticValidationError as error:
+            messages = []
+            for issue in error.errors(include_url=False, include_context=False, include_input=False):
+                path = ".".join(map(str, issue["loc"]))
+                messages.append(f"{path}: {issue['msg']}" if path else issue["msg"])
+            raise ValidationError(messages, code="invalid") from None
         return rule.as_json()
 
     def get_prep_value(self, value: Any) -> Any:

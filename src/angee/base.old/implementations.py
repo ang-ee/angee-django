@@ -18,10 +18,10 @@ from django.utils.module_loading import import_string
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel
 
+from angee.base.exceptions import django_validation_errors
 from angee.base.form_spec import form_spec_schema, relation_positions
 from angee.base.json import canonical_json
 from angee.base.json_schema import LocalSchemaReferences, schema_nodes, validate, validation_issues, validator
-from angee.base.validators import validate_value
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,7 +163,8 @@ class ImplBase:
             if value:
                 raise ValidationError({"config": f"{cls.__name__} does not accept configuration."})
             return None
-        return cast(BaseModel, validate_value(cls.config_model, value, field="config"))
+        with django_validation_errors("config"):
+            return cls.config_model.model_validate(value)
 
     @classmethod
     def normalize_config(cls, value: Any) -> dict[str, Any]:

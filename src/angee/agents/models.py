@@ -47,7 +47,7 @@ from django.core.exceptions import ImproperlyConfigured, PermissionDenied, Valid
 from django.db import models, transaction
 from django_compose.models import Composable
 from fastmcp.tools import Tool
-from pydantic import AfterValidator, Field, ValidationInfo
+from pydantic import AfterValidator, Field, TypeAdapter, ValidationInfo
 from pydantic import ValidationError as PydanticValidationError
 from pydantic.fields import FieldInfo
 from pydantic_ai.embeddings import EmbedInputType
@@ -102,7 +102,6 @@ from angee.base.models.transitions import StateTransitions, save_state, transiti
 from angee.base.pagination import KeysetQuerySet
 from angee.base.querysets import AngeeUnscopedQuerySet, ClosedUpdateQuerySet, reader_queryset, require_rebac_queryset
 from angee.base.signals import publish_change
-from angee.base.validators import get_type_adapter
 from angee.iam.identity import user_label
 from angee.iam.models import ServiceUserMixin
 from angee.iam.permissions import is_authenticated
@@ -117,7 +116,7 @@ from angee.provenance.context import changeset, changeset_model, require_changes
 from angee.provenance.contrib.angee.history import HistoryMixin
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
-from angee.provenance.evidence import EvidenceReference, readable_evidence
+from angee.provenance.evidence import EvidenceReference, evidence_references_adapter, readable_evidence
 from angee.resources.mixins import ResourceLoadMixin
 from angee.resources.widgets import resolve_ledger_xref
 
@@ -125,6 +124,9 @@ if TYPE_CHECKING:
     from typesafe_sdk import Content, Question, SystemOneResponse
 
     from angee.integrate.models import Credential
+
+
+_ROLE_APPROVALS: TypeAdapter[list[InferenceDeploymentApproval]] = TypeAdapter(list[InferenceDeploymentApproval])
 
 
 class InferenceModelUse(models.TextChoices):
@@ -877,7 +879,7 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
         if not isinstance(policy, Mapping):
             raise ValueError("The inference deployment approval policy is invalid.")
         try:
-            return tuple(get_type_adapter(list[InferenceDeploymentApproval]).validate_python(policy.get(role, [])))
+            return tuple(_ROLE_APPROVALS.validate_python(policy.get(role, [])))
         except PydanticValidationError:
             raise ValueError(f"The inference {role} deployment approval policy is invalid.") from None
 
@@ -3663,7 +3665,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
                 ):
                     continue
                 try:
-                    requires = get_type_adapter(list[EvidenceReference]).validate_python(link.get("requires_read"))
+                    requires = evidence_references_adapter.validate_python(link.get("requires_read"))
                 except PydanticValidationError:
                     continue
                 if requires:

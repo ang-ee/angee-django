@@ -50,7 +50,6 @@ from angee.base.querysets import (
     row_lock_paths,
 )
 from angee.base.signals import changes_muted, mute_changes, send_bulk_update
-from angee.base.validators import validate_value
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet, AngeeHistoryUnscopedQuerySet
@@ -313,19 +312,18 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
             if key in skip:
                 continue
             try:
-                if node.parsed_config is None:
+                model = node.implementation.config_model
+                if model is None or node.parsed_config is None:
                     continue
             except (ImproperlyConfigured, ValidationError):
-                continue  # A config that fails to parse at all is the definition check's issue.
+                continue  # Definition.check already reports invalid declarations.
             try:
                 with actor_context(actor):
-                    validate_value(
-                        node.implementation.config_model, node.config, field="config", context={"actor": actor},
-                    )
-            except ValidationError as error:
+                    model.model_validate(node.config, context={"actor": actor})
+            except PydanticValidationError as error:
                 issues.extend(
-                    Issue(node=key, path=[*path, *field.split(".")], code="config_reference", message=message)
-                    for field, messages in error.message_dict.items() for message in messages
+                    Issue(node=key, path=[*path, "config", *issue.path], code="config_reference", message=issue.message)
+                    for issue in Definition.parse_issues(error)
                 )
                 continue
             try:

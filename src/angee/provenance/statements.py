@@ -38,6 +38,7 @@ from simple_history.manager import HistoryDescriptor
 from simple_history.models import HistoricalRecords
 from simple_history.utils import get_history_manager_for_model
 
+from angee.base.exceptions import django_validation_errors
 from angee.base.fields.state import StateField
 from angee.base.lineage import most_derived_concrete
 from angee.base.managers import AngeeManager
@@ -51,7 +52,6 @@ from angee.base.models.timestamps import TimestampMixin, update_fields_with_auto
 from angee.base.models.trash import TrashMixin, TrashQuerySet
 from angee.base.prefetch import ReaderMemo
 from angee.base.querysets import by_key, query_batch_size, reader_queryset, require_rebac_queryset
-from angee.base.validators import validate_value
 from angee.provenance.bases import ChangesetHistory
 from angee.provenance.context import current_changeset
 from angee.provenance.contrib.angee.history import HistoryDocumentMixin, HistoryMixin, ModelHistory
@@ -60,6 +60,7 @@ from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet, Angee
 from angee.provenance.evidence import (
     EvidenceReference,
     FactAuthority,
+    evidence_references_adapter,
     readable_evidence,
     readable_evidence_records,
     readable_records,
@@ -409,7 +410,8 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
         self.authorize_statement(subject, source, link=link)
         if set(values) - set(declaration.fields) or (snak != self.model.StatementSnak.VALUE and values):
             raise ValidationError("Only value snaks carry the declared aspect's values.")
-        refs = validate_value(list[EvidenceReference], list(evidence), field="evidence")
+        with django_validation_errors("evidence"):
+            refs = evidence_references_adapter.validate_python(list(evidence))
         if kind == SourceKind.PERSON:
             readable_records(refs, (source,))
         members = declaration.coerce_members(self.model, source, member_key, kind=SourceKind(kind))
