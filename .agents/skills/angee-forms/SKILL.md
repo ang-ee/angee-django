@@ -17,8 +17,8 @@ description: "Builds forms and widgets in an Angee addon: registered JSX forms (
 
 | File or module | Owns | Reference |
 |---|---|---|
-| `src/angee/base/implementations.py` | Project and check `config_model` as `ImplChoice.config_schema` | `config_form_spec`, `check_form_annotations`, `ImplBase.choice` |
-| `src/angee/base/form_spec.py` | Python FormSpec contract and JSON Schema generation for the browser | `Annotations`, `Relation`, `form_spec_schema` |
+| `src/angee/base/implementations.py` | Build implementation-choice metadata from the typed config and its FormSpec | `ImplBase.choice` |
+| `src/angee/base/form_spec.py` | FormSpec declarations, typed-config projection, annotation checks, and schema generation for the browser | `Annotations`, `Relation`, `config_form_spec`, `check_form_annotations`, `form_spec_schema` |
 | `src/angee/graphql/data/resource_fields.py` | Widget and currency classification from field declarations | `resource_field_widget`, `is_resource_field_widget` |
 | `src/angee/graphql/schema.py` | Django `ValidationError` → `VALIDATION` extension with per-field messages | `_apply_validation_error` |
 | `packages/ui/src/views/form/registered-form.ts` | Complete-form registration and lookup | `registerForm`, `RegisteredFormView` |
@@ -173,7 +173,7 @@ description: "Builds forms and widgets in an Angee addon: registered JSX forms (
    `field.widgetOptions` (`jsonSchemaFields` reads `valueField`, a sibling holding one value per field; see
    `AgentCallConfig`). Use it instead of a new top-level key for one widget's needs.
 
-   The supported shapes and annotation keys are the owner's contract: `config_form_spec` (forms.py)
+   The supported shapes and annotation keys are the owner's contract: `config_form_spec` (form_spec.py)
    and `$defs.Annotations` in `form_spec.schema.json`; an unsupported shape fails unless
    `config_form_spec_json_fields`. The UI resolves the spec with `useFormSpecFields` (form-spec.ts)
    and `formSpecInitialValues`.

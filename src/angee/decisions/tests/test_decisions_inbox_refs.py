@@ -76,7 +76,8 @@ def _revoke_viewer(record, user):
     ))
 
 
-def test_one_row_answers_each_reader_its_concern_labels_from_their_own_read(db):
+@pytest.mark.parametrize("prefetch_as", [None, "issuer", "reviewer", "outsider"])
+def test_one_row_answers_each_reader_its_concern_labels_from_their_own_read(db, prefetch_as):
     issuer, reviewer, outsider = (
         create_user(f"own-labels-{role}", audience="member") for role in ("issuer", "reviewer", "outsider")
     )
@@ -90,7 +91,11 @@ def test_one_row_answers_each_reader_its_concern_labels_from_their_own_read(db):
         proposal={"alternatives": [{"key": "keep", "label": "Keep", "outcome": "done"}]},
     ), actor=issuer)
     _revoke_viewer(private, reviewer)
-    row = Decision.system_queryset().get(pk=decision.pk)
+    rows = Decision.system_queryset()
+    if prefetch_as:
+        reader = {"issuer": issuer, "reviewer": reviewer, "outsider": outsider}[prefetch_as]
+        rows = rows.prefetch_related(Decision.concern_records_prefetch(reader))
+    row = rows.get(pk=decision.pk)
     assert row.concern_labels(issuer) == [str(vault), str(private)]
     assert row.concern_labels(reviewer) == [str(vault)]
     assert row.concern_labels(outsider) == []
@@ -116,9 +121,12 @@ def test_an_actorless_read_after_a_sudo_read_is_not_answered_from_the_sudo_batch
     _revoke_viewer(private, reviewer)
     row = Decision.system_queryset().get(pk=decision.pk)
     with system_context(reason="test.unkept_labels"):
+        hint = Decision.concern_records_prefetch(None)
+        assert list(hint.queryset) == []
         assert row.concern_labels(None) == [str(vault), str(private)]
         assert row.concern_labels(reviewer) == [str(vault)]
     with actor_context(reviewer):
+        assert list(Decision.concern_records_prefetch(None).queryset) == []
         assert row.concern_labels(None) == [str(vault)]
     assert row.concern_labels(AnonymousUser()) == []
 

@@ -87,13 +87,15 @@ from angee.base.models.ownership import OwnerQuerySet
 from angee.base.models.rules import lock_binding_targets, system_write_reason
 from angee.base.models.trash import TrashQuerySet
 from angee.base.pagination import InvalidKeysetCursor, KeysetOrder, KeysetPage, KeysetQuerySet
-from angee.base.prefetch import InstancePrefetch, ReaderMemo, prefetched_objects
 from angee.base.querysets import (
     AngeeQuerySet,
     AngeeUnscopedQuerySet,
+    InstancePrefetch,
     MergeableQuerySet,
     MergeableUnscopedQuerySet,
+    ReaderMemo,
     by_key,
+    prefetched_objects,
     query_batch_size,
     reader_queryset,
     relation_read_queryset,

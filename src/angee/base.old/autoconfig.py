@@ -6,7 +6,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, TypedDict
 
-from angee.base.conf import sqlite_connection_options
 from angee.base.paths import resolve_path
 
 _Settings = TypedDict(
@@ -15,7 +14,6 @@ _Settings = TypedDict(
         "COMPOSE_INTEGRATIONS:append": list[str],
         "COMPOSE_FINGERPRINT_GLOBS:append": list[str],
         "COMPOSE_EXTERNAL_ARTIFACT_ROOTS:append": list[str],
-        "ANGEE_PROJECT_YAML_SETTINGS": frozenset[str],
         "DEBUG": bool,
         "USE_TZ": bool,
         "DEFAULT_AUTO_FIELD": str,
@@ -38,7 +36,6 @@ SETTINGS: _Settings = {
     "COMPOSE_INTEGRATIONS:append": ["angee.base.build.PermissionIntegration"],
     "COMPOSE_FINGERPRINT_GLOBS:append": ["pyproject.toml", "**/*.zed"],
     "COMPOSE_EXTERNAL_ARTIFACT_ROOTS:append": ["permissions"],
-    "ANGEE_PROJECT_YAML_SETTINGS": frozenset(),
     "DEBUG": False,
     "USE_TZ": True,
     "DEFAULT_AUTO_FIELD": "django.db.models.BigAutoField",
@@ -85,7 +82,6 @@ def settings(namespace: Mapping[str, Any]) -> _DerivedSettings:
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": data / "db.sqlite3",
-            "OPTIONS": sqlite_connection_options(),
         },
     })
     engine = databases.get("default", {}).get("ENGINE")

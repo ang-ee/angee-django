@@ -8,10 +8,16 @@ import pytest
 from django.db import models
 from rebac import MissingActorError, RebacMixin, SubjectRef, system_context
 
-from angee.base import identity as identity_module
-from angee.base.identity import canonical_subject_ref, public_data_id_field, public_subject_ref
+from angee.base.models import identity
+from angee.base.fields.identity import public_data_id_field
 from angee.base.models.base import AngeeDataModel, AngeeModel
-from angee.base.models.identity import instance_from_public_id, public_id_for, public_id_of
+from angee.base.models.identity import (
+    canonical_subject_ref,
+    instance_from_public_id,
+    public_id_for,
+    public_id_of,
+    public_subject_ref,
+)
 from tests.tables import model_tables
 
 
@@ -74,7 +80,7 @@ def test_subject_identity_converts_only_at_the_public_boundary(
 ) -> None:
     """Model subjects store PKs while transport subjects retain opaque public ids."""
 
-    monkeypatch.setattr(identity_module, "model_for_resource_type", lambda _resource_type: PublicIdThing)
+    monkeypatch.setattr(identity, "model_for_resource_type", lambda _resource_type: PublicIdThing)
     canonical = SubjectRef.of("tests/public-id-thing", "42")
     public = public_subject_ref(canonical)
 

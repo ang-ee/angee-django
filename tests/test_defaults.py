@@ -60,6 +60,7 @@ def test_empty_roots_do_not_install_base_implicitly(tmp_path: Path, monkeypatch:
     configure(namespace)
     assert namespace["COMPOSE_CLOSURE"].app_configs == ()
     assert "REBAC_STRICT_MODE" not in namespace
+    assert "CSRF_TRUSTED_ORIGINS" not in namespace
 
 
 @pytest.mark.parametrize(

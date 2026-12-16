@@ -20,7 +20,7 @@ from strawberry_django.optimizer import optimize
 from strawberry_django.utils.requests import get_request
 
 from angee.base.models.identity import instance_from_public_id
-from angee.base.prefetch import prefetched
+from angee.base.querysets import prefetched
 from angee.graphql.actions import ActionResult, action_guard, resolve_action_target
 from angee.graphql.capabilities import permissions_field
 from angee.graphql.data.hasura import (

@@ -24,7 +24,7 @@ from angee.agents.models import (
 )
 from angee.agents.testing.providers import make_provider
 from angee.agents.testing.roles import Role
-from angee.base.implementations import config_form_spec
+from angee.base.form_spec import config_form_spec
 
 InferenceModel = apps.get_model("agents", "InferenceModel")
 

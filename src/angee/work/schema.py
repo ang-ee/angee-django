@@ -14,8 +14,8 @@ from strawberry import auto
 from strawberry_django.auth.utils import get_current_user
 from strawberry_django.utils.requests import get_request
 
-from angee.base.identity import public_subject_ref
 from angee.base.pagination import clamp_page_size
+from angee.base.models.identity import public_subject_ref
 from angee.graphql.actions import (
     ActionResult,
     ActionSelectionInput,

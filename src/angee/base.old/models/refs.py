@@ -33,13 +33,12 @@ from rebac.resources import model_for_resource_type
 from rebac.schema import Definition, FieldBinding, Schema
 from rebac.schema.cache import schema_operation
 
-from angee.base.identity import public_data_id_field
+from angee.base.fields.identity import public_data_id_field
 from angee.base.models.identity import RecordRef, public_id_for
 from angee.base.models.merge import MergeableMixin, MergeableQuerySet
 from angee.base.models.merge_references import MergePolicy, RecordRefMergeContract
 from angee.base.rebac_schema import effective_rebac_definition
-from angee.base.prefetch import InstancePrefetch
-from angee.base.querysets import query_batch_size, reader_queryset, relation_read_queryset
+from angee.base.querysets import InstancePrefetch, query_batch_size, reader_queryset, relation_read_queryset
 from angee.base.fields.relations import generic_pointer_model, generic_pointer_target
 
 

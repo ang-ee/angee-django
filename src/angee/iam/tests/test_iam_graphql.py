@@ -39,7 +39,7 @@ from rebac.backends import backend
 from rebac.roles import grant as grant_role
 
 from angee.base.changes import ModelChange
-from angee.base.identity import public_data_id_field
+from angee.base.fields.identity import public_data_id_field
 from angee.base.managers import AngeeManager
 from angee.base.models.identity import instance_from_public_id, public_id_for, public_id_of
 from angee.base.testing.locks import submit, wait_for_lock

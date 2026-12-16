@@ -31,9 +31,8 @@ from rebac.schema import parse_zed
 from rebac.testing import install_schema
 from simple_history.utils import get_history_manager_for_model
 
-from angee.base.identity import public_subject_ref
 from angee.base.models.base import AngeeDataModel, record_display_label
-from angee.base.models.identity import public_id_of
+from angee.base.models.identity import public_id_of, public_subject_ref
 from angee.base.pagination import MAX_PAGE_SIZE
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema

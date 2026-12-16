@@ -28,8 +28,7 @@ from angee.agents.context import AgentViewAccessStatus, render_view_context, ses
 from angee.agents.models import DEFAULT_SPECIALIST_LIMIT
 from angee.agents.models import Agent as AgentModel
 from angee.agents.models import AgentSession as AgentSessionBase
-from angee.base.identity import public_subject_ref
-from angee.base.models.identity import public_id_for
+from angee.base.models.identity import public_id_for, public_subject_ref
 from angee.graphql.actions import (
     ActionResult,
     ActionTargetUnavailable,

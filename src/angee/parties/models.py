@@ -63,8 +63,7 @@ from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.merge import MergeableMixin, merge_maintenance
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.trash import TrashMixin
-from angee.base.querysets import reader_queryset
-from angee.base.prefetch import prefetched
+from angee.base.querysets import prefetched, reader_queryset
 from angee.integrate.mixins import LinkedRecordMixin, StatedRecordMixin
 from angee.integrate.models import Bridge, IntegrationCreateMode
 from angee.parties.backends import DirectoryBackend

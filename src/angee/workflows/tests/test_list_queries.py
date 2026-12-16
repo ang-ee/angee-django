@@ -5,7 +5,7 @@ from functools import partial
 import pytest
 from rebac import to_subject_ref
 
-from angee.base.prefetch import ReaderBatch
+from angee.base.querysets import ReaderBatch
 from angee.base.testing.queries import assert_flat_list_queries
 from angee.graphql.testing.documents import measure_graphql_document
 from angee.graphql.testing.schemas import addon_schema

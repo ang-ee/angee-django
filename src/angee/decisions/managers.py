@@ -4,7 +4,7 @@ import logging
 from collections.abc import Collection, Sequence
 from datetime import datetime
 from graphlib import TopologicalSorter
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
@@ -27,7 +27,7 @@ from angee.base.changes import mute_changes, publish_change
 from angee.base.managers import AngeeManager
 from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.identity import actor_user_id, public_id_of
-from angee.base.querysets import AngeeQuerySet
+from angee.base.querysets import AngeeQuerySet, reader_queryset
 from angee.base.fields.relations import generic_pointer_model
 from angee.decisions.contracts import DecisionProposal, DecisionRecordReference, DecisionRequest
 from angee.decisions.signals import decision_asked
@@ -474,6 +474,12 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
 
 class DecisionRecordQuerySet(AppendOnlyQuerySet[Any], AngeeQuerySet):
     """Concern links are authored once with their decision."""
+
+    def with_targets(self, reader: Any, *, to_attr: str) -> Self:
+        """Read links in record order, resolving readable targets once per referenced model."""
+        return reader_queryset(self, reader).select_related("content_type").order_by("pk").prefetch_related(
+            self.model.record_targets_prefetch(reader, to_attr=to_attr),
+        )
 
 
 DecisionRecordManager = AngeeManager.from_queryset(DecisionRecordQuerySet)

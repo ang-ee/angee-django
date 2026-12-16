@@ -56,8 +56,8 @@ from strawberry_django_hasura.filtering import filter_queryset, where_to_q
 from strawberry_django_hasura.inputs import comparison_for_python_type
 
 from angee.base.fields import create_only_selectors
+from angee.base.fields.identity import public_data_id_field
 from angee.base.hooks import resolve_hook, resolve_hooks
-from angee.base.identity import public_data_id_field
 from angee.base.models.base import AngeeModel
 from angee.base.models.identity import instance_from_public_id, instances_from_public_ids, public_id_for
 from angee.base.models.inputs import InputExtensionsMixin

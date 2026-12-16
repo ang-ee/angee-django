@@ -23,8 +23,7 @@ from strawberry_django.queryset import run_type_get_queryset
 from angee.base.implementations import resolve_all_impl_classes
 from angee.base.models.base import record_display_label
 from angee.base.models.identity import public_id_for
-from angee.base.querysets import relation_read_queryset, require_rebac_queryset
-from angee.base.prefetch import prefetched
+from angee.base.querysets import prefetched, relation_read_queryset, require_rebac_queryset
 from angee.decisions.schema import DecisionType
 from angee.graphql.actions import (
     ActionResult,

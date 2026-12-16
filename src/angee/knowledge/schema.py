@@ -24,7 +24,7 @@ from strawberry_django.utils.requests import get_request
 from angee.base.fields.identity import SqidField
 from angee.base.models.identity import instance_from_public_id
 from angee.base.models.locks import StaleRevisionError
-from angee.base.prefetch import prefetched
+from angee.base.querysets import prefetched
 from angee.graphql.actions import ActionResult, action_guard, session_user
 from angee.graphql.capabilities import permission_expression, permissions_field
 from angee.graphql.data.contracts import DataResourceSubtitleMetadata

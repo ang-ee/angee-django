@@ -54,8 +54,7 @@ from angee.base.models.ownership import OwnerMixin, OwnerQuerySet
 from angee.base.models.transitions import StateTransitions, save_state, transition
 from angee.base.models.identity import actor_user_id, instance_actor, subject_reaches_user, user_subject_ref
 from angee.base.preflight import candidate_relationships, require_save_allowed
-from angee.base.prefetch import InstancePrefetch, prefetched
-from angee.base.querysets import ClosedUpdateQuerySet
+from angee.base.querysets import ClosedUpdateQuerySet, InstancePrefetch, prefetched
 from angee.iam.identity import user_label_expression
 from angee.messaging.models import ThreadedModelMixin
 from angee.money.fields import MoneyField

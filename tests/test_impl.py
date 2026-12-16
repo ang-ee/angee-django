@@ -26,11 +26,11 @@ from pydantic import AliasChoices, AnyUrl, BaseModel, ConfigDict, Field, PlainSe
 from rebac import actor_context, system_context
 
 from angee.base.fields.implementation import ImplClassField, impl_choices_enum
+from angee.base.form_spec import check_form_annotations, config_form_spec
 from angee.base.implementations import (
     ImplBase,
     ImplChoice,
     check_impl_registry,
-    config_form_spec,
     impl_choices,
     resolve_all_impl_classes,
     resolve_impl_class,
@@ -1439,8 +1439,6 @@ def test_json_fallback_never_hides_nested_form_annotation_errors(annotation, mon
         assert [error.id for error in check_impl_registry(_BaseImpl)] == ["angee.E005"]
 
 def test_relation_annotation_errors_retain_the_native_location():
-    from angee.base.implementations import check_form_annotations
-
     relation = {"resource": "demo.Target", "create": {"resource": 0}}
     with pytest.raises(ValidationError, match="invalid relation at create.resource"):
         check_form_annotations({"type": "string", "relation": relation})

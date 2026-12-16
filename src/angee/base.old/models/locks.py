@@ -19,29 +19,7 @@ from rebac.managers import RebacQuerySet
 
 from angee.base.exceptions import DomainError
 from angee.base.models.persistence import PersistenceMixin
-from angee.base.models.rules import PersistenceRulesMixin
 from angee.base.querysets import AngeeUnscopedQuerySet, by_key
-
-
-class ImmutableFieldsMixin(PersistenceRulesMixin):
-    """Write-once identities checked on instance and collection persistence.
-
-    Donors contribute attnames. An owning verb may permit its next instance
-    write through ``allow_immutable_save``; binding keys have a separate named
-    system-move contract and cannot be unlocked through this allowance.
-    """
-
-    immutable_fields: ClassVar[tuple[str, ...]] = ()
-    _allowed_immutable_fields: frozenset[str] | set[str] = frozenset()
-
-    class Meta:
-        abstract = True
-
-    def allow_immutable_save(self, *field_names: str) -> None:
-        """Allow the next save to change named immutable attnames."""
-
-        self._allowed_immutable_fields = {*self._allowed_immutable_fields, *field_names}
-
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
 

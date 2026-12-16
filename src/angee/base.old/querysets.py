@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from itertools import batched
-from typing import Any, Self, TypeVar, cast, overload
+from itertools import batched, groupby
+from typing import Any, ClassVar, Self, TypeVar, cast, overload
 
 from django.core.exceptions import EmptyResultSet, ImproperlyConfigured
-from django.db import connections, models
+from django.db import connections, models, router, transaction
 from django.db.models.expressions import BaseExpression
 from django.db.models.functions import Coalesce, RowNumber
-from rebac import SubjectRef, current_actor, current_evaluator, evaluator_scope
 from django.db.models.query import EmptyQuerySet
+from django.views.decorators.debug import sensitive_variables
+from rebac import SubjectRef, current_actor, current_evaluator, evaluator_scope, to_subject_ref
+from rebac.actors import is_sudo
 from rebac.managers import RebacQuerySet, TrackedQuerySet
 from rebac.relation_loading import relation_actor
 from rebac.watch import KEY_CHUNK
@@ -20,7 +22,6 @@ from rebac.watch import by_key as native_by_key
 
 from angee.base.models.identity import instance_from_public_id
 from angee.base.models.parent_access import ParentAccessQuerySet
-from angee.base.models.rules import PersistenceRulesQuerySet
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
 _QuerySetT = TypeVar("_QuerySetT", bound=models.QuerySet[Any])
@@ -121,6 +122,111 @@ def ensure_evaluator_scope() -> Iterator[None]:
         yield
 
 
+class ReaderMemo:
+    """Keep a row's answers separate by REBAC subject and owner.
+
+    Actorless and elevated reads skip the memo in both directions. A missing
+    answer is ``None``, so a negative answer or an empty collection is a hit.
+    """
+
+    def __init__(self, attribute: str) -> None:
+        self.attribute = attribute
+
+    @staticmethod
+    def subject(actor: Any) -> SubjectRef | None:
+        """The reader whose cached answers this call can use or populate."""
+        return None if actor is None or is_sudo() else to_subject_ref(actor)
+
+    def remember(self, row: Any, key: Hashable, actor: Any, value: Any) -> None:
+        if value is not None and (subject := self.subject(actor)) is not None:
+            vars(row).setdefault(self.attribute, {})[key, subject] = value
+
+    def get(self, row: Any, key: Hashable, actor: Any) -> Any:
+        if (subject := self.subject(actor)) is None:
+            return None
+        return vars(row).get(self.attribute, {}).get((key, subject))
+
+    def forget(self, row: Any) -> None:
+        """Discard only this owner's answers on the row."""
+        vars(row).pop(self.attribute, None)
+
+
+class InstancePrefetch:
+    """Match a computed relation to its source rows through Django's prefetch protocol.
+
+    Use ``Prefetch(name, queryset=..., to_attr=...)`` on the model attribute.
+    The owner supplies the related rows and a matching key for each side.
+    """
+
+    single: ClassVar[bool] = True
+    name = ""
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self.name = name
+
+    @staticmethod
+    def reader(queryset: models.QuerySet[Any]) -> Any:
+        """An explicitly empty hint has no reader even under an ambient actor."""
+        return None if isinstance(queryset, EmptyQuerySet) else relation_actor(queryset)
+
+    def related(
+        self, instances: list[Any], queryset: models.QuerySet[Any],
+    ) -> tuple[Iterable[Any], Callable[[Any], object], Callable[[Any], object]]:
+        """Return related rows, their key function and the source key function."""
+        raise NotImplementedError
+
+    def get_prefetch_querysets(
+        self, instances: list[Any], querysets: list[models.QuerySet[Any]] | None = None,
+    ) -> tuple[Iterable[Any], Callable[[Any], object], Callable[[Any], object], bool, str, bool]:
+        if querysets is None or len(querysets) != 1:
+            raise ValueError(f"Prefetching {self.name or type(self).__name__} requires one queryset and to_attr.")
+        return (*self.related(instances, querysets[0]), self.single, self.name, False)
+
+
+class ReaderBatch(InstancePrefetch):
+    """Run a model's Python calculation once on the selected page for its reader.
+
+    Django supplies the final instances after slicing. Its marker lets repeated
+    prefetches skip processed rows. The model owns the per-reader answers.
+    """
+
+    def __init__(self, batch: str) -> None:
+        self.batch = batch
+
+    def hint(self, model: type[models.Model], actor: Any) -> models.Prefetch:
+        """Build the same scoped hint for the optimizer and plain Django lists."""
+        return models.Prefetch(
+            self.name, queryset=require_rebac_queryset(model, actor=actor), to_attr=f"{self.name}_read",
+        )
+
+    def related(
+        self, instances: list[Any], queryset: models.QuerySet[Any],
+    ) -> tuple[list[Any], Callable[[Any], object], Callable[[Any], object]]:
+        actor = self.reader(queryset)
+        if actor is not None and instances:
+            getattr(type(instances[0]), self.batch)(instances, actor)
+        return [], id, id
+
+
+def prefetched(row: models.Model, to_attr: str, build: Callable[[], models.Prefetch]) -> Any:
+    """Use the list's result, building the same hint only for a standalone row."""
+    if not hasattr(row, to_attr):
+        prefetch = build()
+        if prefetch.to_attr != to_attr:
+            raise ValueError(f"Reading {to_attr} for one row needs a hint to it, not to {prefetch.to_attr}.")
+        models.prefetch_related_objects([row], prefetch)
+    return getattr(row, to_attr)
+
+
+def prefetched_objects(row: models.Model, relation: str) -> list[Any] | None:
+    """Return only materialized rows, leaving scope and completeness to the caller.
+
+    An empty list is a hit. Evaluating the queryset on a miss would run a new read.
+    """
+    queryset = getattr(row, "_prefetched_objects_cache", {}).get(relation)
+    return queryset._result_cache if queryset is not None else None
+
+
 def query_batch_size(queryset: models.QuerySet[Any], *, width: int = 1) -> int:
     """Bound native key batches by this query's remaining database parameters."""
 
@@ -171,6 +277,46 @@ def row_lock_queryset(model: type[_ModelT], *, no_key: bool = False) -> models.Q
     return model._base_manager.select_for_update(of=row_lock_paths(model), no_key=no_key)
 
 
+@sensitive_variables()
+def _read_locked_binding_targets(
+    targets: Iterable[tuple[type[models.Model], Any]], alias: str,
+) -> list[models.Model]:
+    """Read locked rows without exposing field values in database error reports."""
+
+    locked = []
+    ordered = sorted(targets, key=lambda item: (item[0]._meta.label_lower, item[1]))
+    for model, group in groupby(ordered, key=lambda item: item[0]):
+        keys = [pk for _, pk in group]
+        rows = models.QuerySet(model=model, using=alias).filter(pk__in=keys).order_by("pk")
+        if connections[alias].vendor == "sqlite":
+            rows.update(**{model._meta.pk.attname: models.F("pk")})
+        found = list(rows.select_for_update())
+        if len(found) != len(keys):
+            raise model.DoesNotExist("A binding target no longer exists.")
+        locked.extend(found)
+    return locked
+
+
+@contextmanager
+def lock_binding_targets(rows: Iterable[models.Model], *, using: str | None = None) -> Iterator[list[models.Model]]:
+    """Lock and reload shared targets in model and primary key order until the write ends.
+
+    SQLite reserves its writer before reading via a no-op primary-key UPDATE.
+    """
+
+    targets = {(row._meta.concrete_model or type(row), row.pk): row for row in rows}
+    if any(pk is None for _, pk in targets):
+        raise ValueError("Binding targets must already be persisted.")
+    aliases = {using or row._state.db or router.db_for_write(type(row), instance=row) for row in targets.values()}
+    if len(aliases) > 1:
+        raise ValueError("A binding transaction must use one database.")
+    alias = next(iter(aliases), using or "default")
+    keys = tuple(targets)
+    del rows, targets
+    with transaction.atomic(using=alias, savepoint=False):
+        yield _read_locked_binding_targets(keys, alias)
+
+
 def _parent_link_paths(model: type[models.Model], prefix: str = "") -> tuple[str, ...]:
     """Return ``of`` paths reaching each concrete multi-table ancestor of ``model``."""
 
@@ -193,7 +339,7 @@ class CanonicalQuerySet(models.QuerySet[_ModelT]):
         return self
 
 
-class AngeeQuerySetMixin(PersistenceRulesQuerySet[_ModelT], CanonicalQuerySet[_ModelT]):
+class AngeeQuerySetMixin(CanonicalQuerySet[_ModelT]):
     """Shared native lookup and locking, preserving each manager's policy.
 
     Every Angee queryset composes it. An owner that has already validated a

@@ -6,7 +6,7 @@ from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from rebac import system_context, to_subject_ref
 
-from angee.base.identity import public_subject_ref
+from angee.base.models.identity import public_subject_ref
 from angee.graphql import records
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data

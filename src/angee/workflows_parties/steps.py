@@ -8,8 +8,7 @@ from django.core.exceptions import ValidationError
 from pydantic import BaseModel, ConfigDict, Field
 from rebac import user_subject_type
 
-from angee.base.identity import canonical_subject_ref
-from angee.base.models.identity import public_id_of
+from angee.base.models.identity import canonical_subject_ref, public_id_of
 from angee.decisions.contracts import (
     DecisionContext,
     DecisionFact,

@@ -61,10 +61,9 @@ from angee.base.exceptions import DomainError
 from angee.base.fields.email import EmailField
 from angee.base.fields.state import StateField
 from angee.base.grants import write_grants
-from angee.base.identity import canonical_subject_ref
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.base import AngeeDataModel
-from angee.base.models.identity import PublicIdentity, instance_from_public_id
+from angee.base.models.identity import PublicIdentity, canonical_subject_ref, instance_from_public_id
 from angee.base.models.locks import OptimisticLockMixin
 from angee.base.models.roles import role_anchor
 from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, by_key

@@ -50,8 +50,7 @@ from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.rules import system_write_reason
 from angee.base.models.timestamps import TimestampMixin, update_fields_with_auto_now
 from angee.base.models.trash import TrashMixin, TrashQuerySet
-from angee.base.prefetch import ReaderMemo
-from angee.base.querysets import by_key, query_batch_size, reader_queryset, require_rebac_queryset
+from angee.base.querysets import ReaderMemo, by_key, query_batch_size, reader_queryset, require_rebac_queryset
 from angee.provenance.bases import ChangesetHistory
 from angee.provenance.context import current_changeset
 from angee.provenance.contrib.angee.history import HistoryDocumentMixin, HistoryMixin, ModelHistory

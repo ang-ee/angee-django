@@ -2262,7 +2262,7 @@ def test_unchanged_grant_batches_use_one_native_key_read(db: None, tmp_path: Pat
     from rebac import ObjectRef, RelationshipTuple, to_subject_ref, write_relationships
     from rebac.models import PermissionAuditEvent
 
-    from angee.base.identity import public_subject_ref
+    from angee.base.models.identity import public_subject_ref
 
     user = get_user_model().objects.create_user(username="grant-batch-reader")
     subject = to_subject_ref(user)

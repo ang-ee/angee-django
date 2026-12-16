@@ -25,7 +25,6 @@ from rebac.field_visibility import check_field_access
 from strawberry.types.nodes import SelectedField
 
 from angee.base.models.identity import public_id_for
-from angee.base.querysets import require_rebac_queryset
 from angee.base.fields.relations import generic_pointer_model
 from angee.checklists.contracts import ChecklistWait
 from angee.checklists.managers import (
@@ -40,8 +39,6 @@ from angee.graphql.events import ChangeEvent, ChangePayload
 from angee.graphql.subscriptions import changes
 
 ChecklistResult = apps.get_model("checklists", "ChecklistResult")
-
-_ASSESSMENT_ATTR = "_checklist_page_assessment"
 
 
 @strawberry.type(name="ChecklistEvidenceReference")
@@ -188,8 +185,7 @@ def _project(record: ChecklistMixin, *, evidence: bool, waiting: bool) -> Checkl
 def _assessment_prefetch(info: strawberry.Info) -> models.Prefetch:
     """The page's assessment and latest evidence, for its reader."""
     del info
-    rows = require_rebac_queryset(ChecklistResult, actor=current_actor())
-    return models.Prefetch("_checklist_page", queryset=rows, to_attr=_ASSESSMENT_ATTR)
+    return ChecklistMixin._checklist_page.hint(ChecklistResult, current_actor())
 
 
 class ChecklistResultChangeGate(ChangeReadGate):

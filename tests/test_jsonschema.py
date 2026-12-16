@@ -557,7 +557,7 @@ def test_a_form_spec_is_the_same_bytes_whatever_the_hash_seed():
     """A field's constraints keep one order, so the spec a process emits never depends on its string hashing."""
     program = (
         "import json\n"
-        "from angee.base.implementations import config_form_spec\n"
+        "from angee.base.form_spec import config_form_spec\n"
         "schema = {'type': 'object', 'required': ['name'], 'properties': {\n"
         "    'name': {'type': 'string', 'minLength': 1, 'maxLength': 64},\n"
         "    'count': {'type': 'integer', 'minimum': 0, 'maximum': 9},\n"

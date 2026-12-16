@@ -15,7 +15,7 @@ from strawberry.types.field import StrawberryField
 from strawberry_django.fields.field import StrawberryDjangoField
 from strawberry_django.utils.typing import get_django_definition
 
-from angee.base.identity import public_data_id_field
+from angee.base.fields.identity import public_data_id_field
 from angee.base.models.identity import instance_from_public_id, public_id_for
 
 PublicID = strawberry.ID

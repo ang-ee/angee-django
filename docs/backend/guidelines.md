@@ -237,18 +237,15 @@ Use these owners instead of maintaining another contract in an addon:
   the fields its model's `__str__` actually reads. Test narrow selections at
   multiple row counts; selecting the underlying field elsewhere can hide a
   deferred-field N+1.
-- **Batch per reader, answer per row.** A relation the owner computes (targets
-  read per referenced type, a reader's facts for a run list) is an
-  [`InstancePrefetch`](../../src/angee/base/prefetch.py) hinted through a native
-  `Prefetch(..., to_attr=...)`; a reader's facts computed by a model's batch
-  classmethod hint a `ReaderBatch` naming it. A row's per-reader answers live in a
-  `ReaderMemo`, never remembered without an actor or under sudo: the batch
-  classmethod remembers into a `ReaderMemo`; an explicit primer such as
-  `needaction_for_messages` fills it directly. Its owner answers
-  every miss from the rule, so sudo computes and never reads as empty. A resolver reads
-  the hint's attribute through `prefetched(row, to_attr, build)`, which builds the
-  hint only for a row loaded another way, so it reads its own value through the
-  same prefetch; each hint factory declares its `to_attr` once.
+- **Batch per reader, answer per row.** Use the owning queryset's annotations
+  and ordinary Django relations first. A computed relation such as the targets
+  of mixed record references uses [`InstancePrefetch`](../../src/angee/base/querysets.py)
+  with `Prefetch(..., to_attr=...)`. A standalone row can reuse that hint through
+  `prefetched(row, to_attr, build)`. Use `ReaderBatch.hint` only for Python
+  computations that need the final page of instances. When the caller already
+  has the rows it can call the batch owner directly. [`ReaderMemo`](../../src/angee/base/querysets.py)
+  isolates answers by subject and skips both reads and writes without a reader
+  or under sudo. On a miss the owner computes the answer for the row.
 - Actorless relation reads use [`relation_read_queryset`](../../src/angee/base/querysets.py): ambient system scope reads unscoped; no actor outside system scope fails closed; read-nothing exceptions require a documented policy.
 - Model-backed `hasura_model_resource(...)` surfaces expose sqid public identity. Use
   `AngeeDataModel`/`SqidMixin` for concrete rows. For third-party Django models
@@ -712,7 +709,7 @@ Use these owners instead of maintaining another contract in an addon:
   The Python [FormSpec declarations](../../src/angee/base/form_spec.py) are the one
   contract for Python projection, generated TypeScript types and UI validation;
   messaging composes it with its own public-form admission policy. The spec
-  [`config_form_spec`](../../src/angee/base/implementations.py) projects from a
+  [`config_form_spec`](../../src/angee/base/form_spec.py) projects from a
   typed model keeps a date member's `format` as the value's declared type; no
   validator is handed that spec, so nothing asserts it and typed parsing
   validates the value. A raw schema read as a form, such as a workflow's
@@ -797,7 +794,7 @@ data through REBAC, never a queryset bypass.
   retain the library's `pk` identity default. Sqids are public representations
   owned by the model's public-ID field, not alternate authorization identities.
   Transport subject strings pass through
-  [the public identity boundary](../../src/angee/base/identity.py) before reaching
+  [the public identity boundary](../../src/angee/base/models/identity.py) before reaching
   REBAC, and outputs encode the PK there. Signed tokens are transport too: a
   download token carries its issuing actor's public subject, and
   [`FileManager.for_download_token`](../../src/angee/storage/models.py)

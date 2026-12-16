@@ -11,7 +11,6 @@ from django.core.exceptions import ValidationError
 from django.db import models
 from rebac.managers import RebacQuerySet
 
-from angee.base.models.rules import PersistenceRulesMixin
 from angee.base.querysets import row_lock_paths, row_lock_queryset
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
@@ -111,7 +110,7 @@ class OwnerDeleteQuerySet(models.QuerySet[_ModelT]):
         return super()._raw_delete(using)
 
 
-class PersistenceMixin(PersistenceRulesMixin):
+class PersistenceMixin(models.Model):
     """Model-owned persistence reads and shared cooperative lifecycle terminals."""
 
     owned_relations: ClassVar[tuple[str, ...]] = ()

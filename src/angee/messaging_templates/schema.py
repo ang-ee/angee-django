@@ -62,7 +62,7 @@ from strawberry.scalars import JSON
 from strawberry_django.optimizer import optimize
 from strawberry_django_hasura import input_to_dict
 
-from angee.base.prefetch import prefetched
+from angee.base.querysets import prefetched
 from angee.graphql.actions import ActionResult, action_guard, authorized_permission_target, session_user
 from angee.graphql.capabilities import PermissionsExtension, held_permissions, permissions_field
 from angee.graphql.data.hasura import AngeeHasuraWriteBackend, CreationClaim, hasura_model_resource

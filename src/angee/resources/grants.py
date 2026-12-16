@@ -13,7 +13,7 @@ Reference resolution composes the two owners, never re-deriving either:
   is written with a slash-form type token (``<ns>/type:<id>[#relation]``, e.g.
   ``angee/role:admin``, ``products/role:products_manager#member``,
   ``auth/user:*``). Subject literals cross a transport boundary, so model-backed
-  public ids are normalized through :func:`angee.base.identity.canonical_subject_ref`;
+  public ids are normalized through :func:`angee.base.models.identity.canonical_subject_ref`;
 * a **row xref** — anything else (the loader's ``<addon>.<xref>`` form, e.g.
   ``iam.alice``) — resolves through the resource ledger
   (:func:`angee.resources.widgets.resolve_xref`) to the loaded row, whose own
@@ -51,8 +51,7 @@ from rebac.models.relationship import WIRE_VALUE_FIELDS
 from rebac.schema.walker import find_relation, subject_allowed_by_relation
 
 from angee.base.grants import write_grants
-from angee.base.identity import canonical_subject_ref
-from angee.base.models.identity import RecordRef
+from angee.base.models.identity import RecordRef, canonical_subject_ref
 from angee.resources.entries import GrantGroup, GrantRow
 from angee.resources.exceptions import ResourceLoadError
 from angee.resources.widgets import resolve_xref

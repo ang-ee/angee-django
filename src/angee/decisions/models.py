@@ -31,8 +31,7 @@ from angee.base.models.derived import DerivedFrom
 from angee.base.models.locks import OptimisticLockMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.identity import RecordRef, actor_user_id
-from angee.base.querysets import reader_queryset, require_rebac_queryset
-from angee.base.prefetch import ReaderBatch, ReaderMemo
+from angee.base.querysets import ReaderBatch, ReaderMemo, reader_queryset, require_rebac_queryset
 from angee.decisions.contracts import (
     DecisionContext,
     DecisionFact,
@@ -49,6 +48,7 @@ from angee.provenance.evidence import (
     readable_records,
 )
 
+_CONCERN_LINKS = "_decision_concern_links"
 _CONCERN_TARGET = "_decision_concern_target"
 _READER = ReaderMemo("_decisions_reader_answers")
 """A question's answers from one reader's batch read: its concern labels, its context and its requester's name."""
@@ -105,7 +105,6 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
     remind_after = models.DateTimeField(null=True, blank=True)
     reminded_at = models.DateTimeField(null=True, blank=True)
     objects = DecisionManager()
-    _reader_concerns = ReaderBatch("concern_labels_for")
     _reader_contexts = ReaderBatch("contexts_for")
     _reader_requesters = ReaderBatch("requester_names_for")
 
@@ -304,13 +303,10 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
 
     @classmethod
     def concern_records_prefetch(cls, reader: Any) -> models.Prefetch:
-        """Read a question list's concern labels for ``reader`` once, as a native prefetch hint.
-
-        Each listed question's :meth:`concern_labels` then answers from that batch
-        (:meth:`concern_labels_for`).
-        """
+        """Load this reader's concern links separately from any filtered records selection."""
+        links = cls._concern_links(reader)
         return models.Prefetch(
-            "_reader_concerns", queryset=require_rebac_queryset(cls, actor=reader), to_attr="_reader_concerns_read",
+            "records", queryset=links if reader is not None else links.none(), to_attr=_CONCERN_LINKS,
         )
 
     @classmethod
@@ -328,49 +324,29 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
     @classmethod
     def requester_names_prefetch(cls, reader: Any) -> models.Prefetch:
         """Read a question list's :meth:`requester_name` for ``reader`` once, as a native prefetch hint."""
-        return models.Prefetch(
-            "_reader_requesters", queryset=require_rebac_queryset(cls, actor=reader), to_attr="_reader_requesters_read",
-        )
+        return cls._reader_requesters.hint(cls, reader)
 
     @staticmethod
     def _concern_links(reader: Any) -> models.QuerySet[Any]:
         """The concern links ``reader`` reads, in link order, each with its target as ``reader`` reads it."""
-        link = apps.get_model("decisions", "DecisionRecord")
-        return reader_queryset(link, reader).select_related("content_type").order_by("pk").prefetch_related(
-            link.record_targets_prefetch(reader, to_attr=_CONCERN_TARGET),
-        )
+        return apps.get_model("decisions", "DecisionRecord").objects.with_targets(reader, to_attr=_CONCERN_TARGET)
 
     def concern_labels(self, reader: Any) -> list[str]:
         """The labels of the records this question concerns that ``reader`` reads (an order number, a supplier).
 
-        In link order. A record ``reader`` may not read, or whose read was revoked, is
-        left out, and so is every record of a question ``reader`` may not read. A list
-        read with :meth:`concern_records_prefetch` answers from that batch; otherwise
-        this reads the row alone (:meth:`concern_labels_for`). The answer is kept per
-        reader, so a row read once answers each reader from their own read; without a
-        reader (REBAC's ambient scope) or under sudo nothing is kept and every call reads.
+        Keep link order and omit unreadable targets. Only reuse a prefetched list
+        whose links carry this reader. An empty list carries no proof of its reader.
         """
         remembered = _READER.get(self, "concerns", reader)
         if remembered is not None:
             return list(cast(list[str], remembered))
-        return type(self).concern_labels_for((self,), reader)[self.pk]
-
-    @classmethod
-    def concern_labels_for(cls, questions: Sequence[Self], reader: Any) -> dict[Any, list[str]]:
-        """Each question's :meth:`concern_labels` for ``reader``, keyed by primary key.
-
-        One read of the concern links ``reader`` reads for every listed question, and
-        one read of their targets per referenced type (``record_targets_prefetch``).
-        Each question remembers its labels for ``reader`` (a ``ReaderMemo``: never
-        without a reader or under sudo).
-        """
-        labels: dict[Any, list[str]] = {question.pk: [] for question in questions}
-        for link in cls._concern_links(reader).filter(decision_id__in=list(labels)):
-            if (target := getattr(link, _CONCERN_TARGET)) is not None:
-                labels[link.decision_id].append(str(target))
-        for question in questions:
-            _READER.remember(question, "concerns", reader, labels[question.pk])
-        return labels
+        links = getattr(self, _CONCERN_LINKS, None)
+        actor = _READER.subject(reader)
+        if actor is None or not links or any(link.actor() != actor for link in links):
+            links = self._concern_links(reader).filter(decision_id=self.pk)
+        labels = [str(target) for link in links if (target := getattr(link, _CONCERN_TARGET)) is not None]
+        _READER.remember(self, "concerns", reader, labels)
+        return list(labels)
 
     def context_for(self, reader: Any) -> DecisionContext:
         """This question's context as ``reader`` is shown it: its reason, and the facts and references they may read.
@@ -434,9 +410,7 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
     @classmethod
     def contexts_prefetch(cls, reader: Any) -> models.Prefetch:
         """Read a question list's contexts for ``reader`` once, as a native prefetch hint (:meth:`contexts_for`)."""
-        return models.Prefetch(
-            "_reader_contexts", queryset=require_rebac_queryset(cls, actor=reader), to_attr="_reader_contexts_read",
-        )
+        return cls._reader_contexts.hint(cls, reader)
 
     def facts_for(self, reader: Any) -> list[DecisionFact]:
         """The facts of this question's context ``reader`` is shown (:meth:`context_for`) that have a value.

@@ -74,8 +74,14 @@ from angee.base.models.refs import RecordRefMixin
 from angee.base.models.rules import PersistenceRulesMixin, lock_binding_targets
 from angee.base.models.trash import TrashMixin
 from angee.base.models.identity import RecordRef, user_subject_ref
-from angee.base.querysets import reader_queryset, require_rebac_queryset
-from angee.base.prefetch import ReaderBatch, ReaderMemo, prefetched, prefetched_objects
+from angee.base.querysets import (
+    ReaderBatch,
+    ReaderMemo,
+    prefetched,
+    prefetched_objects,
+    reader_queryset,
+    require_rebac_queryset,
+)
 from angee.graphql.mixins import ChangeBroadcastMixin
 from angee.integrate.errors import IntegrationError
 from angee.integrate.impl import LiveBridgeImpl
@@ -540,10 +546,7 @@ class Thread(
     def conversation_labels_prefetch(cls, actor: Any) -> models.Prefetch:
         """Batch labels for the reader through Django's native prefetch protocol."""
 
-        return models.Prefetch(
-            "_conversation_labels", queryset=require_rebac_queryset(cls, actor=actor),
-            to_attr="_conversation_labels_read",
-        )
+        return cls._conversation_labels.hint(cls, actor)
 
     def conversation_label(self, actor: Any) -> str:
         """The reader's conversation label, batched for a list or read for this row."""
@@ -2206,9 +2209,7 @@ class Message(
     def edges_prefetch(cls, actor: Any) -> models.Prefetch:
         """Select the edge owner's reader batch for a message page."""
 
-        return models.Prefetch(
-            "_edge_batch", queryset=require_rebac_queryset(cls, actor=actor), to_attr="_read_edges",
-        )
+        return cls._edge_batch.hint(cls, actor)
 
     @classmethod
     def prepare_edges(cls, messages: Sequence[Message], actor: Any) -> None:

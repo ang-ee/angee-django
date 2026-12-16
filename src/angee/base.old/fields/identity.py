@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, cast
 
-from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
 from django.db import models
 from django_sqids import SqidsField
 from sqids import Sqids
@@ -126,3 +126,13 @@ class SqidField(SqidsField):
             codec = cast(Sqids, self.get_sqid_instance())
             self.sqids_instance = codec
         return codec
+
+
+def public_data_id_field(model: type[models.Model]) -> SqidField | None:
+    """Return the model's configured Sqid field for public data surfaces."""
+
+    try:
+        field = model._meta.get_field("sqid")
+    except FieldDoesNotExist:
+        return None
+    return field if isinstance(field, SqidField) else None

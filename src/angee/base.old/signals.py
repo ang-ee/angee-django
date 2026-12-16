@@ -11,14 +11,6 @@ from django.db.models.signals import class_prepared
 from django.dispatch import Signal
 
 
-pre_grant_write = Signal()
-"""Enter invariant contexts around admitted changes (grants, revocations, origin, contexts, using).
-
-Like ``pre_merge``, ``contexts`` is the writer's ExitStack, inside its transaction.
-Receivers may lock before the write and validate the resulting reach before commit.
-"""
-
-
 def connect_for_models(
     signal: Signal,
     receiver: Callable[..., Any],

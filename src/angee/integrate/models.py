@@ -88,8 +88,7 @@ from angee.base.models.refs import RecordRefMixin
 from angee.base.models.rules import system_write_reason
 from angee.base.models.transitions import StateTransitions, save_state, transition
 from angee.base.preflight import require_save_allowed
-from angee.base.prefetch import ReaderBatch, ReaderMemo
-from angee.base.querysets import require_rebac_queryset, row_lock_queryset
+from angee.base.querysets import ReaderBatch, ReaderMemo, row_lock_queryset
 from angee.graphql.capabilities import held_permissions
 from angee.graphql.mixins import ImplementationChoicesMixin
 from angee.integrate import fields as credential_fields
@@ -3296,9 +3295,7 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
     def capabilities_prefetch(cls, actor: Any) -> Prefetch:
         """Prime only actor-readable capabilities; no integrity or elevated reads."""
 
-        return Prefetch(
-            "_capabilities", queryset=require_rebac_queryset(cls, actor=actor), to_attr="_capabilities_read",
-        )
+        return cls._capabilities.hint(cls, actor)
 
     def concrete_capability(self) -> Self:
         """Return the installed concrete child row for this integration, or itself.
@@ -4439,13 +4436,10 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
         for bridge, lock in zip(bridges, locks, strict=True):
             cls._sync_lock_answers.remember(bridge, "held", actor, lock in held)
 
-    @staticmethod
-    def sync_locks_prefetch(actor: Any) -> models.Prefetch:
+    @classmethod
+    def sync_locks_prefetch(cls, actor: Any) -> models.Prefetch:
         """Use the shared integration queryset to carry the batch reader."""
-        return models.Prefetch(
-            "_sync_locks", queryset=require_rebac_queryset(apps.get_model("integrate", "Integration"), actor=actor),
-            to_attr="_read_sync_locks",
-        )
+        return cls._sync_locks.hint(apps.get_model("integrate", "Integration"), actor)
 
     def is_syncing_for(self, actor: Any) -> bool:
         """Return the reader's page snapshot, or probe this bridge on a standalone read."""

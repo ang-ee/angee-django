@@ -1,4 +1,4 @@
-"""Batch per reader, answer per row: the base prefetch adapter and reader memo."""
+"""Django queryset prefetches and reader-specific answers."""
 
 from __future__ import annotations
 
@@ -7,9 +7,12 @@ from typing import Any
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.db import models
+from django.test.utils import isolate_apps
 from rebac import SubjectRef, actor_context, system_context
+from rebac.managers import RebacManager
 
-from angee.base.prefetch import InstancePrefetch, ReaderMemo, prefetched, prefetched_objects
+from angee.base.querysets import InstancePrefetch, ReaderBatch, ReaderMemo, prefetched, prefetched_objects
 
 ALICE = SubjectRef.of("auth/user", "1")
 BOB = SubjectRef.of("auth/user", "2")
@@ -69,6 +72,30 @@ def test_instance_prefetch_owns_the_protocol_tuple_and_the_hint_reader() -> None
     with actor_context(ALICE):
         Owner.pairs.get_prefetch_querysets(rows, [get_user_model().objects.none()])
     assert seen == [ALICE, None]
+
+
+@isolate_apps()
+def test_reader_batch_runs_once_for_the_listed_instances_and_only_for_the_explicit_reader() -> None:
+    calls = []
+
+    class Item(models.Model):
+        objects = RebacManager()
+        answers = ReaderBatch("prepare_answers")
+
+        class Meta:
+            app_label = "tests"
+
+        @classmethod
+        def prepare_answers(cls, rows, actor):
+            calls.append(([row.pk for row in rows], actor))
+
+    rows = [Item(pk=2), Item(pk=4)]
+    with actor_context(BOB):
+        hint = Item.answers.hint(Item, ALICE)
+        models.prefetch_related_objects(rows, hint)
+        models.prefetch_related_objects(rows, hint)
+        models.prefetch_related_objects([Item(pk=6)], Item.answers.hint(Item, None))
+    assert calls == [([2, 4], ALICE)]
 
 
 def test_prefetched_builds_its_hint_only_for_a_row_no_list_read_prefetched() -> None:

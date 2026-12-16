@@ -23,7 +23,7 @@ from rebac.models import active_relationship_model
 from tests.mtidemo.models import MtiChild, MtiChildProxy, MtiParent
 
 from angee.base.exceptions import RecordAccessSubjectRefused
-from angee.base.identity import public_subject_ref
+from angee.base.models.identity import public_subject_ref
 from angee.base.testing.queries import statement_startswith
 from angee.graphql.relations import actor_scoped_public_id, actor_scoped_to_one
 from angee.graphql.testing.documents import execute_schema, result_data

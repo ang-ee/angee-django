@@ -70,7 +70,6 @@ from rebac.resources import model_resource_type
 
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
-from angee.base.identity import canonical_subject_ref, public_subject_ref
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
@@ -79,7 +78,7 @@ from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.rules import lock_binding_targets
 from angee.base.models.trash import ArchiveMixin, ArchiveQuerySet, TrashMixin, TrashQuerySet
-from angee.base.models.identity import actor_user_id
+from angee.base.models.identity import actor_user_id, canonical_subject_ref, public_subject_ref
 from angee.base.preflight import candidate_relationships
 from angee.base.querysets import row_lock_queryset
 from angee.provenance.contrib.angee.history import HistoryMixin

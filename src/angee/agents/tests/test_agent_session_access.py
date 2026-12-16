@@ -12,7 +12,7 @@ from rebac.memberships import grant as grant_membership
 
 from angee.agents.testing.providers import make_provider
 from angee.agents.testing.schemas import console_schema
-from angee.base.identity import public_subject_ref
+from angee.base.models.identity import public_subject_ref
 from angee.base.testing.fixtures import relationship_storage
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.iam import roles

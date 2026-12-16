@@ -40,8 +40,7 @@ from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.roles import role_anchor
 from angee.base.models.timestamps import update_fields_with_auto_now
-from angee.base.prefetch import InstancePrefetch, ReaderBatch, ReaderMemo
-from angee.base.querysets import require_rebac_queryset, row_lock_paths
+from angee.base.querysets import InstancePrefetch, ReaderBatch, ReaderMemo, row_lock_paths
 from angee.graphql.mixins import ImplementationChoicesMixin
 from angee.graphql.schema import GraphQLSchemas
 from angee.iam.models import ServiceUserMixin, UserKind
@@ -979,9 +978,7 @@ class WorkflowRun(ReferenceSource, RecordRefMixin, AngeeDataModel, concrete=True
 
         Each listed run's :meth:`graph` then answers from that batch.
         """
-        return models.Prefetch(
-            "_reader_graphs", queryset=require_rebac_queryset(cls, actor=actor), to_attr="_reader_graphs_read",
-        )
+        return cls._reader_graphs.hint(cls, actor)
 
     @classmethod
     def cancel_prefetch(cls, actor: Any) -> models.Prefetch:
@@ -989,9 +986,7 @@ class WorkflowRun(ReferenceSource, RecordRefMixin, AngeeDataModel, concrete=True
 
         Each listed run's :meth:`can_cancel` then answers from that batch.
         """
-        return models.Prefetch(
-            "_reader_cancel", queryset=require_rebac_queryset(cls, actor=actor), to_attr="_reader_cancel_read",
-        )
+        return cls._reader_cancel.hint(cls, actor)
 
     def _graph_from(
         self,

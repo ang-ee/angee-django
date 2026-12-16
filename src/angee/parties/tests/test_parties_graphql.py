@@ -13,7 +13,7 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
 
-from angee.base.identity import public_subject_ref
+from angee.base.models.identity import public_subject_ref
 from angee.graphql.publishing import change_feed
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.documents import assert_private_hasura_insert_access, execute_schema

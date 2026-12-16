@@ -20,8 +20,8 @@ from strawberry import auto
 from strawberry_django.fields.field import StrawberryDjangoField
 from strawberry_django.queryset import run_type_get_queryset
 
-from angee.base.identity import public_subject_ref
 from angee.base.lineage import concrete_child_accessor, concrete_child_models
+from angee.base.models.identity import public_subject_ref
 from angee.graphql.actions import ActionResult, action_guard, authorized_action_target, session_user
 from angee.graphql.capabilities import permissions_field
 from angee.graphql.data.hasura import (

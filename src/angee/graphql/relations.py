@@ -36,8 +36,7 @@ from strawberry_django.queryset import run_type_get_queryset
 from angee.base.models.base import record_display_label
 from angee.base.models.identity import RecordRef
 from angee.base.models.refs import RecordRefMixin
-from angee.base.querysets import relation_read_queryset
-from angee.base.prefetch import prefetched, prefetched_objects
+from angee.base.querysets import prefetched, prefetched_objects, relation_read_queryset
 from angee.graphql.field_types import ReferenceDisplayRead
 from angee.graphql.ids import PublicID, optional_public_id, require_public_id, to_public_id
 from angee.graphql.introspection import FieldPathError, fields_for_path, is_to_one_relation

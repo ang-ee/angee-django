@@ -76,8 +76,7 @@ from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.rules import system_write_reason
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.preflight import require_save_allowed
-from angee.base.prefetch import InstancePrefetch
-from angee.base.querysets import ClosedUpdateQuerySet
+from angee.base.querysets import ClosedUpdateQuerySet, InstancePrefetch
 from angee.brandkit.models import BrandKit
 from angee.graphql.capabilities import held_permissions
 from angee.messaging.delivery import DeliveryAdmissionRef
