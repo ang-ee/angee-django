@@ -18,13 +18,13 @@ function joinWorker(
   const service = services?.find(row => row.name === name);
   if (worker.classification !== "missing" || freshness !== "fresh") {
     const stale = worker.classification === "missing" && freshness === "stale";
-    return { ...worker, service, state: stale ? "missingStale" : worker.classification };
+    return { ...worker, service, state: stale ? "missingStale" : worker.classification } as const;
   }
   const stopping = [service?.status, service?.outcome].some(state =>
     state && ["terminating", "stopping"].includes(state.toLowerCase()));
   const restarting = name && restartJob && run?.rootJob === restartJob &&
     run.status === "RUNNING" && run.currentStep === name;
-  return { ...worker, service, state: stopping || restarting ? "draining" : worker.classification };
+  return { ...worker, service, state: stopping || restarting ? "draining" : worker.classification } as const;
 }
 
 const polling = { refetchOnMount: "always", refetchInterval: 30_000, errorNotification: false } as const;
@@ -54,7 +54,7 @@ export function useWorkers() {
     refreshing: jobs.isFetching,
     age: sample?.age_seconds == null ? null : Math.floor(sample.age_seconds + elapsed),
     collectorAge: sample?.collector_age_seconds == null ? null : Math.floor(sample.collector_age_seconds + elapsed),
-    verdict: sample && freshness === "fresh" ? sample.coverage : freshness,
+    verdict: freshness === "fresh" ? sample?.coverage ?? "unknown" : freshness,
     workers: sample?.workers.map(worker => joinWorker(worker, freshness, services, run, connection?.restartJob)) ?? [],
     refresh() {
       void jobs.refetch();

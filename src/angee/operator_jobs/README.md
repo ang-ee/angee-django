@@ -34,7 +34,10 @@ scheduling attempt. A scheduling attempt cannot prove publication or recovery.
 Opening the page, pressing Refresh and each 30-second visible-tab poll request
 a sample and the latest operation. These reads are request-driven because
 neither source publishes those observations. Service state streams over the
-daemon subscription. Findings retain the English diagnostics from Jobs.
+daemon subscription. The console translates coverage, worker classifications,
+in-flight counts and beat states from stable enum codes. If a newer server
+sends an unfamiliar code, the page shows **Unknown** and keeps any count
+or age. Findings retain the English diagnostics from Jobs.
 
 A fresh result is reused for 15 seconds. Only a fresh missing reply can show
 **Draining or stopping**, and only while the service is stopping or a running

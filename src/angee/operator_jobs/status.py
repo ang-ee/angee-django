@@ -17,6 +17,7 @@ from pydantic import TypeAdapter
 
 from angee.jobs import status
 from angee.jobs.celery import app
+from angee.jobs.inflight import BeatState
 from angee.jobs.lanes import Layout, routing
 
 DEADLINE = 8
@@ -100,18 +101,47 @@ class JobsQueue:
     routed_by: list[str]
 
 
+@strawberry.enum
+class JobsInflightKey(StrEnum):
+    """Console codes for the provider observations displayed without a drain cutoff."""
+
+    turns_pending = "turns.pending"
+    turns_pending_dispatched = "turns.pending_dispatched"
+    turns_claimed = "turns.claimed"
+    turns_awaiting_approval = "turns.awaiting_approval"
+    turns_expired_unswept = "turns.expired_unswept"
+    turns_failed_recent_shutdown = "turns.failed_recent.shutdown"
+    turns_failed_recent_lost = "turns.failed_recent.lost"
+    turns_failed_recent_other = "turns.failed_recent.other"
+    steps_ready = "steps.ready"
+    steps_ready_dispatched = "steps.ready_dispatched"
+    steps_running = "steps.running"
+    steps_past_deadline = "steps.past_deadline"
+    attempts_failed_recent = "attempts.failed_recent"
+    attempts_repeat_interrupted = "attempts.repeat_interrupted"
+    bridges_limit = "bridges.limit"
+    bridges_queued = "bridges.queued"
+    bridges_syncing = "bridges.syncing"
+    bridges_stale = "bridges.stale"
+    bridges_failed_recent = "bridges.failed_recent"
+    unknown = auto()
+
+
 @strawberry.type
 class JobsInflight:
-    key: str
+    key: JobsInflightKey
     count: int | None
     age_seconds: float | None
     seconds_to_deadline: float | None
 
 
+strawberry.enum(BeatState, name="JobsBeatState")
+
+
 @strawberry.type
 class JobsBeat:
     name: str
-    state: str
+    state: BeatState
     age_seconds: float | None
     stale: bool
 
@@ -150,15 +180,21 @@ class JobsStatus:
             ],
             inflight=[
                 JobsInflight(
-                    key=key,
+                    key=JobsInflightKey(key) if key in JobsInflightKey else JobsInflightKey.unknown,
                     count=row["count"],
                     age_seconds=row.get("age_seconds"),
                     seconds_to_deadline=row.get("seconds_to_deadline"),
                 )
                 for key, row in sample["inflight"].items()
+                if not key.endswith("_before_switch")
             ],
             beat=[
-                JobsBeat(name=name, state=b["state"], age_seconds=b.get("age_seconds"), stale=b.get("stale", False))
+                JobsBeat(
+                    name=name,
+                    state=BeatState(b["state"]),
+                    age_seconds=b.get("age_seconds"),
+                    stale=b.get("stale", False),
+                )
                 for name, b in sample["beat"].items()
             ],
             unacked=sample["unacked"],
@@ -223,7 +259,7 @@ def read_status(refresh: bool) -> JobsStatus:
         scope = cache_key()
         lock = scope + ":lock"
         # Share admission across a rolling upgrade without ever unpickling the old projection.
-        key = scope + ":sample:v2"
+        key = scope + ":sample:v3"
         entry = cache.get(key)
         if refresh and not _recent(entry):
             _refresh(key, lock)

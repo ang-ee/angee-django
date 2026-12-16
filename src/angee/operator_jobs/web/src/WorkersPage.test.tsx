@@ -133,8 +133,8 @@ test("a local collector ages even without a sample", async () => {
 
 test("overdue work and future deadlines have distinct labels", async () => {
   mount({ inflight: [
-    { key: "steps.running", count: 2, seconds_to_deadline: -120 },
-    { key: "turns.claimed", count: 1, seconds_to_deadline: 54 },
+    { key: "steps_running", count: 2, seconds_to_deadline: -120 },
+    { key: "turns_claimed", count: 1, seconds_to_deadline: 54 },
   ] });
   expect(await screen.findByText(/54 s to deadline/)).toBeTruthy();
   expect(screen.getByText(/overdue by 120 s/)).toBeTruthy();
@@ -147,8 +147,20 @@ test("unknown concurrency leaves just the pool name", async () => {
   expect(screen.getByText("threads")).toBeTruthy();
 });
 
+test("unknown observation and status codes show neutral labels", async () => {
+  mount({
+    coverage: "future_verdict",
+    workers: [{ ...missing, classification: "future_worker" }],
+    inflight: [{ key: "future_metric", count: 42 }],
+    beat: [{ name: "tick", state: "future_beat" }],
+  });
+  expect(await screen.findByText("42")).toBeTruthy();
+  expect(screen.getAllByText("Unknown")).toHaveLength(4);
+  expect(screen.queryByText(/future_/)).toBeNull();
+});
+
 test("an overdue beat does not label coverage stale", async () => {
-  mount({ beat: [{ name: "tick", state: "last recorded scheduling attempt", age_seconds: 300, stale: true }] });
+  mount({ beat: [{ name: "tick", state: "last_recorded_scheduling_attempt", age_seconds: 300, stale: true }] });
   expect(await screen.findByText("Certified")).toBeTruthy();
   expect(screen.getByText("Overdue")).toBeTruthy();
   expect(screen.getByText(/300 s ago ·/)).toBeTruthy();
@@ -179,17 +191,20 @@ test.each([
 test("observations link only to lists, and logs open the shared drawer", async () => {
   mount({
     inflight: [
-      { key: "turns.failed_recent.lost", count: 5 }, { key: "turns.pending", count: 3, age_seconds: 88 },
-      { key: "steps.ready_dispatched", count: 1 }, { key: "steps.ready_dispatched_before_switch", count: 1 },
+      { key: "turns_failed_recent_lost", count: 5 }, { key: "turns_pending", count: 3, age_seconds: 88 },
+      { key: "steps_ready_dispatched", count: 1 }, { key: "bridges_failed_recent", count: 2 },
     ],
     queues: [{ name: "control", consumers: ["c@host"], ready: 4, kinds: ["control"], routed_by: [] }],
-    beat: [{ name: "tick", state: "last recorded scheduling attempt", age_seconds: 60, stale: false }],
+    beat: [{ name: "tick", state: "never_run", stale: false }],
   });
   expect(await screen.findByText("control")).toBeTruthy();
   expect(screen.getByText(/heuristic/i)).toBeTruthy();
   expect(screen.getByText(/88/)).toBeTruthy();
   expect(screen.getByText(/Recent failures/)).toBeTruthy();
-  expect(screen.queryByText(/before_switch/)).toBeNull();
+  expect(screen.getByText("Never run")).toBeTruthy();
+  expect(screen.getByText("Lost turns")).toBeTruthy();
+  expect(screen.getByText("Failed bridges")).toBeTruthy();
+  expect(screen.getByText("Dispatched ready steps")).toBeTruthy();
   expect(screen.getAllByRole("link").some(link => link.getAttribute("href") === "/agents/sessions")).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Logs" }));
   expect(open).toHaveBeenCalledWith("bottom", "operator.logs");

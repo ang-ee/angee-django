@@ -144,8 +144,34 @@ def test_status_vocabularies_are_enums():
     from angee.operator_jobs.schema import JobsQuery
 
     sdl = strawberry.Schema(query=JobsQuery).as_str()
-    for name in ("JobsFreshness", "JobsCoverage", "JobsWorkerClassification"):
+    for name in ("JobsFreshness", "JobsCoverage", "JobsWorkerClassification", "JobsBeatState", "JobsInflightKey"):
         assert f"enum {name} " in sdl
+
+
+def test_graphql_observation_codes_survive_cache(monkeypatch):
+    from angee.jobs.inflight import Evidence
+
+    def collect(self, **kwargs):
+        self.beat = {
+            "new": {"state": "never run"},
+            "tick": {"state": "last recorded scheduling attempt", "age_seconds": 30},
+        }
+        self.evidence = [
+            Evidence("turns.failed_recent.lost", frozenset(), 1),
+            Evidence("attempts.failed_recent", frozenset(), 2),
+            Evidence("steps.ready_dispatched_before_switch", frozenset(), 3),
+            Evidence("future.observation", frozenset(), 4),
+        ]
+
+    monkeypatch.setattr(Domain, "collect", collect)
+    for refresh in (True, False):
+        result = query(refresh, "beat { state } inflight { key count }")
+        assert result["beat"] == [{"state": "never_run"}, {"state": "last_recorded_scheduling_attempt"}]
+        assert result["inflight"] == [
+            {"key": "turns_failed_recent_lost", "count": 1},
+            {"key": "attempts_failed_recent", "count": 2},
+            {"key": "unknown", "count": 4},
+        ]
 
 
 def test_single_flight(monkeypatch):
@@ -296,16 +322,17 @@ def test_graphql_and_cache_redaction(failure, monkeypatch, caplog):
         assert result["workers"][0]["scheduled"] == 3
         assert result["inflight"][0]["age_seconds"] == 7
         assert result["coverage"] == "certified"
-    entry = cache.get(cache_key() + ":sample:v2")
+    entry = cache.get(cache_key() + ":sample:v3")
     assert entry is not None
     assert "SECRET-" not in json.dumps(result) + json.dumps(entry) + caplog.text
     assert query(False)["workers"] == result["workers"]
 
 
-def test_rolling_upgrade_does_not_read_or_overwrite_legacy_sample():
+@pytest.mark.parametrize("suffix", ["", ":sample:v2"])
+def test_rolling_upgrade_does_not_read_or_overwrite_legacy_sample(suffix):
     from angee.operator_jobs.status import cache_key
 
-    key = cache_key()
+    key = cache_key() + suffix
     cache.set(key, {"taken_at": float("inf"), "snapshot": "legacy"})
     assert query()["freshness"] == "fresh"
     assert cache.get(key)["snapshot"] == "legacy"
