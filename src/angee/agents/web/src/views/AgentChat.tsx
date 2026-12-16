@@ -123,6 +123,7 @@ function AgentChatContent({
     sessionClosed,
     canPost,
     canCancel,
+    stopping,
     canClose,
     canInspect,
     mcpServers,
@@ -324,7 +325,9 @@ function AgentChatContent({
                   </ThreadPrimitive.If>
                   <ThreadPrimitive.If running>
                     <ComposerPrimitive.Cancel asChild disabled={!canCancel}>
-                      <Button type="button" variant="danger" size="sm">{t("chat.stop")}</Button>
+                      <Button type="button" variant="danger" size="sm" loading={stopping} loadingText={t("chat.stopping")}>
+                        {t("chat.stop")}
+                      </Button>
                     </ComposerPrimitive.Cancel>
                   </ThreadPrimitive.If>
                 </>

@@ -10,6 +10,13 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[Chat shows Stopping…](src/angee/agents/README.md#stop-and-acknowledgement).**
+  Stop stays disabled while the turn winds down. ACP v2 also tells other
+  tabs when the foreground turn is stopping, including on resume and replay.
+  Deploy ASGI and the web bundle in either order. Older clients ignore the
+  flag and older servers give feedback only in the requesting tab.
+  No migration or stack re-render is needed.
+
 - **[ACP delivery recovery](src/angee/agents/README.md#acp-prompts).**
   Internal delivery failures now close the socket with 1011 instead of
   returning `-32603` or leaving the transcript stalled. Prompts waiting on

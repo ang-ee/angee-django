@@ -45,6 +45,7 @@ export const enAgentsMessages: Record<string, string> = {
   "chat.namedPlaceholder": "Message {name}…",
   "chat.send": "Send",
   "chat.stop": "Stop",
+  "chat.stopping": "Stopping…",
   "chat.copy": "Copy",
   "chat.tool": "Tool",
   "chat.toolSources": "Tool sources",

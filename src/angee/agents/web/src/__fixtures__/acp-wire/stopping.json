@@ -1,0 +1,658 @@
+[
+  {
+    "connect": true,
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "method": "initialize",
+      "params": {
+        "capabilities": {},
+        "info": {
+          "name": "test",
+          "version": "1"
+        },
+        "protocolVersion": 2
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "result": {
+        "capabilities": {
+          "session": {}
+        },
+        "info": {
+          "name": "angee",
+          "version": "<version>"
+        },
+        "protocolVersion": 2
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 2,
+      "jsonrpc": "2.0",
+      "method": "session/resume",
+      "params": {
+        "cwd": "/ignored",
+        "mcpServers": [],
+        "replayFrom": {
+          "type": "start"
+        },
+        "sessionId": "S1"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Stop during lookup",
+              "type": "text"
+            }
+          ],
+          "messageId": "T1:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T1"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "rawInput": {
+            "query": "one"
+          },
+          "sessionUpdate": "tool_call_update",
+          "status": "pending",
+          "title": "lookup",
+          "toolCallId": "T1:tool:0"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "rawInput": {
+            "query": "one"
+          },
+          "sessionUpdate": "tool_call_update",
+          "status": "in_progress",
+          "title": "lookup",
+          "toolCallId": "T1:tool:0"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 2,
+      "jsonrpc": "2.0",
+      "result": {
+        "configOptions": []
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/cancel",
+      "params": {
+        "_meta": {
+          "angee": {
+            "turnId": "T1"
+          }
+        },
+        "sessionId": "S1"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "stopping": true,
+              "turnId": "T1"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 3,
+      "jsonrpc": "2.0",
+      "method": "session/resume",
+      "params": {
+        "cwd": "/ignored",
+        "mcpServers": [],
+        "sessionId": "S1"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 3,
+      "jsonrpc": "2.0",
+      "result": {
+        "configOptions": []
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "connect": true,
+    "socket": "B"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "method": "initialize",
+      "params": {
+        "capabilities": {},
+        "info": {
+          "name": "test",
+          "version": "1"
+        },
+        "protocolVersion": 2
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "result": {
+        "capabilities": {
+          "session": {}
+        },
+        "info": {
+          "name": "angee",
+          "version": "<version>"
+        },
+        "protocolVersion": 2
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 2,
+      "jsonrpc": "2.0",
+      "method": "session/resume",
+      "params": {
+        "cwd": "/ignored",
+        "mcpServers": [],
+        "replayFrom": {
+          "type": "start"
+        },
+        "sessionId": "S1"
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Stop during lookup",
+              "type": "text"
+            }
+          ],
+          "messageId": "T1:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "stopping": true,
+              "turnId": "T1"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "rawInput": {
+            "query": "one"
+          },
+          "sessionUpdate": "tool_call_update",
+          "status": "pending",
+          "title": "lookup",
+          "toolCallId": "T1:tool:0"
+        }
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "rawInput": {
+            "query": "one"
+          },
+          "sessionUpdate": "tool_call_update",
+          "status": "in_progress",
+          "title": "lookup",
+          "toolCallId": "T1:tool:0"
+        }
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 2,
+      "jsonrpc": "2.0",
+      "result": {
+        "configOptions": []
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "connect": true,
+    "socket": "C"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "method": "initialize",
+      "params": {
+        "capabilities": {},
+        "info": {
+          "name": "test",
+          "version": "1"
+        },
+        "protocolVersion": 2
+      }
+    },
+    "socket": "C"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "result": {
+        "capabilities": {
+          "session": {}
+        },
+        "info": {
+          "name": "angee",
+          "version": "<version>"
+        },
+        "protocolVersion": 2
+      }
+    },
+    "socket": "C"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 2,
+      "jsonrpc": "2.0",
+      "method": "session/resume",
+      "params": {
+        "cwd": "/ignored",
+        "mcpServers": [],
+        "sessionId": "S1"
+      }
+    },
+    "socket": "C"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Stop during lookup",
+              "type": "text"
+            }
+          ],
+          "messageId": "T1:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "C"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "stopping": true,
+              "turnId": "T1"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "C"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "rawInput": {
+            "query": "one"
+          },
+          "sessionUpdate": "tool_call_update",
+          "status": "in_progress",
+          "title": "lookup",
+          "toolCallId": "T1:tool:0"
+        }
+      }
+    },
+    "socket": "C"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 2,
+      "jsonrpc": "2.0",
+      "result": {
+        "configOptions": []
+      }
+    },
+    "socket": "C"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee/outcome": "unknown"
+          },
+          "rawOutput": "The turn ended before this call reported its result; it may have taken effect.",
+          "sessionUpdate": "tool_call_update",
+          "status": "failed",
+          "toolCallId": "T1:tool:0"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Some tool calls may have taken effect without a confirmed result; check them before repeating this request.",
+              "type": "text"
+            }
+          ],
+          "messageId": "T1:notice",
+          "sessionUpdate": "agent_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "cancelled"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee/outcome": "unknown"
+          },
+          "rawOutput": "The turn ended before this call reported its result; it may have taken effect.",
+          "sessionUpdate": "tool_call_update",
+          "status": "failed",
+          "toolCallId": "T1:tool:0"
+        }
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Some tool calls may have taken effect without a confirmed result; check them before repeating this request.",
+              "type": "text"
+            }
+          ],
+          "messageId": "T1:notice",
+          "sessionUpdate": "agent_message"
+        }
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "cancelled"
+        }
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee/outcome": "unknown"
+          },
+          "rawOutput": "The turn ended before this call reported its result; it may have taken effect.",
+          "sessionUpdate": "tool_call_update",
+          "status": "failed",
+          "toolCallId": "T1:tool:0"
+        }
+      }
+    },
+    "socket": "C"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Some tool calls may have taken effect without a confirmed result; check them before repeating this request.",
+              "type": "text"
+            }
+          ],
+          "messageId": "T1:notice",
+          "sessionUpdate": "agent_message"
+        }
+      }
+    },
+    "socket": "C"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "cancelled"
+        }
+      }
+    },
+    "socket": "C"
+  }
+]

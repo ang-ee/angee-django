@@ -70,6 +70,7 @@ export interface AcpRuntime {
   sessionClosed: boolean;
   canPost: boolean;
   canCancel: boolean;
+  stopping: boolean;
   canClose: boolean;
   canInspect: boolean;
   operationPending: boolean;
@@ -140,6 +141,8 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const [error, setError] = React.useState<string | null>(null);
   const [configError, setConfigError] = React.useState<string | null>(null);
   const [v1Running, setV1Running] = React.useState(false);
+  const [v1Stopping, setV1Stopping] = React.useState(false);
+  const [stopRequested, setStopRequested] = React.useState<string>();
   const [operationKind, setOperationKind] = React.useState<SessionOperationKind | null>(null);
   const operationPending = operationKind !== null;
   const sessionChanging = operationKind === "new" || operationKind === "select";
@@ -172,7 +175,9 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const sessionClosed = sessionStatus === "CLOSED";
   const openSession = sessionStatus !== null && !sessionClosed;
   const canPost = activeSessionId === null ? canStart : ready && (!nativeSession || (openSession && holdsPermission(sessionRecord, "comment")));
-  const canCancel = ready && activeSessionId !== null && (client?.protocolVersion !== 2 || Boolean(session.foregroundTurnId))
+  const stopping = client?.protocolVersion === 1 ? v1Stopping
+    : Boolean(session.foregroundTurnId) && (session.stopping || stopRequested === session.foregroundTurnId);
+  const canCancel = ready && !stopping && activeSessionId !== null && (client?.protocolVersion !== 2 || Boolean(session.foregroundTurnId))
     && (!nativeSession || (openSession && holdsPermission(sessionRecord, "write")));
   const canClose = ready && openSession && holdsPermission(sessionRecord, "write");
   const canInspect = ready && (!nativeSession || holdsPermission(sessionRecord, "manage"));
@@ -283,6 +288,8 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const resetSession = React.useCallback(() => {
     setPendingTurn(false);
     setV1Running(false);
+    setV1Stopping(false);
+    setStopRequested(undefined);
     setConfigError(null);
     sessionRef.current = emptySession;
     setSession(emptySession);
@@ -360,6 +367,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const applyUpdate = React.useCallback((note: AcpNotification, replay: boolean) => {
     const previousState = sessionRef.current.state;
     const next = foldIntoSession(sessionRef.current, note);
+    if (next.foregroundTurnId !== sessionRef.current.foregroundTurnId) setStopRequested(undefined);
     sessionRef.current = next;
     setSession(next);
     if (note.params.update.sessionUpdate === "state_update") setPendingTurn(false);
@@ -399,6 +407,8 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       }
       connectionRef.current?.close();
       connectionRef.current = null;
+      setStopRequested(undefined);
+      setV1Stopping(false);
       const previousTransport = transport;
       transport = null;
       previousTransport?.close();
@@ -755,7 +765,12 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     } finally {
       if (operationIsCurrent(operation)) {
         finishOperation(operation);
-        if (connection.protocolVersion === 1) { setV1Running(false); dismissPermissions(); refreshRef.current(); }
+        if (connection.protocolVersion === 1) {
+          setV1Running(false);
+          setV1Stopping(false);
+          dismissPermissions();
+          refreshRef.current();
+        }
       }
     }
   }, [actionsRef, agentId, beginOperation, createSession, dismissPermissions, draftSurface, finishOperation, isRecordAttached, keys, operationIsCurrent, optionsRef, publishCreated, queryClient, queryKey, readOnlyRef, refreshRef, renderPrompt, setMessages, setRecordOverride, t, viewRef]);
@@ -764,14 +779,23 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     const binding = bindingRef.current;
     if (!connection || !binding?.sessionId || !actionsRef.current.canCancel || binding.agentId !== optionsRef.current.agentId) return;
     const turnId = committedForeground.current;
+    const operation = operationRef.current;
     if (connection.protocolVersion === 2 && (!turnId || turnId !== sessionRef.current.foregroundTurnId)) return;
     try {
       await connection.cancel(binding.sessionId, turnId);
-      if (connectionRef.current === connection && bindingRef.current === binding && connection.protocolVersion === 1) dismissPermissions();
+      // cancel is a notification. Its send can finish after the target has changed.
+      if (connection.protocolVersion === 1) {
+        if (operation?.kind !== "send" || !operationIsCurrent(operation)) return;
+        setV1Stopping(true);
+        dismissPermissions();
+      } else if (connectionRef.current === connection && bindingRef.current === binding
+        && committedForeground.current === turnId && sessionRef.current.foregroundTurnId === turnId) {
+        setStopRequested(turnId);
+      }
     } catch {
       if (connectionRef.current === connection && bindingRef.current === binding && !readOnlyRef.current) setError(t("chat.responseFailed"));
     }
-  }, [actionsRef, dismissPermissions, optionsRef, readOnlyRef, t]);
+  }, [actionsRef, dismissPermissions, operationIsCurrent, optionsRef, readOnlyRef, t]);
   const reconnect = React.useCallback(() => {
     if (!readOnlyRef.current && !operationRef.current) setReconnectNonce((nonce) => nonce + 1);
   }, [readOnlyRef]);
@@ -895,7 +919,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const modelLabel = model && configSelectChoices(model).find((choice) => choice.value === model.currentValue)?.name;
   return {
     runtime, protocolVersion: client?.protocolVersion, status: readOnly ? "idle" : status, readOnly, operationPending, sessionChanging,
-    sessionRecord, sessionClosed, canPost, canCancel, canClose, canInspect,
+    sessionRecord, sessionClosed, canPost, canCancel, stopping, canClose, canInspect,
     error: readOnly ? null : error, reconnect,
     mcpServers: endpoint?.mcp_servers ?? {}, modelHandle: modelLabel ?? endpoint?.model_handle ?? "",
     configOptions: canConfigure ? session.configOptions : [],

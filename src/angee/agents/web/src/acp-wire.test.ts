@@ -38,6 +38,7 @@ function replay(frames: Frame[]) {
   let revoked = false;
   const requests = new Map<number, string>();
   const foreground: (string | undefined)[] = [];
+  const stopping: boolean[] = [];
   for (const frame of frames) {
     if ("connect" in frame) continue;
     if ("close" in frame) {
@@ -83,6 +84,7 @@ function replay(frames: Frame[]) {
       else log = folded;
       if (SessionUpdate.isStateUpdate(params.update)) {
         foreground.push(session.foregroundTurnId);
+        stopping.push(session.stopping);
         const active = folded.filter((entry) => entry.status?.type === "running");
         expect(active.map((entry) => entry.turnId)).toEqual(session.foregroundTurnId ? [`${session.foregroundTurnId}:user`] : []);
       }
@@ -111,7 +113,7 @@ function replay(frames: Frame[]) {
   }
   expect(requests.size).toBe(0);
   expect(replaying).toBeUndefined();
-  return { log, foreground, afterReplay, revoked };
+  return { log, foreground, stopping, afterReplay, revoked };
 }
 
 const complete = { type: "complete", reason: "stop" } as const;
@@ -136,14 +138,17 @@ const recovered = turn(1, "Once", "Recovered");
 const cancelledQueue = [...turn(1, "Active", []), ...turn(2, "Cancel queued", [], cancelled)];
 const firstQueued = turn(1, "One", [reply(1)]);
 const progress = { kind: "tool", id: "T2:tool:0", title: "Private tool", status: "pending" } as const;
+const unknown = { kind: "tool", id: "T1:tool:0", status: "failed", outcome: "unknown",
+  output: "The turn ended before this call reported its result; it may have taken effect." } as const;
+const notice = { kind: "text", messageId: "T1:notice",
+  text: "Some tool calls may have taken effect without a confirmed result; check them before repeating this request." } as const;
 const scenarios = {
   "unknown-result": turn(1, "Do it", [
-    { kind: "tool", id: "T1:tool:0", title: "write", status: "failed", outcome: "unknown", input: {},
-      output: "The turn ended before this call reported its result; it may have taken effect." },
+    { ...unknown, title: "write", input: {} },
     { kind: "text", text: "Reply", messageId: "T1:agent:3" },
-    { kind: "text", messageId: "T1:notice",
-      text: "Some tool calls may have taken effect without a confirmed result; check them before repeating this request." },
+    notice,
   ]),
+  stopping: turn(1, "Stop during lookup", [{ ...unknown, title: "lookup", input: { query: "one" } }, notice], cancelled),
   "two-sockets": [...firstQueued, ...queued],
   "resume-queued": [...firstQueued, ...turn(2, "Two", [
     { ...progress, status: "failed", output: "The turn ended before this call took effect." },
@@ -190,7 +195,7 @@ test.each(Object.entries(scenarios))("replays %s through the v2 reducers", async
   for (const socket of sockets) {
     const reconnect = reset && socket === "A";
     const events = frames.filter((frame) => frame.socket === socket || (reconnect && frame.socket === "B"));
-    const { log, foreground, afterReplay, revoked } = socket === "C" && clean ? clean : replay(events);
+    const { log, foreground, stopping, afterReplay, revoked } = socket === "C" && clean ? clean : replay(events);
     if (reconnect && clean) {
       expect(log, "after 1011 the transcript equals a clean replay").toEqual(clean.log);
       if (name === "prompt-reset" || name === "response-reset") {
@@ -219,6 +224,17 @@ test.each(Object.entries(scenarios))("replays %s through the v2 reducers", async
       || socket === "B" && ["two-sockets", "failure"].includes(name);
     if (initialIdle) sequence.unshift(undefined);
     if (reconnect && name.startsWith("deleted-echo")) sequence.unshift("T1");
+    if (name === "stop-running" || (name === "stopping" && socket === "A")) {
+      sequence.unshift("T1");
+      const index = events.findLastIndex((frame) => "dir" in frame && frame.dir === "in" && "method" in frame.message
+        && SessionUpdate.isStateUpdate(frame.message.params.update) && frame.message.params.update.state === "running");
+      expect(index).toBeGreaterThan(0);
+      // Old clients fold the extra running into the same assistant, including its live tool parts.
+      const before = replay(events.slice(0, index)).log;
+      expect(replay(events.slice(0, index + 1)).log).toEqual(before);
+      expect(log).toEqual(replay(events.filter((_, i) => i !== index)).log);
+      expect(stopping).toEqual([false, true, false]);
+    } else if (name === "stopping") expect(stopping).toEqual([true, false]);
     expect(foreground).toEqual(sequence);
   }
 });

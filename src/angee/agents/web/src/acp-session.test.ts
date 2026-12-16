@@ -74,9 +74,19 @@ describe("foldIntoSession", () => {
     expect(updated.configOptions).toEqual([{ ...tool, id: "tool:mtl_read", currentValue: false }]);
   });
 
+  const update = (session: AcpSession, update: UpdateSessionNotification["update"]) =>
+    foldIntoSession(session, { protocolVersion: 2, params: { sessionId: "s1", update } });
+
+  it("reads stopping from each running update and clears it on idle", () => {
+    const running = { sessionUpdate: "state_update", state: "running" } as const;
+    const stopping = update(emptySession, { ...running, _meta: { angee: { turnId: "t1", stopping: true } } });
+    expect(stopping).toMatchObject({ foregroundTurnId: "t1", stopping: true });
+    expect(update(stopping, { ...running, _meta: { angee: { turnId: "t2", stopping: "true" } } }).stopping).toBe(false);
+    expect(update(stopping, running).stopping).toBe(false);
+    expect(update(stopping, { sessionUpdate: "state_update", state: "idle" }).stopping).toBe(false);
+  });
+
   it("only running supplies a foreground turn and idle or an unnamed running update clears it", () => {
-    const update = (session: AcpSession, update: UpdateSessionNotification["update"]) =>
-      foldIntoSession(session, { protocolVersion: 2, params: { sessionId: "s1", update } });
     const running = update(emptySession, { sessionUpdate: "state_update", state: "running", _meta: { angee: { turnId: "t1" } } });
     expect(running.foregroundTurnId).toBe("t1");
     const queued = update(running, { sessionUpdate: "user_message", messageId: "m2", content: [{ type: "text", text: "Next" }] });

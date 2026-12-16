@@ -178,6 +178,27 @@ describe("agent chat composition", () => {
     expect(screen.getByText("Current view context")).toBeTruthy();
   });
 
+  test.each(["local click on an old server", "another tab"] as const)("Stopping… stays busy until idle after %s", async (source) => {
+    const { Provider, agent } = native(new FakeAcpAgent(2));
+    agent.deferCancel = true;
+    render(<Provider><AgentChat draftSurface="dock" agentId="agt-1" /></Provider>);
+    fireEvent.change(await screen.findByPlaceholderText("Message the agent…"), { target: { value: "Hello" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    const stop = await screen.findByRole<HTMLButtonElement>("button", { name: "Stop" });
+    await waitFor(() => expect(stop.disabled).toBe(false));
+    if (source === "another tab") {
+      await act(() => agent.update("s-1", {
+        sessionUpdate: "state_update", state: "running", _meta: { angee: { turnId: "turn-m-1", stopping: true } },
+      }));
+    } else fireEvent.click(stop);
+    const busy = await screen.findByRole<HTMLButtonElement>("button", { name: "Stopping…" });
+    expect(busy.disabled).toBe(true);
+    expect(busy.getAttribute("aria-busy")).toBe("true");
+    expect(agent.cancels).toHaveLength(source === "another tab" ? 0 : 1);
+    await act(() => agent.finish("s-1", "cancelled"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Stopping…" })).toBeNull());
+  });
+
   test("Stop becomes available when the first prompt has a foreground turn", async () => {
     const agent = new FakeAcpAgent(2);
     agent.startWork = false;

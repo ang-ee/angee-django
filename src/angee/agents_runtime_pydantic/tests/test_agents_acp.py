@@ -83,8 +83,11 @@ def _target(turn: Any) -> dict[str, Any]:
     return {"angee": {"turnId": str(turn.sqid)}}
 
 
-def _running(turn: Any) -> dict[str, Any]:
-    return {"sessionUpdate": "state_update", "state": "running", "_meta": _target(turn)}
+def _running(turn: Any, *, stopping: bool = False) -> dict[str, Any]:
+    meta = _target(turn)
+    if stopping:
+        meta["angee"]["stopping"] = True
+    return {"sessionUpdate": "state_update", "state": "running", "_meta": meta}
 
 
 async def _row(session_id: str, owner: Any) -> Any:
@@ -310,11 +313,14 @@ def test_stop_keeps_the_bracket_running_until_acknowledged(chat: Any, version: i
         claim = await database_sync_to_async(drivers.claim)(session)
         if version == 2:
             assert second.updates[-1] == _running(claim.turn)
-        if version == 2:
             await first.state("running")
             await second.state("running")
         await second.cancel(session_id)
         await _wait_stopping(session)
+        if version == 2:
+            for peer in (first, second):
+                await peer.receive()
+                assert peer.updates[-1] == _running(claim.turn, stopping=True)
         assert not any(u.get("stopReason") for u in first.updates)
         assert request_id not in first.responses
         await database_sync_to_async(session.settle_turn)(claim)
@@ -329,6 +335,46 @@ def test_stop_keeps_the_bracket_running_until_acknowledged(chat: Any, version: i
     asyncio.run(scenario())
     if wire:
         wire.check("stop-running")
+
+
+def test_v2_stopping_is_flagged_once_before_terminal_messages(chat: Any) -> None:
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    turn = session.post("Stop during lookup")
+    claim = drivers.claim(session)
+    drivers.append(claim, *drivers.tool_call_updates("lookup", "one")[:2])
+    wire = AcpWire()
+    cookie = _cookie(owner)
+    sid = str(session.sqid)
+    stopping = _running(turn, stopping=True)
+
+    async def scenario() -> None:
+        live, replay, resume = [Peer(application, agent, cookie, 2, wire) for _ in range(3)]
+        await live.connect()
+        await live.resume(sid)
+        assert live.updates[-1]["status"] == "in_progress"
+        await live.cancel(sid, meta=_target(turn))
+        await live.receive()
+        assert live.updates[-1] == stopping
+        # Force a second read of the same head before the worker can settle.
+        await live.resume(sid, replay=False)
+        for peer in (replay, resume):
+            await peer.connect()
+            await peer.resume(sid, replay=peer is replay)
+            assert peer.updates[1] == stopping
+        await database_sync_to_async(session.settle_turn)(claim)
+        for peer in (live, replay, resume):
+            await peer.state("idle", "cancelled")
+            assert [u for u in peer.updates if u.get("state") == "running"] == (
+                [_running(turn), stopping] if peer is live else [stopping]
+            )
+            assert peer.updates.index(stopping) < len(peer.updates) - 3
+            assert peer.updates[-3]["status"] == "failed"
+            assert peer.updates[-2]["messageId"] == f"{turn.sqid}:notice"
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+    wire.check("stopping")
 
 
 @pytest.mark.parametrize("version", [1, 2])
