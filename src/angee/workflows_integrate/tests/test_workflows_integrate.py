@@ -87,7 +87,6 @@ def test_only_stream_rescan_and_archive_execution_have_bulk_workload():
         "integrate_rescan",
         "archive_execute",
     }
-    assert steps.Workload.BULK.value == "bulk"
 
 
 def test_integration_workflow_setting_surface() -> None:

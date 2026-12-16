@@ -1,7 +1,7 @@
 """Celery transport for committed workflow identifiers."""
 
 import logging
-from collections.abc import Iterable, MutableMapping
+from collections.abc import MutableMapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 
@@ -40,7 +40,8 @@ class _VersionWorkloads:
     """Resolve only requested nodes, remembering failures alongside successful lookups."""
 
     version_id: int
-    definition: Definition | None
+    definition: Definition | None = None
+    reason: str = "missing version"
     nodes: dict[str, Workload] = field(default_factory=dict)
 
     @classmethod
@@ -51,22 +52,21 @@ class _VersionWorkloads:
             model = apps.get_model("workflows", "WorkflowVersion")
             for snapshot in model.objects.filter(pk__in=missing).only("document"):
                 try:
-                    definition = snapshot.definition
-                except Exception:
-                    # A malformed document affects only its own nodes. Warn once per requested key below.
-                    definition = None
-                versions[snapshot.pk] = cls(snapshot.pk, definition)
-            for pk in missing:
-                if pk not in versions:
-                    versions[pk] = cls(pk, None)
-                _versions[pk] = versions[pk]
+                    entry = cls(snapshot.pk, snapshot.definition)
+                except Exception as error:
+                    entry = cls(snapshot.pk, reason=type(error).__name__)
+                versions[snapshot.pk] = _versions[snapshot.pk] = entry
+            # Only a returned snapshot is immutable. Retry absent versions next batch.
+            for pk in missing - versions.keys():
+                versions[pk] = cls(pk)
         return versions
 
     def workload(self, node: str) -> Workload:
         if node in self.nodes:
             return self.nodes[node]
-        reason = "missing or malformed version"
-        if self.definition is not None:
+        if self.definition is None:
+            reason = self.reason
+        else:
             try:
                 self.nodes[node] = self.definition.step(node).workload
                 return self.nodes[node]
@@ -99,7 +99,7 @@ class CeleryScheduler:
     def dispatch(self, ready: tuple[tuple[int, str], ...]) -> None:
         """Reserve each READY stamp once, without renewing it on initial delivery."""
         with transaction.atomic(), system_context(reason="workflows.delivery.dispatch"):
-            queues = self._bulk_queues(pk for pk, _ in ready)
+            queues = self._bulk_queues(ready)
             for step_run_id, stamp in ready:
                 if executor.step_model.objects.reserve_delivery(step_run_id, stamp):
                     self._enqueue_execute(step_run_id, queues.get(step_run_id))
@@ -115,7 +115,7 @@ class CeleryScheduler:
         with atomic_with_lock_timeout(RECOVERY_LOCK_TIMEOUT), system_context(reason="workflows.delivery.redispatch"):
             steps = executor.step_model.objects
             batch = steps.overdue_deliveries(DELIVERY_AGE, limit=DELIVERY_BATCH_LIMIT)
-            queues = self._bulk_queues(pk for pk, _ in batch)
+            queues = self._bulk_queues(batch)
             for step_run_id, stamp in batch:
                 with isolate_failure(f"delivery recovery for step {step_run_id}"):
                     if steps.reserve_delivery(step_run_id, stamp, age=DELIVERY_AGE):
@@ -130,16 +130,17 @@ class CeleryScheduler:
         return count
 
     @staticmethod
-    def _bulk_queues(step_run_ids: Iterable[int]) -> dict[int, str]:
+    def _bulk_queues(batch: tuple[tuple[int, str], ...]) -> dict[int, str]:
         """Override the workflow route only for steps on a distinct bulk lane."""
         bulk = queue_for(JobKind.BULK)
-        if bulk is None or bulk == queue_for(JobKind.WORKFLOW):
+        if not batch or bulk is None or bulk == queue_for(JobKind.WORKFLOW):
             return {}
         try:
-            # Both callers already hold the audited delivery system context.
-            steps = executor.step_model.objects.filter(pk__in=step_run_ids).order_by()
-            rows = steps.values_list("pk", "node_key", "run__version_id")
-            versions = _VersionWorkloads.for_batch({version for _, _, version in rows})
+            # Roll back failed reads before reserving deliveries in the caller's transaction.
+            with transaction.atomic():
+                steps = executor.step_model.objects.filter(pk__in=(pk for pk, _ in batch)).order_by()
+                rows = steps.values_list("pk", "node_key", "run__version_id")
+                versions = _VersionWorkloads.for_batch({version for _, _, version in rows})
             return {pk: bulk for pk, node, version in rows if versions[version].workload(node) is Workload.BULK}
         except Exception:
             logger.exception("Workflow step classification failed. Sending the batch to the workflow lane.")
