@@ -61,7 +61,7 @@ from angee.base.models.transitions import StateTransitions, save_state, transiti
 from angee.base.models.trash import ArchiveMixin, ArchiveQuerySet
 from angee.base.models.identity import instance_actor
 from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, ClosedUpdateQuerySet
-from angee.base.refs import generic_pointer_target
+from angee.base.fields.relations import generic_pointer_target
 from angee.jobs.enqueue import enqueue_task
 from angee.provenance.contrib.angee.history import HistoryMixin
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager

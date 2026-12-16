@@ -52,7 +52,7 @@ from rebac.schema.walker import find_relation, subject_allowed_by_relation
 
 from angee.base.grants import write_grants
 from angee.base.identity import canonical_subject_ref
-from angee.base.refs import ancestor_object_refs
+from angee.base.models.identity import RecordRef
 from angee.resources.entries import GrantGroup, GrantRow
 from angee.resources.exceptions import ResourceLoadError
 from angee.resources.widgets import resolve_xref
@@ -139,7 +139,7 @@ def _resolve_resource_refs(
 
     A literal ref names exactly one identity. A row xref resolves through the
     ledger to the loaded row and expands to each REBAC identity the row IS-A — the
-    MTI enumeration owned by :func:`angee.base.refs.ancestor_object_refs`.
+    MTI enumeration owned by :func:`angee.base.models.identity.RecordRef.rebac_identities`.
     The caller filters implicit ancestor grants against the native schema.
     """
 
@@ -147,7 +147,7 @@ def _resolve_resource_refs(
     if _is_literal_ref(value):
         return [ObjectRef.parse(value)]
     resolved = _resolve_row(row, value, ledger_model, addon_aliases)
-    return list(ancestor_object_refs(resolved))
+    return list(RecordRef.rebac_identities(resolved))
 
 
 def _resolve_subject(

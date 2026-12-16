@@ -55,7 +55,7 @@ from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.rebac_schema import declared_rebac_definition
 from angee.base.prefetch import ReaderBatch, ReaderMemo
-from angee.base.refs import RecordRef, record_view_refs
+from angee.base.models.identity import RecordRef
 from angee.checklists.contracts import Checklist, ChecklistFinding, ChecklistStatus, ChecklistWait
 from angee.checklists.managers import (
     ChecklistAssessment,
@@ -310,7 +310,7 @@ class ChecklistResult(ParentAccessMixin, AppendOnlyModel, AuditMixin, RecordRefM
     def change_related_records(self) -> tuple[RecordRef, ...]:
         """A recorded result changes its parent's reads, including the views its parent inherits."""
 
-        return record_view_refs(self.record_ref)
+        return RecordRef.inherited_views(self.record_ref)
 
     def validate_persistence(
         self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,

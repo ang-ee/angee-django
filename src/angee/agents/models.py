@@ -86,7 +86,13 @@ from angee.base.locks import LockKey, record_lock_key
 from angee.base.managers import AngeeUnscopedManager
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel
-from angee.base.models.identity import actor_user_id, instance_actor, instance_from_public_id, public_id_for
+from angee.base.models.identity import (
+    RecordRef,
+    actor_user_id,
+    instance_actor,
+    instance_from_public_id,
+    public_id_for,
+)
 from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.ownership import OwnerMixin
@@ -95,7 +101,6 @@ from angee.base.models.rules import lock_binding_targets
 from angee.base.models.transitions import StateTransitions, save_state, transition
 from angee.base.pagination import KeysetQuerySet
 from angee.base.querysets import AngeeUnscopedQuerySet, ClosedUpdateQuerySet, reader_queryset, require_rebac_queryset
-from angee.base.refs import RecordRef
 from angee.base.signals import publish_change
 from angee.base.validators import get_type_adapter
 from angee.iam.identity import user_label

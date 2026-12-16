@@ -4,17 +4,113 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
-from typing import Any, ClassVar, TypeVar, cast
+from dataclasses import dataclass
+from typing import Any, ClassVar, Self, TypeVar, cast
 
+from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import FieldDoesNotExist, ValidationError
 from django.db import models
-from rebac import SubjectRef, current_actor, to_subject_ref, user_subject_type
+from rebac import ObjectRef, SubjectRef, current_actor, to_object_ref, to_subject_ref, user_subject_type
 from rebac.backends import backend
+from rebac.resources import model_resource_type
 
 from angee.base.fields.identity import SqidField
+from angee.base.fields.relations import primary_key_lineage
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
+
+
+@dataclass(frozen=True, slots=True)
+class RecordRef:
+    """Frozen public identity for a model row reached through a generic pointer."""
+
+    model_label: str
+    object_id: Any | None
+    public_id: str
+    resource_type: str
+
+    @classmethod
+    def from_instance(cls, instance: models.Model) -> Self:
+        """Project an instance through this value's canonical model/primary-key constructor."""
+
+        return cls.from_model(type(instance), instance.pk)
+
+    @classmethod
+    def from_model(cls, model: type[models.Model], object_id: Any) -> Self:
+        """Build a public reference from an already resolved model and primary key."""
+
+        return cls(
+            model_label=model._meta.label,
+            object_id=object_id,
+            public_id=public_id_for(model, object_id),
+            resource_type=model_resource_type(model) or "",
+        )
+
+    @staticmethod
+    def format_label(
+        model_label: str, record_id: str, *, readable_label: str | None = None,
+    ) -> str:
+        """Render a permitted label, or only type and id for an unreadable reference.
+
+        The caller owns its read decision and supplies the model's public identity.
+        """
+
+        if readable_label is not None:
+            return readable_label
+        return f"{model_label} {record_id}"
+
+    @classmethod
+    def inherited_views(cls, *records: RecordRef) -> tuple[RecordRef, ...]:
+        """Include existing MTI child rows with one primary-key query per child model."""
+
+        distinct = {record: None for record in records}
+        grouped: dict[type[models.Model], set[Any]] = {}
+
+        def collect_children(parent: type[models.Model], keys: set[Any]) -> None:
+            children = []
+            for relation in parent._meta.get_fields(include_hidden=True):
+                if not isinstance(relation, models.OneToOneRel) or not relation.parent_link:
+                    continue
+                child = relation.related_model
+                if (
+                    child._meta.managed and not child._meta.proxy
+                    and tuple(child._meta.parents) == (parent,) and child._meta.pk is relation.field
+                ):
+                    children.append(child)
+            for child in sorted(children, key=lambda model: model._meta.label_lower):
+                grouped.setdefault(child, set()).update(keys)
+                collect_children(child, keys)
+
+        for record in distinct:
+            collect_children(apps.get_model(record.model_label), {record.object_id})
+        for child, keys in grouped.items():
+            for pk in child._base_manager.filter(pk__in=keys).values_list("pk", flat=True):
+                distinct.setdefault(cls.from_model(child, pk), None)
+        return tuple(distinct)
+
+    @staticmethod
+    def rebac_identities(obj: models.Model) -> tuple[ObjectRef, ...]:
+        """Return every REBAC identity ``obj`` IS-A, nearest identity first.
+
+        The **read/grant fan-out** dual of :func:`rebac.generic_target`: ``obj``'s own
+        identity first (raises :class:`TypeError` if its model declares no
+        ``rebac_resource_type``), then each REBAC-registered concrete MTI ancestor it shares
+        a primary key with (``parties.Person`` IS-A ``parties.Party``). Every identity shares
+        ``obj``'s REBAC id, so a grant or read on any ancestor type reaches the same row —
+        the reason a foreign key typed to a parent still scopes the child in. Returned
+        eagerly as a tuple, so the fail-fast fires at the call rather than on first iteration.
+        """
+
+        own = to_object_ref(obj)
+        refs = [own]
+        seen = {own.resource_type}
+        for ancestor in primary_key_lineage(type(obj)._meta.concrete_model or type(obj)):
+            resource_type = model_resource_type(ancestor)
+            if resource_type is not None and resource_type not in seen:
+                seen.add(resource_type)
+                refs.append(ObjectRef(resource_type, own.resource_id))
+        return tuple(refs)
 
 
 class PublicIdentity(models.Model):

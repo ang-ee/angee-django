@@ -26,7 +26,7 @@ from rebac import actor_context, evaluator_scope, system_context
 from angee.base.expressions import JSONArraySubquery
 from angee.base.locks import LockKey, record_lock_key, task_lock
 from angee.base.models.merge import MergeableMixin
-from angee.base.refs import generic_pointer_model
+from angee.base.fields.relations import generic_pointer_model
 from angee.checklists.contracts import ChecklistStatus
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.workflows.states import RunStatus, StepRunStatus

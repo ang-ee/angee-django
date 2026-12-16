@@ -29,9 +29,8 @@ from strawberry_django.fields.types import field_type_map
 from angee.base import signals
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeModel
-from angee.base.models.identity import public_id_for
+from angee.base.models.identity import RecordRef, public_id_for
 from angee.base.models.timestamps import TimestampMixin
-from angee.base.refs import RecordRef
 from angee.base.serialization import json_safe
 from angee.base.signals import send_created_batch
 from angee.base.testing.packages import write_addon_distribution

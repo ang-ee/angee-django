@@ -917,7 +917,7 @@ def test_threaded_mti_child_delete_leaves_no_chatter_thread(db: None) -> None:
     thread, reverse ``chatter_threads`` relation and target-delete policy must all
     agree on the child's canonical content type. A leftover thread on
     a reused primary key would mis-resolve, so the delete must remove it (the placement
-    invariant in ``angee.base.refs``).
+    invariant in ``angee.base.models.refs``).
     """
 
     del db

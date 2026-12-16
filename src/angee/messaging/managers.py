@@ -97,7 +97,7 @@ from angee.base.querysets import (
     row_lock_queryset,
     scoped_relation_read,
 )
-from angee.base.refs import generic_pointer_model, generic_pointer_target
+from angee.base.fields.relations import generic_pointer_model, generic_pointer_target
 from angee.base.serialization import STRINGIFIED_JSON, canonical_json, strip_null_bytes
 from angee.base.signals import mute_changes, publish_change
 from angee.graphql.actions import ActionResult, ActionSelectionInput, many_actions, validate_action_selection
@@ -2424,10 +2424,10 @@ def _assert_canonical_composes_thread_mixin(record: Any, canonical_content_type:
 
     ``ThreadedModelMixin`` owns the reverse ``chatter_threads`` GenericRelation while
     the thread parent and target-delete policy key on the *canonical* (topmost REBAC-typed) target
-    (:func:`angee.base.refs.generic_pointer_target`). If a child composes the mixin but its canonical ancestor
+    (:func:`angee.base.fields.relations.generic_pointer_target`). If a child composes the mixin but its canonical ancestor
     does not, the ancestor cannot collect the child's chatter thread on delete and a reused
     primary key would mis-resolve. Guard it where the write keys — the placement
-    invariant stated in :mod:`angee.base.refs`.
+    invariant stated in :mod:`angee.base.models.refs`.
     """
 
     if not isinstance(record, ThreadedModelMixin):

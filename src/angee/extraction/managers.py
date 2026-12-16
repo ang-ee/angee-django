@@ -16,10 +16,9 @@ from rebac import generic_target, system_context, to_subject_ref
 from angee.base.json_schema import validate
 from angee.base.managers import AngeeManager
 from angee.base.models.append_only import AppendOnlyQuerySet
-from angee.base.models.identity import actor_user_id, public_id_of
+from angee.base.models.identity import RecordRef, actor_user_id, public_id_of
 from angee.base.models.rules import lock_binding_targets
 from angee.base.querysets import AngeeQuerySet
-from angee.base.refs import RecordRef
 from angee.base.serialization import canonical_json_sha256, strip_null_bytes
 from angee.extraction.acquisition import ExtractionConfig, PageCarrier, PartCarrier, PreparedDocument, prepare_pages
 from angee.extraction.contracts import (

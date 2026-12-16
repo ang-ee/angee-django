@@ -15,7 +15,7 @@ from rebac import share_id_sets, to_subject_ref
 
 from angee.base.models.identity import public_id_for
 from angee.base.pagination import KeysetOrder, keyset_signer
-from angee.base.refs import generic_pointer_target
+from angee.base.fields.relations import generic_pointer_target
 from angee.graphql.ids import PublicID
 from angee.timeline.kinds import timeline_kinds
 

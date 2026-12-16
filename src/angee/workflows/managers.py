@@ -37,7 +37,7 @@ from angee.base.fields.text import ModelLabelField
 from angee.base.locks import LockKey
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.append_only import AppendOnlyQuerySet
-from angee.base.models.identity import actor_user_id, public_id_of
+from angee.base.models.identity import RecordRef, actor_user_id, public_id_of
 from angee.base.models.locks import StaleRevisionError, require_revision
 from angee.base.querysets import (
     AngeeQuerySet,
@@ -47,7 +47,7 @@ from angee.base.querysets import (
     relation_read_queryset,
     row_lock_paths,
 )
-from angee.base.refs import RecordRef, generic_pointer_model, record_view_refs
+from angee.base.fields.relations import generic_pointer_model
 from angee.base.serialization import canonical_json_sha256
 from angee.base.signals import changes_muted, mute_changes, send_bulk_update
 from angee.base.validators import validate_value
@@ -909,7 +909,7 @@ class StepRecordQuerySet[T: StepRecord](AppendOnlyQuerySet[T], AngeeQuerySet[T])
         """
         rows = self.system_context(reason="workflows.change_concerns")
         identities = rows.order_by().values_list("content_type_id", "object_id").distinct()
-        return record_view_refs(*(
+        return RecordRef.inherited_views(*(
             self.model(content_type_id=content_type_id, object_id=object_id).record_ref
             for content_type_id, object_id in identities
         ))

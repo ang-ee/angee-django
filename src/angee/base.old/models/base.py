@@ -32,7 +32,7 @@ from rebac.schema.walker import find_permission
 from angee.base.fields.ordering import FractionalRankField
 from angee.base.grants import write_grants
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
-from angee.base.models.identity import PublicIdentity, SqidMixin, instance_actor, public_id_of
+from angee.base.models.identity import PublicIdentity, RecordRef, SqidMixin, instance_actor, public_id_of
 from angee.base.models.inputs import InputExtensionsMixin
 from angee.base.models.locks import RowLockMixin
 from angee.base.models.merge_references import (
@@ -46,7 +46,6 @@ from angee.base.models.timestamps import TimestampMixin
 from angee.base.models.transitions import StateTransitionsMixin
 from angee.base.rebac_schema import declared_rebac_definition, effective_rebac_definition
 from angee.base.querysets import row_lock_paths
-from angee.base.refs import RecordRef, render_reference
 from angee.base.signals import record_access_granted, record_access_revoked
 
 if TYPE_CHECKING:
@@ -367,7 +366,7 @@ class AngeeModel(
         """Return the records whose authored reads this row's change invalidates; none by default.
 
         Adapters project the references one-to-one. A hook that also invalidates
-        inherited views widens its references with ``record_view_refs``.
+        inherited views widens its references with ``RecordRef.inherited_views``.
         """
 
         return ()
@@ -791,7 +790,7 @@ def record_display_label(record: models.Model) -> str:
 
     if is_display_row(record):
         reference = RecordRef.from_instance(record)
-        return render_reference(reference.model_label, reference.public_id)
+        return RecordRef.format_label(reference.model_label, reference.public_id)
     return record.record_display_label if isinstance(record, AngeeModel) else str(record)
 
 

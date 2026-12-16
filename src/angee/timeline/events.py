@@ -11,7 +11,8 @@ from django.db import models, transaction
 from rebac import system_context
 
 from angee.base.models.merge import MergeableMixin
-from angee.base.refs import RecordRef, generic_pointer_model, record_view_refs
+from angee.base.fields.relations import generic_pointer_model
+from angee.base.models.identity import RecordRef
 from angee.base.signals import ModelChange, changes_muted
 from angee.graphql.publishing import broadcast_group
 from angee.timeline.kinds import TimelineKind, timeline_kinds
@@ -32,7 +33,7 @@ def broadcast_timeline_changes(records: Iterable[models.Model]) -> None:
     Subscribers recheck the timeline read's record authorization on delivery.
     """
 
-    for record in record_view_refs(*(RecordRef.from_instance(row) for row in records)):
+    for record in RecordRef.inherited_views(*(RecordRef.from_instance(row) for row in records)):
         transaction.on_commit(partial(
             broadcast_group, timeline_group(record), {"model": record.model_label, "id": record.public_id},
         ), robust=True)

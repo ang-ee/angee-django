@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from angee.base.refs import render_reference
+from angee.base.models.identity import RecordRef
 
 if TYPE_CHECKING:
     from angee.knowledge_graph_pgvector.sources import SourceSnapshot
@@ -21,7 +21,7 @@ class SourceCitation:
 
     @classmethod
     def from_snapshot(cls, snapshot: SourceSnapshot) -> SourceCitation:
-        return cls(snapshot.citation_model, snapshot.citation_id, render_reference(
+        return cls(snapshot.citation_model, snapshot.citation_id, RecordRef.format_label(
             snapshot.citation_model, snapshot.citation_id, readable_label=snapshot.title,
         ))
 

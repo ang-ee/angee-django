@@ -29,7 +29,7 @@ from angee.base.models.append_only import AppendOnlyModel
 from angee.base.models.audit import AuditMixin
 from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.timestamps import auto_now_stamps
-from angee.base.refs import generic_pointer_model, generic_pointer_target
+from angee.base.fields.relations import generic_pointer_model, generic_pointer_target
 
 
 class MergePolicy(StrEnum):

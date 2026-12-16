@@ -19,8 +19,7 @@ from rebac import (
     write_relationships,
 )
 
-from angee.base.models.identity import public_id_of
-from angee.base.refs import RecordRef
+from angee.base.models.identity import RecordRef, public_id_of
 from angee.graphql import publishing, subscriptions
 from angee.graphql.consumers import AngeeGraphQLWSConsumer
 from angee.graphql.schema import GraphQLSchemas

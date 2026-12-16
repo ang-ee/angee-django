@@ -35,10 +35,9 @@ from rebac.backends import backend
 from rebac.resources import model_resource_type
 
 from angee.base.exceptions import DomainError
-from angee.base.fields.relations import RetainedGenericRelation
+from angee.base.fields.relations import RetainedGenericRelation, generic_pointer_model
 from angee.base.models.identity import actor_user_id, instance_from_public_id
 from angee.base.models.trash import TrashMixin
-from angee.base.refs import generic_pointer_model
 from angee.messaging.evidence import authenticated_author_id
 
 if TYPE_CHECKING:
@@ -180,12 +179,12 @@ class ThreadedModelMixin(models.Model):
     message write path.
 
     **Placement across MTI.** The chatter edge keys on the record's canonical target —
-    its topmost REBAC-typed MTI ancestor (:func:`angee.base.refs.generic_pointer_target`)
+    its topmost REBAC-typed MTI ancestor (:func:`angee.base.fields.relations.generic_pointer_target`)
     — while target-delete policy discovers edges through that same type. Compose the mixin on that same
     topmost REBAC-typed ancestor (``parties.Party``, not ``parties.Person``), so the write
     content type and the teardown content type match; ``ensure_chatter`` fails fast on a
     child-composed / ancestor-uncomposed split (the placement invariant in
-    :mod:`angee.base.refs`).
+    :mod:`angee.base.models.refs`).
     """
 
     @classmethod

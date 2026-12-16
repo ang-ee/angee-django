@@ -12,8 +12,7 @@ from pydantic import BaseModel, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
 from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
 
-from angee.base.models.identity import public_id_of
-from angee.base.refs import RecordRef, record_view_refs
+from angee.base.models.identity import RecordRef, public_id_of
 from angee.base.testing.queries import statement_startswith
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.graphql.testing.documents import execute_schema, result_data
@@ -87,7 +86,7 @@ def test_step_change_concerns_deduplicate_run_evidence_without_loading_the_run(e
     assert not any(f'FROM "{run._meta.db_table}"' in sql for sql in selects)
     assert "run" not in item._state.fields_cache
     with CaptureQueriesContext(connection) as captured:
-        leaf_concerns = record_view_refs(*(RecordRef.from_instance(child) for child in children))
+        leaf_concerns = RecordRef.inherited_views(*(RecordRef.from_instance(child) for child in children))
     assert len(captured) == 0
     assert {(ref.model_label, ref.public_id) for ref in leaf_concerns} == {
         concern for concern in expected if concern[0] == MtiChild._meta.label

@@ -19,7 +19,7 @@ from angee.base.models.base import AngeeModel
 from angee.base.models.merge import MergeableMixin
 from angee.base.models.refs import RecordRefMixin, record_edges_by_target
 from angee.base.rebac_schema import declared_rebac_definition
-from angee.base.refs import generic_pointer_model
+from angee.base.fields.relations import generic_pointer_model
 from angee.graphql.access import is_gated_read_axis
 from angee.graphql.constants import PUBLIC_ID_FIELD_NAME
 from angee.graphql.data import contracts as data_contract

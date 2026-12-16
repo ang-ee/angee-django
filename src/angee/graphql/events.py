@@ -15,8 +15,7 @@ from rebac.resources import model_resource_id, model_resource_type
 from strawberry.scalars import JSON
 
 from angee.base.models.base import AngeeModel
-from angee.base.models.identity import public_id_of
-from angee.base.refs import RecordRef
+from angee.base.models.identity import RecordRef, public_id_of
 from angee.base.serialization import json_safe
 
 ReadableFields = Iterable[str] | Callable[[], Iterable[str]]
@@ -226,7 +225,7 @@ def _change_related_records(instance: models.Model) -> tuple[ChangeRelatedRecord
 
     A model declares ``change_related_records()`` returning :class:`RecordRef`
     values. The projection is one-to-one: a hook that also invalidates inherited
-    views widens its own references with ``record_view_refs``.
+    views widens its own references with ``RecordRef.inherited_views``.
     """
 
     records = tuple(instance.change_related_records()) if isinstance(instance, AngeeModel) else ()

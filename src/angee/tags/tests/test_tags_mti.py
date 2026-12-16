@@ -14,7 +14,7 @@ import strawberry_django
 from django.apps import apps
 from rebac import actor_context, system_context
 
-from angee.base.refs import canonical_link_path
+from angee.base.fields.relations import canonical_link_path
 from angee.graphql.data.hasura import hasura_model_resource
 from angee.graphql.node import AngeeNode
 from angee.graphql.testing.documents import execute_schema, result_data

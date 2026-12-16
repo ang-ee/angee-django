@@ -231,13 +231,13 @@ def test_empty_concerns_are_rejected(records):
 def test_change_concerns_deduplicate_before_querying_child_models(db):
     from tests.mtidemo.models import MtiChild, MtiParent
 
-    from angee.base.refs import RecordRef, record_view_refs
+    from angee.base.models.identity import RecordRef
 
     with system_context(reason="test.batch_concerns"):
         children = [MtiChild.objects.create(title=str(index)) for index in range(3)]
         refs = [RecordRef.from_instance(MtiParent.objects.get(pk=child.pk)) for child in children]
         with CaptureQueriesContext(connection) as captured:
-            result = record_view_refs(*refs, *refs)
+            result = RecordRef.inherited_views(*refs, *refs)
     assert len(result) == 6
     assert len(captured) == 1
 

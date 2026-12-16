@@ -17,7 +17,7 @@ from strawberry_django.auth.utils import get_current_user
 from strawberry_django.utils.requests import get_request
 
 from angee.base.pagination import InvalidKeysetCursor, clamp_page_size
-from angee.base.refs import RecordRef
+from angee.base.models.identity import RecordRef
 from angee.graphql.ids import PublicID, require_instance_for_id
 from angee.graphql.subscriptions import subscribe_group
 from angee.timeline.events import timeline_group

@@ -95,7 +95,7 @@ from angee.base.models.identity import actor_user_id, instance_actor
 from angee.base.preflight import require_save_allowed
 from angee.base.prefetch import ReaderBatch, ReaderMemo
 from angee.base.querysets import require_rebac_queryset, row_lock_queryset
-from angee.base.refs import generic_pointer_model, generic_pointer_target
+from angee.base.fields.relations import generic_pointer_model, generic_pointer_target
 from angee.base.serialization import canonical_json, canonical_json_sha256, json_equal
 from angee.graphql.capabilities import held_permissions
 from angee.graphql.mixins import ImplementationChoicesMixin

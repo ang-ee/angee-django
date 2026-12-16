@@ -9,7 +9,7 @@ from django.test.utils import CaptureQueriesContext
 from rebac import actor_context, system_context
 
 from angee.base.models.identity import public_id_of
-from angee.base.refs import generic_pointer_target
+from angee.base.fields.relations import generic_pointer_target
 from angee.base.testing.queries import statement_startswith
 from angee.graphql.testing import capture_broadcasts
 from angee.iam.testing import create_platform_admin

@@ -77,7 +77,7 @@ from angee.base.models.timestamps import auto_now_stamps
 from angee.base.models.trash import ArchiveQuerySet
 from angee.base.pagination import clamp_page_size
 from angee.base.querysets import MergeableQuerySet, by_key, query_batch_size, reader_queryset, row_lock_queryset
-from angee.base.refs import generic_pointer_model
+from angee.base.fields.relations import generic_pointer_model
 from angee.base.serialization import canonical_json
 from angee.base.signals import MutedChanges, mute_changes, publish_change
 from angee.integrate.errors import IntegrationError

@@ -23,7 +23,8 @@ from django.db.models.expressions import Combinable
 from django.db.models.fields.reverse_related import ForeignObjectRel
 from django.db.models.functions import Cast, JSONObject
 from django.db.models.lookups import Exact, In
-from rebac import current_actor
+from rebac import RebacMixin, current_actor
+from rebac.field_visibility import mark_denied_fields
 from rebac.graphql.strawberry_django import optimize
 from rebac.managers import RebacQuerySet
 from rebac.resources import model_resource_type
@@ -33,10 +34,10 @@ from strawberry_django.optimizer import OptimizerStore
 from strawberry_django.queryset import run_type_get_queryset
 
 from angee.base.models.base import record_display_label
+from angee.base.models.identity import RecordRef
 from angee.base.models.refs import RecordRefMixin
 from angee.base.querysets import relation_read_queryset
 from angee.base.prefetch import prefetched, prefetched_objects
-from angee.base.refs import RecordRef, redacted_reference, render_reference
 from angee.graphql.field_types import ReferenceDisplayRead
 from angee.graphql.ids import PublicID, optional_public_id, require_public_id, to_public_id
 from angee.graphql.introspection import FieldPathError, fields_for_path, is_to_one_relation
@@ -56,10 +57,33 @@ class RecordPointerType:
         """Project identity without loading the target; navigation rechecks access."""
 
         return cls(
-            label=render_reference(reference.model_label, reference.public_id, readable_label=label or None),
+            label=RecordRef.format_label(reference.model_label, reference.public_id, readable_label=label or None),
             model_label=reference.model_label,
             record_id=strawberry.ID(reference.public_id),
         )
+
+    @staticmethod
+    def identity_only_row(
+        model: type[models.Model], pk: Any, *, actor: Any = None, using: str | None = None,
+    ) -> models.Model:
+        """An identity-only projection for a typed relation, with the native redaction ledger.
+
+        Construct from identity alone: no secret column is fetched, defaulted or
+        left deferred for a later resolver to load. Ordinary target detail fields
+        remain null; its Node identity and display label can still be rendered.
+        """
+
+        values = {field.attname: pk if field.primary_key else None for field in model._meta.concrete_fields}
+        row = model(**values)
+        hidden = {field.name for field in model._meta.concrete_fields if not field.primary_key}
+        mark_denied_fields(row, hidden, mode="redact")
+        row._state.adding = False
+        row._state.db = using
+        setattr(row, "_rebac_display_only", True)
+        if isinstance(row, RebacMixin) and actor is not None:
+            row.with_actor(actor)
+        return row
+
 
 _UNCACHED = object()
 _REFERENCE_TARGET = "_angee_reference_target"
@@ -81,7 +105,7 @@ class _ReferenceLabelField(models.JSONField):
         if payload["id"] is None:
             return None
         reference = RecordRef.from_model(self.reference_model, payload["id"])
-        return render_reference(reference.model_label, reference.public_id)
+        return RecordRef.format_label(reference.model_label, reference.public_id)
 
 
 class _ActorScopedSubquery(models.Expression):
@@ -386,7 +410,7 @@ def _actor_scoped_to_one_resolver(field_name: str) -> Callable[[models.Model], A
                 return cached
             if cached is None:
                 if isinstance(field, models.ForeignKey) and field.target_field.primary_key:
-                    return redacted_reference(related_model, fk_id, actor=actor, using=root._state.db)
+                    return RecordPointerType.identity_only_row(related_model, fk_id, actor=actor, using=root._state.db)
                 return None
 
         queryset = relation_read_queryset(related_model, related_model._default_manager.all())
@@ -398,7 +422,7 @@ def _actor_scoped_to_one_resolver(field_name: str) -> Callable[[models.Model], A
         pk = fk_id if field.target_field.primary_key else related_model._base_manager.filter(
             **{lookup: fk_id},
         ).values_list("pk", flat=True).first()
-        return redacted_reference(related_model, pk, actor=actor, using=root._state.db) if pk is not None else None
+        return RecordPointerType.identity_only_row(related_model, pk, actor=actor, using=root._state.db) if pk is not None else None
 
     return resolve
 

@@ -27,7 +27,7 @@ The tags addon never names another addon's model.
 Compose :class:`TaggedModel` on the topmost REBAC-typed MTI ancestor the
 canonical edge keys on, never on a child, so the delete collector filters at the
 same content type the write used (the placement invariant in
-:mod:`angee.base.refs`).
+:mod:`angee.base.models.refs`).
 """
 
 from __future__ import annotations

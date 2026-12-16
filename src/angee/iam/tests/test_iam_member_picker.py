@@ -5,7 +5,8 @@ from typing import Any
 import pytest
 from django.contrib.auth import get_user_model
 
-from angee.base.refs import redacted_reference, render_reference
+from angee.base.models.identity import RecordRef
+from angee.graphql.relations import RecordPointerType
 from angee.iam.testing import create_platform_admin
 from angee.iam.testing import stable_user_factory as stable_user_factory
 
@@ -28,6 +29,6 @@ def test_picker_excludes_guests_services_and_inactive_members(stable_user_factor
 
 def test_unreadable_person_reference_contains_only_identity(stable_user_factory: Any) -> None:
     member, guest = stable_user_factory("member"), stable_user_factory("guest", audience="guest")
-    row = redacted_reference(type(member), member.pk, actor=guest)
+    row = RecordPointerType.identity_only_row(type(member), member.pk, actor=guest)
     assert row.username is row.first_name is row.last_name is row.email is None
-    assert render_reference(member._meta.label, member.public_id) == f"{member._meta.label} {member.public_id}"
+    assert RecordRef.format_label(member._meta.label, member.public_id) == f"{member._meta.label} {member.public_id}"

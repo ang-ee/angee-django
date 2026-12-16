@@ -18,7 +18,7 @@ from rebac.resources import model_resource_type
 from angee.base.models.base import AngeeModel
 from angee.base.models.identity import instances_from_public_ids, public_id_for
 from angee.base.querysets import reader_queryset, require_rebac_queryset
-from angee.base.refs import generic_pointer_model
+from angee.base.fields.relations import generic_pointer_model
 from angee.provenance.context import current_changeset
 
 type ReferenceRole = Literal["subject", "input", "evidence", "asking"]

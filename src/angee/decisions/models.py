@@ -29,10 +29,9 @@ from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.derived import DerivedFrom
 from angee.base.models.locks import OptimisticLockMixin
 from angee.base.models.ownership import OwnerMixin
-from angee.base.models.identity import actor_user_id
+from angee.base.models.identity import RecordRef, actor_user_id
 from angee.base.querysets import reader_queryset, require_rebac_queryset
 from angee.base.prefetch import ReaderBatch, ReaderMemo
-from angee.base.refs import RecordRef, record_view_refs
 from angee.base.signals import publish_change
 from angee.decisions.contracts import (
     DecisionContext,
@@ -206,7 +205,7 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
         """Publish the question's retained concern identities and their inherited views with its verdict."""
         with system_context(reason="decisions.change_concerns"):
             links = self.records.model.system_queryset().filter(decision_id=self.pk).select_related("content_type")
-            return record_view_refs(*(link.record_ref for link in links))
+            return RecordRef.inherited_views(*(link.record_ref for link in links))
 
     class Meta:
         abstract = True

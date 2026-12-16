@@ -19,11 +19,11 @@ from django.utils.module_loading import import_string
 from rebac import MissingActorError, ObjectRef, generic_target, system_context
 from rebac.resources import model_resource_type
 
-from angee.base.fields.relations import RetainedGenericRelation
+from angee.base.fields.relations import RetainedGenericRelation, generic_pointer_model, generic_pointer_target
 from angee.base.lineage import concrete_child, concrete_child_accessor, concrete_child_models
 from angee.base.models import refs as record_refs
 from angee.base.models.refs import RecordRefMixin, delete_record_refs, record_edges_by_target, record_refs_for_delete
-from angee.base.refs import RecordRef, ancestor_object_refs, generic_pointer_model, generic_pointer_target
+from angee.base.models.identity import RecordRef
 from angee.integrate.models import RecordLink
 from angee.knowledge import schema as knowledge_schema
 from angee.money.models import CurrencyRate
@@ -602,12 +602,12 @@ def test_ancestor_object_refs_fans_out_every_rebac_ancestor(record_ref_tables: N
         parent = MtiParent.objects.create(title="Plain")
 
     # Every identity shares the row's REBAC id; only the type varies down the chain.
-    assert ancestor_object_refs(child) == (
+    assert RecordRef.rebac_identities(child) == (
         ObjectRef(model_resource_type(MtiChild), str(child.pk)),
         ObjectRef(model_resource_type(MtiParent), str(child.pk)),
     )
     # A row with no typed ancestor yields exactly its own identity.
-    assert ancestor_object_refs(parent) == (ObjectRef(model_resource_type(MtiParent), str(parent.pk)),)
+    assert RecordRef.rebac_identities(parent) == (ObjectRef(model_resource_type(MtiParent), str(parent.pk)),)
 
 
 def test_ancestor_object_refs_fails_fast_at_the_call_on_an_untyped_row(record_ref_tables: None) -> None:
@@ -617,7 +617,7 @@ def test_ancestor_object_refs_fails_fast_at_the_call_on_an_untyped_row(record_re
     plain = RecordRefPlainTarget.objects.create(name="plain")
 
     with pytest.raises(TypeError):
-        ancestor_object_refs(plain)
+        RecordRef.rebac_identities(plain)
 
 
 def test_concrete_child_of_a_loaded_parent_costs_one_query(record_ref_tables):

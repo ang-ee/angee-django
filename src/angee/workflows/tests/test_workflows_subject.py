@@ -23,7 +23,7 @@ from rebac.errors import MissingActorError
 from tests.mtidemo.models import MtiChild, MtiParent
 
 from angee.base.querysets import row_lock_paths
-from angee.base.refs import generic_pointer_target
+from angee.base.fields.relations import generic_pointer_target
 from angee.base.testing.queries import is_rebac_revision_read
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.graphql.testing.documents import execute_schema, result_data

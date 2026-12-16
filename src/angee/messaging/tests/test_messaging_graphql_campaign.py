@@ -18,7 +18,7 @@ from rebac import (
 from rebac.models import PermissionAuditEvent, active_relationship_model
 
 from angee.base.models.base import record_display_label
-from angee.base.refs import RecordRef, render_reference
+from angee.base.models.identity import RecordRef
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.iam.testing import create_platform_admin
 from angee.messaging.testing.campaign import grant, make_user
@@ -515,7 +515,7 @@ def test_unlisted_projection_types_regate_sudo_cached_relations(activity_catalog
             reference = definition.get_field(name).base_resolver(row)
             target = getattr(row, name)
             assert reference.pk == target.pk, (projection, name)
-            assert record_display_label(reference) == render_reference(
+            assert record_display_label(reference) == RecordRef.format_label(
                 target._meta.label, RecordRef.from_instance(target).public_id,
             )
             assert all(

@@ -12,9 +12,9 @@ from strawberry import auto
 from strawberry.schema.config import StrawberryConfig
 
 from angee.base.models.base import record_display_label
-from angee.base.refs import redacted_reference, render_reference
+from angee.base.models.identity import RecordRef
 from angee.graphql.node import AngeeNode
-from angee.graphql.relations import actor_scoped_relation_expression, actor_scoped_to_one
+from angee.graphql.relations import RecordPointerType, actor_scoped_relation_expression, actor_scoped_to_one
 from angee.graphql.schema import AngeeSchema
 from tests.scopedemo.models import ProposalTarget
 
@@ -55,14 +55,14 @@ def test_hidden_reference_is_type_and_id_while_readable_label_is_unchanged():
         )
     with actor_context(owner):
         assert resolve(source).name == "Secret name"
-        assert render_reference("scopedemo.ProposalTarget", hidden.sqid, readable_label="Secret name") == "Secret name"
+        assert RecordRef.format_label("scopedemo.ProposalTarget", hidden.sqid, readable_label="Secret name") == "Secret name"
 
 
 @pytest.mark.django_db
 def test_user_projection_has_only_its_identity():
     user = get_user_model().objects.create_user(username="private-handle", first_name="Private", last_name="Person")
     with CaptureQueriesContext(connection) as queries:
-        projected = redacted_reference(type(user), user.pk)
+        projected = RecordPointerType.identity_only_row(type(user), user.pk)
         assert record_display_label(projected) == f"{user._meta.label} {user.sqid}"
         assert projected.username is None and projected.first_name is None and projected.email is None
     assert len(queries) == 0

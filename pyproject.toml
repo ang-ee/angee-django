@@ -330,10 +330,9 @@ forbidden_modules = [
 name = "Record pointers reach only the identity model contract"
 type = "forbidden"
 as_packages = false
-source_modules = ["angee.base", "angee.base.refs", "angee.base.models", "angee.base.models.identity"]
+source_modules = ["angee.base", "angee.base.fields.relations", "angee.base.models", "angee.base.models.identity"]
 forbidden_modules = ["angee.base.models.**"]
 ignore_imports = [
-  "angee.base.refs -> angee.base.models.identity",
   # Django model discovery must register the native grant-origin metadata model.
   "angee.base.models -> angee.base.models.grants",
 ]

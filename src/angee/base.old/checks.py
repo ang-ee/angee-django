@@ -42,7 +42,7 @@ from angee.base.rebac_schema import (
     declared_schema_path,
     effective_rebac_definition,
 )
-from angee.base.refs import generic_pointer_model
+from angee.base.fields.relations import generic_pointer_model
 
 CLOSED_PERMISSIONS = frozenset({"read", "comment", "write", "manage", "create", "delete", "share"})
 

@@ -1551,7 +1551,7 @@ those models ([shared test graph](../../tests/models.py)).
   parent changes use `reparent`; file placement uses `move_to`. These verbs
   require source share and destination write while keeping the drive/vault fixed.
 - **Unreadable references retain identity only.** Use the shared
-  [`render_reference`](../../src/angee/base/refs.py) and the native REBAC
+  [`RecordRef.format_label`](../../src/angee/base/models/identity.py) and the native REBAC
   display-row ledger. Readable labels retain their normal rendering. A hidden
   reference exposes its type and id, never a cached name or a deferred field
   that a later resolver could load. SQL scalar projections use the same public
@@ -2212,7 +2212,7 @@ open fresh evaluator scopes for authorization and change-feed reads.
   precede transport. A local observer's failure is logged; an adapter's
   projection failure fails the write. A model's `change_related_records()` returns `RecordRef`
   values, widened to inherited views only where the model calls
-  `record_view_refs`. The
+  `RecordRef.inherited_views`. The
   [timeline observer](../../src/angee/timeline/events.py) captures affected
   record identities, including old membership before a save or delete, and
   publishes to the dedicated `timelineChanged(model, id)` subscription after
@@ -2360,10 +2360,8 @@ An open edge that must withhold its source identity even from its own readers de
 both pointer columns from installed canonical model types. REBAC owns batched
 redaction and refusal of raw identity projections, filters and aggregates; the
 edge's row policy remains independent of source visibility.
-[`angee.base.refs`](../../src/angee/base/refs.py) owns the underlying pointer
-identities and public reference values. Its public projection uses the minimal
-[`model identity contract`](../../src/angee/base/models/identity.py), without
-importing the composed model toolkit.
+[`RecordRef`](../../src/angee/base/models/identity.py) carries public record identity.
+Pointer metadata lives with the [relation fields](../../src/angee/base/fields/relations.py).
 [`RetainedGenericRelation`](../../src/angee/base/fields/relations.py) owns the
 native reverse relation's exclusion from automatic collection.
 Each edge declares `on_target_delete` as `CASCADE`, `PROTECT`, or `SET_NULL`; a
@@ -2432,7 +2430,7 @@ contexts) take no target relations: the owner's admission gate checks the
 record at write time, and the edge still stores `rebac.generic_target`. Only
 an edge that names rows outside REBAC (a chatter thread on an ungated host, an
 import record link to a plain sink) stores
-`angee.base.refs.generic_pointer_target`, which keeps Django's own identity
+`angee.base.fields.relations.generic_pointer_target`, which keeps Django's own identity
 for such a row. Compose `ThreadedModelMixin` and reverse `GenericRelation`s on
 the same canonical ancestor either way.
 

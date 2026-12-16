@@ -27,7 +27,7 @@ from angee.base.managers import AngeeManager
 from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.identity import actor_user_id, public_id_of
 from angee.base.querysets import AngeeQuerySet
-from angee.base.refs import generic_pointer_model
+from angee.base.fields.relations import generic_pointer_model
 from angee.base.signals import mute_changes, publish_change
 from angee.decisions.contracts import DecisionProposal, DecisionRecordReference, DecisionRequest
 from angee.decisions.signals import decision_asked
