@@ -20,9 +20,16 @@ without an update the [scheduler](scheduler.py) resends a queued occurrence
 with the same token and workflow request key. The first delivery to start
 consumes it. An abandoned `SYNCING` attempt with no lock or run owner gets
 an interruption marker and a new token without claiming another interval.
-A completed attempt reporting `budget_exhausted` after a drain or timeout
-is due again immediately, even on a paused connection. Admission consumes
-that continuation. Finishing on a paused connection never starts an interval.
+The live reconciler alone recovers a desired live session.
+
+A stream bridge reporting `budget_exhausted` after a drain or timeout is due
+again at the next tick. A paused connection continues only an explicitly
+requested sync. The first interruption gives it one continuation. Further
+continuations require a change in durable stream position, including cursor
+or reconciliation state. Repeating a count or refreshing a timestamp cannot
+keep the chain alive. A stalled connected bridge falls back to its ordinary
+schedule. A paused bridge never starts an interval. Mounts enforce progress
+by files placed or distance scanned.
 `Bridge.request_sync` returns whether it queued work.
 `Integration.request_sync` requests every bridge capability of one integration
 and counts the syncs it queued.

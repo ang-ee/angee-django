@@ -242,8 +242,14 @@ celery_bulk_concurrency:
 
 celery_lane_routing:
   type: bool
-  default: true
-  help: Route to dedicated workers. Disable while adding or removing agents, bulk or workflow capacity.
+  default: false
+  help: Enable on new stacks. On upgrades, verify dedicated subscriptions before enabling routing.
+
+celery_staged_lane:
+  type: str
+  default: none
+  choices: [none, agents, bulk, workflows]
+  help: With routing enabled, keep this lane on the general worker while adding or removing its dedicated worker.
 
 celery_workflow_concurrency:
   type: int

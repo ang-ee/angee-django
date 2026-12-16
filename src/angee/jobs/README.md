@@ -53,7 +53,8 @@ neither limit.
 An empty lane setting uses Celery's configured default (`celery` on the stack). This includes the workflow tick
 and cancellation when control is unset, even with a dedicated workflow worker.
 The stack always sets control when Celery is enabled. It sets each other
-lane only when the worker is present and `celery_lane_routing=true`.
+lane only when its worker is present, `celery_lane_routing=true` and
+`celery_staged_lane` does not name that lane.
 A host-defined `CELERY_TASK_ROUTES` replaces kind routing unless it
 includes `angee.jobs.lanes.route`. Leave consumers in place for old retries.
 
@@ -169,7 +170,8 @@ For a slower external or TLS endpoint, tune individual host settings such as
 ## Upgrading a stack
 
 Use [staged lane changes](../../../docs/howto/getstarted.md#stage-celery-lane-changes)
-for every existing stack, including the first `angee stack update`.
+for every existing stack. The first `angee stack update --template` from
+Step 4 leaves optional routing off until you verify subscriptions and enable it.
 Deploy drain-aware bridge sync (#807) on all eligible consumers before
 enabling bulk. Review existing extra queues
 and worker pools before upgrading. Restart beat to replace persisted routes.
@@ -195,9 +197,10 @@ Task names and arguments stay compatible. Coverage depends on the running worker
 | New code with lanes enabled | Only older workers using `-X control` without the new workers | `agents` and `bulk` can have no consumer. A waiting workflow turn may miss its admission deadline (default 930 seconds). |
 | New code with lanes enabled | A worker crashed or refused startup | Work waits on the affected lane until coverage returns. |
 
-For either missing-consumer case, set `celery_lane_routing=false` on the new
-template, restart changed consumers and verify the general worker drains
-all three queues. Correct the worker failure before restoring routing.
+For one missing consumer, set `celery_staged_lane` to the affected lane.
+For a full fallback, set `celery_lane_routing=false`. Restart changed consumers
+and verify the general worker drains the affected queues. Correct the worker
+failure and verify subscriptions before restoring routing.
 
 ### Moving from embedded beat to standalone beat
 

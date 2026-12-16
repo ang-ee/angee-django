@@ -22,10 +22,10 @@
 {# Holds and subscriptions follow capacity. Only verified, routed lanes leave the general worker. #}
 {% set control_queue = "" %}{% if enable_celery %}{% set control_queue = "control" %}{% endif %}
 {% set celery_roles = "" %}{% if control_queue %}{% set celery_roles = "worker,"|add:control_queue|add:",beat" %}{% endif %}
-{% set agent_queue = "" %}{% if enable_celery and celery_agents_concurrency > 0 %}{% set celery_roles = celery_roles|add:",agents" %}{% if celery_lane_routing %}{% set agent_queue = "agents" %}{% endif %}{% endif %}
-{% set bulk_queue = "" %}{% if enable_celery and celery_bulk_concurrency > 0 %}{% set celery_roles = celery_roles|add:",bulk" %}{% if celery_lane_routing %}{% set bulk_queue = "bulk" %}{% endif %}{% endif %}
+{% set agent_queue = "" %}{% if enable_celery and celery_agents_concurrency > 0 %}{% set celery_roles = celery_roles|add:",agents" %}{% if celery_lane_routing and celery_staged_lane != "agents" %}{% set agent_queue = "agents" %}{% endif %}{% endif %}
+{% set bulk_queue = "" %}{% if enable_celery and celery_bulk_concurrency > 0 %}{% set celery_roles = celery_roles|add:",bulk" %}{% if celery_lane_routing and celery_staged_lane != "bulk" %}{% set bulk_queue = "bulk" %}{% endif %}{% endif %}
 {% if enable_celery and celery_queues %}{% set celery_roles = celery_roles|add:",queues" %}{% endif %}
-{% set workflow_queue = "" %}{% if enable_celery and celery_workflow_concurrency > 0 %}{% set celery_roles = celery_roles|add:",workflows" %}{% if celery_lane_routing %}{% set workflow_queue = "workflows" %}{% endif %}{% endif %}
+{% set workflow_queue = "" %}{% if enable_celery and celery_workflow_concurrency > 0 %}{% set celery_roles = celery_roles|add:",workflows" %}{% if celery_lane_routing and celery_staged_lane != "workflows" %}{% set workflow_queue = "workflows" %}{% endif %}{% endif %}
 {% set localhost_origin = "http://localhost:"|add:ui_port %}{% set public_origin = "" %}{% if ingress_domain_value == "localhost" %}{% if localhost_public_origin %}{% if runtime_mode == "process" %}{% set public_origin = localhost_origin %}{% endif %}{% endif %}{% else %}{% set public_origin = "https://"|add:ingress_domain_value %}{% endif %}
 version: 1
 kind: stack

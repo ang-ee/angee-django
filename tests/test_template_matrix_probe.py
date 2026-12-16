@@ -67,7 +67,9 @@ printf '%s\\n' "git $*" >> "$PROBE_CALLS"
     if failure == "render":
         assert "dev-process-base: render FAILED: mock render failed" in result.stdout
     invoked = calls.read_text().splitlines()
-    assert sum(command.startswith("angee init ") for command in invoked) == 7
+    creations = [command for command in invoked if command.startswith("angee init ")]
+    assert len(creations) == 7
+    assert all("--input celery_lane_routing=true" in command for command in creations)
     assert "docker manifest inspect example.invalid/image:latest" in invoked
     assert "git ls-remote --heads https://example.invalid/source.git" in invoked
     assert list(scratch.iterdir()) == []

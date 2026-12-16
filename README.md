@@ -90,7 +90,7 @@ source inside a framework-dev stack's `src` workspace.
 
 ```sh
 brew install ang-ee/tap/angee      # or: curl -fsSL https://raw.githubusercontent.com/ang-ee/angee-operator/main/scripts/install.sh | sh
-angee init myproject               # dev is the default template; add -y for non-interactive use
+angee init myproject --input celery_lane_routing=true               # dev is the default template; add -y for non-interactive use
 cd myproject
 angee dev                          # install, compose, author a new host's history, provision, start
 # Review and commit runtime/*/migrations.

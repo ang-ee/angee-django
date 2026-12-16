@@ -190,7 +190,7 @@ materializes its framework sources and boots the complete stack.
    trips the operator's persistence check.
 
    ```sh
-   angee init myproject   # dev is the default template; add -y for non-interactive use
+   angee init myproject --input celery_lane_routing=true   # dev is the default template; add -y for non-interactive use
    cd myproject
    angee dev              # install, compose, author the history, provision, boot
    # Review and commit runtime/*/migrations.
@@ -230,9 +230,13 @@ dependency holds and the queue settings. `INSTALLED_APPS` controls app activatio
 
 ### Stage Celery lane changes
 
-New stacks start with `celery_lane_routing=true`. On an **existing stack**,
-deploy the job router and workflow workload classification first. Keep the
-new queue settings empty until the workers subscribe. **Before enabling bulk
+For a **new stack**, pass `--input celery_lane_routing=true` at creation as
+in the examples. The template defaults to false so a plain
+`angee stack update --template` on a Step 4 stack adds the agents worker
+without publishing to it. Subsequent updates reuse the recorded answer.
+
+On an **existing stack**, deploy the job router and workflow workload
+classification first. Keep new routes off until the workers subscribe. **Before enabling bulk
 anywhere, deploy drain-aware bridge sync (#807) on every worker that can run
 syncs, including the general fallback.** A single adapter call may still
 outlast the grace. Check [capacity](../stack.md#celery-worker-shutdown) first.
@@ -248,8 +252,7 @@ optional lane settings are absent and the general worker subscribes to
 `celery,workflows,agents,bulk`. Each configured dedicated worker also
 subscribes to its queue. Control and explicit live queues stay separate.
 
-**Enable a lane** in two renders. For example, preview the agents change
-on an existing stack with the following command.
+**First upgrade** uses two renders. Preview the agents change with
 
 ```sh
 angee --root "$ANGEE_ROOT" stack update --template --dry-run --input celery_agents_concurrency=8 --input celery_lane_routing=false
@@ -270,17 +273,32 @@ angee --root "$ANGEE_ROOT" stack update --template --dry-run --input celery_agen
    Check `redis-cli -n <broker-db> LLEN <queue>` returns to zero at rest
    for each queue. Watch workflow `dispatches` on narrow lanes.
 
-**Remove a lane** in the opposite order.
+**Add one lane after routing is on.** Keep `celery_lane_routing=true`.
+Set `celery_staged_lane` to `agents`, `workflows` or `bulk` in the same render
+that adds capacity. For example, after deploying #807, preview with
 
-1. Apply `celery_lane_routing=false` **with the worker still rendered**,
-   restart changed consumers and verify the general worker now consumes
-   its queue using `inspect active_queues`.
+```sh
+angee --root "$ANGEE_ROOT" stack update --template --dry-run --input celery_bulk_concurrency=1 --input celery_staged_lane=bulk
+```
+
+Apply and restart as above. Verify both the general worker and the new worker
+consume `bulk`. Existing agents and workflow routes remain in place. Then
+re-render with `--input celery_staged_lane=none`, restart changed consumers
+and verify only the dedicated worker now consumes `bulk`. Stage one change
+at a time. Setting `celery_lane_routing=false` returns all three lanes to
+general prefork capacity, including turns normally handled by eight threads.
+
+**Remove one lane** in the opposite order.
+
+1. Set `celery_staged_lane` to the lane being removed **with its worker still
+   rendered**. Restart changed consumers and verify the general worker now
+   consumes its queue using `inspect active_queues`.
 2. Only then set that concurrency to zero and re-render. Stop the dedicated
    worker through the operator so reserved deliveries can return to the queue.
    If the update retained its service entry, remove it after stopping it,
    for example with `angee --root "$ANGEE_ROOT" service destroy celery-workflows`.
-3. Verify remaining workers before restoring routing as in the enable
-   procedure. Keep fallback subscriptions for old messages and retries.
+3. Reset `celery_staged_lane=none` and verify the remaining workers.
+   Keep fallback subscriptions for old messages and retries.
    A [rollback to an older template](../../src/angee/jobs/README.md#rolling-back-to-a-template-without-lane-coverage)
    needs a full drain.
 
@@ -290,7 +308,7 @@ When a product's addons live in their own repositories, give those
 repositories to `angee init` and name the apps to enable:
 
 ```sh
-angee init shop-dev --yes \
+angee init shop-dev --yes --input celery_lane_routing=true \
   --input project_name=shop --input addon_namespace=shop \
   --input sources_home="$HOME/Work/sources" \
   --input roots=shop.storefront,shop.checkout \
@@ -307,7 +325,7 @@ For a database on a PostgreSQL server the stack does not run, pass its database
 and role, then store the role's password once before the first start:
 
 ```sh
-angee init shop-dev --yes … --input postgres_mode=external \
+angee init shop-dev --yes … --input postgres_mode=external --input celery_lane_routing=true \
   --input postgres_db=<db> --input postgres_user=<role>
 cd shop-dev
 angee secret set db-password --stdin
@@ -338,7 +356,7 @@ Playwright MCP service behind the stack's edge, both reachable only with an
 operator-minted route token.
 
 ```sh
-angee init myproject -t dev --input runtime_mode=docker
+angee init myproject -t dev --input runtime_mode=docker --input celery_lane_routing=true
 ```
 
 On a remote host, add a public DNS name and the edge serves the whole UX over
@@ -347,7 +365,7 @@ agent chat at `wss://<domain>/<service>/`, Playwright MCP at
 `https://<domain>/playwright-mcp/mcp`):
 
 ```sh
-angee init myproject -t dev --input runtime_mode=docker --input ingress_domain=dev.example.com
+angee init myproject -t dev --input runtime_mode=docker --input ingress_domain=dev.example.com --input celery_lane_routing=true
 ```
 
 The stack root must live on the machine whose Docker daemon runs it (bind
@@ -368,7 +386,7 @@ render `stacks/staging`. It needs Docker with the compose and buildx plugins,
 git, the `angee` CLI (0.30 or later) and a DNS A record for the name:
 
 ```sh
-angee init /srv/shop -t staging --yes \
+angee init /srv/shop -t staging --yes --input celery_lane_routing=true \
   --input project_name=shop --input ingress_domain=shop.example.com \
   --repository git@github.com:acme/angee-shop.git \
   --extra-source git@github.com:acme/angee-catalog.git \
@@ -413,7 +431,7 @@ alternative), then render and boot:
 curl -fsSL https://angee.ai/install.sh | sh
 
 mkdir angee && cd angee
-angee init . -t dev --yes \
+angee init . -t dev --yes --input celery_lane_routing=true \
   --input runtime_mode=docker \
   --input ingress_domain=dev.example.com \
   --input addons_profile=full
@@ -482,7 +500,7 @@ inference. It is disabled by default because the image and model store are large
 Enable it when rendering the stack:
 
 ```sh
-angee init myproject --input enable_ollama=true --input ollama_port=11434
+angee init myproject --input enable_ollama=true --input ollama_port=11434 --input celery_lane_routing=true
 cd myproject
 angee dev
 # In another shell after the stack is up:

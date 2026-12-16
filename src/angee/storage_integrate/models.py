@@ -329,6 +329,11 @@ class Mount(Bridge, inherits="integrate.Integration"):
 
         return super()._next_sync_at(now=now) if self.config.get("poll_enabled") else None
 
+    def _sync_checkpoint(self) -> None:
+        """_reconcile already refuses a stalled scan using files placed and distance scanned."""
+
+        return None
+
     def sync(self) -> int:
         """Reconcile the external source into this mount's storage drive, then close the backend's readers."""
 
