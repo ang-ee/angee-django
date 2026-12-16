@@ -27,9 +27,16 @@ definition auth/user {
     permission read = (owner + comment)
     permission read__email = (owner + write)
     permission write = manage
+    permission write__audience = admin->member
     permission write__email = admin->member
     permission write__is_active = admin->member
     permission write__is_staff = admin->member
     permission write__is_superuser = admin->member
+    permission write__kind = admin->member
     permission write__password = admin->member
+}
+
+// Every active member; guests and inactive users are not in it.
+definition iam/audience {
+    relation member: auth/user // rebac:attribute={"field":"audience","filters":{"is_active":true},"resource":"member","value":"member"}
 }
