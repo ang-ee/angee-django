@@ -2356,13 +2356,14 @@ class IntegrationQuerySet[IntegrationT: Integration](AngeeHistoryQuerySet[Integr
         syncing = Q(sync_stage=Bridge.SyncStage.SYNCING)
         # A missing JSON key is SQL NULL. Ordinary polling bridges have no desired state.
         polling = Q(subscription_state__desired__isnull=True) | ~Q(subscription_state__desired=Bridge.LiveState.LIVE)
-        recovery = Q(sync_run_id__isnull=True, updated_at__lte=stale_before) & (queued | (syncing & polling))
+        recovery = Q(sync_run_id__isnull=True, updated_at__lte=stale_before) & (queued | syncing)
         due = Q(next_sync_at__lte=timestamp) & ~(queued | syncing)
         continuation = Q(sync_stage=Bridge.SyncStage.COMPLETED, sync_progress__has_key="continuation")
         paused_request = Q(lifecycle=IntegrationLifecycle.PAUSED, sync_progress__requested=True)
         return self.ready_for_work().filter(
+            polling,
             (Q(lifecycle=IntegrationLifecycle.CONNECTED) & (due | recovery))
-            | (paused_request & ((due & continuation) | recovery))
+            | (paused_request & ((due & continuation) | recovery)),
         )
 
     def pending_discoveries(self, *, now: datetime) -> Self:
@@ -4346,7 +4347,7 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
 
     @property
     def sync_budget_exhausted(self) -> bool:
-        """Whether the retained attempt reported stopping at its time budget, its work unfinished."""
+        """Whether the retained attempt stopped early at its time budget or a worker drain, its work unfinished."""
         details = self._sync_activity.get("details")
         return isinstance(details, Mapping) and details.get("budget_exhausted") is True
 
@@ -5093,7 +5094,7 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
         self.save(update_fields=["next_sync_at", "updated_at"])
 
     def record_sync(self, result: int, *, now: datetime) -> None:
-        """Persist one successful scheduler sync result and healthy status report."""
+        """Settle a healthy attempt, including work interrupted at a shutdown or budget boundary."""
 
         self.last_sync_completed_at = now
         self.last_sync_items = result
@@ -5117,16 +5118,19 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
                 ]
             )
             previous = self.sync_progress.pop("continuation", None)
-            requested = self.sync_progress.get("requested") is True
             self.next_sync_at = self._next_sync_at(now=now)
-            eligible = self.lifecycle == IntegrationLifecycle.CONNECTED or (
-                self.lifecycle == IntegrationLifecycle.PAUSED and requested
-            )
-            if self.sync_budget_exhausted and self.discovery_ready and eligible:
-                checkpoint = self._sync_checkpoint()
-                if checkpoint is None or checkpoint != previous:
-                    self.sync_progress["continuation"] = checkpoint
-                    self.next_sync_at = now
+            if self.sync_budget_exhausted and self.discovery_ready:
+                # A stalled shutdown is healthy, but cannot keep a paused request running.
+                paused_request = (
+                    self.lifecycle == IntegrationLifecycle.PAUSED
+                    and self.sync_progress.get("requested") is True
+                    and not self._sync_activity["details"].get("stalled")
+                )
+                if self.lifecycle == IntegrationLifecycle.CONNECTED or paused_request:
+                    checkpoint = self._sync_checkpoint()
+                    if checkpoint is None or checkpoint != previous:
+                        self.sync_progress["continuation"] = checkpoint
+                        self.next_sync_at = now
             if self.discovery_ready:
                 self.report_status(status=IntegrationRuntimeStatus.OK)
             self.save(

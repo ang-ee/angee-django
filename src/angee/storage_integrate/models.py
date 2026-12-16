@@ -26,7 +26,13 @@ from angee.integrate.models import (
     IntegrationManager,
     IntegrationQuerySet,
 )
-from angee.integrate.sync import current_progress_bridge, sync_cycle_deadline
+from angee.integrate.sync import (
+    report_sync_budget_exhausted,
+    report_sync_progress,
+    sync_cycle_deadline,
+    sync_deadline_reached,
+)
+from angee.jobs import drain
 from angee.storage import exceptions
 from angee.storage_integrate.mounts import MountBackend, MountBrowseResult, MountEntry, MountLocation
 
@@ -330,7 +336,7 @@ class Mount(Bridge, inherits="integrate.Integration"):
         return super()._next_sync_at(now=now) if self.config.get("poll_enabled") else None
 
     def _sync_checkpoint(self) -> None:
-        """_reconcile already refuses a stalled scan using files placed and distance scanned."""
+        """Use the scan progress reported by _reconcile instead of stream cursors."""
 
         return None
 
@@ -347,13 +353,12 @@ class Mount(Bridge, inherits="integrate.Integration"):
     def _reconcile(self, backend: MountBackend, drive: Any, *, deadline: float) -> int:
         """Mirror the source tree and files into ``drive`` and return the changed-file count.
 
-        A run that reaches ``deadline`` stops before its next directory or file
+        A deadline or worker drain stops the walk before its next directory or file
         and reports ``budget_exhausted``; the next run resumes where it stopped,
         because every file it already placed is unchanged on its File row. Only a
         complete walk trashes vanished files and prunes folders: a partial one
-        has not seen the rest of the source. A continuation that stops again
-        having placed nothing and scanned no further than the run it continues
-        would repeat forever, so it fails instead.
+        has not seen the rest of the source. A stalled scan fails at its time
+        budget. On shutdown it reports the interruption and lack of progress.
         """
 
         continued_from = self._budget_exhausted_scan()
@@ -388,7 +393,7 @@ class Mount(Bridge, inherits="integrate.Integration"):
         )
 
         for entry in () if stopped else backend.iter_entries():
-            if monotonic() >= deadline:
+            if sync_deadline_reached(deadline, now=monotonic()):
                 stopped = True
                 break
             counts["scanned"] += 1
@@ -452,11 +457,12 @@ class Mount(Bridge, inherits="integrate.Integration"):
             self._report_batch(counts)
 
         if stopped:
-            if counts["changed"] == 0 and counts["scanned"] <= continued_from:
+            stalled = counts["changed"] == 0 and counts["scanned"] <= continued_from
+            if stalled and not drain.draining():
                 raise IntegrationError(
                     "The mount's sync cannot get further within its time budget; raise its sync_time_budget.",
                 )
-            self._report_progress(counts, budget_exhausted=True)
+            self._report_progress(counts, budget_exhausted=True, stalled=stalled)
             return counts["changed"]
         seen_keys.update(backend.observed_keys)
         counts["scanned"] += backend.scan_errors
@@ -596,7 +602,7 @@ class Mount(Bridge, inherits="integrate.Integration"):
         """
 
         for directory in backend.iter_directories():
-            if monotonic() >= deadline:
+            if sync_deadline_reached(deadline, now=monotonic()):
                 return True
             try:
                 folder_model.objects.ensure_path(
@@ -642,28 +648,12 @@ class Mount(Bridge, inherits="integrate.Integration"):
         return scanned if isinstance(scanned, int) else 0
 
     def _report_progress(
-        self, counts: dict[str, int], *, complete: bool = False, budget_exhausted: bool = False
+        self, counts: dict[str, int], *, complete: bool = False, budget_exhausted: bool = False, stalled: bool = False
     ) -> None:
-        """Publish mount counters through the generic bridge change stream.
+        """Publish mount counters and any interruption through the generic bridge change stream."""
 
-        ``budget_exhausted`` marks a run that stopped at its time budget
-        (``Bridge.sync_budget_exhausted``), so the mount continues it.
-        """
-
-        bridge = current_progress_bridge()
-        if bridge is None:
-            return
+        details = {"backend": self.backend_class, "mode": str(self.mode), **counts}
         if budget_exhausted:
-            message = "Mount sync time budget reached; continuing"
+            report_sync_budget_exhausted(stalled=stalled, **details)
         else:
-            message = "Mount sync completed" if complete else "Mount sync in progress"
-        bridge.report_progress(
-            "syncing",
-            message=message,
-            details={
-                "backend": self.backend_class,
-                "mode": str(self.mode),
-                **counts,
-                **({"budget_exhausted": True} if budget_exhausted else {}),
-            },
-        )
+            report_sync_progress("Mount sync completed" if complete else "Mount sync in progress", **details)

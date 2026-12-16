@@ -321,6 +321,13 @@ turns. If a claim holds the session lock, deletion waits for it to commit.
 or expiry diagnostic with the new state. This keeps PostgreSQL from rechecking an
 unchanged creator reference while deletion holds the user row.
 
+In [lease tests](tests/test_turn_lease.py), advance database time and the
+execution's monotonic clock together for elapsed work. Drive each renewal
+with [`lease_round`](testing/drivers.py). For worker lifecycle tests, keep
+the normal lease and wait for the committed deadline to advance. The
+[PostgreSQL tests](tests/test_turn_lease_concurrency.py) also exercise
+row locks and connection loss.
+
 ### Turn admission
 
 An [AdmissionBinding](models.py) passed to `AgentSession.post(admission=...)`

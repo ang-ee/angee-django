@@ -12,6 +12,7 @@ from rebac import system_context
 from angee.integrate.constants import DISCOVERY_TASK, DISCOVERY_TASK_EXPIRES
 from angee.integrate.models import Bridge
 from angee.integrate.registry import models_with
+from angee.jobs import drain
 from angee.jobs.enqueue import enqueue_task
 
 _QUEUED_RECOVERY_SECONDS = 300
@@ -20,19 +21,23 @@ _QUEUED_RECOVERY_SECONDS = 300
 def enqueue_pending_discoveries(*, now: datetime | None = None) -> int:
     """Redispatch due discovery after broker loss, worker exit, or provider throttling."""
 
+    enqueued = 0
     with system_context(reason="integrate.scheduler.discoveries"):
         model = apps.get_model("integrate", "Integration")
-        rows = list(
-            model.objects.pending_discoveries(now=now or timezone.now()).values_list(
-                "pk", "credential_id", "discovery_generation",
-            )
+        rows = model.objects.pending_discoveries(now=now or timezone.now()).values_list(
+            "pk", "credential_id", "discovery_generation"
         )
         for pk, credential_pk, generation in rows:
+            if drain.draining():
+                break
             enqueue_task(
-                DISCOVERY_TASK, kwargs={"integration_pk": pk, "credential_pk": credential_pk, "generation": generation},
-                expires=DISCOVERY_TASK_EXPIRES, robust=True,
+                DISCOVERY_TASK,
+                kwargs={"integration_pk": pk, "credential_pk": credential_pk, "generation": generation},
+                expires=DISCOVERY_TASK_EXPIRES,
+                robust=True,
             )
-    return len(rows)
+            enqueued += 1
+    return enqueued
 
 
 def enqueue_due_bridges(*, now: datetime | None = None) -> dict[str, int]:
@@ -53,20 +58,16 @@ def enqueue_due_bridges(*, now: datetime | None = None) -> dict[str, int]:
 
     with system_context(reason="integrate.scheduler"):
         for model in models_with(base=Bridge):
+            if drain.draining():
+                break
             due = model._default_manager.of_concrete_type().due_for_enqueue(
                 timestamp=timestamp, stale_before=stale_before
             )
-            due_ids = list(
-                due.order_by("pk").values_list("pk", flat=True)
-            )
-            for pk in due_ids:
+            for pk in due.order_by("pk").values_list("pk", flat=True):
+                if drain.draining():
+                    break
                 with transaction.atomic():
-                    bridge = (
-                        due
-                        .lock_if_supported(skip_locked=True)
-                        .filter(pk=pk)
-                        .first()
-                    )
+                    bridge = due.lock_if_supported(skip_locked=True).filter(pk=pk).first()
                     if bridge is None or (occurrence := bridge.admit_due_sync(now=timestamp)) is None:
                         skipped += 1
                         continue

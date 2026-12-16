@@ -928,6 +928,23 @@ def test_periodic_task_drives_the_due_scan(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.mark.django_db(transaction=True)
+def test_worker_drain_leaves_unclaimed_bridges_due(monkeypatch: pytest.MonkeyPatch, capture_tasks) -> None:
+    now = timezone.now()
+    first, idle = [
+        make_integration(slug, model=SchedulerBridge, next_sync_at=now) for slug in ("first-due", "still-due")
+    ]
+    monkeypatch.setattr("angee.jobs.drain.draining", lambda: bool(capture_tasks))
+    integrate_tasks.sync_due_bridges()
+    assert [options["kwargs"]["pk"] for _, options in capture_tasks] == [first.pk]
+    idle.refresh_from_db()
+    assert idle.next_sync_at == now
+    assert not idle.sync_progress and idle.last_sync_started_at is None
+    capture_tasks.clear()
+    assert enqueue_due_bridges()["enqueued"] == 1
+    assert capture_tasks[0][1]["kwargs"]["pk"] == idle.pk
+
+
+@pytest.mark.django_db(transaction=True)
 def test_enqueue_due_bridges_claims_and_queues_rows(
     transactional_db: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -1159,18 +1176,20 @@ def test_paused_zero_interval_is_not_scanned_every_tick(capture_tasks):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_killed_live_session_stays_with_reconciler(capture_tasks):
+@pytest.mark.parametrize("stage", [Bridge.SyncStage.IDLE, Bridge.SyncStage.QUEUED, Bridge.SyncStage.SYNCING])
+def test_desired_live_session_stays_with_reconciler(capture_tasks, stage):
     with system_context(reason="fixtures.load"):
         bridge = make_integration(
             "live",
             model=SchedulerBridge,
             subscription_state={"desired": Bridge.LiveState.LIVE},
-            sync_stage=Bridge.SyncStage.SYNCING,
+            sync_stage=stage,
+            next_sync_at=timezone.now(),
         )
     assert not bridge.is_syncing
     assert enqueue_due_bridges(now=bridge.updated_at + timedelta(seconds=301)) == {"enqueued": 0, "skipped": 0}
     bridge.refresh_from_db()
-    assert bridge.sync_stage == Bridge.SyncStage.SYNCING
+    assert bridge.sync_stage == stage
     assert "interrupted_at" not in bridge.sync_progress
     assert not capture_tasks
 

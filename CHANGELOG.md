@@ -31,6 +31,14 @@ live in code docstrings.
   sync gets a continuation. Further continuations require progress and
   never start a polling interval. No migration or stack re-render is needed
   for the recovery changes.
+- **[Turn lease tests](src/angee/agents/README.md#turn-leases) control renewal and expiry.**
+  Long turns cross several lease periods without waiting for a background
+  thread to win a timing race. Worker lifecycle tests observe committed
+  renewals with the normal lease. No migration or stack re-render.
+- **Bridge syncs honor worker drain.** Running pages commit their cursors before
+  stopping. The next due poll resumes unfinished work, and sync progress records
+  the shutdown without a failure. No migration or stack re-render is required.
+
 - **[Jobs routes by kind](src/angee/jobs/README.md#workers-and-routing).**
   Addons register exact task names. A host's own `CELERY_TASK_ROUTES`
   disables kind routing unless it includes `angee.jobs.lanes.route`.

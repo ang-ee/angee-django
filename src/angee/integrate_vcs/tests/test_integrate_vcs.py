@@ -140,6 +140,26 @@ def test_failed_source_completion_rolls_back_template_reconciliation(
         assert Source.objects.get(pk=source.pk).last_synced_at is None
 
 
+def test_worker_drain_stops_between_source_refreshes(db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    vcs = _vcs_bridge("shutdown", config={"stub_repos": REPOS, "stub_tree": TREE, "stub_blobs": BLOBS})
+    vcs.discover_repositories()
+    refresh = Source.refresh
+
+    def drain_after_source(source):
+        count = refresh(source)
+        monkeypatch.setattr("angee.jobs.drain.draining", lambda: True)
+        return count
+
+    monkeypatch.setattr(Source, "refresh", drain_after_source)
+    with system_context(reason="fixtures.load"):
+        for repository in Repository.objects.all():
+            Source.objects.create(repository=repository, kind="template", path="templates")
+        assert vcs.run_sync(now=timezone.now()) == 1
+        assert Source.objects.filter(last_synced_at__isnull=True).count() == 1
+        assert vcs.sync_budget_exhausted and "shutdown" in vcs.sync_progress["message"]
+        assert not vcs.sync_error and vcs.next_sync_at is not None
+
+
 def test_run_sync_refreshes_sources_and_records_lifecycle(db: None) -> None:
     """The Bridge sync owner refreshes sources and records lifecycle telemetry."""
 
