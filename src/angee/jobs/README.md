@@ -156,6 +156,39 @@ Update the exact version in [status.py](status.py) alongside the lock in
 the candidate change, then repeat the probe and run the full status module.
 Keep the new gate only if both pass. Update the supported version here.
 
+### Maintenance reports
+
+Use [host_manage](../../../docs/howto/getstarted.md#stage-celery-lane-changes)
+from the current provision environment. Plain status and the two reports
+include database time and [in-flight evidence](inflight.py). Addons append
+named providers to `ANGEE_JOB_INFLIGHT`. Each runs in its own transaction
+with a two-second PostgreSQL statement limit. If less than 2.5 seconds remain
+it is skipped as unknown. CLI samples show up to five pairs of public IDs.
+
+`recovery_behind` flags overdue claims or syncs eligible for stale recovery.
+Three or more interruptions of one step in 24 hours warrant investigation.
+Beat is a heuristic. Its last recorded scheduling attempt can lag and does
+not prove a send or successful recovery. `beat_stale` means the interval plus
+240 seconds has elapsed. Beat history never decides either report.
+
+| Exit | Both reports |
+| --- | --- |
+| 0 | No blocker observed in this sample. Verify every printed fence yourself. |
+| 1 | At least one blocker observed. Keep consumers running and repeat. |
+| 2 | Incomplete evidence takes precedence over blockers. Keep the manual checks. |
+
+Neither report certifies a hold or queue retirement. Both need the
+[coverage](#worker-coverage) inventory and complete provider evidence.
+Older workers can acknowledge accepted tasks before completion. Those tasks
+are unobservable on the broker and the reports exit 2.
+
+The [hold procedure](../agents/README.md#deploying-or-rolling-back-turn-leases)
+checks pending and claimed turns, running and dispatched READY steps, queued
+and active syncs, and active or reserved non-control jobs. Named active tasks
+use their declared kind. The worker gives only queue counts for reservations
+and active work beyond the first 50. Treat those as blockers outside the
+dedicated control queue. Ready counts and scheduled work remain visible.
+
 ### Recovery after early acknowledgement
 
 Pool acceptance acknowledges the message. A worker loss after acceptance leaves
@@ -311,7 +344,10 @@ the older worker that runs beat.
 Prefer keeping the current template and expanding general prefork coverage
 before retiring a dedicated worker. If reverting to an older template that
 loses subscriptions, follow the [agent quiescence procedure](../agents/README.md#deploying-or-rolling-back-turn-leases)
-and complete these steps.
+and complete these steps. Immediately before changing routing, run
+`host_manage jobs status` and save its database time, including the UTC
+offset, as `SWITCH_TIME`. Keep the manual checks below until the render
+includes `ANGEE_JOB_LAYOUT` and all workers have been upgraded.
 
 1. Re-render the newer template with `celery_lane_routing=false`.
    Restart every producer, including Django, beat and workers. Retries can
@@ -320,13 +356,21 @@ and complete these steps.
    subscriptions for `agents`, `bulk` and `workflows`. The old general worker
    consumes only `celery`, so `workflows` also loses coverage if the old
    template has no workflows worker.
-3. For each queue losing coverage, check ready lists (`LLEN`, including priority
-   lists), `inspect reserved`, `inspect scheduled`, `inspect active` on every
-   worker and Redis's `unacked` hash. All must be empty for that queue.
-   Check for PENDING turns dispatched before the switch, READY steps reserved
-   before it and QUEUED bridges with older tokens. Wait for each to be claimed
-   or reserved again under the new routing. A bridge resend keeps its original
-   token, so verify publication under the new routing or wait for a claim.
+3. For each queue losing coverage, run the [report](#maintenance-reports)
+   in the refreshed environment, for example
+   `host_manage jobs status --report drained=bulk --since "$SWITCH_TIME"`.
+   Check for remaining producer routes, ready or unacknowledged work and
+   active, reserved or scheduled deliveries. Wait for PENDING turns and
+   dispatched READY steps stamped at or before the switch to be claimed
+   or reserved again under the new routing. Steps count against both
+   workflow and bulk lanes. A QUEUED bridge keeps its original occurrence
+   on resend, so wait for a claim even if its update time advanced.
+   Missing, malformed or offset-free occurrences make the sample incomplete.
+
+   For mixed versions (exit 2) or missing evidence, manually check all
+   priority lists with `LLEN`, Redis's `unacked` hash, `inspect reserved`,
+   `inspect scheduled` and `inspect active` on every worker as well as
+   the rows and producer settings above. Resolve gaps before retirement.
 4. Keep fallback consumers while broker restoration and domain sweeps finish,
    then repeat the checks. Elapsed visibility time alone cannot prove a drain.
 5. Revert the template first, then the code.

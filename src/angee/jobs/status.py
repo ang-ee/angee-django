@@ -1,9 +1,10 @@
-"""One fresh worker and Redis observation. Only validated projections reach the caller."""
+"""One fresh worker, Redis and database observation. Only validated projections reach the caller."""
 
 import json
 import ssl
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from functools import cached_property
 from pathlib import Path
 from threading import Thread
@@ -15,10 +16,12 @@ import yaml
 from celery.app.control import Control
 from celery.app.defaults import DEFAULTS
 from django.conf import settings
+from django.db import connections
 from kombu.transport import redis
 from pydantic import ValidationError
 
 from angee.jobs.celery import app
+from angee.jobs.inflight import Domain, occurrence
 from angee.jobs.inspection import Reply
 from angee.jobs.kinds import CONTRACTS, JobKind
 from angee.jobs.lanes import Layout, incompatible_kinds, queue_kinds, rendered_queues, routing, valid_name
@@ -141,6 +144,7 @@ class _Evidence:
     unacked: int | None = None
     split: dict[str, int] | None = None
     broker: str = "unknown"
+    domain: Domain = field(default_factory=Domain)
 
     @cached_property
     def workers(self) -> list[Worker]:
@@ -260,11 +264,30 @@ def _inventory(replies: list[Any], roles: set[str]) -> list[Worker]:
     return workers
 
 
-def snapshot(*, layout: str | Path | None = None, timeout: float = 10) -> dict[str, Any]:
+def snapshot(
+    *,
+    layout: str | Path | None = None,
+    timeout: float = 10,
+    report: str | None = None,
+    since: str | None = None,
+    coverage_only: bool = False,
+) -> dict[str, Any]:
     """Take one sample. A blocked connect or pidbox publish cannot hold the CLI open."""
     deadline = monotonic() + timeout
     evidence = _Evidence()
-    thread = Thread(target=evidence.collect, args=(layout, deadline), daemon=True)
+    cutoff = occurrence(since)
+
+    def collect(sample: _Evidence) -> None:
+        try:
+            sample.collect(layout, deadline)
+            if not coverage_only and monotonic() < deadline:
+                domain = Domain()
+                domain.collect(since=cutoff, deadline=deadline)
+                sample.domain = domain
+        finally:
+            connections.close_all()
+
+    thread = Thread(target=collect, args=(evidence,), daemon=True)
     thread.start()
     thread.join(max(0, deadline - monotonic()))
     if thread.is_alive() or monotonic() >= deadline:
@@ -277,7 +300,10 @@ def snapshot(*, layout: str | Path | None = None, timeout: float = 10) -> dict[s
             split=None,
             broker="deadline",
         )
-    return _report(evidence)
+    result = _report(evidence)
+    if report is not None:
+        result.update(_maintenance(evidence, report, cutoff, since is not None, result))
+    return result
 
 
 def _report(evidence: _Evidence) -> dict[str, Any]:
@@ -350,7 +376,13 @@ def _report(evidence: _Evidence) -> dict[str, Any]:
             ready=ready,
             consumers=[w.node for w in listeners],
         )
+    domain = evidence.domain
+    hints.extend(f"{item.key}: recovery_behind" for item in domain.evidence if item.recovery_behind and item.count)
+    hints.extend(f"{name}: beat_stale (heuristic)" for name, state in domain.beat.items() if state.get("stale"))
     return dict(
+        database_time=domain.now.isoformat() if domain.now else None,
+        inflight=domain.diagnostics(),
+        beat=domain.beat,
         layout=str(expected) if expected else None,
         fingerprint=fingerprint,
         routing=routes,
@@ -360,7 +392,86 @@ def _report(evidence: _Evidence) -> dict[str, Any]:
         unacked=evidence.unacked,
         unacked_by_queue=evidence.split,
         coverage=2 if unknown else 1 if failures else 0,
-        findings=unknown + failures + hints,
-        observed=bool(evidence.ready or any(w.node for w in workers)),
+        findings=unknown + failures + hints + domain.unknown + domain.notes,
+        observed=bool(domain.now or evidence.ready or any(w.node for w in workers)),
         note="Only named queues are measured. Unconfigured queues are not discovered.",
+    )
+
+
+def _maintenance(
+    evidence: _Evidence, report: str, since: datetime | None, supplied: bool, result: dict[str, Any]
+) -> dict[str, Any]:
+    """List observed blockers separately from the fences that no sample can establish."""
+    mode, separator, queue = report.partition("=")
+    blockers: list[str] = []
+    missing: list[str] = []
+    fences: list[str] = []
+    if report == "quiesced":
+        fences = [
+            "Keep submissions, approval resumptions and workflow dispatch paused.",
+            "Close ingress and wait for outstanding writes to commit.",
+            "Django and beat are not observed.",
+        ]
+        if supplied:
+            missing.append("Unexpected switch time")
+    elif mode == "drained" and separator and queue:
+        fences = [
+            f"Restart Django and beat after {since.isoformat() if since else 'the switch'} "
+            "with routing excluding the queue.",
+            "Keep fallback consumers running.",
+            "Repeat after broker restoration (visibility 3600 s) and a sweep cycle.",
+        ]
+        if since is None:
+            missing.append("Use an ISO-8601 time with an offset" if supplied else "the switch time is required")
+        if queue not in evidence.ready:
+            missing.append("Queue not measured")
+        elif evidence.ready[queue]:
+            blockers.append(f"{queue}: ready")
+        if evidence.split and evidence.split.get(queue):
+            blockers.append(f"{queue}: unacked")
+        if queue in evidence.routes.values():
+            blockers.append(f"{queue}: checker routing")
+    else:
+        missing.append("Invalid report")
+
+    for worker in evidence.workers:
+        reply = worker.reply
+        if not reply:
+            continue
+        named = Counter(task.queue for task in reply.active)
+        if any(key not in reply.per_queue or n > reply.per_queue[key].active for key, n in named.items()):
+            missing.append(f"{worker.node}: inconsistent active counts")
+        if report == "quiesced":
+            for task in reply.active:
+                if settings.ANGEE_JOB_KINDS.get(task.name) != JobKind.CONTROL:
+                    blockers.append(f"{worker.node}: active {task.name} on {task.queue}")
+            # v1 names only the first 50 active tasks and has no reserved names.
+            for key, counts in reply.per_queue.items():
+                if counts.active > named[key] or counts.reserved:
+                    if key == "?":
+                        missing.append(f"{worker.node}: unknown delivery queue")
+                    elif evidence.by_queue.get(key) != {JobKind.CONTROL}:
+                        blockers.append(f"{worker.node}: active or reserved on {key}")
+        elif queue:
+            if queue in reply.routing.values():
+                blockers.append(f"{worker.node}: routing to {queue}")
+            if deliveries := reply.per_queue.get(queue):
+                for state, count in deliveries.model_dump().items():
+                    if count:
+                        blockers.append(f"{worker.node}: {state} on {queue}")
+            if "?" in reply.per_queue:
+                missing.append(f"{worker.node}: unknown delivery queue")
+
+    kinds = evidence.by_queue.get(queue, set())
+    for item in evidence.domain.evidence:
+        if mode in item.blocks and item.count and (not queue or item.kinds & kinds):
+            blockers.append(f"{item.key}: {item.count}")
+    result["findings"].extend(missing)
+    incomplete = result["coverage"] == 2 or missing or evidence.domain.unknown or not evidence.domain.now
+    code = 2 if incomplete else 1 if blockers else 0
+    return dict(
+        report_exit=code,
+        blockers=blockers,
+        fences=fences,
+        verdict=("no blocker observed in this sample", "blocker observed", "incomplete evidence")[code],
     )

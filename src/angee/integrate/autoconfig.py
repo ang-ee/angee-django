@@ -10,6 +10,7 @@ from angee.integrate.constants import ENSURE_SESSIONS_TASK, RECONCILER_INTERVAL,
 _Settings = TypedDict(
     "_Settings",
     {
+        "ANGEE_JOB_INFLIGHT:append": dict[str, str],
         "ANGEE_JOB_KINDS:append": dict[str, str],
         "ANGEE_JOB_EXPLICIT_QUEUES:append": dict[str, str],
         "CELERY_BEAT_SCHEDULE:append": dict[str, dict[str, object]],
@@ -27,6 +28,7 @@ _Settings = TypedDict(
 )
 
 SETTINGS: _Settings = {
+    "ANGEE_JOB_INFLIGHT:append": {"integrate": "angee.integrate.jobs.inflight"},
     "ANGEE_JOB_KINDS:append": {SYNC_BRIDGE_TASK: "bulk", RUN_SESSION_TASK: "live"},
     "ANGEE_JOB_EXPLICIT_QUEUES:append": {"live": "angee.integrate.registry.live_session_queues"},
     "CELERY_BEAT_SCHEDULE:append": {

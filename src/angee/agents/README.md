@@ -505,27 +505,27 @@ claim a pending turn even when there are no running turns.
 **Fully quiesce for the first [graceful restart](../../../docs/howto/getstarted.md#graceful-celery-restarts).**
 Upgrade angee-operator to v0.30.0 or later before re-rendering. The first
 stop still uses the old 10-second grace and, in process mode, group TERM.
-Pause new workflow dispatch as well. Wait for both checks below to return
-false and keep sources paused. Check each installed addon in the host
-shell. The first query includes PENDING, RUNNING and STOPPING. The
-[workflow executor](../workflows/execution.py) commits a RUNNING claim
+Pause new workflow dispatch as well. Keep these pauses and ingress closure
+in place through the hold. Using [host_manage](../../../docs/howto/getstarted.md#stage-celery-lane-changes)
+in the current provision environment, repeat the following observation.
+
+```sh
+host_manage jobs status --report quiesced
+```
+
+Wait for **no blocker observed in this sample** and verify the printed
+[manual fences](../jobs/README.md#maintenance-reports) yourself. Exit 1
+means work remains. Exit 2 means incomplete evidence. Ready depths and ETA
+deliveries are listed for follow-up. A waiting approval still requires the
+pause on resumptions. If another scheduler owns steps, check it separately.
+
+Until all workers understand the probe and the render carries
+`ANGEE_JOB_LAYOUT`, use the manual checks in the host shell for every
+installed addon. Mixed workers give exit 2. Use each model's
+`_base_manager` and wait for zero PENDING, RUNNING or STOPPING
+`agents.AgentTurn` rows and zero RUNNING `workflows.StepRun` rows.
+The [workflow executor](../workflows/execution.py) commits a RUNNING claim
 before IO, whereas database steps settle in the claim transaction.
-
-```python
-from django.apps import apps
-from angee.agents.models import CLAIMED_TURN_STATUSES, TurnStatus
-
-AgentTurn = apps.get_model("agents", "AgentTurn")
-print(AgentTurn._base_manager.filter(status__in=(TurnStatus.PENDING, *CLAIMED_TURN_STATUSES)).exists())
-```
-
-```python
-from django.apps import apps
-from angee.workflows.states import StepRunStatus
-
-StepRun = apps.get_model("workflows", "StepRun")
-print(StepRun._base_manager.filter(status=StepRunStatus.RUNNING).exists())
-```
 
 For later lease holds that allow interruption, if draining is impossible,
 fence new claims on every consumer and wait for in-flight claim transactions

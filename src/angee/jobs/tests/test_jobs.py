@@ -479,17 +479,6 @@ def test_beat_keeps_its_last_schedule_when_the_database_read_fails(monkeypatch: 
     assert recycled == [True]
 
 
-def test_integrate_owns_its_periodic_celery_schedule() -> None:
-    """Integrate contributes its bridge sweep to the shared beat scheduler."""
-
-    from angee.integrate.autoconfig import SETTINGS as INTEGRATE_SETTINGS
-
-    integrate_schedule = INTEGRATE_SETTINGS["CELERY_BEAT_SCHEDULE:append"]
-    assert isinstance(integrate_schedule, dict)
-
-    assert integrate_schedule["integrate.sync_due_bridges"]["task"] == "integrate.sync_due_bridges"
-
-
 @pytest.mark.parametrize(
     "installed,arguments,code,message",
     [

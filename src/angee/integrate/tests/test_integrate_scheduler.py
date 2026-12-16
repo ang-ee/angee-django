@@ -500,9 +500,13 @@ class SyncStageMachine(RuleBasedStateMachine):
         self.lock.close()
         self.lock = self.worker = None
 
-    @initialize(history=st.lists(
-        st.tuples(st.sampled_from(("finish", "dispatch", "abandon")), st.booleans()), min_size=1, max_size=3,
-    ))
+    @initialize(
+        history=st.lists(
+            st.tuples(st.sampled_from(("finish", "dispatch", "abandon")), st.booleans()),
+            min_size=1,
+            max_size=3,
+        )
+    )
     def play(self, history: list[tuple[str, bool]]) -> None:
         """Earlier runs, each requested, delivered and ended as drawn, leave their markers behind."""
         for ending, failed in history:
@@ -631,7 +635,9 @@ class SyncStageMachine(RuleBasedStateMachine):
         assert (row.sync_stage, row.sync_run_id, row.sync_error) == (self.stage, self.run_id, self.error)
         assert "stage" not in progress
         assert (progress.get("error"), progress.get("items"), row.last_sync_items) == (
-            self.error or None, self.items, self.last_items,
+            self.error or None,
+            self.items,
+            self.last_items,
         )
         assert {key: progress[key] for key in ("message", "details") if key in progress} == self.progress
         if self.stage == Bridge.SyncStage.QUEUED:
@@ -1284,8 +1290,7 @@ def test_scheduled_admission_uses_the_schedulers_single_row_lock(transactional_d
     with CaptureQueriesContext(connection) as queries:
         assert enqueue_due_bridges(now=now) == {"enqueued": 1, "skipped": 0}
     locks = [
-        query["sql"] for query in queries
-        if "FOR UPDATE" in query["sql"] and bridge._meta.db_table in query["sql"]
+        query["sql"] for query in queries if "FOR UPDATE" in query["sql"] and bridge._meta.db_table in query["sql"]
     ]
     assert len(locks) == 1
 
@@ -1320,3 +1325,85 @@ def test_scheduler_skips_row_locked_bridge_and_enqueues_other_due_bridges(transa
 
     assert enqueue_due_bridges(now=now) == {"enqueued": 1, "skipped": 0}
     assert enqueued == [available.pk, locked.pk]
+
+
+@pytest.fixture
+def bridge_inventory(settings, monkeypatch):
+    from django.utils.module_loading import import_string
+
+    from angee.integrate import registry
+
+    models = (SchedulerBridge, apps.get_model("integrate_suite", "ConnectionBridge"))
+    monkeypatch.setattr(registry, "models_with", lambda *, base: models)
+
+    def evidence(now, since):
+        provider = import_string(settings.ANGEE_JOB_INFLIGHT["integrate"])
+        return {e.key: e for e in provider(now=now, since=since)}
+
+    return evidence
+
+
+@pytest.mark.django_db(transaction=True)
+def test_bridge_inventory_resend_and_cutoff(bridge_inventory, capture_tasks, django_assert_num_queries):
+    from django.contrib.contenttypes.models import ContentType
+
+    now = timezone.now()
+    old = now - timedelta(minutes=10)
+    bridge = make_integration("before-switch", model=SchedulerBridge, next_sync_at=old)
+    assert enqueue_due_bridges(now=old)["enqueued"] == 1
+    bridge.refresh_from_db()
+    switch = bridge.updated_at
+    assert enqueue_due_bridges(now=switch + timedelta(seconds=301))["enqueued"] == 1
+    bridge.refresh_from_db()
+    assert bridge.updated_at > switch and bridge.sync_queue_occurrence == old.isoformat()
+    second = apps.get_model("integrate_suite", "ConnectionBridge")
+    for stage in (Bridge.SyncStage.SYNCING, Bridge.SyncStage.DISCOVERING, Bridge.SyncStage.FAILED):
+        row = make_integration(stage.value, model=second, sync_stage=stage, sync_progress={"data": "SECRET-PAYLOAD"})
+        if stage == Bridge.SyncStage.SYNCING:
+            second._base_manager.filter(pk=row.pk).update(updated_at=old)
+    make_integration(
+        "after-switch",
+        model=second,
+        sync_stage=Bridge.SyncStage.QUEUED,
+        sync_progress={"queued_at": (switch + timedelta(seconds=1)).isoformat()},
+    )
+    shadow = make_integration("wrong-type", model=SchedulerBridge, sync_stage=Bridge.SyncStage.SYNCING)
+    Integration._base_manager.filter(pk=shadow.pk).update(concrete_type=ContentType.objects.get_for_model(second))
+    for cutoff in (old, switch):
+        ContentType.objects.clear_cache()
+        with django_assert_num_queries(2) as queries:
+            result = bridge_inventory(now, cutoff)
+        assert "SECRET-" not in str(result)
+        assert all('"config"' not in q["sql"] and "queued_at" in q["sql"] for q in queries)
+        assert result["bridges.queued"].count == 2 and result["bridges.queued"].blocks == {"quiesced"}
+        queued = result["bridges.queued_before_switch"]
+        assert queued.count == 1 and queued.blocks == {"drained"} and queued.kinds == {"bulk"}
+        assert queued.oldest == old and bridge.sqid in str(queued.sample)
+        assert result["bridges.syncing"].count == 2 and result["bridges.syncing"].blocks == {"quiesced"}
+        assert result["bridges.stale"].count == 1 and result["bridges.stale"].recovery_behind
+        assert "eligible for stale recovery" in result["bridges.stale"].note
+        assert result["bridges.failed_recent"].count == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("token", [None, 123, "SECRET-PAYLOAD", "2026-12-16T10:00:00", "2026-12-16T10:00:00+99:00"])
+def test_bridge_inventory_unknown_token(bridge_inventory, token):
+    make_integration(
+        "unknown", model=SchedulerBridge, sync_stage=Bridge.SyncStage.QUEUED, sync_progress={"queued_at": token}
+    )
+    result = bridge_inventory(timezone.now(), timezone.now())
+    assert result["bridges.queued_before_switch"].count is None and "SECRET-" not in str(result)
+
+
+@pytest.mark.django_db
+def test_bridge_inventory_overflow(bridge_inventory):
+    stage = Bridge.SyncStage.SYNCING
+    first = make_integration("many", model=SchedulerBridge, sync_stage=stage)
+    with system_context(reason="fixtures.load"):
+        for _ in range(1000):
+            SchedulerBridge._base_manager.create(owner_id=first.owner_id, vendor_id=first.vendor_id, sync_stage=stage)
+    assert any(e.count is None for e in bridge_inventory(timezone.now(), None).values())
+
+
+def test_integrate_owns_its_periodic_celery_schedule(settings):
+    assert settings.CELERY_BEAT_SCHEDULE["integrate.sync_due_bridges"]["task"] == "integrate.sync_due_bridges"

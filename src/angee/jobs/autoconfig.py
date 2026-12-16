@@ -14,6 +14,7 @@ class _Settings(TypedDict):
     ANGEE_AGENT_QUEUE: str
     ANGEE_BULK_QUEUE: str
     ANGEE_JOB_KINDS: dict[str, str]
+    ANGEE_JOB_INFLIGHT: dict[str, str]
     ANGEE_JOB_EXPLICIT_QUEUES: dict[str, str]
     ANGEE_JOB_QUEUES: str | None
     ANGEE_JOB_LAYOUT: str | None
@@ -50,6 +51,7 @@ SETTINGS: _Settings = {
     "ANGEE_AGENT_QUEUE": "",
     "ANGEE_BULK_QUEUE": "",
     "ANGEE_JOB_KINDS": {},
+    "ANGEE_JOB_INFLIGHT": {},
     "ANGEE_JOB_EXPLICIT_QUEUES": {},
     "ANGEE_JOB_QUEUES": None,
     "ANGEE_JOB_LAYOUT": None,
