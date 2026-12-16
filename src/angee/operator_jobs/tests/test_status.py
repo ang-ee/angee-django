@@ -10,10 +10,12 @@ from unittest.mock import Mock
 import pytest
 import strawberry
 from django.core.cache import cache, caches
+from django.db import connections, transaction
 from kombu import Connection
 from rebac import ObjectRef, SubjectRef
 from strawberry.schema.config import StrawberryConfig
 
+from angee.base.hooks import resolve_hooks
 from angee.jobs.inflight import Domain
 from angee.operator import schema as operator
 
@@ -42,12 +44,12 @@ def admin(settings, monkeypatch):
     return gate
 
 
-def query(refresh=True):
+def query(refresh=True, fields=FIELDS):
     from angee.operator_jobs.schema import JobsQuery
 
     schema = strawberry.Schema(query=JobsQuery, config=StrawberryConfig(auto_camel_case=False))
     args = "(refresh: null)" if refresh is None else "(refresh: true)" if refresh else ""
-    result = schema.execute_sync(f"{{ jobsStatus{args} {{ {FIELDS} }} }}")
+    result = schema.execute_sync(f"{{ jobsStatus{args} {{ {fields} }} }}")
     assert result.errors is None
     return result.data["jobsStatus"]
 
@@ -79,6 +81,71 @@ def test_admin_checked_for_each_read_and_refresh(admin):
     )
     admin.return_value.allowed = False
     assert query() is None
+
+
+@pytest.mark.django_db(transaction=True)
+def test_request_releases_checkout_while_collector_runs(monkeypatch):
+    request = connections["default"]
+    request.ensure_connection()
+    observed = []
+    collectors = []
+
+    def inspect(self, **kwargs):
+        db = connections["default"]
+        db.ensure_connection()
+        collectors.append(db)
+        observed.append(request.connection)
+
+    monkeypatch.setattr(Domain, "collect", inspect)
+    assert query()["freshness"] == "fresh"
+    assert observed == [None]
+    assert collectors[0] is not request and collectors[0].connection is None
+
+
+@pytest.mark.django_db
+def test_refresh_preserves_caller_transaction():
+    with transaction.atomic():
+        db = connections["default"]
+        original = db.connection
+        assert query()["freshness"] == "fresh"
+        assert db.connection is original and not db.closed_in_transaction
+
+
+def test_foreign_lease_returns_collecting_without_sampling():
+    from angee.operator_jobs.status import cache_key
+
+    lock = cache_key() + ":lock"
+    cache.set(lock, "foreign")
+    assert query()["collecting"]
+    assert cache.get(lock) == "foreign"
+    Domain.collect.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "workers,backend,warn",
+    [
+        (0, "locmem.LocMemCache", True),
+        (2, "locmem.LocMemCache", True),
+        (2, "dummy.DummyCache", True),
+        (1, "locmem.LocMemCache", False),
+        (2, "db.DatabaseCache", False),
+    ],
+)
+def test_cache_warning_on_serve(settings, caplog, workers, backend, warn):
+    settings.CACHES = {"default": {"BACKEND": f"django.core.cache.backends.{backend}", "LOCATION": "test_cache"}}
+    for hook in resolve_hooks("ANGEE_SERVER_COMMAND_CONTEXT"):
+        if hook.__module__.startswith("angee.operator_jobs."):
+            with hook("serve", [], {"workers": workers}):
+                pass
+    assert ("shared default cache" in caplog.text) is warn
+
+
+def test_status_vocabularies_are_enums():
+    from angee.operator_jobs.schema import JobsQuery
+
+    sdl = strawberry.Schema(query=JobsQuery).as_str()
+    for name in ("JobsFreshness", "JobsCoverage", "JobsWorkerClassification"):
+        assert f"enum {name} " in sdl
 
 
 def test_single_flight(monkeypatch):
@@ -122,7 +189,8 @@ def test_floor_age_and_ttl(monkeypatch):
     assert Domain.collect.call_count == 2
 
 
-def test_timeout_unknown_and_live_thread_blocks_next_refresh(monkeypatch):
+@pytest.mark.parametrize("expired", [False, True])
+def test_timeout_unknown_and_live_thread_blocks_next_refresh(monkeypatch, expired):
     from angee.operator_jobs import status
 
     assert status.DEADLINE == 8
@@ -138,13 +206,20 @@ def test_timeout_unknown_and_live_thread_blocks_next_refresh(monkeypatch):
     try:
         assert query()["freshness"] == "unknown"
         assert query(False)["freshness"] == "unknown"
-        cache.clear()  # even beyond both the snapshot and lease lifetime
-        assert query()["freshness"] == "unknown"
+        if expired:
+            cache.clear()  # even beyond both the snapshot and lease lifetime
+        else:
+            assert cache.get(status.cache_key() + ":lock") is not None
+        result = query()
+        assert result["freshness"] == "unknown" and result["collecting"]
+        assert query(False, "collector_age_seconds")["collector_age_seconds"] >= 0
         assert len(threads) == 1 and threads[0].is_alive()
     finally:
         finish.set()
         for thread in threads:
             thread.join(1)
+    cache.clear()
+    assert not query(False)["collecting"]
 
 
 def test_replaced_lease_is_neither_deleted_nor_published_over(monkeypatch):
@@ -221,4 +296,16 @@ def test_graphql_and_cache_redaction(failure, monkeypatch, caplog):
         assert result["workers"][0]["scheduled"] == 3
         assert result["inflight"][0]["age_seconds"] == 7
         assert result["coverage"] == "certified"
-    assert "SECRET-" not in json.dumps(result) + repr(cache.get(cache_key())) + caplog.text
+    entry = cache.get(cache_key() + ":sample:v2")
+    assert entry is not None
+    assert "SECRET-" not in json.dumps(result) + json.dumps(entry) + caplog.text
+    assert query(False)["workers"] == result["workers"]
+
+
+def test_rolling_upgrade_does_not_read_or_overwrite_legacy_sample():
+    from angee.operator_jobs.status import cache_key
+
+    key = cache_key()
+    cache.set(key, {"taken_at": float("inf"), "snapshot": "legacy"})
+    assert query()["freshness"] == "fresh"
+    assert cache.get(key)["snapshot"] == "legacy"

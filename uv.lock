@@ -1601,6 +1601,7 @@ dependencies = [
     { name = "angee-jobs" },
     { name = "angee-operator" },
     { name = "angee-web" },
+    { name = "pydantic" },
 ]
 
 [package.metadata]
@@ -1608,6 +1609,7 @@ requires-dist = [
     { name = "angee-jobs", editable = "src/angee/jobs" },
     { name = "angee-operator", editable = "src/angee/operator" },
     { name = "angee-web", editable = "src/angee/web" },
+    { name = "pydantic", specifier = ">=2.14" },
 ]
 
 [[package]]

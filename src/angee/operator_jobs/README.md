@@ -24,17 +24,24 @@ scheduling attempt. A scheduling attempt cannot prove publication or recovery.
    `pnpm install --lockfile-only --no-frozen-lockfile`. Apply the
    [whole-application restart](../../../docs/howto/getstarted.md#restart-the-running-stack)
    so dependencies, composition, generated documents and the frontend agree.
-   Use a shared Django default cache across web processes.
+   Use a shared Django default cache across web processes. At startup,
+   `serve` warns about LocMemCache with multiple workers because each process
+   would sample independently. DummyCache always triggers a warning because
+   it retains neither leases nor samples, leaving the page at **Unknown**.
 
 ## Reading a sample
 
-Opening the page, pressing Refresh and each 30-second visible-tab poll request a
-sample. A fresh result is reused for 15 seconds. A concurrent reader sees the
-last sample and the collection indicator. After 15 seconds the verdict expires,
-and cached data expires after five minutes. A deadline gives unknown. A missing
-reply means **Not answering** unless the operator reports that service stopping
-or a running restart is at that service. Restart links to the service record.
-Logs opens the console drawer where you select the service.
+Opening the page, pressing Refresh and each 30-second visible-tab poll request
+a sample and the latest operation. These reads are request-driven because
+neither source publishes those observations. Service state streams over the
+daemon subscription. Findings retain the English diagnostics from Jobs.
+
+A fresh result is reused for 15 seconds. Only a fresh missing reply can show
+**Draining or stopping**, and only while the service is stopping or a running
+restart is at that service. At 15 seconds the verdict expires and missing
+replies show **Not answering (stale)**. Cached data expires after five minutes.
+Restart links to the service record. Logs opens the console drawer where you
+select the service.
 
 For deployment decisions run the [CLI check against the current render](../jobs/README.md#worker-coverage).
 It bypasses this cache and can detect a web process and workers still sharing
@@ -42,10 +49,22 @@ the previous layout. Row identifiers remain CLI-only.
 
 ## Collection limits
 
-An authorized request can wait up to eight seconds for collection. One token
-holds a 30-second deployment lease scoped by broker, database, layout and
-routing. An unreachable broker during a Kombu pidbox publish can cause
-unbounded retries after connection. The detached daemon thread can outlive the
-lease. A different process may collect after expiry, but each web process
-admits at most one live collector. No scheduled collector runs when the page
-is closed.
+Budget one pooled database connection for collection. An autocommit request
+returns its checkout before waiting up to eight seconds. A caller inside a
+transaction keeps its own connection. The collector returns its connection
+when it exits, including after a deadline.
+
+A token holds a 30-second lease scoped by broker, database, layout and routing.
+Concurrent readers see the last sample and **Collecting**. A deadline gives
+**Unknown**. If the thread is still running, its lease stays until expiry.
+The page shows the age of a live collector in the responding process even
+after lease expiry. Kombu pidbox publish can retry indefinitely after a lost
+connection. Another process may collect after expiry, but each process admits
+at most one live collector. There is no scheduled collector.
+
+Django's token check and delete are separate cache calls. With an eight-second
+wait and negligible cache latency, a stall of about 22 seconds or more between
+them could delete a successor's lease, allowing one extra overlapping
+collection per such stall. A missed delete leaves a lease only until its TTL.
+Rolling versions share the lease and keep separate, versioned sample keys so
+new readers never load an older deployment's serialized GraphQL classes.

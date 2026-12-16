@@ -12,7 +12,10 @@ live in code docstrings.
 
 - **[Operator Workers](src/angee/operator_jobs/README.md).** The new
   `angee.operator_jobs` bridge adds read-only worker coverage, queues,
-  in-flight counts, recent failures and beat history. New full-profile projects
+  in-flight counts, recent failures and beat history. Refresh releases the
+  request's idle database connection, keeps timed-out collectors visible and
+  uses a versioned cache. Only fresh observations can indicate draining.
+  New full-profile projects
   include it. Existing hosts enable the addon, update dependency locks and
   restart the application. No migration or further stack re-render is needed
   once the worker layout is deployed.

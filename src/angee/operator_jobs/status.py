@@ -1,16 +1,19 @@
 """Request-driven collection and the console's allowlisted subset of jobs status."""
 
 import json
-from dataclasses import field, replace
+from dataclasses import field
+from enum import StrEnum, auto
 from hashlib import sha256
 from secrets import token_hex
 from threading import Lock, Thread
-from time import time
+from time import monotonic, time
 from typing import Any
 
 import strawberry
 from django.conf import settings
 from django.core.cache import cache
+from django.db import connection
+from pydantic import TypeAdapter
 
 from angee.jobs import status
 from angee.jobs.celery import app
@@ -19,7 +22,7 @@ from angee.jobs.lanes import Layout, routing
 DEADLINE = 8
 FLOOR = 15
 _admission = Lock()
-_collector: Thread | None = None
+_collector: tuple[Thread, float] | None = None
 
 
 def cache_key() -> str:
@@ -31,11 +34,36 @@ def cache_key() -> str:
     return f"angee:jobs:status:v1:{digest[:16]}"
 
 
+@strawberry.enum
+class JobsFreshness(StrEnum):
+    fresh = auto()
+    stale = auto()
+    unknown = auto()
+
+
+@strawberry.enum
+class JobsCoverage(StrEnum):
+    certified = auto()
+    failed = auto()
+    unknown = auto()
+
+
+@strawberry.enum
+class JobsWorkerClassification(StrEnum):
+    ok = auto()
+    missing = auto()
+    extra = auto()
+    duplicate = auto()
+    older_worker = auto()
+    worker_error = auto()
+    malformed = auto()
+
+
 @strawberry.type
 class JobsWorker:
     role: str | None
     node: str | None
-    classification: str
+    classification: JobsWorkerClassification
     pool: str | None
     concurrency: int | None
     queues: list[str]
@@ -53,7 +81,7 @@ class JobsWorker:
         return cls(
             role=worker["role"],
             node=worker["node"],
-            classification=worker["classification"],
+            classification=JobsWorkerClassification(worker["classification"]),
             pool=worker.get("pool"),
             concurrency=worker.get("concurrency"),
             queues=worker.get("queues", []),
@@ -92,11 +120,12 @@ class JobsBeat:
 class JobsStatus:
     """Only this projection enters the shared cache. CLI samples and task details never cross it."""
 
-    freshness: str = "unknown"
+    freshness: JobsFreshness = JobsFreshness.unknown
     collecting: bool = False
+    collector_age_seconds: float | None = None
     age_seconds: float | None = None
     fresh_for: float = 0
-    coverage: str = "unknown"
+    coverage: JobsCoverage = JobsCoverage.unknown
     findings: list[str] = field(default_factory=list)
     workers: list[JobsWorker] = field(default_factory=list)
     queues: list[JobsQueue] = field(default_factory=list)
@@ -109,8 +138,8 @@ class JobsStatus:
         if sample["broker"] == "deadline":
             return cls(findings=["deadline"])
         return cls(
-            freshness="fresh",
-            coverage=("certified", "failed", "unknown")[sample["coverage"]],
+            freshness=JobsFreshness.fresh,
+            coverage=(JobsCoverage.certified, JobsCoverage.failed, JobsCoverage.unknown)[sample["coverage"]],
             findings=sample["findings"],
             workers=[JobsWorker.from_worker(w) for w in sample["workers"]],
             queues=[
@@ -136,9 +165,19 @@ class JobsStatus:
         )
 
 
+_projection = TypeAdapter(JobsStatus)
+
+
 def _track(thread: Thread) -> None:
     global _collector
-    _collector = thread
+    _collector = thread, monotonic()
+
+
+def _collector_age() -> float | None:
+    current = _collector
+    if current is None or not current[0].is_alive():
+        return None
+    return monotonic() - current[1]
 
 
 def _recent(entry: dict[str, Any] | None) -> bool:
@@ -150,7 +189,7 @@ def _refresh(key: str, lock: str) -> None:
     if not _admission.acquire(blocking=False):
         return
     try:
-        if _collector is not None and _collector.is_alive():
+        if _collector_age() is not None:
             return
         token = token_hex()
         if not cache.add(lock, token, timeout=30):
@@ -159,14 +198,20 @@ def _refresh(key: str, lock: str) -> None:
             # A different process may have completed after our initial cache read.
             if _recent(cache.get(key)):
                 return
+            # Return the request's checkout before the daemon needs the same pool.
+            if connection.connection is not None and not connection.in_atomic_block and connection.get_autocommit():
+                connection.close()
             try:
                 sample = JobsStatus.from_snapshot(status.snapshot(timeout=DEADLINE, on_start=_track))
             except Exception as exc:
                 sample = JobsStatus(findings=[type(exc).__name__])
             if cache.get(lock) == token:
-                cache.set(key, {"taken_at": time(), "snapshot": sample}, timeout=300)
+                cache.set(
+                    key, {"taken_at": time(), "snapshot": _projection.dump_python(sample, mode="json")}, timeout=300
+                )
         finally:
-            if cache.get(lock) == token:
+            # Leave an abandoned thread's lease to expire, even if it finishes shortly afterwards.
+            if _collector_age() is None and cache.get(lock) == token:
                 cache.delete(lock)
     finally:
         _admission.release()
@@ -175,26 +220,26 @@ def _refresh(key: str, lock: str) -> None:
 def read_status(refresh: bool) -> JobsStatus:
     """Return immediately on contention. Only the admitted request waits for the daemon thread."""
     try:
-        key = cache_key()
-        lock = key + ":lock"
+        scope = cache_key()
+        lock = scope + ":lock"
+        # Share admission across a rolling upgrade without ever unpickling the old projection.
+        key = scope + ":sample:v2"
         entry = cache.get(key)
         if refresh and not _recent(entry):
             _refresh(key, lock)
             entry = cache.get(key)
         collecting = cache.get(lock) is not None
-        if entry is None:
-            return JobsStatus(collecting=collecting)
-        sample: JobsStatus = entry["snapshot"]
-        age = max(0.0, time() - entry["taken_at"])
-        if sample.freshness == "unknown":
-            return replace(sample, collecting=collecting)
-        return replace(
-            sample,
-            collecting=collecting,
-            age_seconds=age,
-            fresh_for=max(0, FLOOR - age),
-            freshness="fresh" if age < FLOOR else "stale",
-        )
+        sample = JobsStatus() if entry is None else _projection.validate_python(entry["snapshot"])
+        if entry is not None and sample.freshness != JobsFreshness.unknown:
+            age = max(0.0, time() - entry["taken_at"])
+            sample.age_seconds = age
+            sample.fresh_for = max(0, FLOOR - age)
+            if age >= FLOOR:
+                sample.freshness = JobsFreshness.stale
     except Exception as exc:
         # Cache connection failures can also include URLs and credentials.
-        return JobsStatus(findings=[type(exc).__name__])
+        collecting = False
+        sample = JobsStatus(findings=[type(exc).__name__])
+    sample.collector_age_seconds = _collector_age()
+    sample.collecting = collecting or sample.collector_age_seconds is not None
+    return sample

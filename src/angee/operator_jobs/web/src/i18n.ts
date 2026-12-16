@@ -1,5 +1,9 @@
 import { createNamespaceT } from "@angee/ui/i18n";
 
+import type { Sample } from "./workers";
+
+type StatusLabel = Sample["coverage"] | Sample["workers"][number]["classification"];
+
 export const enOperatorJobs = {
   title: "Workers",
   refresh: "Refresh",
@@ -8,6 +12,7 @@ export const enOperatorJobs = {
   loading: "Loading workers…",
   unavailable: "Worker status is unavailable.",
   collecting: "Collecting…",
+  collectingFor: "Collecting for {seconds} s",
   coverage: "Coverage",
   certified: "Certified",
   failed: "Failed",
@@ -16,6 +21,7 @@ export const enOperatorJobs = {
   age: "Sampled {seconds} s ago",
   ok: "Answering",
   missing: "Not answering",
+  missingStale: "Not answering (stale)",
   draining: "Draining or stopping",
   extra: "Unexpected worker",
   duplicate: "Duplicate reply",
@@ -26,6 +32,10 @@ export const enOperatorJobs = {
   serviceState_one: "{state} · {count} restart",
   serviceState_other: "{state} · {count} restarts",
   pool: "Pool",
+  poolSize: "{pool} × {size}",
+  separator: " · ",
+  listSeparator: ", ",
+  empty: "—",
   node: "Node",
   tasks: "Tasks",
   counts: "{active} active · {reserved} reserved · {scheduled} scheduled",
@@ -39,7 +49,9 @@ export const enOperatorJobs = {
   failures: "Recent failures · 1 hour",
   oldest: "oldest {seconds} s",
   deadline: "{seconds} s to deadline",
+  overdueBy: "overdue by {seconds} s",
   beat: "Beat · heuristic",
+  "beat.overdue": "Overdue",
   "beat.missing": "Missing",
   "beat.disabled": "Disabled",
   "beat.never run": "Never run",
@@ -63,6 +75,6 @@ export const enOperatorJobs = {
   "bridges.syncing": "Syncing bridges",
   "bridges.stale": "Bridges eligible for stale recovery",
   "bridges.failed_recent": "Failed bridges",
-};
+} satisfies Record<StatusLabel, string> & Record<string, string>;
 
 export const useOperatorJobsT = createNamespaceT("operatorJobs", enOperatorJobs);

@@ -5,7 +5,7 @@ name = "angee-operator-jobs"
 version = "3.0.0"
 description = "Worker coverage, queue depths and in-flight counts for the Operator console"
 keywords = ["operator", "workers", "jobs"]
-dependencies = ["angee-operator>=3,<4", "angee-jobs>=3,<4", "angee-web>=3,<4"]
+dependencies = ["angee-operator>=3,<4", "angee-jobs>=3,<4", "angee-web>=3,<4", "pydantic>=2.14"]
 dynamic = ["entry-points"]
 
 [tool.angee]

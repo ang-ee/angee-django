@@ -21,9 +21,11 @@ function Inflight({ rows, failures = false }: { rows: Sample["inflight"]; failur
       const route = lists[row.key.split(".")[0] ?? ""];
       const link = route && href.maybe(route);
       const label = link ? <NavLink href={link} variant="inline">{t(row.key)}</NavLink> : t(row.key);
+      const remaining = row.seconds_to_deadline;
       const detail = row.age_seconds != null ? t("oldest", { seconds: Math.floor(row.age_seconds) })
-        : row.seconds_to_deadline != null ? t("deadline", { seconds: Math.floor(row.seconds_to_deadline) }) : null;
-      return [label, [row.count ?? t("unknown"), detail].filter(value => value != null).join(" · ")] as const;
+        : remaining == null ? null
+        : t(remaining < 0 ? "overdueBy" : "deadline", { seconds: Math.floor(Math.abs(remaining)) });
+      return [label, [row.count ?? t("unknown"), detail].filter(value => value != null).join(t("separator"))] as const;
     })} />
   );
 }
@@ -32,7 +34,7 @@ export function WorkersPage() {
   const t = useOperatorJobsT();
   const href = useRouteHref();
   const drawer = useDrawerState();
-  const { sample, loading, refreshing, age, verdict, workers, refresh } = useWorkers();
+  const { sample, loading, refreshing, age, collectorAge, verdict, workers, refresh } = useWorkers();
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-canvas">
       <RecordHeader density="compact" title={t("title")} actions={<>
@@ -45,7 +47,9 @@ export function WorkersPage() {
             <div className="flex flex-wrap items-center gap-3">
               <StatusBadge value={verdict}>{t(verdict)}</StatusBadge>
               {age != null && <span>{t("age", { seconds: age })}</span>}
-              {sample.collecting && <span role="status">{t("collecting")}</span>}
+              {sample.collecting && <span role="status">
+                {collectorAge == null ? t("collecting") : t("collectingFor", { seconds: collectorAge })}
+              </span>}
             </div>
             {sample.findings.length > 0 && <ul className="mt-2 list-inside list-disc">
               {sample.findings.map((finding, i) => <li key={i}>{finding}</li>)}
@@ -58,8 +62,9 @@ export function WorkersPage() {
                 <StatusBadge value={worker.state}>{t(worker.state)}</StatusBadge>
               </div>} rows={[
                 [t("node"), worker.node],
-                [t("pool"), worker.pool && `${worker.pool} × ${worker.concurrency}`],
-                [t("queues"), worker.queues.join(", ")],
+                [t("pool"), worker.pool && worker.concurrency != null
+                  ? t("poolSize", { pool: worker.pool, size: worker.concurrency }) : worker.pool],
+                [t("queues"), worker.queues.join(t("listSeparator"))],
                 [t("tasks"), worker.active != null ? t("counts", {
                   active: worker.active, reserved: worker.reserved ?? t("unknown"), scheduled: worker.scheduled ?? t("unknown"),
                 }) : null],
@@ -68,7 +73,8 @@ export function WorkersPage() {
                     state: worker.service.status || worker.service.outcome || t("unknown"),
                     count: worker.service.restarts,
                   })}
-                  {" · "}<NavLink href={href("operator.services.detail", { name: worker.service.name })} variant="inline">
+                  {t("separator")}
+                  <NavLink href={href("operator.services.detail", { name: worker.service.name })} variant="inline">
                     {t("restart")}
                   </NavLink>
                 </>],
@@ -79,9 +85,9 @@ export function WorkersPage() {
             <DetailSection title={t("queues")} rows={[
               ...sample.queues.map(q => [q.name, <div className="space-y-1">
                 <strong>{q.ready == null ? t("unknown") : t("ready", { count: q.ready })}</strong>
-                <div>{t("consumers")} · {q.consumers.join(", ") || "—"}</div>
-                {!!q.kinds.length && <div>{t("kinds")} · {q.kinds.join(", ")}</div>}
-                {!!q.routed_by.length && <div>{t("routed")} · {q.routed_by.join(", ")}</div>}
+                <div>{t("consumers")}{t("separator")}{q.consumers.join(t("listSeparator")) || t("empty")}</div>
+                {!!q.kinds.length && <div>{t("kinds")}{t("separator")}{q.kinds.join(t("listSeparator"))}</div>}
+                {!!q.routed_by.length && <div>{t("routed")}{t("separator")}{q.routed_by.join(t("listSeparator"))}</div>}
               </div>] as const),
               [t("unacked"), sample.unacked ?? t("unknown")],
             ]} />
@@ -89,7 +95,7 @@ export function WorkersPage() {
             <Inflight rows={sample.inflight} failures />
             <DetailSection title={t("beat")} rows={sample.beat.map(row => [
               row.name, <>{t(`beat.${row.state}`, { seconds: Math.floor(row.age_seconds ?? 0) })}
-                {row.stale && <StatusBadge value="stale">{t("stale")}</StatusBadge>}</>,
+                {row.stale && <>{t("separator")}<StatusBadge value="stale">{t("beat.overdue")}</StatusBadge></>}</>,
             ])} />
           </div>
         </div>
