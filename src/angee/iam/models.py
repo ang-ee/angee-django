@@ -23,6 +23,8 @@ class Group(AngeeDataModel, concrete=True):
 
     class Meta:
         abstract = True
+        rebac_resource_type = "auth/group"
+        rebac_subject_relation = "member"
 
     def __str__(self) -> str:
         return self.name
@@ -54,6 +56,8 @@ class User(AbstractBaseUser, RebacPermissionsMixin, AngeeDataModel, concrete=Tru
     class Meta:
         abstract = True
         swappable = "AUTH_USER_MODEL"
+        rebac_resource_type = "auth/user"
+        rebac_display_fields = ("id",)
 
     def __str__(self) -> str:
         return self.get_full_name() or self.username
