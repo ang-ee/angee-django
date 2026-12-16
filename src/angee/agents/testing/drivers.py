@@ -8,7 +8,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 from threading import Event, Thread, current_thread
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -21,6 +21,7 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.db import DatabaseError, InterfaceError, OperationalError, connection, transaction
 from django.db.backends.signals import connection_created
+from django.db.models import Value
 from django.db.models.functions import Now
 from fastmcp import FastMCP
 from fastmcp.tools import Tool, ToolResult
@@ -403,11 +404,23 @@ def governor(answer: Any) -> Iterator[list[dict[str, Any]]]:
         turn_admission.disconnect(sender=model, dispatch_uid=uid)
 
 
-@contextmanager
-def short_turn_lease(seconds: float) -> Iterator[None]:
-    """Shorten only the renewable part, leaving the absolute cap alone."""
-    with patch.object(models, "TURN_LEASE", timedelta(seconds=seconds)):
-        yield
+def database_clock(start: datetime, monkeypatch: pytest.MonkeyPatch) -> dict[str, float]:
+    """Compile Django Now() at a controlled offset in seconds from the turn's start."""
+    ticks = {"db": 0.0}
+
+    def now(expression: Now, compiler: Any, connection: Any) -> Any:
+        return compiler.compile(Value(start + timedelta(seconds=ticks["db"])))
+
+    monkeypatch.setattr(Now, f"as_{connection.vendor}", now)
+    return ticks
+
+
+def wait_until(check: Callable[[], bool], timeout: float = 5) -> None:
+    """Bound the wait for a real keeper transition without guessing when it runs."""
+    end = time.monotonic() + timeout
+    while not check():
+        assert time.monotonic() < end, "Timed out waiting for a keeper transition"
+        time.sleep(0.01)
 
 
 @contextmanager

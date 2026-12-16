@@ -10,6 +10,10 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[Turn lease tests](src/angee/agents/README.md#turn-leases) control renewal and expiry.**
+  Long turns cross several lease periods without waiting for a background
+  thread to win a timing race. Worker lifecycle tests observe committed
+  renewals with the normal lease. No migration or stack re-render.
 - **A subject's owner may let its statements leave with it.** Statements stay
   retained by default, and a subject carrying them still cannot be deleted. A
   subject owner whose own hard deletion is admitted overrides
