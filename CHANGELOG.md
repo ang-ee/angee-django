@@ -10,6 +10,17 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[Job maintenance reports](src/angee/jobs/README.md#maintenance-reports).**
+  `jobs status` adds database time, beat history and in-flight counts.
+  `--report quiesced` and `--report drained=<queue> --since <time>` list
+  blockers and manual fences. Pass the current render with `--layout-from`.
+  Both reports exclude dormant READY steps on terminal runs. Live bridge
+  sessions remain visible without blocking a hold. Only a drain requires
+  valid bridge occurrence timestamps. Exit 0 describes one sample only. Keep the
+  manual checks until all workers are upgraded and `angee stack update
+  --template` has rendered the layout. Mixed versions give exit 2.
+  No migration or additional re-render after the coverage rollout.
+
 - **[Jobs status and worker coverage](src/angee/jobs/README.md#worker-coverage).**
   `python manage.py jobs status --check coverage --layout-from angee.yaml`
   verifies live workers against the applied render and exits 2 if the

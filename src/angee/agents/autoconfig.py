@@ -13,6 +13,7 @@ TURN_SWEEP_TASK = "agents.sweep_turns"
 _Settings = TypedDict(
     "_Settings",
     {
+        "ANGEE_JOB_INFLIGHT:append": dict[str, str],
         "ANGEE_JOB_KINDS:append": dict[str, str],
         "CELERY_BEAT_SCHEDULE:append": dict[str, dict[str, object]],
         "ANGEE_INFERENCE_BACKEND_CLASSES": dict[str, str],
@@ -28,6 +29,7 @@ _Settings = TypedDict(
 )
 
 SETTINGS: _Settings = {
+    "ANGEE_JOB_INFLIGHT:append": {"agents": "angee.agents.jobs.inflight"},
     "ANGEE_JOB_KINDS:append": {TURN_SWEEP_TASK: "control", RUN_SESSION_TASK: "agent"},
     "CELERY_BEAT_SCHEDULE:append": {
         TURN_SWEEP_TASK: {

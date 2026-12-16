@@ -16,6 +16,7 @@ DEFAULT_WORKFLOW_SCHEDULER = "angee.workflows_celery.delivery.CeleryScheduler"
 _LEGACY_WORKFLOW_SCHEDULER = "angee.workflows.delivery.CeleryScheduler"
 
 SETTINGS = {
+    "ANGEE_JOB_INFLIGHT:append": {"workflows_celery": "angee.workflows_celery.inflight.steps"},
     "ANGEE_JOB_KINDS:append": {
         TICK_TASK: "control",
         CANCEL_TASK: "control",

@@ -18,6 +18,11 @@ from angee.jobs.enqueue import enqueue_task
 _QUEUED_RECOVERY_SECONDS = 300
 
 
+def stale_cutoff(now: datetime) -> datetime:
+    """Oldest age threshold for replay of an unowned bridge delivery."""
+    return now - timedelta(seconds=_QUEUED_RECOVERY_SECONDS)
+
+
 def enqueue_pending_discoveries(*, now: datetime | None = None) -> int:
     """Redispatch due discovery after broker loss, worker exit, or provider throttling."""
 
@@ -52,7 +57,7 @@ def enqueue_due_bridges(*, now: datetime | None = None) -> dict[str, int]:
         raise RuntimeError("enqueue_due_bridges requires autocommit.")
 
     timestamp = now or timezone.now()
-    stale_before = timestamp - timedelta(seconds=_QUEUED_RECOVERY_SECONDS)
+    stale_before = stale_cutoff(timestamp)
     enqueued = 0
     skipped = 0
 

@@ -610,3 +610,304 @@ def probe():
     finally:
         os.kill(os.getpid(), signal.SIGTERM)
 """
+
+
+SINCE = "2026-12-16T09:25:00-04:00"
+DRAIN = ("--report", "drained=bulk", "--since", SINCE)
+QUIET = ("--report", "quiesced")
+
+
+def sample_provider(*, now, since):
+    from django.db import connection
+
+    from angee.jobs.inflight import Evidence
+    from angee.jobs.kinds import JobKind
+
+    assert connection.in_atomic_block and now.tzinfo
+    if since:
+        assert since.isoformat() == SINCE
+    return [
+        Evidence(
+            "sample.waiting",
+            frozenset({JobKind.BULK}),
+            1,
+            blocks=frozenset({"quiesced", "drained"}),
+            sample=(("parent_1", "row_1"),),
+            recovery_behind=True,
+        )
+    ]
+
+
+def failed_provider(*, now, since):
+    from django.db import DatabaseError
+
+    raise DatabaseError("SECRET-PROMPT SECRET-ERROR SECRET-PAYLOAD")
+
+
+def unknown_provider(*, now, since):
+    from angee.jobs.inflight import Evidence
+
+    return [Evidence("sample.cutoff", frozenset(), None)]
+
+
+@pytest.fixture
+def inventory(broker, settings, transactional_db):
+    broker.channel.client.hlen.return_value = 0
+    broker.channel.client.hscan.return_value = (0, {})
+    settings.ANGEE_JOB_KINDS = {"tick": "control", "integrate.sync_bridge_now": "bulk"}
+    return broker
+
+
+@pytest.mark.parametrize("args", [QUIET, DRAIN])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_advisory_reports(inventory, args, as_json, settings, tmp_path):
+    settings.ANGEE_JOB_LAYOUT = None
+    args_from_render = ("--layout-from", write_render(tmp_path, LAYOUT))
+    control = inventory.replies[1]["control@host"]
+    control["active"] = [dict(name="tick", queue="control", started=None)]
+    control["per_queue"]["control"] = dict(active=1, reserved=0, scheduled=1)
+    inventory.channel._size.side_effect = lambda q: int(q == "celery")
+    code, output = status(*args, *args_from_render, check=False, as_json=as_json)
+    assert code == 0
+    text = str(output).lower()
+    assert "no blocker observed in this sample" in text
+    assert not any(word in text for word in ("safe", "quiesced", "drained", "certified"))
+    assert "scheduled" in text and "ready" in text
+    assert "live bridge sessions keep running and are restarted by the reconciler" in text
+    for word in (
+        "django",
+        "beat",
+        *(
+            ("submissions", "approval", "workflow", "ingress", "commit")
+            if args == QUIET
+            else ("fallback", "restoration", "3600", "sweep", SINCE.lower())
+        ),
+    ):
+        assert word in text
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_live_session_only_blocks_its_own_drain(inventory, settings, named):
+    settings.ANGEE_JOB_KINDS = {"integrate.run_bridge_session": "live"}
+    settings.ANGEE_JOB_EXPLICIT_QUEUES = {"live": f"{__name__}.live"}
+    settings.ANGEE_JOB_LAYOUT = LAYOUT + ";live=threads:live-session"
+    inventory.replies = replies(settings.ANGEE_JOB_LAYOUT)
+    worker = inventory.replies[-1]["live@host"]
+    worker["per_queue"]["live-session"] = dict(active=1, reserved=int(not named), scheduled=0)
+    if named:
+        worker["active"] = [dict(name="integrate.run_bridge_session", queue="live-session", started=None)]
+    code, data = status(*QUIET, check=False)
+    assert code == 0 and not data["blockers"]
+    if named:
+        assert "integrate.run_bridge_session" in str(data["workers"])
+    assert status("--report", "drained=live-session", "--since", SINCE, check=False)[0] == 1
+
+
+@pytest.mark.parametrize(
+    "case", ["ready", "unacked", "active", "reserved", "scheduled", "local_route", "worker_route", "domain"]
+)
+def test_drain_blockers(inventory, case, settings):
+    worker = inventory.replies[0]["worker@host"]
+    if case == "ready":
+        inventory.channel._size.side_effect = lambda q: int(q == "bulk")
+    if case == "unacked":
+        inventory.channel.client.hlen.return_value = 1
+        inventory.channel.client.hscan.return_value = (0, {b"tag": b'[{"body":"SECRET-PAYLOAD"},"","bulk"]'})
+    if case in ("active", "reserved", "scheduled"):
+        counts = dict(active=0, reserved=0, scheduled=0)
+        counts[case] = 1
+        worker["per_queue"]["bulk"] = counts
+        if case == "active":
+            worker["active"] = [dict(name="integrate.sync_bridge_now", queue="bulk", started=None)]
+    if case == "local_route":
+        settings.ANGEE_BULK_QUEUE = "bulk"
+    if case == "worker_route":
+        worker["routing"]["bulk"] = "bulk"
+    if case == "domain":
+        settings.ANGEE_JOB_INFLIGHT = {"probe": f"{__name__}.sample_provider"}
+    code, data = status(*DRAIN, check=False)
+    assert code == 1 and data["blockers"] and data["fences"]
+    assert status("--report", "drained=agents", "--since", SINCE, check=False)[0] == 0
+
+
+@pytest.mark.parametrize("case", ["active", "reserved", "domain"])
+def test_quiesce_blockers(inventory, settings, case):
+    worker = inventory.replies[0]["worker@host"]
+    if case == "domain":
+        settings.ANGEE_JOB_INFLIGHT = {"probe": f"{__name__}.sample_provider"}
+    else:
+        worker["per_queue"]["bulk"] = dict(active=int(case == "active"), reserved=int(case == "reserved"), scheduled=0)
+        if case == "active":
+            worker["active"] = [dict(name="integrate.sync_bridge_now", queue="bulk", started=None)]
+    code, data = status(*QUIET, check=False)
+    assert code == 1 and data["blockers"] and data["fences"]
+
+
+@pytest.mark.parametrize("args", [QUIET, DRAIN])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "older",
+        "missing",
+        "duplicate",
+        "extra",
+        "malformed",
+        "error",
+        "layout",
+        "broker",
+        "scan",
+        "provider",
+        "count",
+        "budget",
+        "deadline",
+        "unattributed",
+    ],
+)
+def test_report_unknown_wins(inventory, settings, case, args):
+    inventory.channel._size.return_value = 1
+    if case == "older":
+        inventory.replies[0] = {"old": {"error": "KeyError('angee_jobs')"}}
+    if case == "missing":
+        inventory.replies.pop()
+    if case == "duplicate":
+        inventory.replies.append(inventory.replies[0])
+    if case == "extra":
+        inventory.replies.extend(replies("extra=threads:control"))
+    if case == "malformed":
+        inventory.replies.append({"bad": {"args": "SECRET-REPLY"}})
+    if case == "error":
+        inventory.replies.append({"bad": {"v": 1, "error": "SECRET-ERROR"}})
+    if case == "layout":
+        settings.ANGEE_JOB_LAYOUT = None
+    if case == "broker":
+        inventory.connect.side_effect = RuntimeError(URL)
+    if case == "scan":
+        inventory.channel.client.hscan.return_value = (1, {})
+    if case == "unattributed":
+        inventory.replies[0]["worker@host"]["per_queue"]["?"] = dict(active=1, reserved=0, scheduled=0)
+    if case in ("provider", "count", "budget"):
+        path = "unknown_provider" if case == "count" else "failed_provider"
+        settings.ANGEE_JOB_INFLIGHT = {"bad": f"{__name__}.{path}", "good": f"{__name__}.sample_provider"}
+        if case == "budget":
+            args = (*args, "--timeout", "2")
+    if case == "deadline":
+        args = (*args, "--timeout", "0.000001")
+    for render in (True, False):
+        code, data = status(*args, check=False, as_json=render)
+        assert code == 2 and "no blocker observed" not in str(data)
+        if case == "older":
+            assert "unobservable" in str(data) and "control@host" in str(data)
+        if case == "provider":
+            assert "DatabaseError" in str(data) and "row_1" in str(data)
+        if case == "budget":
+            assert "DatabaseError" not in str(data) and "row_1" not in str(data)
+
+
+@pytest.mark.parametrize("args", [(), ("--since", "2026-12-16T10:00:00"), ("--since", "SECRET-PAYLOAD")])
+def test_switch_time_required(inventory, args):
+    code, data = status("--report", "drained=bulk", *args, check=False)
+    assert code == 2 and ("offset" if args else "switch time is required") in str(data)
+
+
+def test_unmeasured_queue(inventory):
+    assert status("--report", "drained=unlisted", "--since", SINCE, check=False)[0] == 2
+
+
+def test_plain_provider_diagnostics(inventory, settings):
+    settings.ANGEE_JOB_INFLIGHT = {"sample": f"{__name__}.sample_provider", "bad": f"{__name__}.failed_provider"}
+    for render in (True, False):
+        code, data = status(check=False, as_json=render)
+        assert code == 0
+        for word in ("sample.waiting", "row_1", "recovery_behind", "DatabaseError"):
+            assert word in str(data)
+    assert status()[0] == 0
+
+
+@pytest.mark.django_db(transaction=True)
+def test_beat_heuristic_and_database_clock(broker, settings):
+    from datetime import datetime, timedelta
+
+    from django.utils import timezone
+    from django_celery_beat.models import IntervalSchedule, PeriodicTask
+
+    settings.ANGEE_JOB_KINDS = {"tick": "control"}
+    settings.CELERY_BEAT_SCHEDULE = {key: dict(task="tick", schedule=15.0) for key in ("none", "off", "never", "old")}
+    interval = IntervalSchedule.objects.create(every=15, period="seconds")
+    for key in ("off", "never", "old"):
+        PeriodicTask.objects.create(
+            name=key,
+            task="tick",
+            interval=interval,
+            enabled=key != "off",
+            last_run_at=timezone.now() - timedelta(seconds=300) if key == "old" else None,
+        )
+    code, data = status(check=False)
+    assert code == 0 and datetime.fromisoformat(data["database_time"]).tzinfo
+    assert "beat_stale" in str(data["findings"])
+    for word in ("missing", "disabled", "never run", "last recorded scheduling attempt"):
+        assert word in str(data["beat"])
+    assert status(*QUIET, check=False)[0] == 0
+
+
+def locked_provider(*, now, since):
+    from django.db import OperationalError, connection
+    from django_celery_beat.models import IntervalSchedule
+
+    from angee.base.transactions import QUERY_CANCELED, sqlstate
+
+    assert connection.in_atomic_block
+    try:
+        IntervalSchedule.objects.select_for_update().get(every=321)
+    except OperationalError as error:
+        assert sqlstate(error) == QUERY_CANCELED
+        raise
+    return []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_provider_statement_timeout(broker, settings):
+    from django.db import connection, transaction
+    from django_celery_beat.models import IntervalSchedule
+
+    if connection.vendor != "postgresql":
+        pytest.skip("PostgreSQL transaction-local statement timeout")
+    settings.ANGEE_JOB_INFLIGHT = {"a": f"{__name__}.locked_provider", "b": f"{__name__}.sample_provider"}
+    row = IntervalSchedule.objects.create(every=321, period="seconds")
+    with transaction.atomic():
+        IntervalSchedule.objects.select_for_update().get(pk=row.pk)
+        start = time.monotonic()
+        code, data = status(*QUIET, check=False)
+        assert 1.8 <= time.monotonic() - start < 6
+    assert code == 2 and "OperationalError" in str(data) and "row_1" in str(data)
+
+
+@pytest.mark.parametrize("case", ["inconsistent", "missing_key", "bad_provider", "beat_error"])
+def test_partial_evidence_cannot_look_clean(inventory, settings, case, monkeypatch):
+    from angee.jobs import inflight
+
+    worker = inventory.replies[0]["worker@host"]
+    if case == "inconsistent":
+        worker["active"] = [dict(name="task", queue="bulk", started=None)]
+    if case == "missing_key":
+        worker["per_queue"]["?"] = dict(active=0, reserved=1, scheduled=0)
+    if case == "bad_provider":
+        settings.ANGEE_JOB_INFLIGHT = {"bad": f"{__name__}.invalid_provider"}
+    if case == "beat_error":
+        monkeypatch.setattr(inflight, "beat_sample", Mock(side_effect=RuntimeError("SECRET-PAYLOAD")))
+    code, data = status(*DRAIN, check=False)
+    if case == "beat_error":
+        assert code == 0 and data["database_time"] and "RuntimeError" in str(data["findings"])
+    else:
+        assert code == 2 and data["fences"]
+
+
+def invalid_provider(*, now, since):
+    return ["SECRET-PAYLOAD"]
+
+
+def test_beat_clock_cost(inventory, django_assert_num_queries):
+    from angee.jobs.inflight import beat_sample
+
+    with django_assert_num_queries(1):
+        now, entries = beat_sample()
+    assert now.tzinfo and entries == {}
