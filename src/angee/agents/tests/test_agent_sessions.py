@@ -210,6 +210,23 @@ def test_post_retains_each_messages_context_without_inheriting_the_session(sessi
     assert session.title == "First"
 
 
+def test_a_turn_inherits_the_view_its_conversation_last_attached(session: AgentSession) -> None:
+    """A prompt without a view takes the latest earlier one; a newer attachment replaces it."""
+
+    agents_view = {"kind": "list", "type": "agents/agent"}
+    record_view = {"kind": "record", "type": "agents/agent", "sqid": str(session.agent.sqid)}
+    unattached = session.post("Before any view", actor=session.user)
+    first = session.post("First", context=agents_view, actor=session.user)
+    inherited = session.post("Second", actor=session.user)
+    replaced = session.post("Third", context=record_view, actor=session.user)
+    latest = session.post("Fourth", actor=session.user)
+
+    assert unattached.view_in_effect() == {}
+    assert first.view_in_effect() == inherited.view_in_effect() == agents_view
+    assert replaced.view_in_effect() == latest.view_in_effect() == record_view
+    assert inherited.context == {}
+
+
 def test_admin_post_retains_the_poster_instead_of_the_session_user(session: AgentSession) -> None:
     """The post permission's admin arm admits a poster distinct from the session's user."""
 

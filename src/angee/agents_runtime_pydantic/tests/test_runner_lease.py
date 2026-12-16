@@ -246,7 +246,7 @@ def test_stop_during_preparation_starts_no_next_phase(execution, session, phase,
         if name == phase:
             execution.apply_renewal(models.Renewal.STOP_REQUESTED, None, began=monotonic())
 
-    def catalogue(active, emit):
+    def catalogue(active, emit, view=None):
         visit("catalogue")
         return []
 
@@ -340,7 +340,7 @@ def test_stop_during_credential_reread_starts_no_exchange(execution, session):
 
 def test_expired_work_during_catalogue_starts_no_model_binding(execution, session):
     with (
-        patch.object(runner, "toolsets_for_session", side_effect=lambda *args: sleep(0.25)) as catalogue,
+        patch.object(runner, "toolsets_for_session", side_effect=lambda *args, **kwargs: sleep(0.25)) as catalogue,
         patch.object(session.agent, "inference_model", return_value=TestModel()) as bind,
         pytest.raises(TimeoutError),
     ):

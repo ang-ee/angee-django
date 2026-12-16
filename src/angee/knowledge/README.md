@@ -19,7 +19,9 @@ and return a `RetrievalResult` containing actor-scoped `hits` and visible
 `failures`. The bound vault's `retrieval.search` uses the same contract.
 An unscoped search covers the first 100 readable vaults in name and id order.
 Page through `list_vaults` with `limit` and `offset`, then pass a vault id to
-`search_pages` or `search_passages` to search other vaults.
+`search_pages` or `search_passages` to search other vaults. An agent
+conversation attached to an open vault searches that vault when the call names
+none (`GraphQLTool.view_defaults`); a named vault always wins.
 `search_pages` preserves its page projection; `search_passages` exposes the full
 result through GraphQL and MCP, including degradation when a provider arm fails.
 The optional pgvector addon supplies hybrid passage, link and graph retrieval;
@@ -116,7 +118,11 @@ uses `RecordReferenceRow` for bounded labels and registered record links.
 
 The body uses the existing `markdown.editor` widget and shared Markdown renderer.
 The navigator composes `CollectionTreeView` for server-scoped roots, lazy child
-pages, search and paging. Direct record reads stay independent of that navigator;
+pages, search and paging. The wiki opens each vault at its own route,
+`/knowledge/vaults/<vault>` (`knowledge.vault`, a child of the wiki route that
+declares `recordModel`), and lands there from `/knowledge`; the page stays
+mounted across vault and page routes, and the chatter attaches the open vault
+as a `knowledge/vault` record. A mounted collection keeps its own route. Direct record reads stay independent of that navigator;
 readable ancestors reveal the path without exposing hidden parent labels. The
 record pager replays the same branch, order and filter through native route context.
 The existing **New** menu owns Page, Folder and Subpage creation; child lists

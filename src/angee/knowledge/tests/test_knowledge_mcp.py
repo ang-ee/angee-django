@@ -27,7 +27,7 @@ from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
-from angee.mcp.graphql import DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT
+from angee.mcp.graphql import DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT, view_default_arguments
 from angee.mcp.protocol import PUBLIC_SOURCES_META, WRITTEN_RECORDS_META
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
 from angee.provenance.evidence import EvidenceReference, readable_evidence
@@ -141,6 +141,22 @@ def test_search_pages_passes_named_arguments() -> None:
     )
     # A list operation projects its rows under ``result``.
     assert set(tool.output_schema["properties"]) == {"result"}
+
+
+@pytest.mark.usefixtures("knowledge_discovery")
+def test_searches_default_to_the_viewed_vault() -> None:
+    """Both searches take the viewed vault when they name none; a named vault or another record wins."""
+
+    tools = _registered_tools()
+    viewed = {"kind": "record", "type": "knowledge/vault", "sqid": "vlt_viewed"}
+    for name in ("search_pages", "search_passages"):
+        tool = tools[name]
+        assert tool.meta["angee"]["view_defaults"] == {"vault": "knowledge/vault"}
+        assert view_default_arguments(tool, {"query": "q"}, viewed) == {"query": "q", "vault": "vlt_viewed"}
+        assert view_default_arguments(tool, {"query": "q", "vault": "vlt_named"}, viewed)["vault"] == "vlt_named"
+        page = {"kind": "record", "type": "knowledge/page", "sqid": "pg_open"}
+        assert view_default_arguments(tool, {"query": "q"}, page) == {"query": "q"}
+    assert "view_defaults" not in tools["read_page"].meta["angee"]
 
 
 @pytest.mark.usefixtures("knowledge_discovery")

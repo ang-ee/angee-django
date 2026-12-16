@@ -404,6 +404,39 @@ def test_restricted_history_retains_native_dialogue_and_paired_tool_ids(
     assert all("omitted from replay" in part.content for part in returns)
 
 
+def test_tools_receive_the_view_the_conversation_last_attached(
+    settings: Any, monkeypatch: pytest.MonkeyPatch, capture_tasks: list[Any],
+) -> None:
+    """A later prompt without its own view still runs its tools against the conversation's attached view."""
+
+    del capture_tasks
+    owner = create_user("restricted-view-owner")
+    agent, _model = _chat(settings, owner=owner)
+    session = AgentSession.objects.start(agent, actor=owner, user=owner, context={})
+    views: list[Any] = []
+
+    def toolsets(_selected: Any, _execution: Any, view: Any = None) -> list[Any]:
+        views.append(view)
+        return []
+
+    monkeypatch.setattr(runner_module, "toolsets_for_session", toolsets)
+    monkeypatch.setattr(
+        Agent, "inference_model",
+        lambda _agent, _model: FunctionModel(lambda _messages, _info: ModelResponse(parts=[TextPart("Done.")])),
+    )
+    viewed = {"kind": "record", "type": "agents/agent", "sqid": str(agent.sqid)}
+    first = session.post("With the view", context=viewed, actor=owner)
+    run_session.run(session.pk)
+    second = session.post("Without one", actor=owner)
+    run_session.run(session.pk)
+
+    with system_context(reason="test restricted view inheritance"):
+        first.refresh_from_db()
+        second.refresh_from_db()
+        assert (first.status, second.status) == (TurnStatus.COMPLETED, TurnStatus.COMPLETED), second.error
+    assert views == [viewed, viewed]
+
+
 def test_restricted_history_marks_oversized_dialogue_and_refuses_an_overbudget_current_question(
     settings: Any, monkeypatch: pytest.MonkeyPatch, capture_tasks: list[Any],
 ) -> None:
@@ -417,7 +450,7 @@ def test_restricted_history_marks_oversized_dialogue_and_refuses_an_overbudget_c
         requests.append(list(messages))
         return ModelResponse(parts=[TextPart("A short answer.")])
 
-    monkeypatch.setattr(runner_module, "toolsets_for_session", lambda selected, execution: [])
+    monkeypatch.setattr(runner_module, "toolsets_for_session", lambda selected, execution, view=None: [])
     monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(respond))
     accepted = session.post("é" * 24_000, actor=owner)
     run_session.run(session.pk)

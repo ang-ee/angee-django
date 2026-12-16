@@ -86,6 +86,7 @@ class DataResourcePolicy:
     record_representation: str | None = None
     record_search_fields: tuple[str, ...] | None = None
     context_fields: tuple[str, ...] | None = None
+    summary_fields: tuple[str, ...] | None = None
     public_id_field: str | None = None
     subject_field: str | None = None
     row_model: str | None = None
@@ -294,6 +295,7 @@ def finalize_data_resources(
             ),
             record_search_fields=_single_sequence(model_label, contributions, "record_search_fields"),
             context_fields=_single_sequence(model_label, contributions, "context_fields"),
+            summary_fields=_single_sequence(model_label, contributions, "summary_fields"),
             public_id_field=cast(
                 str,
                 _single_policy_value(model_label, contributions, "public_id_field") or PUBLIC_ID_FIELD_NAME,
@@ -466,6 +468,7 @@ def _finalize_data_resource(
     record_representation: str | None = None,
     record_search_fields: tuple[str, ...] = (),
     context_fields: tuple[str, ...] = (),
+    summary_fields: tuple[str, ...] = (),
     model_label: str | None = None,
     public_id_field: str = PUBLIC_ID_FIELD_NAME,
     subject_field: str | None = None,
@@ -499,6 +502,7 @@ def _finalize_data_resource(
     group_by_fields = _require_unique(exposed_model_label, "group axis", group_by_fields)
     record_search_fields = _require_unique(exposed_model_label, "search field", record_search_fields)
     context_fields = _require_unique(exposed_model_label, "context field", context_fields)
+    summary_fields = _require_unique(exposed_model_label, "summary field", summary_fields)
     label_axes = _relation_label_axes(model, group_by_fields) if model is not None else {}
     if model is not None and order_fields and not default_sort:
         default_sort = _default_sort(model, order_fields)
@@ -635,11 +639,20 @@ def _finalize_data_resource(
         declared=record_search_fields,
         query=query,
     )
-    active_context_fields = _validated_context_fields(
+    active_context_fields = _validated_readable_fields(
         model_label=exposed_model_label,
+        fact="context_fields",
         graphql_schema=graphql_schema,
         node_name=type_names.node,
         declared=context_fields,
+        fields=active_fields,
+    )
+    active_summary_fields = _validated_readable_fields(
+        model_label=exposed_model_label,
+        fact="summary_fields",
+        graphql_schema=graphql_schema,
+        node_name=type_names.node,
+        declared=summary_fields,
         fields=active_fields,
     )
     return data_contract.DataResourceMetadata(
@@ -657,6 +670,7 @@ def _finalize_data_resource(
         record_representation=active_record_representation,
         record_search_fields=active_record_search_fields,
         context_fields=active_context_fields,
+        summary_fields=active_summary_fields,
         subject_field=active_subject_field,
         subtitle=active_subtitle,
         impl_fields=_impl_fields(model, active_fields),
@@ -676,28 +690,29 @@ def _finalize_data_resource(
     )
 
 
-def _validated_context_fields(
+def _validated_readable_fields(
     *,
     model_label: str,
+    fact: str,
     graphql_schema: GraphQLSchema,
     node_name: str | None,
     declared: tuple[str, ...],
     fields: tuple[data_contract.DataResourceFieldMetadata, ...],
 ) -> tuple[str, ...]:
-    """Resolve header facts against the final readable node surface."""
+    """Resolve a declared field list (header facts, row summaries) against the final readable node surface."""
 
     if not declared:
         return ()
     if node_name is None:
         raise ImproperlyConfigured(
-            f"resource metadata for {model_label} declares context_fields without a node type."
+            f"resource metadata for {model_label} declares {fact} without a node type."
         )
     resolved = final_wire_field_names(graphql_schema, node_name, declared)
     readable = {field.name for field in fields if field.readable}
     unavailable = tuple(name for name in resolved if name not in readable)
     if unavailable:
         raise ImproperlyConfigured(
-            f"resource metadata for {model_label} declares unreadable context_fields {unavailable!r}."
+            f"resource metadata for {model_label} declares unreadable {fact} {unavailable!r}."
         )
     return resolved
 

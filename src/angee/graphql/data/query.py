@@ -81,6 +81,15 @@ _QUERY_OPERATORS = (
 )
 
 
+def hasura_comparison_operator(name: str) -> str:
+    """Return the Hasura comparison spelling of one canonical filter operator, such as ``inList`` → ``_in``."""
+
+    for canonical, wire, _lookup in _QUERY_OPERATORS:
+        if canonical == name:
+            return wire
+    raise KeyError(f"Unknown canonical filter operator {name!r}.")
+
+
 @dataclass(frozen=True)
 class ResourceQueryProjection:
     """Schema-bound owner of final query field, identity and axis projections."""
