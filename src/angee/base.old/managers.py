@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from importlib import import_module
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from django.db import models
 from rebac.managers import RebacManager
@@ -11,9 +10,6 @@ from rebac.managers import RebacManager
 from angee.base.locks import AdvisoryLock
 from angee.base.models.trash import TrashQuerySet
 from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet
-
-if TYPE_CHECKING:
-    from angee.base.models.merge import MergeableUnscopedManager as MergeableUnscopedManager
 
 _AngeeManagerBase = RebacManager.from_queryset(AngeeQuerySet)
 
@@ -57,11 +53,3 @@ class AngeeUnscopedManager[T: models.Model](_AngeeUnscopedManagerBase[T]):
     """Manager backed by :class:`AngeeUnscopedQuerySet`."""
 
     model: type[T]
-
-
-def __getattr__(name: str) -> Any:
-    """Resolve the historical manager without loading merge while AngeeModel is built."""
-
-    if name == "MergeableUnscopedManager":
-        return import_module("angee.base.models.merge").MergeableUnscopedManager
-    raise AttributeError(name)

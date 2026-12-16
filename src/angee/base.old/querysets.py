@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from importlib import import_module
 from itertools import batched
-from typing import TYPE_CHECKING, Any, Self, TypeVar, cast, overload
+from typing import Any, Self, TypeVar, cast, overload
 
 from django.core.exceptions import EmptyResultSet, ImproperlyConfigured
 from django.db import connection, models
@@ -22,12 +21,6 @@ from rebac.watch import by_key as native_by_key
 from angee.base.models.identity import instance_from_public_id
 from angee.base.models.parent_access import ParentAccessQuerySet
 from angee.base.models.rules import PersistenceRulesQuerySet
-
-if TYPE_CHECKING:
-    from angee.base.models.merge import MergeableQuerySet as MergeableQuerySet
-    from angee.base.models.merge import MergeableUnscopedQuerySet as MergeableUnscopedQuerySet
-    from angee.base.models.persistence import ClosedUpdateQuerySet as ClosedUpdateQuerySet
-    from angee.base.models.persistence import OwnerDeleteQuerySet as OwnerDeleteQuerySet
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
 _QuerySetT = TypeVar("_QuerySetT", bound=models.QuerySet[Any])
@@ -340,13 +333,3 @@ class AngeeUnscopedQuerySet(
         """
 
         return self
-
-
-def __getattr__(name: str) -> Any:
-    """Keep historical imports without loading model owners during manager construction."""
-
-    if name in {"MergeableQuerySet", "MergeableUnscopedQuerySet"}:
-        return getattr(import_module("angee.base.models.merge"), name)
-    if name in {"ClosedUpdateQuerySet", "OwnerDeleteQuerySet"}:
-        return getattr(import_module("angee.base.models.persistence"), name)
-    raise AttributeError(name)
