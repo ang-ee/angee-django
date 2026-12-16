@@ -1,8 +1,21 @@
 // @rebac_package: extcontrib
-// @rebac_schema_revision: 6
+// @rebac_schema_revision: 7
 use typechecking
 
 definition extcontrib/claimed {
+    relation admin: angee/role // rebac:const=admin
+    relation reader: auth/user
+    relation writer: auth/user
+
+    permission comment = read
+    permission create = admin->member
+    permission delete = admin->member
+    permission manage = write
+    permission read = ((reader + writer) + admin->member)
+    permission write = (writer + admin->member)
+}
+
+definition extcontrib/disposable {
     relation admin: angee/role // rebac:const=admin
     relation reader: auth/user
     relation writer: auth/user

@@ -23,6 +23,7 @@ from angee.agents.runners import TurnOutcome
 from angee.agents.testing import drivers
 from angee.agents.testing.drivers import runner as runner  # noqa: F401 - shared provider fixture
 from angee.agents.testing.drivers import update_chunk
+from angee.base import serialization
 from angee.base.models.rules import lock_binding_targets
 from angee.base.serialization import canonical_json
 from angee.graphql import publishing
@@ -147,6 +148,21 @@ def test_permanent_error_in_settlement_falls_back_to_content_free_failure(sessio
     with drivers.fail_once(AgentSession, "_finish_turn", DataError, after=False):
         sessions.run_next_turn(session.pk)
     check_unsaved(session, queued, runner, capture_tasks, usage=runner.outcome.usage)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_denied_append_outranks_shutdown_even_on_settlement_recovery(session, queued, runner, monkeypatch):
+    def deny(claim, pending, *, opening=None):
+        sessions.keeper.drain()
+        return models.JournalResult.DENIED
+
+    monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 0)
+    monkeypatch.setattr(AgentTurn, "append_journal", deny)
+    with drivers.live_keeper(renew=5), drivers.fail_once(AgentSession, "_finish_turn", DataError, after=False):
+        sessions.run_next_turn(session.pk)
+    first, _ = queued
+    first.refresh_from_db()
+    assert first.error == protocol.TURN_ACCESS_LOST_MESSAGE
 
 
 @pytest.mark.django_db(transaction=True)
@@ -361,7 +377,7 @@ def test_claim_stamps_started_and_deadline_in_database_time(session, transport):
     claim = drivers.claim(session)
     turn.refresh_from_db()
     assert turn.attempt == claim.attempt == 1 and turn.claim_token == claim.token
-    assert turn.deadline_at - turn.started_at == models.task_claim_lease()
+    assert turn.deadline_at - turn.started_at == min(models.TURN_LEASE, models.task_claim_lease())
     assert str(claim.token) not in repr(claim)
     change = transport[-1]
     assert set(change.changed_values) == {"status", "error", "updated_at"}
@@ -438,7 +454,7 @@ def test_conflicting_overlap_is_refused_and_discarded(session, monkeypatch):
     turn = session.post("Conflict")
     claim = drivers.claim(session)
     assert drivers.append(claim, {"n": 1}) is models.JournalResult.RUNNING
-    execution = sessions.TurnExecution(claim)
+    execution = sessions.TurnExecution(claim, started=monotonic())
     with actor_context(claim.principal):
         execution({"n": 2})
         monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 0)
@@ -447,19 +463,87 @@ def test_conflicting_overlap_is_refused_and_discarded(session, monkeypatch):
         with pytest.raises(runners.TurnStopped, match="conflict") as latched:
             execution({"n": 4})
         assert latched.value is stopped.value
-    assert execution.finish().journal is None
+    assert execution.finish(wait=0).journal is None
     assert session.settle_turn(claim, stopped=stopped.value) is models.SettleResult.SETTLED
     turn.refresh_from_db()
     assert turn.status == TurnStatus.FAILED and turn.error == protocol.TURN_PROGRESS_UNSAVED_MESSAGE
     assert turn.updates == [{"n": 1}]
 
 
+def shutdown_cause(claim):
+    execution = sessions.TurnExecution(claim, started=monotonic())
+    execution.interrupt("shutdown")
+    stopped = execution.finish().stopped
+    assert stopped.reason == "shutdown"
+    return stopped
+
+
 @pytest.mark.django_db(transaction=True)
-def test_final_batch_conflict_fails_and_keeps_usage(session, queued, capture_tasks, runner):
+def test_shutdown_during_unconfirmed_opening(session, queued, runner, monkeypatch):
+    def unconfirmed(claim, pending, *, opening=None):
+        sessions.keeper.drain()
+        raise models.OpeningCommitUnconfirmed
+
+    def open_tool(active, running, emit):
+        emit.open_call("call", title="test", raw_input={})
+
+    monkeypatch.setattr(AgentTurn, "append_journal", unconfirmed)
+    runner.during_turn = open_tool
+    with drivers.live_keeper(renew=5):
+        sessions.run_next_turn(session.pk)
+    first, _ = queued
+    first.refresh_from_db()
+    assert first.status == TurnStatus.FAILED and first.error == protocol.TURN_PROGRESS_UNSAVED_MESSAGE
+
+
+@pytest.mark.parametrize("shutdown_first", [True, False])
+@pytest.mark.parametrize(
+    "rejection", [models.JournalResult.CONFLICT, models.JournalResult.UNSAVED, models.JournalResult.DENIED]
+)
+@pytest.mark.django_db(transaction=True)
+def test_shutdown_and_rejected_append(session, queued, runner, monkeypatch, shutdown_first, rejection):
+    first, _ = queued
+    executions = []
+
+    def reject(claim, pending, *, opening=None):
+        if shutdown_first:
+            sessions.keeper.drain()
+        return rejection
+
+    def write(active, running, emit):
+        executions.append(emit)
+        try:
+            emit(update_chunk("In flight"))
+        finally:
+            if not shutdown_first:
+                sessions.keeper.drain()
+
+    monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 0)
+    monkeypatch.setattr(AgentTurn, "append_journal", reject)
+    runner.during_turn = write
+    with drivers.live_keeper(renew=5):
+        sessions.run_next_turn(session.pk)
+    first.refresh_from_db()
+    assert first.status == TurnStatus.FAILED
+    assert first.error == (
+        protocol.TURN_ACCESS_LOST_MESSAGE
+        if rejection is models.JournalResult.DENIED
+        else protocol.TURN_PROGRESS_UNSAVED_MESSAGE
+    )
+    assert first.usage == runner.outcome.usage and not first.updates
+    finish = executions[0].finish()
+    assert finish.stopped.reason == ("shutdown" if shutdown_first else rejection.value)
+    assert finish.rejection is rejection
+
+
+@pytest.mark.parametrize("shutdown", [False, True])
+@pytest.mark.django_db(transaction=True)
+def test_final_batch_conflict_fails_and_keeps_usage(session, queued, capture_tasks, runner, shutdown):
     first, _ = queued
     claim = drivers.claim(session)
     assert drivers.append(claim, {"n": 1}) is models.JournalResult.RUNNING
-    result = session.settle_turn(claim, runner.outcome, journal=batch({"n": 2}, {"n": 3}))
+    stopped = shutdown_cause(claim) if shutdown else None
+    result = session.settle_turn(claim, runner.outcome, stopped=stopped, journal=batch({"n": 2}, {"n": 3}))
     assert result is models.SettleResult.SETTLED
     first.refresh_from_db()
     assert first.status == TurnStatus.FAILED and first.error == protocol.TURN_PROGRESS_UNSAVED_MESSAGE
@@ -469,15 +553,18 @@ def test_final_batch_conflict_fails_and_keeps_usage(session, queued, capture_tas
     assert [name for name, _ in capture_tasks] == ["agents.run_session"]
 
 
+@pytest.mark.parametrize("shutdown", [False, True])
 @pytest.mark.parametrize("missing", [False, True])
-def test_principal_change_denies_and_releases(session, runner, missing):
+def test_principal_change_denies_and_releases(session, runner, missing, shutdown):
     turn = session.post("Grant changed")
     claim = drivers.claim(session)
     with system_context(reason="fixtures.load"):
         Agent.objects.filter(pk=session.agent_id).update(user=None if missing else session.user)
     with actor_context(claim.principal):
         assert AgentTurn.append_journal(claim, batch({"n": 1})) is models.JournalResult.DENIED
-    assert session.settle_turn(claim, runner.outcome, journal=batch({"n": 2})) is models.SettleResult.SETTLED
+    stopped = shutdown_cause(claim) if shutdown else None
+    result = session.settle_turn(claim, runner.outcome, stopped=stopped, journal=batch({"n": 2}))
+    assert result is models.SettleResult.SETTLED
     turn.refresh_from_db()
     assert turn.status == TurnStatus.FAILED and turn.error == protocol.TURN_ACCESS_LOST_MESSAGE
     assert turn.updates == [] and turn.text == "" and not session.replay_state
@@ -515,7 +602,7 @@ def test_mutating_an_emitted_dict_changes_nothing(session, runner):
 def during_flush(session, monkeypatch):
     session.post("Concurrent emits")
     claim = drivers.claim(session)
-    execution = sessions.TurnExecution(claim)
+    execution = sessions.TurnExecution(claim, started=monotonic())
     monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 0)
     with actor_context(claim.principal):
         yield execution
@@ -536,14 +623,14 @@ def test_one_flush_owner_and_exact_prefix_acknowledgement(during_flush, monkeypa
     monkeypatch.setattr(AgentTurn, "append_journal", persist)
     execution({"n": 1})
     assert calls == [batch({"n": 1})]
-    final = execution.finish().journal
+    final = execution.finish(wait=0).journal
     assert final == batch({"n": 2}, start=1)
     claim = execution.claim
     result = claim.turn.session.settle_turn(claim, TurnOutcome(kind="completed"), journal=final)
     assert result is models.SettleResult.SETTLED
     claim.turn.refresh_from_db()
     assert claim.turn.updates == [{"n": 1}, {"n": 2}]
-    with pytest.raises(runners.TurnStopped, match="lost"):
+    with pytest.raises(RuntimeError, match="closed"):
         execution({"n": 3})
 
 
@@ -552,7 +639,9 @@ def test_final_batch_refuses_to_race_a_flush(during_flush, monkeypatch):
     append = AgentTurn.append_journal
 
     def persist(claim, pending, *, opening=None):
-        finish = execution.finish()
+        with pytest.raises(RuntimeError, match="race"):
+            execution.finish(wait=0)
+        finish = execution.finish(wait=0)
         assert finish.stopped.reason == "unsaved" and finish.journal is None
         return append(claim, pending, opening=opening)
 
@@ -561,8 +650,9 @@ def test_final_batch_refuses_to_race_a_flush(during_flush, monkeypatch):
         execution({"n": 1})
 
 
+@pytest.mark.parametrize("shutdown", [False, True])
 @pytest.mark.django_db(transaction=True)
-def test_runner_returning_during_flush_releases_the_slot(session, queued, runner, capture_tasks, monkeypatch):
+def test_runner_returning_during_flush_releases_the_slot(session, queued, runner, capture_tasks, monkeypatch, shutdown):
     monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 0)
     append = AgentTurn.append_journal
     entered, release = Event(), Event()
@@ -579,6 +669,8 @@ def test_runner_returning_during_flush_releases_the_slot(session, queued, runner
     def return_during_flush(active, running, emit):
         emissions.append(pool.submit(copy_context().run, emit, update_chunk("Late")))
         assert entered.wait(timeout=5)
+        if shutdown:
+            emit.interrupt("shutdown")
 
     monkeypatch.setattr(AgentTurn, "append_journal", delayed_append)
     runner.during_turn = return_during_flush
@@ -615,12 +707,15 @@ def test_measurements_are_logged_per_flush_and_settlement(session, runner, monke
 
     runner.during_turn = emit_two
     sessions.run_next_turn(session.pk)
-    flush, settled = [record for record in caplog.records if record.name == JOURNAL]
-    assert flush.turn == settled.turn == turn.pk and flush.attempt == settled.attempt == 1
-    assert flush.items == 1 and flush.bytes == len(canonical_json(items[0]).encode())
+    flush, bounds, settled = [record for record in caplog.records if record.name == JOURNAL]
+    assert flush.turn == bounds.turn == settled.turn == turn.pk
+    assert flush.attempt == bounds.attempt == settled.attempt == 1
+    assert flush.items == 1 and flush.bytes == bounds.acknowledged_bytes == 13
     assert flush.duration_ms >= 0 and flush.result == "running"
+    assert bounds.message == "Agent turn journal bounds"
+    assert bounds.frozen_bytes == serialization.jsonb_text_size(items[1]) + 2
     assert settled.result == "settled" and settled.content is True
-    assert settled.bytes == len(canonical_json(items).encode())
+    assert settled.bytes == serialization.jsonb_text_size(items)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -641,7 +736,7 @@ def test_permanent_append_error_discards_the_rejected_batch(during_flush):
         pytest.raises(runners.TurnStopped, match="unsaved"),
     ):
         execution({"n": 1})
-    assert execution.finish().journal is None
+    assert execution.finish(wait=0).journal is None
     execution.claim.turn.refresh_from_db()
     assert execution.claim.turn.updates == []
 

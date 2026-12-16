@@ -3,29 +3,40 @@
 from __future__ import annotations
 
 import asyncio
+import signal
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import timedelta
-from threading import Event
+from threading import Event, Thread, current_thread
 from typing import Any
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
-from asgiref.sync import async_to_sync
+from asgiref.sync import async_to_sync, sync_to_async
+from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.db import OperationalError, connection, transaction
+from django.db import DatabaseError, InterfaceError, OperationalError, connection, transaction
+from django.db.backends.signals import connection_created
 from django.db.models.functions import Now
 from fastmcp import FastMCP
 from fastmcp.tools import Tool, ToolResult
 from rebac import actor_context, current_actor, system_context
 
-from angee.agents import models, tasks
+from angee.agents import models, sessions, tasks
+from angee.agents.keeper import TurnKeeper
 from angee.agents.mcp_tools import register
-from angee.agents.runners import SessionRunner, SessionUpdateSink, ToolAdmission, TurnOutcome, bounded_runner
+from angee.agents.runners import (
+    SessionRunner,
+    SessionUpdateSink,
+    ToolAdmission,
+    TurnOutcome,
+    TurnStopped,
+    bounded_runner,
+)
 from angee.agents.signals import govern_turns, turn_admission
 from angee.agents_runtime_pydantic.runtime import PydanticAIRuntime
 from angee.base import serialization
@@ -221,15 +232,26 @@ class RecordingSink(list[dict[str, Any]]):
     def __init__(self) -> None:
         super().__init__()
         self.usage: dict[str, int] = {}
+        self.admissions: dict[str, ToolAdmission] = {}
 
     def __call__(self, update: dict[str, Any]) -> None:
         self.append(update)
+
+    def recover_result(self, update: dict[str, Any], *, admission: ToolAdmission) -> None:
+        if self.admissions.get(update["toolCallId"]) is not admission:
+            return
+        latest = next((item for item in reversed(self) if item.get("toolCallId") == update["toolCallId"]), None)
+        if latest and latest["status"] == "in_progress":
+            self(update)
 
     def record_usage(self, usage: Mapping[str, int]) -> None:
         self.usage = dict(usage)
 
     def runner(self, deadline: float) -> Any:
         return bounded_runner(deadline)
+
+    def require_live(self) -> None:
+        pass
 
     def open_call(self, call_id: str, *, title: str, raw_input: Any, internal: bool = False) -> ToolAdmission:
         self(
@@ -241,7 +263,8 @@ class RecordingSink(list[dict[str, Any]]):
                 "rawInput": raw_input,
             }
         )
-        return ToolAdmission(call_id)
+        self.admissions[call_id] = ToolAdmission(call_id)
+        return self.admissions[call_id]
 
     def checkpoint(self) -> None:
         pass
@@ -378,3 +401,199 @@ def governor(answer: Any) -> Iterator[list[dict[str, Any]]]:
         yield calls
     finally:
         turn_admission.disconnect(sender=model, dispatch_uid=uid)
+
+
+@contextmanager
+def short_turn_lease(seconds: float) -> Iterator[None]:
+    """Shorten only the renewable part, leaving the absolute cap alone."""
+    with patch.object(models, "TURN_LEASE", timedelta(seconds=seconds)):
+        yield
+
+
+@contextmanager
+def live_keeper(renew: float = 0.1, busy_retry: float = 0.02) -> Iterator[TurnKeeper]:
+    """Exercise the real daemon, including the lifetime of its own database connection."""
+    keeper = TurnKeeper(renew=renew, busy_retry=busy_retry)
+    keeper.enable()
+    opened = []
+
+    def observe(connection: Any, **kwargs: Any) -> None:
+        if current_thread() is keeper.thread:
+            opened.append(connection)
+
+    connection_created.connect(observe)
+    try:
+        with patch.object(sessions, "keeper", keeper):
+            yield keeper
+    finally:
+        connection_created.disconnect(observe)
+        keeper.close()
+        assert not keeper.executions
+        assert keeper.thread is None or not keeper.thread.is_alive()
+        assert all(db.connection is None for db in opened)
+
+
+def lease_round(keeper: TurnKeeper) -> Any:
+    """Run a synchronous round in the same scope as the daemon."""
+    with system_context(reason=models.LEASE_REASON):
+        return keeper.round()
+
+
+@contextmanager
+def failing_renewal(error: Exception) -> Iterator[MagicMock]:
+    with patch.object(apps.get_model("agents", "AgentTurn"), "renew_claims", side_effect=error) as failed:
+        yield failed
+
+
+@contextmanager
+def capture_renewal_failures() -> Iterator[list[tuple[DatabaseError | InterfaceError, Any]]]:
+    """Record database errors and the native connections that failed during renewal."""
+    turn = apps.get_model("agents", "AgentTurn")
+    renew = turn.renew_claims
+    failures: list[tuple[DatabaseError | InterfaceError, Any]] = []
+
+    def observe(claims: Any) -> Any:
+        # Django can reconnect while restoring autocommit after a failed rollback.
+        connection.ensure_connection()
+        native = connection.connection
+        try:
+            return renew(claims)
+        except (DatabaseError, InterfaceError) as error:
+            failures.append((error, native))
+            raise
+
+    with patch.object(turn, "renew_claims", observe):
+        yield failures
+
+
+def kill_keeper(keeper: TurnKeeper) -> None:
+    """End the renewal thread while keeping every registration in place."""
+    assert keeper.thread and keeper.thread.is_alive()
+    keeper.close()
+    assert not keeper.thread.is_alive()
+
+
+@contextmanager
+def failing_thread_start() -> Iterator[None]:
+    start = Thread.start
+
+    def fail(thread: Thread) -> None:
+        if thread is sessions.keeper.thread:
+            raise RuntimeError("Cannot start keeper")
+        start(thread)
+
+    with patch.object(Thread, "start", fail):
+        yield
+
+
+@contextmanager
+def stall_after_lock(seconds: float) -> Iterator[Event]:
+    """Pause the first keeper lock read on its own connection, after PostgreSQL granted it."""
+    locked = Event()
+    turn = apps.get_model("agents", "AgentTurn")
+    renew = turn.renew_claims
+
+    def stall(execute: Any, sql: str, params: Any, many: bool, context: Any) -> Any:
+        result = execute(sql, params, many, context)
+        if current_thread() is sessions.keeper.thread and "FOR NO KEY UPDATE" in sql and not locked.is_set():
+            locked.set()
+            time.sleep(seconds)
+        return result
+
+    def renew_stalled(*args: Any) -> Any:
+        with connection.execute_wrapper(stall):
+            return renew(*args)
+
+    with patch.object(turn, "renew_claims", renew_stalled):
+        yield locked
+
+
+@contextmanager
+def soft_limit_after(seconds: float) -> Iterator[None]:
+    """Interrupt the actual main-thread bridge like billiard's soft limit."""
+
+    def interrupt(*args: object) -> None:
+        raise SoftTimeLimitExceeded()
+
+    previous = signal.signal(signal.SIGALRM, interrupt)
+    timer = signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, *timer)
+        signal.signal(signal.SIGALRM, previous)
+
+
+type AsyncPhase = Callable[[], Awaitable[None]]
+type AsyncWork = Callable[[SessionUpdateSink], Awaitable[None]]
+
+
+@contextmanager
+def async_runner(
+    *,
+    before_entry: AsyncPhase | None = None,
+    during: AsyncWork | None = None,
+    setup: AsyncPhase | None = None,
+    cleanup: AsyncPhase | None = None,
+    soft_limit: float | None = None,
+) -> Iterator[list[str]]:
+    """Drive a real sync bridge, recording attachment and cleanup even if the caller is interrupted."""
+    events: list[str] = []
+
+    async def run(emit: SessionUpdateSink, deadline: float) -> TurnOutcome:
+        try:
+            if before_entry:
+                await before_entry()
+            async with emit.runner(deadline) as work:
+                events.append("entered")
+                try:
+                    async with work:
+                        if setup:
+                            await setup()
+                        events.append("work")
+                        if during:
+                            await during(emit)
+                finally:
+                    events.append("cleanup")
+                    if cleanup:
+                        await cleanup()
+                    events.append("clean")
+            return TurnOutcome(kind="completed", text="Reply")
+        except TurnStopped:
+            events.append("refused")
+            raise
+        finally:
+            events.append("exit")
+
+    def bridge(*args: Any, emit: SessionUpdateSink, deadline: float, **kwargs: Any) -> TurnOutcome:
+        if soft_limit is None:
+            return async_to_sync(run)(emit, deadline)
+        with soft_limit_after(soft_limit):
+            return async_to_sync(run)(emit, deadline)
+
+    with (
+        patch.object(SessionRunner, "run_turn", bridge),
+        patch.object(PydanticAIRuntime, "session_runner", return_value=SessionRunner()),
+    ):
+        yield events
+
+
+def blocked_tool(event: Event, *, entered: Event) -> AsyncWork:
+    """Commit a real opening before blocking the task thread inside a dispatched tool."""
+
+    def block(emit: SessionUpdateSink) -> None:
+        handle = emit.open_call("blocked", title="wait", raw_input={})
+        emit.dispatch(handle, call_id="blocked", tool="wait", args={})
+        entered.set()
+        assert event.wait(7)
+
+    return sync_to_async(block, thread_sensitive=True)
+
+
+@contextmanager
+def registered(keeper: TurnKeeper, execution: sessions.TurnExecution) -> Iterator[None]:
+    keeper.register(execution)
+    try:
+        yield
+    finally:
+        keeper.unregister(execution)

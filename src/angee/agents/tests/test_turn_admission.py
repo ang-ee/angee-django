@@ -72,6 +72,28 @@ def test_governed_claim_asks_the_governor_with_the_exact_binding(session):
     assert calls == [dict(sender=Agent, object_id=session.agent_id, generation=7, lock=True)]
 
 
+def test_drain_during_governor_lock_leaves_the_attempt_pending(session, capture_tasks, monkeypatch):
+    turn = session.post("Waiting for admission", admission=binding(session))
+    waiting = False
+
+    def admit(self, *, lock):
+        nonlocal waiting
+        assert lock and self.pk == turn.pk
+        waiting = True
+        return True
+
+    with monkeypatch.context() as draining:
+        draining.setattr(AgentTurn, "governor_admits", admit)
+        draining.setattr("angee.jobs.drain.draining", lambda: waiting)
+        assert session.claim_turn(expected_turn_id=turn.pk) is None
+    turn.refresh_from_db()
+    assert waiting and (turn.status, turn.attempt) == ("pending", 0)
+    assert turn.started_at is turn.claim_token is turn.deadline_at is None
+    assert not session.turns.active().exists() and deliveries(capture_tasks) == [turn.pk]
+    with drivers.governor(True):
+        assert drivers.claim(session).attempt == 1
+
+
 @pytest.mark.parametrize("case", ["refused", "silent", "truthy_non_true", "missing_model", "malformed", "deadline"])
 def test_refusals_cancel_with_their_cause(session, capture_tasks, runner, case):
     deadline = timezone.now() - timedelta(seconds=1) if case == "deadline" else None

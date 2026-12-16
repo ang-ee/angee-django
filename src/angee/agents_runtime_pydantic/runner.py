@@ -5,7 +5,8 @@ from __future__ import annotations
 import dataclasses
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from functools import partial
 from typing import Any, TypedDict, cast
 
 from asgiref.sync import async_to_sync, sync_to_async
@@ -33,6 +34,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models import Model, ModelRequestContext
+from pydantic_ai.output import OutputSpec
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RunUsage, UsageLimits
 from rebac import system_context
@@ -56,6 +58,7 @@ from angee.agents_runtime_pydantic.toolsets import (
     toolsets_for_session,
 )
 from angee.base.validators import validate
+from angee.integrate.credentials import credential_liveness
 
 MAX_RESTRICTED_HISTORY_BYTES = 40_000
 MAX_RESTRICTED_REQUEST_BYTES = 72_000
@@ -73,7 +76,24 @@ type SessionOutput = str | dict[str, Any] | DeferredToolRequests
 
 
 class PydanticAISessionRunner(SessionRunner):
-    """Execute one bounded turn with pydantic-ai and return neutral state."""
+    """Execute one bounded turn with pydantic-ai and return neutral state.
+
+    Capabilities and output tools supplied by subclasses are trusted deployment
+    code outside the runner's tool admission and result guarantees.
+    """
+
+    def agent_capabilities(self) -> tuple[AbstractCapability[Any], ...]:
+        """Return additional native capabilities for this run before the deployment check."""
+
+        return ()
+
+    def agent_output_type(self) -> tuple[OutputSpec[SessionOutput], ...]:
+        """Return the output forms for this run. A schema replaces only ``str``.
+
+        Callable output tools run without tool admission and must return a ``SessionOutput``.
+        """
+
+        return (str, DeferredToolRequests)
 
     def run_turn(
         self,
@@ -86,39 +106,56 @@ class PydanticAISessionRunner(SessionRunner):
     ) -> TurnOutcome:
         """Replay this session and execute the next turn as its agent principal."""
 
+        prepare = partial(self._prepare, session, turn, deferred_results, emit)
+        return async_to_sync(self._run_async)(prepare, emit=emit, deadline=deadline)
+
+    def _prepare(
+        self,
+        session: Any,
+        turn: Any,
+        deferred_results: list[Mapping[str, Any]],
+        emit: SessionUpdateSink,
+    ) -> _PreparedTurn | TurnOutcome:
+        """Resolve the catalogue and credentials on the task thread under the runner's work deadline."""
         agent = session.agent
         bounded = agent.runtime_backend.bounded_chat
         model = session.effective_model
+        emit.require_live()
         deployment = session.require_inference_deployment()
         history = ModelMessagesTypeAdapter.validate_python(session.replay_state or [])
         if bounded:
             history = _bounded_history(
-                history, budget=MAX_RESTRICTED_HISTORY_BYTES, compact_latest=not deferred_results,
+                history,
+                budget=MAX_RESTRICTED_HISTORY_BYTES,
+                compact_latest=not deferred_results,
             )
             if deferred_results and not history:
                 return TurnOutcome(kind="failed", error=_DEFERRED_REPLAY_ERROR)
+        emit.require_live()
         toolsets = toolsets_for_session(session, emit)
-        inference_model = agent.inference_model(model)
+        emit.require_live()
+        with credential_liveness.set(emit.require_live):
+            inference_model = agent.inference_model(model)
+        emit.require_live()
         model_settings = agent.runtime_backend.model_settings(model) if model is not None else None
         limits = _usage_limits(bounded=bounded)
         deferred = _deferred_tool_results(deferred_results)
         prompt: str | list[str] | None = None
         if deferred is None:
+            emit.require_live()
             context = render_view_context(agent, turn.context, session=session)
             # Native user content persists in all_messages(); instructions apply only to this run.
             prompt = [context, str(turn.prompt)] if context else str(turn.prompt)
-        return async_to_sync(self._run_async)(
+        return _PreparedTurn(
             prompt=prompt,
             output_schema=turn.output_schema,
             history=history,
             deferred=deferred,
-            instructions=session.agent.instructions.strip(),
+            instructions=agent.instructions.strip(),
             inference_model=inference_model,
             catalogue_model=model,
             toolsets=toolsets,
             limits=limits,
-            emit=emit,
-            deadline=deadline,
             model_settings=model_settings,
             bounded=bounded,
             deployment_check=_DeploymentCheck(session, str(agent.runtime_class), deployment, bounded=bounded),
@@ -126,120 +163,144 @@ class PydanticAISessionRunner(SessionRunner):
 
     async def _run_async(
         self,
+        prepare: Callable[[], _PreparedTurn | TurnOutcome],
         *,
-        prompt: str | list[str] | None,
-        history: list[Any],
-        output_schema: dict[str, Any] | None = None,
-        deferred: DeferredToolResults | None,
-        instructions: str,
-        inference_model: AbstractAsyncContextManager[Model],
-        toolsets: list[Any],
-        limits: UsageLimits,
         emit: SessionUpdateSink,
         deadline: float,
-        model_settings: ModelSettings | None = None,
-        catalogue_model: InferenceModel | None = None,
-        bounded: bool = False,
-        deployment_check: _DeploymentCheck | None = None,
     ) -> TurnOutcome:
-        async with emit.runner(deadline) as work, work, inference_model as model:
-            updates = TrackedToolUpdates(emit)
-            project = ToolEvents(deferred)
-            publish = sync_to_async(updates, thread_sensitive=True)
-            capabilities: list[AbstractCapability[Any]] = [ToolEvidence(updates)]
-            if deployment_check is not None:
-                capabilities.append(deployment_check)
-            capabilities.append(TurnCheckpoint(emit))
-            answer_type = str if output_schema is None else StructuredDict(output_schema, name="answer")
-            agent: Agent[None, SessionOutput] = Agent(
-                model=model,
-                model_settings=model_settings,
-                instructions=instructions,
-                toolsets=[
-                    tools if type(tools) in (AngeeToolset, ToolGrantToolset) else DispatchedToolset(tools, emit)
-                    for tools in toolsets
-                ],
-                capabilities=capabilities,
-                output_type=(answer_type, DeferredToolRequests),
-            )
-            if output_schema is not None:
-                agent.output_validator(_matching(output_schema))
-            options: _RunOptions = {
-                "message_history": history,
-                "deferred_tool_results": deferred,
-                "usage_limits": limits,
-            }
-            usage: dict[str, int] = {}
+        async with emit.runner(deadline) as work:
+            async with AsyncExitStack() as stack, work:
+                turn = await sync_to_async(prepare, thread_sensitive=True)()
+                if isinstance(turn, TurnOutcome):
+                    return turn
+                emit.require_live()
+                model = await stack.enter_async_context(turn.inference_model)
+                emit.require_live()
+                outcome = await turn.run(model, emit, runner=self)
+            if turn.bounded and outcome.kind == "completed":
+                for update in updates_for_part(TextPart(outcome.text)):
+                    await sync_to_async(emit, thread_sensitive=True)(update)
+            return outcome
 
-            def record_usage(confirmed: RunUsage) -> None:
-                nonlocal usage
-                usage = normalize_inference_usage(confirmed)
-                emit.record_usage(usage)
 
-            try:
-                if not bounded:
+@dataclasses.dataclass(kw_only=True, slots=True)
+class _PreparedTurn:
+    """Inputs resolved on the task thread for one SDK run on the runner loop."""
+
+    prompt: str | list[str] | None
+    history: list[ModelMessage]
+    output_schema: dict[str, Any] | None = None
+    deferred: DeferredToolResults | None
+    instructions: str
+    inference_model: AbstractAsyncContextManager[Model]
+    toolsets: list[Any]
+    limits: UsageLimits
+    model_settings: ModelSettings | None = None
+    catalogue_model: InferenceModel | None = None
+    bounded: bool = False
+    deployment_check: _DeploymentCheck | None = None
+
+    async def run(self, model: Model, emit: SessionUpdateSink, *, runner: PydanticAISessionRunner) -> TurnOutcome:
+        updates = TrackedToolUpdates(emit)
+        project = ToolEvents(self.deferred)
+        capabilities: list[AbstractCapability[Any]] = [ToolEvidence(updates), *runner.agent_capabilities()]
+        if self.deployment_check is not None:
+            capabilities.append(self.deployment_check)
+        checkpoint = TurnCheckpoint(emit)
+        capabilities.append(checkpoint)
+        output_type = runner.agent_output_type()
+        if self.output_schema is not None:
+            answer_type = StructuredDict(self.output_schema, name="answer")
+            output_type = tuple(answer_type if kind is str else kind for kind in output_type)
+        agent: Agent[None, SessionOutput] = Agent(
+            model=model,
+            model_settings=self.model_settings,
+            instructions=self.instructions,
+            toolsets=[
+                tools if type(tools) in (AngeeToolset, ToolGrantToolset) else DispatchedToolset(tools, emit)
+                for tools in self.toolsets
+            ],
+            capabilities=capabilities,
+            output_type=output_type,
+        )
+        if self.output_schema is not None:
+            agent.output_validator(_matching(self.output_schema))
+        options: _RunOptions = {
+            "message_history": self.history,
+            "deferred_tool_results": self.deferred,
+            "usage_limits": self.limits,
+        }
+        usage: dict[str, int] = {}
+
+        def record_usage(confirmed: RunUsage) -> None:
+            nonlocal usage
+            usage = normalize_inference_usage(confirmed)
+            emit.record_usage(usage)
+
+        try:
+            with checkpoint.capture_results(project):
+                if not self.bounded:
                     result: AgentRunResult[SessionOutput] | None = None
-                    async with agent.run_stream_events(prompt, **options) as events:
+                    async with agent.run_stream_events(self.prompt, **options) as events:
                         async for event in events:
                             if isinstance(event, AgentRunResultEvent):
                                 result = event.result
                                 record_usage(result.usage)
                                 continue
                             for update in project(event):
-                                await publish(update)
+                                await updates.publish(update)
                 else:
-                    result = await _run_buffered(agent, prompt, project, publish, options, record_usage)
-            except _RestrictedRequestTooLarge as error:
-                return await _failed_outcome(updates, str(error))
-            except UsageLimitExceeded:
-                return await _failed_outcome(updates, "The agent reached its turn limit. Try a narrower question.")
-            except (ModelAPIError, UnexpectedModelBehavior) as error:
-                # Tool execution and journal delivery also run inside this boundary.
-                transient = (
-                    catalogue_model is not None and await sync_to_async(catalogue_model.is_transient_error)(error)
-                )
-                diagnostic = InferenceBackend.failure_diagnostic(error, transient=transient)
-                return await _failed_outcome(updates, diagnostic.message)
-            if result is None:
-                raise RuntimeError("Pydantic AI completed without a result.")
+                    result = await _run_buffered(agent, self.prompt, project, updates.publish, options, record_usage)
+        except _RestrictedRequestTooLarge as error:
+            return await _failed_outcome(updates, str(error))
+        except UsageLimitExceeded:
+            return await _failed_outcome(updates, "The agent reached its turn limit. Try a narrower question.")
+        except (ModelAPIError, UnexpectedModelBehavior) as error:
+            # Tool execution and journal delivery also run inside this boundary.
+            transient = self.catalogue_model is not None and await sync_to_async(
+                self.catalogue_model.is_transient_error
+            )(error)
+            diagnostic = InferenceBackend.failure_diagnostic(error, transient=transient)
+            return await _failed_outcome(updates, diagnostic.message)
+        if result is None:
+            raise RuntimeError("Pydantic AI completed without a result.")
 
-            output = result.output
-            pending = isinstance(output, DeferredToolRequests)
-            messages = _without_binary_content(result.all_messages())
-            if bounded:
-                messages = _bounded_history(messages, budget=MAX_RESTRICTED_HISTORY_BYTES, compact_latest=not pending)
-                if pending and not messages:
-                    return TurnOutcome(kind="failed", usage=usage, error=_DEFERRED_REPLAY_ERROR)
-            replay_state = ModelMessagesTypeAdapter.dump_python(messages, mode="json")
-            if isinstance(output, DeferredToolRequests):
-                requests = approval_requests(output)
-                if not requests and output.calls:
-                    raise ValueError("External deferred tools are not supported by the pydantic runtime.")
-                return TurnOutcome(
-                    kind="needs_approval",
-                    usage=usage,
-                    approval_requests=requests,
-                    replay_state=replay_state,
-                )
-            answer = None
-            if isinstance(output, dict):
-                answer, output = output, json.dumps(output, indent=2, ensure_ascii=False)
-            if bounded and not output.strip():
-                return TurnOutcome(
-                    kind="failed", usage=usage,
-                    error="The model returned no answer. Retry or narrow your question.",
-                )
-            outcome = TurnOutcome(
-                kind="completed",
+        output = result.output
+        pending = isinstance(output, DeferredToolRequests)
+        messages = _without_binary_content(result.all_messages())
+        if self.bounded:
+            messages = _bounded_history(messages, budget=MAX_RESTRICTED_HISTORY_BYTES, compact_latest=not pending)
+            if pending and not messages:
+                return TurnOutcome(kind="failed", usage=usage, error=_DEFERRED_REPLAY_ERROR)
+        replay_state = ModelMessagesTypeAdapter.dump_python(messages, mode="json")
+        if isinstance(output, DeferredToolRequests):
+            requests = approval_requests(output)
+            if not requests and output.calls:
+                raise ValueError("External deferred tools are not supported by the pydantic runtime.")
+            return TurnOutcome(
+                kind="needs_approval",
                 usage=usage,
-                text=output,
-                output=answer,
+                approval_requests=requests,
                 replay_state=replay_state,
             )
-        if bounded:
-            for update in updates_for_part(TextPart(outcome.text)):
-                await sync_to_async(emit, thread_sensitive=True)(update)
-        return outcome
+        answer = None
+        if isinstance(output, dict):
+            answer, output = output, json.dumps(output, indent=2, ensure_ascii=False)
+        elif not isinstance(output, str):
+            raise TypeError("Pydantic AI session output must be text, an object or a deferred tool request.")
+        if self.bounded and not output.strip():
+            return TurnOutcome(
+                kind="failed",
+                usage=usage,
+                error="The model returned no answer. Retry or narrow your question.",
+            )
+        return TurnOutcome(
+            kind="completed",
+            usage=usage,
+            text=output,
+            output=answer,
+            replay_state=replay_state,
+        )
 
 
 def _matching(schema: dict[str, Any]) -> Any:
@@ -259,7 +320,7 @@ def _matching(schema: dict[str, Any]) -> Any:
 async def _failed_outcome(updates: TrackedToolUpdates, message: str) -> TurnOutcome:
     """Settle open tool work before returning one public runtime failure."""
 
-    await sync_to_async(updates.fail_refused, thread_sensitive=True)()
+    await updates.fail_refused()
     return TurnOutcome(kind="failed", error=message)
 
 
@@ -276,7 +337,8 @@ class _DeploymentCheck(AbstractCapability[None]):
         with system_context(reason="agents.inference.recheck_deployment"):
             fresh = type(self.session).system_queryset().select_related("agent").filter(pk=self.session.pk).first()
             if (
-                fresh is None or str(fresh.agent.runtime_class) != self.runtime_class
+                fresh is None
+                or str(fresh.agent.runtime_class) != self.runtime_class
                 or fresh.agent.chat_runtime_blocker() is not None
             ):
                 raise PermissionDenied("The inference runtime changed during this turn.")
@@ -334,14 +396,18 @@ class _RestrictedRequestTooLarge(UsageLimitExceeded):
 
 
 def _bounded_history(
-    messages: Sequence[ModelMessage], *, budget: int, compact_latest: bool = False,
+    messages: Sequence[ModelMessage],
+    *,
+    budget: int,
+    compact_latest: bool = False,
 ) -> list[ModelMessage]:
     """Keep the newest whole turns within the serialized byte budget."""
 
     if len(ModelMessagesTypeAdapter.dump_json(list(messages))) <= budget:
         return list(messages)
     starts = [
-        index for index, message in enumerate(messages)
+        index
+        for index, message in enumerate(messages)
         if isinstance(message, ModelRequest)
         and any(isinstance(part, UserPromptPart) for part in message.parts)
         and not any(isinstance(part, ToolReturnPart) for part in message.parts)
@@ -361,11 +427,17 @@ def _compact_completed_turn(messages: list[ModelMessage], budget: int) -> list[M
     """Omit ordinary tool contents while preserving typed tool results and paired IDs."""
 
     compact = [
-        dataclasses.replace(message, parts=[
-            dataclasses.replace(cast(ToolReturnPart[Any], part), content=_TOOL_RESULT_OMITTED, metadata=None)
-            if type(part) is ToolReturnPart else part
-            for part in message.parts
-        ]) if isinstance(message, ModelRequest) else message
+        dataclasses.replace(
+            message,
+            parts=[
+                dataclasses.replace(cast(ToolReturnPart[Any], part), content=_TOOL_RESULT_OMITTED, metadata=None)
+                if type(part) is ToolReturnPart
+                else part
+                for part in message.parts
+            ],
+        )
+        if isinstance(message, ModelRequest)
+        else message
         for message in messages
     ]
     if len(ModelMessagesTypeAdapter.dump_json(compact)) <= budget:
@@ -374,10 +446,12 @@ def _compact_completed_turn(messages: list[ModelMessage], budget: int) -> list[M
     # If the remaining turn is oversized, keep the dialogue in native message
     # roles and omit tool calls and results together.
     prompt = ModelRequest(parts=[part for part in messages[0].parts if isinstance(part, UserPromptPart)])
-    answer = ModelResponse(parts=[
-        TextPart(_TURN_DETAILS_OMITTED),
-        *(part for part in messages[-1].parts if isinstance(part, TextPart)),
-    ])
+    answer = ModelResponse(
+        parts=[
+            TextPart(_TURN_DETAILS_OMITTED),
+            *(part for part in messages[-1].parts if isinstance(part, TextPart)),
+        ]
+    )
     dialogue: list[ModelMessage] = [prompt, answer]
     if len(ModelMessagesTypeAdapter.dump_json(dialogue)) > budget:
         dialogue[0] = ModelRequest.user_text_prompt(_QUESTION_OMITTED)

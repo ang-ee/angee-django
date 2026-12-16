@@ -31,7 +31,7 @@ pytestmark = [
 def dispatched(session):
     session.post("Guard")
     claim = drivers.claim(session)
-    execution = TurnExecution(claim)
+    execution = TurnExecution(claim, started=monotonic())
     with actor_context(claim.principal):
         handle = execution.open_call("id", title="write", raw_input={})
         execution.dispatch(handle, call_id="id", tool="write", args={})
@@ -128,7 +128,7 @@ def test_specialist_references_are_checked_before_locking_the_turn(session):
     target.with_actor(session.user).grant_record_access("commenter", caller)
     turn = session.post("Ask")
     claim = drivers.claim(session)
-    sink = TurnExecution(claim)
+    sink = TurnExecution(claim, started=monotonic())
     args = {"agent_id": str(target.sqid), "text": "Hello", "idempotency_key": "deferred"}
     with actor_context(claim.principal):
         handle = sink.open_call("id", title="message_agent", raw_input=args)

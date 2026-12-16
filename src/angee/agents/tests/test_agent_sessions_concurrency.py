@@ -33,6 +33,31 @@ pytestmark = [
 ]
 
 
+def _compete_for_prompt(session: AgentSession, *, rollback: bool) -> tuple[int, int]:
+    actor = session.user
+    other = AgentSession.objects.with_actor(actor).get(pk=session.pk)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            first = session.post("Once", actor=actor, idempotency_key="same")
+            contender, pid = submit(pool, lambda: other.post("Once", actor=actor, idempotency_key="same"))
+            wait_for_lock(pid, contender)
+            if rollback:
+                transaction.set_rollback(True)
+        second = contender.result(timeout=10)
+    assert session.turns.get() == second
+    return first.pk, second.pk
+
+
+def test_simultaneous_keyed_posts_insert_one_turn(session: AgentSession) -> None:
+    first, second = _compete_for_prompt(session, rollback=False)
+    assert second == first
+
+
+def test_keyed_post_after_a_concurrent_rollback_claims_fresh(session: AgentSession) -> None:
+    first, second = _compete_for_prompt(session, rollback=True)
+    assert second != first
+
+
 def test_two_simultaneous_claims_claim_exactly_one_turn(session: AgentSession) -> None:
     first = session.post("First queued turn")
     pending = session.post("Second queued turn")

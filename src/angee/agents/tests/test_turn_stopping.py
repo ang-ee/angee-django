@@ -86,7 +86,7 @@ def test_turn_transition_writes_its_companion_fields_once(session, operation):
     if claimed is not None:
         assert claimed.turn.started_at == turn.started_at
         assert claimed.turn.deadline_at == turn.deadline_at
-        assert turn.deadline_at - turn.started_at == task_claim_lease()
+        assert turn.deadline_at - turn.started_at == min(models.TURN_LEASE, task_claim_lease())
         assert turn.admission_deadline is None or turn.started_at < turn.admission_deadline
     elif operation in ("revoked", "deadline"):
         assert (turn.status, turn.admission_refusal, turn.attempt) == (TurnStatus.CANCELED, operation, 0)
@@ -230,6 +230,8 @@ def test_sweep_fails_a_dead_workers_turn_on_control(session, capture_tasks):
     assert tasks.sweep_turns.run() == {"expired": 1, "sent": 0}
     session.cancel_turn(turn)
     assert turn.status == TurnStatus.FAILED and turn.error == protocol.TURN_LOST_MESSAGE
+    assert "restarted" not in turn.error
+    assert "Check the conversation" in turn.error and "send your message again if" in turn.error
     assert session.status == SessionStatus.ERROR and session.last_error == turn.error
     assert _deliveries(capture_tasks) == [pending.pk]
     assert capture_tasks[0][1]["retry"] is False

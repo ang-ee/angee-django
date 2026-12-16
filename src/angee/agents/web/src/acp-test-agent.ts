@@ -2,6 +2,9 @@
 import * as v1 from "@agentclientprotocol/sdk";
 import * as v2 from "@agentclientprotocol/sdk/experimental/v2";
 
+import { stableKey } from "@angee/refine";
+import { jsonObjectFromUnknown } from "@angee/ui";
+
 import type { AcpTransport } from "./acp-transport";
 
 interface FakeSession {
@@ -12,6 +15,7 @@ interface FakeSession {
   v2History: v2.UpdateSessionNotification[];
   state: "idle" | "running" | "requires_action";
   messageIds: string[];
+  receipts: Map<string, { messageId: string; content: string; settled?: string }>;
   updatedAt: string;
   stopReason?: string;
   configOptions: v1.SessionConfigOption[];
@@ -25,6 +29,20 @@ interface Peer {
   ask: (sessionId: string) => Promise<v1.RequestPermissionResponse | v2.RequestPermissionResponse>;
   close: () => void;
   disconnect: (code: number) => void;
+}
+
+function foreground(session: FakeSession): string | undefined {
+  const id = session.messageIds[0];
+  return id && session.state !== "idle" ? `turn-${id}` : undefined;
+}
+
+function stateNote(session: FakeSession): v2.UpdateSessionNotification {
+  const turnId = foreground(session);
+  return { sessionId: session.id, update: {
+    sessionUpdate: "state_update", state: session.state,
+    ...(session.stopReason ? { stopReason: session.stopReason } : {}),
+    ...(session.state === "running" && turnId ? { _meta: { angee: { turnId } } } : {}),
+  } };
 }
 
 const choices: v1.PermissionOption[] = [
@@ -48,6 +66,9 @@ export class FakeAcpAgent {
   echoBeforeResponse = true;
   startWork = true;
   failPrompt = false;
+  dropNextPromptResponse = false;
+  deferCancel = false;
+  readonly cancels: Array<v1.CancelNotification | v2.CancelSessionNotification> = [];
   repeatCursor = false;
   imageSupported = false;
   beforeList?: () => Promise<void>;
@@ -62,7 +83,7 @@ export class FakeAcpAgent {
 
   create(title = "New conversation", cwd = "/workspace"): string {
     const id = `s-${++this.session}`;
-    this.sessions.set(id, { id, title, cwd, v1History: [], v2History: [], state: "idle", messageIds: [],
+    this.sessions.set(id, { id, title, cwd, v1History: [], v2History: [], state: "idle", messageIds: [], receipts: new Map(),
       updatedAt: "2026-10-02T12:00:00Z", configOptions: this.initialConfigOptions });
     return id;
   }
@@ -79,6 +100,11 @@ export class FakeAcpAgent {
     const lifecycle = { ready: Promise.resolve(), closed, close };
     let transport: AcpTransport;
     if (version === 2) {
+      const firstBracket = new Map<string, string>();
+      const remember = (session: FakeSession) => {
+        const id = foreground(session);
+        if (id && !firstBracket.has(session.id)) firstBracket.set(session.id, id);
+      };
       const connection = v2.agent({ name: "test-agent" })
         .onRequest(v2.methods.agent.initialize, ({ params }) => {
           this.initialized.push(params.protocolVersion);
@@ -106,9 +132,8 @@ export class FakeAcpAgent {
           if (params.replayFrom?.type === "start") {
             for (const note of session.v2History) await client.notify(v2.methods.client.session.update, note);
           }
-          await client.notify(v2.methods.client.session.update, { sessionId: session.id, update: {
-            sessionUpdate: "state_update", state: session.state, ...(session.stopReason ? { stopReason: session.stopReason } : {}),
-          } });
+          remember(session);
+          await client.notify(v2.methods.client.session.update, stateNote(session));
           return { configOptions: configOptionsV2(session.configOptions) };
         })
         .onRequest(v2.methods.agent.session.list, ({ params }) => this.list(params.cursor))
@@ -116,9 +141,18 @@ export class FakeAcpAgent {
           this.prompts.push(params);
           const session = this.get(params.sessionId);
           peer.sessionId = session.id;
-          const messageId = `m-${++this.turn}`;
           this.promptCalls += 1;
           if (this.failPrompt) throw new Error("Test prompt rejected");
+          const envelope = jsonObjectFromUnknown(params._meta?.angee);
+          const key = envelope?.idempotencyKey;
+          const content = stableKey([params.prompt, envelope?.context ?? {}]);
+          const receipt = typeof key === "string" && session.receipts.get(key);
+          if (receipt) {
+            if (content !== receipt.content) throw new v2.RequestError(-32000, "Changed prompt", { code: "CREATION_KEY_CONFLICT" });
+            return { messageId: receipt.messageId, ...(receipt.settled ? { _meta: { angee: { settled: receipt.settled } } } : {}) };
+          }
+          const messageId = `m-${++this.turn}`;
+          if (typeof key === "string") session.receipts.set(key, { messageId, content });
           const startsWork = session.messageIds.length === 0 && session.state === "idle";
           session.messageIds.push(messageId);
           const note: v2.UpdateSessionNotification = { sessionId: session.id, update: {
@@ -133,12 +167,25 @@ export class FakeAcpAgent {
             if (!this.echoBeforeResponse) await accept();
             if (startsWork && this.startWork) await this.state(session.id, "running");
           })(); }, this.echoBeforeResponse ? 0 : 10);
+          if (this.dropNextPromptResponse) {
+            this.dropNextPromptResponse = false;
+            peer.disconnect(1006);
+          }
           return { messageId };
         })
-        .onNotification(v2.methods.agent.session.cancel, ({ params }) => this.finish(params.sessionId, "cancelled"))
+        .onNotification(v2.methods.agent.session.cancel, async ({ params }) => {
+          this.cancels.push(params);
+          const session = this.get(params.sessionId);
+          const envelope = jsonObjectFromUnknown(params._meta?.angee);
+          const target = envelope && "turnId" in envelope ? envelope.turnId : firstBracket.get(session.id);
+          if (target && target === foreground(session)) await this.finish(session.id, "cancelled");
+        })
         .connect(v2.ndJsonStream(toClient.writable, toAgent.readable));
       peer.close = () => connection.close();
-      peer.sendV2 = (note) => connection.client.notify(v2.methods.client.session.update, note);
+      peer.sendV2 = (note) => {
+        if (note.update.sessionUpdate === "state_update" && note.update.state === "running") remember(this.get(note.sessionId));
+        return connection.client.notify(v2.methods.client.session.update, note);
+      };
       peer.ask = (sessionId) => connection.client.request(v2.methods.client.session.requestPermission, {
         sessionId, title: "Allow the tool?", options: choices,
         subject: { type: "tool_call", toolCall: { toolCallId: "tool-1", title: "Update record", rawInput: { id: "record-1" } } },
@@ -191,7 +238,10 @@ export class FakeAcpAgent {
             };
           });
         })
-        .onNotification(v1.methods.agent.session.cancel, ({ params }) => this.finish(params.sessionId, "cancelled"))
+        .onNotification(v1.methods.agent.session.cancel, async ({ params }) => {
+          this.cancels.push(params);
+          if (!this.deferCancel) await this.finish(params.sessionId, "cancelled");
+        })
         .connect(v1.ndJsonStream(toClient.writable, toAgent.readable));
       peer.close = () => connection.close();
       peer.sendV1 = (note) => connection.client.notify(v1.methods.client.session.update, note);
@@ -234,7 +284,7 @@ export class FakeAcpAgent {
     const session = this.get(sessionId);
     session.state = state;
     session.stopReason = stopReason;
-    await this.emitV2({ sessionId, update: { sessionUpdate: "state_update", state, ...(stopReason ? { stopReason } : {}) } });
+    await this.emitV2(stateNote(session));
   }
 
   async finish(sessionId: string, stopReason: v1.StopReason | "_angee/failed" = "end_turn", errorText: string | null = "Stored readable error"): Promise<void> {
@@ -246,8 +296,10 @@ export class FakeAcpAgent {
       ? new v1.RequestError(v1.RequestError.internalError().code, errorText ?? "The agent turn failed.", { code: "AGENT_TURN_FAILED" })
       : { stopReason });
     this.get(sessionId).finishPrompt = undefined;
-    this.get(sessionId).messageIds.shift();
-    if (this.get(sessionId).messageIds.length) await this.state(sessionId, "running");
+    const session = this.get(sessionId);
+    const ended = session.messageIds.shift();
+    for (const receipt of session.receipts.values()) if (receipt.messageId === ended) receipt.settled = stopReason;
+    if (session.messageIds.length) await this.state(sessionId, "running");
   }
 
   async ask(sessionId: string): Promise<void> {

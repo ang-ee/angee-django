@@ -65,13 +65,49 @@ models, tool selection, permissions and resource declarations.
 Each session runs one turn at a time. [Claim and settlement](models.py) check
 the attempt number, private token and current service user's write access.
 The [worker](sessions.py) freezes each update when the runtime emits it.
-It can save deeply nested tool output in a progress flush or with the answer.
+After saving it reads the new suffix back under the turn lock. Dispatch
+requires both the stored opening and confirmation that it committed.
+Before changing status, settlement also verifies the saved answer text,
+structured output, error and usage under that lock, even when the journal
+is unchanged. A mismatch rolls back the settlement for retry.
 If a database acknowledgement is lost, the worker checks any saved overlap
-before appending the remaining updates. It can retry saving the result
+before appending the remaining updates. It compares [JSON values](../base/serialization.py)
+so a number still matches when PostgreSQL expands its exponent. Booleans
+remain distinct from numbers. The worker can retry saving the result
 within the task's time reserve without repeating inference or tool calls.
 On PostgreSQL, each settlement attempt uses
 [`angee.base.transactions.database_timeout`](../base/transactions.py) to
 limit statement duration and lock waits within the transaction.
+
+The worker counts [PostgreSQL JSON text bytes](../base/serialization.py)
+against a 4 MiB journal limit. Text and thought progress can fill the
+first 2 MiB. The worker drops individual progress events over 64 KiB
+or deeper than 256 levels. It can also drop progress during a busy flush.
+The keeper, model checkpoints and dispatch checks still observe Stop and
+Close when progress is dropped.
+
+Each proposal reserves space for a result or closing. The tool payload budget
+ends when keeping a payload would take total use, including reservations,
+past 3 MiB. From then on the worker replaces inputs and outputs with
+[`TOOL_PAYLOAD_OMITTED`](protocol.py) and drops sources. This leaves the
+last MiB for exact call identities, statuses and outcomes. A tool record
+over 64 KiB also uses the marker and keeps sources only if they fit.
+A record deeper than 256 levels keeps only the essential evidence.
+If even that cannot fit, the call fails as `unsaved` before dispatch.
+Each ID and title must fit in 1 KiB of JSON text including quotes and
+escapes. Longer identities fail as `invalid`.
+
+Progress and admission flushes send at most 512 KiB each. A transient
+database error during an ordinary timed or capacity flush leaves the
+updates queued for retry. A failed admission flush, including a flush
+needed to make room for the opening, blocks dispatch. Settlement commits
+the remaining records together within the journal limit.
+
+The prefork worker [defers Celery's soft limit](../jobs/timeouts.py)
+while recording a result and consuming its reservation, while a writer
+owns a flush through acknowledgement, and while freezing settlement.
+It delivers a pending limit as soon as the outer section ends. Runner
+exit waits and channel delivery take place outside these sections.
 
 If an update cannot be frozen, the worker keeps earlier pending updates and
 fails the turn. A runtime cannot turn a rejected write into a successful
@@ -80,21 +116,26 @@ also fails the turn, leaving the in-flight write to its original writer.
 
 The last updates, answer, usage and session state commit together. A separate
 status notification lets ACP clients read the result even if the channel
-cannot encode a progress event. If the database rejects the content, the
-worker records the failure with valid integer usage counters and releases
-the session for the next turn.
+cannot encode a progress event. If the database rejects content, the
+worker retries the failure with valid integer usage counters. Within
+the settlement reserve it verifies committed overlap, then uses rolled-back
+savepoints to isolate rejected payloads in the remaining tool evidence.
+It replaces each rejected payload in place, preserving the identity,
+status, outcome and valid siblings. It releases the session for the next turn.
 
 ### Tool effects
 
 A proposal announces a tool. Before sending it, the runtime commits a new
 opening against the live claim and consumes that invocation's admission
 once, after checking access. The worker checks the governor and claim again
-at dispatch and before each model request. The [Pydantic AI runner](../agents_runtime_pydantic/README.md#trust-boundary)
-owns its capabilities and output forms.
+at dispatch and before each model request. The [Pydantic AI runner's extension hooks](../agents_runtime_pydantic/README.md#trust-boundary)
+accept trusted capabilities and output tools. Callable output tools run outside
+function tool admission.
 A skipped application function cannot count as a completed call.
 Native MCP mutations resolve deferred references before
 locking the claimed turn without waiting and checking its deadline.
-A busy turn refuses the commit. [Provenance](../provenance/README.md#boundaries)
+A busy turn, including a turn locked for renewal, refuses the commit with
+`TOOL_BUSY`. This is a proven rollback. [Provenance](../provenance/README.md#boundaries)
 refuses captured writes and attribution refinements on other connections.
 A committed change survives a later Stop or a failure to read its result.
 
@@ -122,6 +163,59 @@ warning first, including on retry. Historical openings without a title
 still appear in progress. Only completed calls with a tool name can ground
 an answer.
 
+### ACP prompts
+
+On ACP v1 and v2, a client can retry `session/prompt` with the same
+`_meta.angee.idempotencyKey`. Use a nonblank string of at most 128 characters.
+Keep it unchanged, including whitespace. Send an attached view as the
+`context` object beside the key and omit `context` when detached.
+
+[AgentSession.post](models.py) records the turn and its [creation receipt](../provenance/managers.py)
+in one transaction per posting user, session and key. A rollback releases
+the key. An identical retry returns the original turn without queuing work.
+The author must still have read access. A change to the text, context or
+output schema returns `CREATION_KEY_CONFLICT`. A deleted turn stays unavailable.
+
+On v1, concurrent retries share the prompt result. The server delivers any
+remaining updates and notice before answering, including on failure
+(`AGENT_TURN_FAILED`). If history already showed the failure, the error
+points back to the transcript. A direct retry on a fresh connection gets
+the outstanding answer even when the client skipped history.
+
+On v2 the response carries the original `messageId`. Before echoing a later
+prompt, the server checks for missed turns in session order, even when
+deleting a completed turn freed its index. Queued prompts can appear while
+one turn is running. Only that turn can send output until it settles.
+A turn parked for approval reports idle without a stop reason.
+Only an ending delivered on this connection adds
+`_meta.angee.settled` (`end_turn`, `cancelled` or `_angee/failed`). Otherwise
+the last outstanding response for that turn releases its remaining output,
+failure or notice, then idle. This holds across loss and restoration of
+session access on the same socket and for a direct retry without loading
+history. Resuming without replay leaves skipped turns alone unless the
+client retries them individually.
+
+The server closes the socket with 1011 if session validation raises or a
+response or update fails to send. V2 also closes with 1011 if a turn this
+socket echoed disappears before the client receives its ending. Reconnect
+and rebuild the transcript with load (v1) or resume with `replayFrom` set to
+`{"type": "start"}` (v2). Reuse the original key for an uncertain prompt.
+An invalid session closes with 4401 and requires authentication.
+
+The [web client](web/src/useAcpRuntime.ts) keeps an uncertain v2 draft key
+in memory under `agents/chat/<draftSurface>/<sessionId>`. Each surface can
+retry independently across reconnects and remounts in the same app. An
+embedded widget uses its dashboard target and persistent widget ID. The
+draft remembers whether Current view was attached, even if that view loads
+late or the person leaves and returns. A failed retry while the view is
+absent preserves that choice. Changing the attachment explicitly
+or editing the text can cause a conflict. The client keeps the edit
+in the composer, removes failed copies and explains which message arrived.
+Sending again uses a fresh key. Other errors keep the key, so retrying a deleted
+message repeats the unavailable error. A page reload loses the key.
+Resending without the original key can duplicate a turn. Web v1 sends
+remain unkeyed.
+
 ### Stop and acknowledgement
 
 Stop cancels a pending or parked turn immediately. A running turn becomes
@@ -129,21 +223,96 @@ Stop cancels a pending or parked turn immediately. A running turn becomes
 closes it. Close cancels the waiting queue and never dispatches. Stop bounds
 the current claim to the earlier of its existing deadline and 60 seconds from
 the request. Repeating Stop for the same turn cannot extend that deadline.
-A delayed session-only Stop can still select a successor.
 
-The worker observes Stop at a progress flush, admission, dispatch, model
-checkpoint or native commit guard. A live acknowledgement
-settles the turn as canceled with verified updates and confirmed usage, leaving
-the answer and replay history alone. An already committed result stands.
-Each claim starts with a database deadline set from the worker limits and the
-settlement reserve (930 seconds with the defaults). Append and settlement
-check database time again after locking. Late writes are refused.
+On ACP v2, each running `state_update` opens a turn's stream and gives
+its public ID in `_meta.angee.turnId`, including during resume and replay.
+Send that ID in the same field on `session/cancel`. The web enables Stop
+only for the displayed foreground turn. If the stream moves on before
+the next render, the stale click does nothing. A queued echo cannot change
+the target. Stop can cancel a pending turn before a worker claims it.
+An ended, unknown, inaccessible or other session's turn leaves the current
+turn alone.
 
-The deadline limits claim validity. The slot is released when acknowledgement
-or expiry commits. An unresponsive runner can continue until it reaches a
-checkpoint or a worker limit. If a worker loses its connection to a still
-running coroutine, it closes admission and leaves the claim for expiry.
-Allow the full claim interval plus sweep time. Check [tool effects](#tool-effects)
+An unnamed v2 Stop works only while the first live turn opened on that
+connection for the session is still open. Resuming preserves its identity,
+even if the session was detached while access was revoked.
+A live turn that finishes before its response arrives still counts.
+Replayed history of ended turns does not count. Name later turns or reconnect.
+The server fixes the target before any database wait, so a delayed Stop
+cannot select a successor.
+On v1, Stop keeps its existing scope and the web shows the turn running
+until the prompt resolves.
+
+A worker usually sees Stop within one [renewal round](keeper.py), about
+5 seconds, even during silent inference. A progress flush, admission,
+dispatch, model checkpoint or native commit guard can detect it earlier.
+A live acknowledgement settles the turn as canceled with verified updates
+and confirmed usage, leaving the answer and replay history alone. An already
+committed result stands.
+
+During a [worker drain](../jobs/README.md#graceful-stop), a turn already
+in `STOPPING` still ends `CANCELED`. A live attempt that settles a shutdown
+interruption ends `FAILED` with a restart message. Access denial takes
+precedence, followed by journal failure, even if shutdown interrupted
+an append. Expiry or a lost lease horizon reports that the agent stopped
+responding. Check the conversation for actions already taken before
+resending your own message. For a workflow prompt, check the workflow
+step first. A step retry can post the prompt again. The turn executor
+never replays a failed turn automatically.
+
+### Turn leases
+
+A [claim](models.py) gets 60 seconds from its database start, capped by
+the task limits and reserve (930 seconds in total by default). Each busy
+Celery process has one [keeper](keeper.py) thread and one extra unpooled
+connection. Prefork children renew independently. A threads pool shares
+one keeper. It starts with the first turn, continues during warm shutdown
+and closes its connection when idle. Shell, eager and web executions get
+no renewal and reach their local horizon after about 59 seconds.
+
+After the drain delay the keeper interrupts running turns and keeps
+renewing their leases through settlement. A claim checks for drain after
+the last lock wait. Unclaimed work stays `PENDING` without spending an
+attempt, available for queue repair. A turn claimed just before the drain
+is interrupted when it registers with the keeper.
+
+The keeper renews exact running attempts every 5 seconds in batches of
+up to 100. A locked live row makes the next round due in 1 second. Repeated
+contention can still cause expiry. Once the keeper, a checkpoint or a
+locked liveness check observes database expiry, that attempt stays expired
+in the worker even if the database clock moves back. Renewal stops and
+every settlement retry refuses the answer after locking. A purely local
+loss keeps renewal through settlement. Renewal never extends Stop or moves
+the absolute cap. Append and settlement recheck database time after
+locking. Equality is expired. SQLite compares milliseconds and
+can expire a claim up to 0.5 ms early. Watch `angee.agents.lease` for local
+stops, slow or failed rounds and minute summaries. PostgreSQL closes a
+connection left idle in a renewal transaction for 2 seconds, releasing
+its locks. The next round uses a fresh connection and can observe a
+pending Stop. Django may already have reopened the connection while
+restoring autocommit after the failed rollback.
+
+The [execution](sessions.py) keeps a monotonic horizon one second inside
+the confirmed lease. An earlier database deadline shortens the horizon
+and rearms the watchdog before commit. Only a confirmed commit can extend
+it. An impossible remaining duration fails the batch. Late renewals cannot
+reopen work. Stop, loss and the runtime
+deadline share a cooperative cancellation scope that includes catalogue
+queries, credential refresh and model binding. Stop during a credential
+re-read prevents the OAuth exchange. Every terminal cause starts the
+5-second cleanup budget immediately, including while setup unwinds.
+Toolset exits, model exit and subsequent cleanup share one cutoff. Leaving
+work can shorten this budget. A second Stop cannot restart it. An
+interrupted synchronous caller closes admission immediately and waits up to
+15 seconds for runner exit. If it cannot confirm exit it leaves settlement
+to expiry. Otherwise renewal continues while the worker retries settlement.
+
+Blocking synchronous tools and shielded work can outlast cancellation.
+Only acknowledgement or expiry releases the slot. A dead worker's last
+lease expires within 60 seconds. Allow another 15 seconds for the control
+sweep and up to 4 seconds for its expiry phase on a healthy stack. Downtime,
+contention and database outages add delay. An outage beyond the horizon
+can end work even while a worker is alive. Check [tool effects](#tool-effects)
 before retrying. Wait for active turns to end before deleting a turn, session or agent.
 
 Deleting the creator clears their attribution and keeps the session and its
@@ -201,7 +370,8 @@ Deliveries have no broker expiry. Resending never extends admission.
 A lost workflow wake leaves the record watch latched for
 the workflow tick. ACP reloads pending rows under the viewer's permissions
 on resume, before advancing brackets and every 30 seconds. A deleted turn
-ends its waiter or bracket. Loss of read access detaches the session.
+ends its v1 waiter. See [ACP prompts](#acp-prompts) for v2 replay after
+deletion. Loss of read access detaches the session.
 
 Each phase freezes its highest eligible id and walks pages of 100 across
 ticks. A busy row gets another chance next cycle despite new arrivals. This
@@ -230,6 +400,128 @@ a settings query before the limit takes effect, native commit or rollback,
 or the task lock outside the phases. Measure actual durations. Overlapping
 ticks skip a held task lock.
 
+## Deploying or rolling back ACP prompts
+
+No migration, settings change, data conversion or stack re-render
+(`angee stack update`) is required. In **both directions**, follow the
+[turn-lease hold and chained restart](#deploying-or-rolling-back-turn-leases).
+Pause submissions and resumptions before the hold. Drain pending deliveries
+or fence claims. Worker behavior is unchanged, but the restart can interrupt
+claims, so allow for expiry recovery as described below.
+
+Keep consumers held through compose and provision. Restart **every Django
+and ASGI process before serving the matching web bundle**. Never do a
+partial restart. Verify `/health/ready`, all held services, beat and the
+control sweep before reopening submissions.
+
+A prompt received by an old server has no receipt. If the response was
+lost as ingress closed, check history before resending across the switch.
+Even a keyed retry can create a second turn. Existing receipts can stay
+in the changeset table on rollback.
+
+- **Upgrade.** A cached old tab sends no keys and ignores `settled` and
+  `turnId`. Its unnamed v2 Stop works only on the first live turn per
+  connection. Reload for keyed prompts and named Stop. External clients
+  without these extensions have the same limits.
+- **Rollback.** Restore the server and bundle together and **reload tabs**.
+  The old server ignores keys and Stop metadata and targets the active
+  turn. It sends no `turnId`, so cached new tabs disable v2 Stop until
+  reloaded.
+
+## Deploying or rolling back turn leases
+
+Complete and verify the [coordinated 4d upgrade](#coordinated-upgrade-4d)
+first so every reader understands interrupted effects. Keep those readers
+on rollback. The lease change needs **no migration or immediate stack
+re-render**. The next `angee stack update` adds
+`connect_timeout=5&tcp_user_timeout=10000` to the stack database URL.
+These limit connection setup to 5 seconds and unacknowledged TCP sends to
+10 seconds where supported. They cannot prevent expiry during an outage.
+
+**Before each hold**, in either direction, pause all sources of submissions
+and approval resumptions. Let in-flight writes commit and keep ingress
+closed. Drain pending deliveries with consumers and control running until
+no `TurnStatus.PENDING` row remains. A queued or reserved delivery can still
+claim a pending turn even when there are no running turns.
+
+**Fully quiesce for the first [graceful restart](../../../docs/howto/getstarted.md#graceful-celery-restarts).**
+Upgrade angee-operator to v0.30.0 or later before re-rendering. The first
+stop still uses the old 10-second grace and, in process mode, group TERM.
+Pause new workflow dispatch as well. Wait for both checks below to return
+false and keep sources paused. Check each installed addon in the host
+shell. The first query includes PENDING, RUNNING and STOPPING. The
+[workflow executor](../workflows/execution.py) commits a RUNNING claim
+before IO, whereas database steps settle in the claim transaction.
+
+```python
+from django.apps import apps
+from angee.agents.models import CLAIMED_TURN_STATUSES, TurnStatus
+
+AgentTurn = apps.get_model("agents", "AgentTurn")
+print(AgentTurn._base_manager.filter(status__in=(TurnStatus.PENDING, *CLAIMED_TURN_STATUSES)).exists())
+```
+
+```python
+from django.apps import apps
+from angee.workflows.states import StepRunStatus
+
+StepRun = apps.get_model("workflows", "StepRun")
+print(StepRun._base_manager.filter(status=StepRunStatus.RUNNING).exists())
+```
+
+For later lease holds that allow interruption, if draining is impossible,
+fence new claims on every consumer and wait for in-flight claim transactions
+to finish. Allow for expiry recovery after a forced stop, including a
+[Linux replacement child lost after a crash](../../../docs/stack.md#celery-worker-shutdown).
+When reverting the shutdown template, restart with the previous definitions
+and verify them live before downgrading the operator.
+
+From the controlling stack root, with the target release in place,
+run the same [chained restart](../../../docs/howto/getstarted.md#restart-the-running-stack)
+in either direction.
+
+```sh
+angee --root "$ANGEE_ROOT" job run compose --chained-restart
+```
+
+If dependencies changed, start the chain at the rendered `deps` or
+`py-sync` job. Keep consumers held through compose and provision. Check
+`/health/ready`, confirm every held service and beat are running, and look
+for `angee.agents.sweep` on control every 15 seconds.
+
+| Interrupted claim | Expected recovery |
+|---|---|
+| 4d worker, running | Original deadline, up to 930 seconds, then failed |
+| Renewing worker, running | Up to 60 seconds from last renewal, then failed |
+| Stopping on either release | Existing shortened deadline, then canceled |
+| Short lease surviving rollback | The 4d sweep honors the short deadline |
+| Fresh claim after rollback | The restored worker grants the original long lease |
+
+**Verify forward.** Once old workers cannot claim, capture **all claimed
+attempts**, including short ones. A 4d lease can have only 40 seconds left.
+Record database time, `pk`, `attempt`, `started_at` and `deadline_at`. Keep
+tracking each original identity across polls. A replacement cannot prove
+renewal of its predecessor.
+
+For each attempt require a terminal state, a missing row, or proof of live
+renewal. Only a running attempt with `deadline_at > captured_deadline_at`
+and `Now() < deadline_at` and `deadline_at <= Now() + TURN_LEASE` in the
+same observation proves renewal. Stopping claims must end or disappear.
+Allow 75 seconds from capture for short attempts and through the captured
+deadline plus 15 seconds for longer ones. Fail verification on any unresolved
+attempt at its limit. At the final check, require every current claim to
+be live and within the 60-second lease. An expired row fails even when it
+satisfies the upper bound.
+
+**Verify rollback.** After restoring 4d, capture claimed rows with
+`deadline_at <= Now() + 60 seconds`, recording the same fields. Verify each
+is terminal or missing within 75 seconds of capture. Long leases are
+expected again and are outside this rollback check. In both directions,
+deletion is impossible while claimed. Restore paused sources and release
+any claim fence only on the target workers after the readiness checks.
+The timing assumes a healthy sweep. Account for control holds, restart
+downtime and contention when investigating a late row.
+
 ## Coordinated upgrade (4d)
 
 Upgrade all 4c processes together in a brief maintenance window. This
@@ -238,10 +530,11 @@ complete the [4c upgrade](#turn-admission-upgrade-4c) first. Use the operator
 at the controlling `ANGEE_ROOT`. Keep the operator, database, broker and
 supervisor running. Use the rendered service and job names on each host.
 
-1. Block submissions and drain active turns and workflow IO. Stop beat,
+1. Block submissions and approval resumptions, let in-flight writes commit
+   and drain pending deliveries, active turns and workflow IO. Stop beat,
    web/ASGI, any frontend server and **every** consumer on every replica,
    including control and custom queues. Use the [maintenance window](#maintenance-window)
-   inventory and stop commands. Leave queued messages in the broker.
+   inventory and stop commands. Leave unrelated queued messages in the broker.
 2. Verify in `angee --root "$ANGEE_ROOT" service list` that no old process
    remains. Keep ingress closed. A worker interrupted during shutdown may
    leave a claim for the sweep. Do not replay its tools.
@@ -519,11 +812,15 @@ delivers the next head and ACP refreshes within 30 seconds.
    control. It can consume queued work before beat publishes. From here the
    broker and database must move forward together. Confirm each service
    starts successfully with `angee --root "$ANGEE_ROOT" service list` before
-   proceeding. In steps 7–9 use `start` for process mode and unchanged Docker
-   containers. **For each changed Docker image or configuration substitute
-   `restart` for `start` in place**, for example
-   `angee --root "$ANGEE_ROOT" restart celery-control`. This recreates just
-   that service. Docker `start` would reuse the old container.
+   proceeding. In steps 7–9 use `start` only for a service whose definition
+   is unchanged. **After a re-render use `restart` for each changed service**,
+   including changes to shutdown settings, for example
+   `angee --root "$ANGEE_ROOT" restart celery-control`. See the
+   [operator's start and restart behavior](../../../docs/howto/getstarted.md#restart-the-running-stack).
+
+   After each restart, confirm that the running process sees the new values,
+   for example that its `DATABASE_URL` carries `connect_timeout=5` after the
+   turn-lease upgrade.
 
    ```sh
    host_psql -c 'SELECT now()'

@@ -635,6 +635,7 @@ def test_native_environment_values_reach_declared_and_derived_capability_setting
 ) -> None:
     (tmp_path / "settings.yaml").write_text("ANYMAIL:jsonenv: true\n")
     values = {
+        "ANGEE_JOBS_DRAIN_DELAY": "0.25",
         "YAMLCONF_CELERY_BROKER_URL": "redis://broker.example.test/1",
         "YAMLCONF_CHANNEL_REDIS_URL": "redis://channels.example.test/2",
         "ANGEE_OPERATOR_URL": "https://operator.example.test",
@@ -650,6 +651,7 @@ def test_native_environment_values_reach_declared_and_derived_capability_setting
         "ANGEE_OPERATOR_URL": "https://project.example.test", "ANYMAIL": {"MAILGUN_API_KEY": "project"},
     }
     _configure(namespace, tmp_path)
+    assert float(namespace["ANGEE_JOBS_DRAIN_DELAY"]) == (0.25 if environment else 10)
     assert namespace["CELERY_BROKER_URL"] == (
         "redis://broker.example.test/1" if environment else "redis://project.example.test/0"
     )

@@ -9,6 +9,7 @@ failure fails the write; its delivery is queued robustly on commit.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -25,7 +26,7 @@ from uuid import UUID, uuid4
 
 from django.apps import AppConfig, apps
 from django.db import connections, router, transaction
-from django.db.models import Model, QuerySet
+from django.db.models import Field, JSONField, Model, QuerySet
 from django.db.models.signals import class_prepared, post_delete, post_save
 from django.dispatch import Signal
 
@@ -342,9 +343,9 @@ def publish_change(
     values = None
     if fields is not None:
         columns = {name: field for field in instance._meta.concrete_fields for name in (field.name, field.attname)}
-        values = MappingProxyType({
-            name: _captured_value(getattr(instance, columns[name].attname)) for name in fields if name in columns
-        })
+        values = MappingProxyType(
+            {name: _captured_value(instance, columns[name]) for name in fields if name in columns}
+        )
     payload = ModelChange(
         model=instance._meta.label, id=public_id_of(instance), action=action, occurrence_id=uuid4().hex,
         changed_fields=fields, instance=instance, changed_values=values, broadcasts=broadcast,
@@ -358,10 +359,20 @@ def publish_change(
     change_observed.send(sender=type(instance), payload=payload)
 
 
-def _captured_value(value: Any) -> Any:
+def _captured_value(instance: Model, field: Field[Any, Any]) -> Any:
     """Return ``value`` as an observation captures it: a copy unless no receiver can mutate it."""
 
-    return value if type(value) in _IMMUTABLE_VALUE_TYPES else deepcopy(value)
+    value = getattr(instance, field.attname)
+    if type(value) in _IMMUTABLE_VALUE_TYPES:
+        return value
+    try:
+        return deepcopy(value)
+    except RecursionError:
+        # deepcopy spends multiple Python frames per container. A JSONField can
+        # still round-trip an accepted value through its own storage codecs.
+        if not isinstance(field, JSONField):
+            raise
+        return json.loads(json.dumps(value, cls=field.encoder), cls=field.decoder)
 
 
 def publish_bulk_update(

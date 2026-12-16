@@ -10,6 +10,58 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A subject's owner may let its statements leave with it.** Statements stay
+  retained by default, and a subject carrying them still cannot be deleted. A
+  subject owner whose own hard deletion is admitted overrides
+  `StatementsMixin.statement_purge_blocker()`, which refuses by default; then
+  `subject.purge_statements(actor=actor)` deletes the subject's own statement
+  rows and its own withdrawn, unapplied claims on other records, so nothing is
+  left citing it, records each deletion in the statement history, and the caller
+  deletes the subject in the same transaction. The actor needs `delete` on the
+  subject. A claim the subject still holds on another record
+  (`holds_live_claims()`), or a statement of another source that names, pairs or
+  cites the subject (`cited_by_statements()`), refuses the purge. No migration or
+  stack re-render.
+- **[Celery workers drain on warm parent SIGTERM](src/angee/jobs/README.md#graceful-stop).**
+  Leave `REMAP_SIGTERM` unset. Workers validate `ANGEE_JOBS_DRAIN_DELAY`
+  at startup and retry marker creation on failure. Children require a working
+  watcher. Live bridges wake immediately. After 10 seconds by default, turns
+  are interrupted and workflow IO can yield at safe checkpoints. Access denial
+  and journal failure take precedence over restart advice. Workflow prompts
+  direct readers to check the step. Failed turns never replay automatically.
+  Existing group stops or short grace periods can still force recovery.
+  No migration or stack re-render (`angee stack update`) is required.
+- **Celery services get role-specific shutdown grace in both runtimes.**
+  Local services signal only the parent. Upgrade angee-operator to
+  **v0.30.0 or later** before `angee stack update --template`. Quiesce fully
+  for the first switch, which still uses the old stop policy, then restart
+  changed services. On [rollback](docs/howto/getstarted.md#graceful-celery-restarts),
+  restore the previous template, restart and verify live definitions before
+  downgrading the operator. No database migration is required.
+
+- **In-memory subscriptions receive deferred worker updates on their own
+  event loop.** This lets ACP clients see tool progress while a turn is
+  running. Shared Redis delivery is unchanged. No migration or stack re-render.
+
+- [`PydanticAISessionRunner`](src/angee/agents_runtime_pydantic/README.md#trust-boundary)
+  restores the two hooks that #775 removed. `agent_capabilities()` and
+  `agent_output_type()` are trusted extension points. No migration or stack re-render.
+
+- **A check-logic version rechecks open records; sweeps start a bounded number
+  of runs.** A result stays current while its record's content token is
+  unchanged, so a fix to a check's rule left recorded results in place. Each
+  addon that contributes check logic now declares its version under its app
+  label, `Checklist.extend(logic_versions={...})`, and the model's
+  `checklist_revision_expression()` covers `Checklist.logic_digest`: bumping a
+  version makes every open record's results stale, and the refresh or sweep
+  records them again, keeping the earlier results as history. Closed records
+  keep the results they were decided on. `Checklist.digest` leaves the versions
+  out. A bridge sweep starts no run while
+  `ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY` (default 10) check runs of its
+  model are running, newest records first, and leaves the rest to the next
+  sweep, so a token change on every record no longer floods the workflow
+  queue. No migration or stack re-render.
+
 - **Breaking change to `agent_call`: a hook before the request, and kept usage.**
   Override [`AgentCall.before_request(ctx, agent)`](src/angee/workflows_agents/README.md#agent-call)
   to build the prompt or refuse with a fallback or failure. Access and
@@ -21,6 +73,61 @@ live in code docstrings.
   and consumers that expect an exact output shape. Existing rows stay
   unchanged. No migration, schema regeneration, stack re-render or
   compatibility shim.
+- **ACP delivery and recovery.** A failed send, a session validation
+  exception or deletion of an unsettled v2 echo closes the socket with
+  1011 so clients can [rebuild the transcript from history](src/angee/agents/README.md#acp-prompts).
+  V2 preserves outstanding response counts and the unnamed Stop target
+  across access changes. Retries stay ordered after index reuse and leave
+  unrelated skipped history alone. Web retries keep the attachment choice
+  even if another attempt fails before Current view returns.
+  No migration or stack re-render is required.
+- **ACP prompt retries and targeted Stop.** ACP v1 and v2 accept
+  `_meta.angee.idempotencyKey` on prompts. A v2 retry returns the original
+  message ID and adds `settled` after the connection has delivered the ending.
+  Running updates supply `turnId` for v2 Stop, which can cancel a pending
+  turn before a worker claims it. **Client compatibility change.** An unnamed
+  v2 Stop works only during the first live turn per session on a connection.
+  Name later turns or reconnect. Web v2 Stop targets the displayed turn
+  and ignores a click if the stream has advanced. Dashboard widgets retry
+  independently and keep their view attachment choice across remounts.
+  Web v1 keeps showing work until the prompt resolves.
+  [Upgrade or roll back the server and bundle together](src/angee/agents/README.md#deploying-or-rolling-back-acp-prompts).
+  No migration or stack re-render is required.
+- **Agent turn journals are bounded.** [Workers](src/angee/agents/README.md#turn-execution-and-recovery)
+  limit journals to 4 MiB and drop excess progress. The payload budget ends
+  at 3 MiB of journal use including reservations. Later tool records and
+  oversized payloads use `TOOL_PAYLOAD_OMITTED` and preserve exact identities
+  and outcomes. Each ID and title must fit 1 KiB of PostgreSQL JSON text,
+  including quotes and escapes. The only accepted `angee/outcome` value
+  is `"unknown"`. A call without room for minimal evidence fails as
+  `unsaved` before dispatch. Ordinary capacity flushes retry transient errors.
+  Admission requires a verified, committed opening. Workers defer soft time
+  limits across journal writes and verify saved content before changing
+  status. A rejected tool payload leaves valid sibling results intact.
+  Custom sink wrappers must forward `recover_result(update, admission=admission)`
+  with the original invocation's handle for interrupted parallel tool calls.
+  Existing journals stay readable in both
+  directions. Follow the [turn lease restart procedure](src/angee/agents/README.md#deploying-or-rolling-back-turn-leases)
+  for rollout and rollback. No migration or stack re-render is required.
+
+- **Renewable agent turn leases and a breaking runtime contract.** Celery
+  workers renew 60-second database leases. Stop normally reaches silent work
+  within 5 seconds and the control sweep recovers a crashed worker's turn in
+  about 75 seconds. After PostgreSQL terminates a stalled renewal, the next
+  round checks for Stop on a fresh connection. SQLite compares deadlines
+  at millisecond precision.
+  Runtimes enter `SessionUpdateSink.runner(deadline)` first, delegate through
+  wrappers and call `require_live()` between blocking setup phases inside
+  the work scope. Stop during a credential read prevents OAuth refresh.
+  All cleanup steps share one cutoff. An earlier database deadline applies
+  before commit. Only a confirmed commit extends work. Confirmed expiry
+  prevents renewal and publication on settlement retries even after a
+  database clock correction. Remove independent
+  runner timeouts and publish buffered answers only after teardown. After
+  verifying 4d, drain pending deliveries or fence claims before the
+  [chained restart and direction-specific checks](src/angee/agents/README.md#deploying-or-rolling-back-turn-leases).
+  No migration or immediate re-render is required. The next `angee stack update`
+  applies the PostgreSQL connection and TCP timeouts.
 
 - **Breaking change to agent tools and MCP writes (4d).** Runtimes enter
   `SessionUpdateSink.runner(deadline)`, call `checkpoint()` before model
@@ -39,9 +146,6 @@ live in code docstrings.
   redirects the call. Registration checks include
   hidden and middleware-injected writers. Writers must retain both FastMCP's
   `_run` and the compiler's `run`.
-  Removed `PydanticAISessionRunner.agent_capabilities()` and
-  `agent_output_type()`. The [runner](src/angee/agents_runtime_pydantic/README.md)
-  owns its capabilities and data-only outputs.
   Workflow output validation preserves commit evidence.
   A saved but unreadable result and an unconfirmed effect carry different advice. ACP, GraphQL,
   specialist results, workflows and chat use effective outcomes, including
@@ -128,6 +232,12 @@ live in code docstrings.
   `discard_exact`'s lock, manage authority and native protection. The kept
   revision and older ones stay unchanged; the next retention allocates the
   revision after it. `discard_exact` still takes only complete lineages.
+- **Removed the parent permission width check.** Permissions with more than six
+  `parent__*` arrows no longer require `ParentAccessMixin`. Adding the mixin
+  left the SQL for unbounded reads unchanged because `parent_filter` delegates
+  them to the native policy compiler. This is the second retirement of
+  `angee.E054`. The width check reused the ID after messaging retired its
+  webform migration check. Never reuse this ID.
 - **Slack messages can arrive live; Slack sender emails are kept.** A
   connected Slack channel now runs a live session on the `slack` queue
   (`SlackSession`). The session runs the channel's cursor-based stream sync when

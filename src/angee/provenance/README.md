@@ -35,6 +35,19 @@ revoked. Values, authorship, evidence and historical versions remain retained
 and their references still protect deletion. MTI statement tables participate
 once. A pair has no independent management permission and refuses a reset.
 
+Statements are retained: no delete removes a statement row, and a subject that
+carries statements cannot be deleted. The one exception is a subject whose own
+owner admits its hard deletion by overriding `statement_purge_blocker()`, which
+refuses by default and is asked under the subject's lock in the caller's context.
+`subject.purge_statements(actor=actor)` then deletes the subject's own rows in
+every MTI table and its own withdrawn, unapplied claims on other records
+(`asserted_claims()`), so nothing is left citing it. It records each deletion in
+the statement history and leaves the caller to delete the subject in the same
+transaction. The actor needs `delete` on the subject. A claim the subject still
+holds on another record (`holds_live_claims()`), or a statement of another source
+that names the subject in a column, pairs it or cites it as evidence
+(`cited_by_statements()`), refuses the purge, so the subject stays.
+
 A person's save of a statement subject asserts the aspects whose fields it
 changed, as normal-rank rows. A caller applying a person's deliberate choice
 passes two arguments to that save: `statement_evidence` is cited by each

@@ -8,6 +8,7 @@ import importlib
 import logging
 import sys
 import textwrap
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -22,7 +23,7 @@ from django.db import connection, models, transaction
 from django.db.models.signals import post_save
 from django.test.utils import CaptureQueriesContext, isolate_apps
 from django.utils import timezone
-from rebac import actor_context, anonymous_actor, system_context
+from rebac import actor_context, anonymous_actor, system_context, to_object_ref, to_subject_ref
 from strawberry import auto
 from strawberry_django.fields.types import field_type_map
 
@@ -46,6 +47,10 @@ from angee.graphql.schema import DEFAULT_SCHEMA_NAME, GraphQLSchemas
 from angee.graphql.subscriptions import changes
 from angee.graphql.testing import capture_broadcasts
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.iam.testing import create_platform_admin, create_user
+from angee.storage.testing import PNG_BYTES, proxy_upload
+from angee.storage.testing import drive as drive
+from angee.storage.testing import image_drive as image_drive
 from tests.mtidemo.models import MtiChild, MtiParent
 from tests.tables import model_tables
 
@@ -962,6 +967,29 @@ def test_change_read_gate_drops_unreadable_rows(
     gate = ChangeReadGate(Group, anonymous_actor())
 
     assert gate.filter(payload()) is None
+
+
+def test_change_read_gate_requires_a_live_readable_substitute_file(drive: Any, image_drive: Any) -> None:
+    """A signed-in reader can see the changed drive, but its event is gated by the selected file."""
+
+    file = proxy_upload(drive, PNG_BYTES)
+    resource = to_object_ref(file)
+    change = ChangePayload.from_instance(image_drive, action="update", update_fields=None)
+    gated = replace(change, read_resource_type=resource.resource_type, read_resource_id=resource.resource_id)
+    outsider = ChangeReadGate(type(image_drive), to_subject_ref(create_user("feed-outsider")))
+    assert outsider.filter(change) is not None
+    assert outsider.filter(gated) is None
+
+    owner = ChangeReadGate(type(image_drive), to_subject_ref(drive.alice))
+    event = owner.filter(gated)
+    assert event is not None and event.id == change.id
+    admin = ChangeReadGate(type(image_drive), to_subject_ref(create_platform_admin("feed-admin")))
+    assert admin.filter(gated) is not None
+    with system_context(reason="tests.feed.purge"):
+        type(file)._base_manager.get(pk=file.pk).purge()
+        assert not type(file)._base_manager.filter(pk=file.pk).exists()
+    assert owner.filter(gated) is None
+    assert admin.filter(gated) is None
 
 
 def test_change_read_gate_redacts_denied_fields(
