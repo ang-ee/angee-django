@@ -771,6 +771,73 @@ def test_transient_failure_does_not_loop_and_keeps_the_fence(journal):
     assert json.loads(journal.finish().journal.items[0]) == call[-1]
 
 
+@pytest.mark.parametrize("chunk_size", [1, 120])
+def test_failed_result_backs_off_until_the_next_interval(journal, monkeypatch, chunk_size):
+    monkeypatch.setattr(sessions, "TURN_BATCH_MAX_BYTES", 2048)
+    call = tool_call_updates("read", "a", output="confirmed")
+    drivers.emit_all(journal, call[:2])
+    chunks = [_chunk(str(i) * chunk_size, thought=bool(i % 2)) for i in range(10)]
+    with patch.object(AgentTurn, "append_journal", side_effect=OperationalError) as failed:
+        journal(call[-1])
+        monkeypatch.setattr(sessions, "monotonic", lambda: 0.99)
+        drivers.emit_all(journal, chunks)
+        assert failed.call_count == 1
+
+    monkeypatch.setattr(sessions, "monotonic", lambda: 1)
+    with patch.object(AgentTurn, "append_journal", wraps=AgentTurn.append_journal) as retry:
+        journal(_chunk("retry"))
+        journal(_chunk("later"))
+        assert retry.call_count == 1
+    turn = journal.claim.turn
+    turn.refresh_from_db()
+    assert turn.updates[:3] == call
+    tail = journal.finish().journal
+    assert turn.updates[3:] + [json.loads(item) for item in tail.items] == [*chunks, _chunk("retry"), _chunk("later")]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("lost_ack", [False, True])
+def test_failed_drain_after_opening_refuses_dispatch_and_settles(session, runner, capture_tasks, lost_ack):
+    first = tool_call_updates("read", "a", output="confirmed")
+    second = tool_call_updates("read", "b", output=protocol.TOOL_NOT_APPLIED, failed=True)
+    turn = session.post("Two calls")
+    following = session.post("Next")
+    capture_tasks.clear()
+    append = AgentTurn.append_journal
+    refused = []
+
+    def stream(active, running, emit):
+        drivers.emit_all(emit, first[:2])
+
+        def persist(claim, batch, *, opening):
+            if opening is None:
+                if lost_ack:
+                    append(claim, batch, opening=opening)
+                raise OperationalError("Result write failed")
+            emit(first[-1])
+            return append(claim, batch, opening=opening)
+
+        args = second[0]["rawInput"]
+        with patch.object(AgentTurn, "append_journal", persist):
+            handle = emit.open_call("b", title="read", raw_input=args)
+        try:
+            emit.dispatch(handle, call_id="b", tool="read", args=args)
+        except TurnStopped as error:
+            refused.append((error.reason, handle.dispatched))
+            raise
+
+    runner.during_turn = stream
+    run_session.run(session.pk)
+    turn.refresh_from_db()
+    session.refresh_from_db()
+    assert refused == [("uncertain", False)]
+    assert (turn.status, turn.error) == (TurnStatus.FAILED, protocol.TURN_PROGRESS_UNSAVED_MESSAGE)
+    assert turn.updates == [*first[:2], *second[:2], first[-1], second[-1]]
+    assert session.status == SessionStatus.ERROR
+    assert [name for name, _options in capture_tasks] == ["agents.run_session"]
+    assert drivers.claim(session).turn_id == following.pk
+
+
 def test_opening_still_ends_its_own_batch(journal):
     call = tool_call_updates("read", "a")
     drivers.emit_all(journal, call[:2])

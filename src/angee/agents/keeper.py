@@ -32,10 +32,9 @@ TURN_STOP_POLL_BUDGET = TURN_STOP_POLL_TIMEOUT.total_seconds() + 0.4
 logger = logging.getLogger("angee.agents.lease")
 
 
-def _log_failure(error: Exception, message: str) -> None:
+def _close_lost_connection(error: Exception) -> None:
     if isinstance(error, DatabaseError | InterfaceError) and is_connection_lost(error):
         connection.close()
-    logger.exception(message)
 
 
 def _interrupt(execution: TurnExecution, reason: StopReason) -> None:
@@ -79,6 +78,8 @@ class TurnKeeper:
         self._closing = False
         self._due: float | None = None
         self._poll_due = 0.0
+        self._poll_failures = 0
+        self._poll_summary_due = 0.0
         self._busy: dict[tuple[int, int], int] = {}
         self._reset_summary()
 
@@ -233,8 +234,18 @@ class TurnKeeper:
             claims = [execution.claim for execution in snapshot]
             stopped = type(claims[0].turn).stop_requests(claims)
         except Exception as error:  # noqa: BLE001 - leave renewal running after a failed read
-            _log_failure(error, "Turn Stop poll failed.")
+            _close_lost_connection(error)
+            self._poll_failures += 1
+            now = monotonic()
+            if self._poll_failures == 1:
+                logger.exception("Turn Stop poll failed.")
+            elif now < self._poll_summary_due:
+                return
+            else:
+                logger.warning("Turn Stop poll still failing.", extra={"poll_failures": self._poll_failures})
+            self._poll_summary_due = now + self.renew
             return
+        self._poll_failures = 0
         for execution in snapshot:
             if execution.claim.key in stopped:
                 _interrupt(execution, "stop")
@@ -253,7 +264,8 @@ class TurnKeeper:
                 results = type(claims[0].turn).renew_claims(claims) if claims else {}
             except Exception as error:  # noqa: BLE001 - an unconfirmed batch never advances a horizon
                 record.failed_batches += 1
-                _log_failure(error, "Turn lease renewal failed.")
+                _close_lost_connection(error)
+                logger.exception("Turn lease renewal failed.")
                 results = {}
             for execution in batch:
                 key = execution.claim.key

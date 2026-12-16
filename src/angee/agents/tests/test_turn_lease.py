@@ -236,6 +236,8 @@ def test_stop_poll_is_one_turn_select(session, claim, django_assert_num_queries)
     (read,) = [statement_body(q["sql"]) for q in queries if AgentTurn._meta.db_table in q["sql"]]
     assert read.startswith("SELECT") and " FOR " not in read and '"updates"' not in read
     assert not any(statement_body(q["sql"]).startswith("UPDATE") for q in queries)
+    if connection.vendor == "sqlite":
+        assert [statement_body(q["sql"]) for q in queries] == [read]
     assert deadline(claim) == before
 
 
@@ -260,6 +262,11 @@ def test_stop_poll_ignores_a_superseded_attempt(session, claim):
         assert AgentTurn.stop_requests(stale) == set()
 
 
+def spend_poll_timeout(clock):
+    when = clock["local"] + models.TURN_STOP_POLL_TIMEOUT.total_seconds()
+    clock.update(local=when, db=when)
+
+
 def test_due_renewal_runs_before_a_due_poll(claim, clock):
     keeper = lease_keeper.TurnKeeper()
     events = []
@@ -271,6 +278,7 @@ def test_due_renewal_runs_before_a_due_poll(claim, clock):
 
     def poll(claims):
         events.append(("poll", clock["local"]))
+        spend_poll_timeout(clock)
         return set()
 
     with (
@@ -279,24 +287,26 @@ def test_due_renewal_runs_before_a_due_poll(claim, clock):
         patch.object(AgentTurn, "stop_requests", poll),
     ):
         serve_until(keeper, clock, 5)
-    assert events[:5] == [("poll", n) for n in range(1, 5)] + [("renew", 5)]
+    assert events == [("poll", n) for n in range(1, 5)] + [("renew", 5)]
 
 
-def test_poll_is_skipped_inside_the_renewal_budget(claim, clock):
-    keeper = lease_keeper.TurnKeeper(renew=2.5)
+@pytest.mark.parametrize("renew_at", [2.25, 2.5, 2.75])
+def test_poll_is_skipped_inside_the_renewal_budget(claim, clock, renew_at):
+    keeper = lease_keeper.TurnKeeper(renew=renew_at)
     polls = []
 
     def poll(claims):
         polls.append(clock["local"])
+        spend_poll_timeout(clock)
         return set()
 
     with (
         drivers.registered(keeper, sessions.TurnExecution(claim, started=0)),
         patch.object(AgentTurn, "stop_requests", poll),
     ):
-        serve_until(keeper, clock, 2.5)
+        serve_until(keeper, clock, renew_at)
     assert polls == [1]
-    assert deadline(claim) == claim.turn.started_at + models.TURN_LEASE + timedelta(seconds=2.5)
+    assert deadline(claim) == claim.turn.started_at + models.TURN_LEASE + timedelta(seconds=renew_at)
 
 
 def test_wake_and_busy_retry_still_renew(claim, clock):
@@ -311,6 +321,7 @@ def test_wake_and_busy_retry_still_renew(claim, clock):
 
     def poll(claims):
         keeper.wake()
+        spend_poll_timeout(clock)
         return set()
 
     with (
@@ -318,8 +329,26 @@ def test_wake_and_busy_retry_still_renew(claim, clock):
         patch.object(AgentTurn, "renew_claims", renew_batch),
         patch.object(AgentTurn, "stop_requests", poll),
     ):
-        serve_until(keeper, clock, 1.5)
-    assert times == [1, 1.25]
+        serve_until(keeper, clock, 1.75)
+    assert times == [1.5, 1.75]
+
+
+def test_stop_poll_only_interrupts_the_sampled_registration(claim, clock):
+    keeper = lease_keeper.TurnKeeper()
+    sampled = sessions.TurnExecution(claim, started=0)
+    replacement = sessions.TurnExecution(claim, started=0)
+
+    def poll(claims):
+        keeper.unregister(sampled)
+        keeper.register(replacement)
+        return {claim.key}
+
+    keeper.register(sampled)
+    with patch.object(AgentTurn, "stop_requests", poll), patch.object(sampled, "interrupt") as interrupt:
+        serve_until(keeper, clock, 1)
+        interrupt.assert_called_once_with("stop")
+        replacement.require_live()
+    keeper.unregister(replacement)
 
 
 def test_interrupt_failure_is_isolated_per_execution(claim, clock, caplog):
@@ -365,6 +394,24 @@ def test_stop_poll_failure_leaves_renewal_running(claim, clock, caplog):
     assert "Stop read failed" in caplog.text
     assert connection.connection is not original
     assert deadline(claim) == claim.turn.started_at + models.TURN_LEASE + timedelta(seconds=5)
+
+
+def test_stop_poll_failure_logs_once_then_summarizes_until_recovery(claim, clock, caplog):
+    keeper = lease_keeper.TurnKeeper()
+
+    def poll(claims):
+        if clock["local"] == 12:
+            return set()
+        raise OperationalError("Unavailable")
+
+    with (
+        drivers.registered(keeper, sessions.TurnExecution(claim, started=0)),
+        patch.object(AgentTurn, "stop_requests", poll),
+    ):
+        serve_until(keeper, clock, 14)
+    records = [r for r in caplog.records if r.name == LOGGER]
+    assert [bool(r.exc_info) for r in records] == [True, False, False, True]
+    assert [r.poll_failures for r in records if not r.exc_info] == [5, 9]
 
 
 def test_clock_step_after_update_cannot_outlive_the_sweep(claim, clock):

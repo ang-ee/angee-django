@@ -811,9 +811,13 @@ def test_first_rejected_payload_keeps_ten_results_and_verified_overlap(session, 
         for call in calls:
             emit_all(emit, call[:2])
         # Lose each acknowledgement in the committed prefix, then keep the suffix for settlement.
+        now = monotonic()
+        monkeypatch.setattr(sessions, "monotonic", lambda: now)
+        monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 1)
         for result in results[:overlap]:
             with drivers.fail_once(AgentTurn, "append_journal", OperationalError, after=True):
                 emit(result)
+            now += sessions.SESSION_UPDATE_FLUSH_SECONDS
         append = AgentTurn.append_journal
 
         def persist(claim, batch, *, opening):

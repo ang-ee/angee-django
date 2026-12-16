@@ -4297,14 +4297,18 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
 
     @classmethod
     @contextmanager
-    def _keeper_transaction(cls, claims: Sequence[TurnClaim]) -> Iterator[models.Q]:
-        """Keep the exact attempt filter and local timeouts inside a keeper-owned transaction."""
+    def _keeper_transaction(cls, claims: Sequence[TurnClaim], *, read_only: bool = False) -> Iterator[models.Q]:
+        """Guard exact attempts and own the transaction for writes and local timeouts."""
         if system_write_reason(cls._base_manager.all()) != LEASE_REASON:
             raise PermissionDenied("Only the turn keeper's system scope can inspect leases.")
         if connection.in_atomic_block or not connection.get_autocommit():
             raise RuntimeError("The turn keeper must own its transaction in autocommit mode.")
 
         exact = reduce(or_, (claim.identity() for claim in claims))
+        if read_only and connection.vendor == "sqlite":
+            # An explicit transaction would reserve the writer for a single SELECT.
+            yield exact
+            return
         with (
             transaction.atomic(durable=True),
             database_timeout(TURN_LEASE_IDLE_TIMEOUT, setting="idle_in_transaction_session_timeout", restore=False),
@@ -4316,7 +4320,10 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         """Read Stop for the sampled attempts without locking rows or changing their deadlines."""
         if not claims:
             return set()
-        with cls._keeper_transaction(claims) as exact, database_timeout(TURN_STOP_POLL_TIMEOUT, restore=False):
+        with (
+            cls._keeper_transaction(claims, read_only=True) as exact,
+            database_timeout(TURN_STOP_POLL_TIMEOUT, restore=False),
+        ):
             stopped = cls._base_manager.filter(exact, status=TurnStatus.STOPPING)
             return set(stopped.order_by().values_list("pk", "attempt"))
 

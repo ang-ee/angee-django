@@ -644,15 +644,13 @@ class TurnExecution:
                     return
                 else:
                     write = _Write(((canonical_json(stored), size),))
-                if recovering is not None:
+                # Keep even a full batch pending during back-off. A capacity pre-flush would retry early.
+                within_interval = monotonic() - self._last_flush < SESSION_UPDATE_FLUSH_SECONDS
+                if recovering is not None or (self._unconfirmed and within_interval):
                     self._append_locked(write)
                     return
                 self._queue_locked(write)
-                if self._flushing or (
-                    self._waiting is None
-                    and self._stored >= self._urgent_until
-                    and monotonic() - self._last_flush < SESSION_UPDATE_FLUSH_SECONDS
-                ):
+                if self._flushing or (self._waiting is None and self._stored >= self._urgent_until and within_interval):
                     return
                 batch, size = self._prefix_locked()
             self._flush(batch, size)

@@ -106,10 +106,14 @@ last flush. They can ride along with an earlier tool or capacity flush.
 Count `Agent turn journal flush` events on `angee.agents.journal` at INFO
 to measure the write rate.
 
-A transient database error leaves ordinary updates queued for the next
-emission. A failed admission flush, including one needed to make room
-for the opening, blocks dispatch. Settlement commits the remaining
-records together within the journal limit.
+After a transient write failure, ordinary updates and tool results stay
+queued until the first emission at least one second later. An opening
+still requires an immediate verified write. A failed admission flush,
+including one needed to make room for the opening, blocks dispatch.
+Even after the opening commits, a failed save of results queued behind
+it leaves the journal unverified. Dispatch then refuses the call before
+it runs. Settlement preserves confirmed results and records the refused
+call as having had no effect.
 
 Each [change broadcast](../graphql/publishing.py) from a runner flush
 waits at most one second. A timeout skips later broadcasts from that
@@ -257,9 +261,12 @@ On v1, Stop keeps its existing scope and the web shows the turn running
 until the prompt resolves.
 
 A healthy worker checks for Stop every second, even during silent inference.
-The [keeper](keeper.py) reads the exact attempts in one unlocked query
-with a 500 ms PostgreSQL statement timeout. Due renewals take priority
-and also check for Stop. If the next renewal is too close, the keeper
+The [keeper](keeper.py) reads the exact attempts in one query. PostgreSQL
+applies a 500 ms statement timeout in the poll transaction. SQLite reads
+in autocommit without reserving the writer. The keeper logs the first
+poll failure with a traceback, then at most one summary per renewal
+period until a poll succeeds. Due renewals take priority and also
+check for Stop. If the next renewal is too close, the keeper
 skips the poll. A slow database can delay detection until the next
 [renewal round](#turn-leases). A progress flush, admission,
 dispatch, model checkpoint or native commit guard can detect it earlier.
