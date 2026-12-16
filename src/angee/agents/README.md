@@ -251,14 +251,25 @@ closes it. Close cancels the waiting queue and never dispatches. Stop bounds
 the current claim to the earlier of its existing deadline and 60 seconds from
 the request. Repeating Stop for the same turn cannot extend that deadline.
 
-On ACP v2, each running `state_update` opens a turn's stream and gives
-its public ID in `_meta.angee.turnId`, including during resume and replay.
+On ACP v2, a running `state_update` opens a turn's stream and gives its
+public ID in `_meta.angee.turnId`, including during resume and replay.
 Send that ID in the same field on `session/cancel`. The web enables Stop
 only for the displayed foreground turn. If the stream moves on before
 the next render, the stale click does nothing. A queued echo cannot change
 the target. Stop can cancel a pending turn before a worker claims it.
 An ended, unknown, inaccessible or other session's turn leaves the current
 turn alone.
+
+When the server sees the foreground turn enter `STOPPING`, it repeats
+`running` once with the same ID and `_meta.angee.stopping: true`. Keep
+the same assistant message and its parts until the terminal updates and
+`idle` arrive. A resume or replay that opens on a stopping turn carries
+the flag on the opening update.
+
+Chat disables Stop and shows **Stopping…** when it sees the flag or
+finishes sending Stop for the displayed turn. A successful send records
+local intent only. Switching turns or reconnecting clears that intent.
+An older server can show this feedback only in the tab that sent Stop.
 
 An unnamed v2 Stop works only while the first live turn opened on that
 connection for the session is still open. Resuming preserves its identity,
@@ -267,8 +278,8 @@ A live turn that finishes before its response arrives still counts.
 Replayed history of ended turns does not count. Name later turns or reconnect.
 The server fixes the target before any database wait, so a delayed Stop
 cannot select a successor.
-On v1, Stop keeps its existing scope and the web shows the turn running
-until the prompt resolves.
+On v1, Stop keeps its existing scope. Chat shows **Stopping…** after
+sending Stop until the prompt resolves.
 
 A healthy worker checks for Stop every second, even during silent inference.
 The [keeper](keeper.py) reads the exact attempts in one query. PostgreSQL

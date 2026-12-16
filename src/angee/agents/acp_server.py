@@ -88,6 +88,7 @@ class _Delivery:
     prompt_sent: bool = False
     status: str = ""
     started: bool = False
+    stopping: bool = False
     historical: bool = False
     failure_streamed: bool = False
 
@@ -1105,8 +1106,9 @@ class V2SessionAgent(SessionAgent):
                 await self._user_message(session_id, turn)
                 delivery.prompt_sent = True
             opening = not delivery.started
-            if opening:
+            if opening or (turn.status == TurnStatus.STOPPING and not delivery.stopping):
                 await self._state(session_id, "running", None, foreground=turn)
+            if opening:
                 delivery.started = True
                 if not delivery.historical:
                     self.first_live_pk.setdefault(session_id, turn.pk)
@@ -1164,16 +1166,18 @@ class V2SessionAgent(SessionAgent):
 
     async def _state(self, session_id: str, state: str, settled: Any, *, foreground: Any = None) -> None:
         stop = STOP_REASONS[settled.status] if settled is not None else None
-        await self._update(
-            session_id,
-            {
-                "sessionUpdate": "state_update",
-                "state": state,
-                **({"stopReason": stop} if stop else {}),
-                **({"_meta": {ANGEE_META_KEY: {"turnId": str(foreground.sqid)}}} if foreground is not None else {}),
-            },
-        )
         attachment = self.attachments[session_id]
+        update: dict[str, Any] = {"sessionUpdate": "state_update", "state": state}
+        if stop:
+            update["stopReason"] = stop
+        if foreground is not None:
+            turn_id = str(foreground.sqid)
+            meta: dict[str, Any] = {"turnId": turn_id}
+            if foreground.status == TurnStatus.STOPPING:
+                meta["stopping"] = True
+                attachment.turns[turn_id].stopping = True
+            update["_meta"] = {ANGEE_META_KEY: meta}
+        await self._update(session_id, update)
         attachment.state = state, stop
         attachment.foreground_pk = foreground.pk if foreground is not None else None
 

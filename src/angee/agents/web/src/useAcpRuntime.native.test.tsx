@@ -6,6 +6,7 @@ import { act, cleanup, render, renderHook, waitFor } from "@testing-library/reac
 import { useLayoutEffect } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import * as acp from "./acp-client";
 import { FakeAcpAgent } from "./acp-test-agent";
 import { createAcpTestProviders, type AcpProviderOptions } from "./acp-test-providers";
 import { useAcpRuntime, type AcpRuntimeOptions } from "./useAcpRuntime";
@@ -1156,6 +1157,7 @@ test("Stop waits for a foreground turn and names it", async () => {
   await send(hook, agent);
   expect(hook.result.current.runtime.thread.getState().isRunning).toBe(true);
   expect(hook.result.current.canCancel).toBe(false);
+  expect(hook.result.current.stopping).toBe(false);
   act(() => hook.result.current.runtime.thread.cancelRun());
   expect(agent.cancels).toEqual([]);
   await act(async () => { await agent.state("s-1", "running"); });
@@ -1166,6 +1168,64 @@ test("Stop waits for a foreground turn and names it", async () => {
   expect(agent.sessions.get("s-1")?.messageIds).toEqual(["m-2"]);
 });
 
+function showForeground(agent: FakeAcpAgent, sessionId: string, turnId: string) {
+  return act(() => agent.update(sessionId, { sessionUpdate: "state_update", state: "running", _meta: { angee: { turnId } } }));
+}
+
+test.each(["success", "failure", "foreground change", "reconnect", "new session"] as const)(
+  "local Stop waits for cancel and rechecks its target after %s", async (outcome) => {
+    let resolve!: () => void;
+    let reject!: () => void;
+    const sent = new Promise<void>((ok, fail) => { resolve = ok; reject = fail; });
+    const cancel = vi.fn(() => sent);
+    const connect = acp.connectAcp;
+    vi.spyOn(acp, "connectAcp").mockImplementationOnce(async (...args) => ({ ...await connect(...args), cancel }));
+    const agent = new FakeAcpAgent(2);
+    const hook = await mount(agent, agent.create());
+    await send(hook, agent);
+    await waitFor(() => expect(hook.result.current.canCancel).toBe(true));
+    act(() => hook.result.current.runtime.thread.cancelRun());
+    expect(cancel).toHaveBeenCalledWith("s-1", "turn-m-1");
+    expect(hook.result.current.stopping).toBe(false);
+
+    if (outcome === "foreground change") {
+      await showForeground(agent, "s-1", "next");
+    } else if (outcome === "reconnect") {
+      act(() => hook.result.current.reconnect());
+      await waitFor(() => expect(agent.opened).toHaveLength(2));
+      await waitFor(() => expect(hook.result.current.canCancel).toBe(true));
+    } else if (outcome === "new session") {
+      await act(async () => { await hook.result.current.sessions.create(); });
+      expect(hook.result.current.sessions.currentId).toBe("s-2");
+      await showForeground(agent, "s-2", "turn-m-1");
+    }
+    await act(async () => { if (outcome === "failure") reject(); else resolve(); });
+    expect(hook.result.current.stopping).toBe(outcome === "success");
+  },
+);
+
+test.each(["idle", "foreground change", "reset", "teardown"])("local Stop clears on %s", async (event) => {
+  const agent = new FakeAcpAgent(2);
+  agent.deferCancel = true;
+  const hook = await mount(agent, agent.create());
+  await send(hook, agent);
+  await waitFor(() => expect(hook.result.current.canCancel).toBe(true));
+  act(() => hook.result.current.runtime.thread.cancelRun());
+  await waitFor(() => expect(hook.result.current.stopping).toBe(true));
+  if (event === "teardown") {
+    act(() => agent.disconnect(1006));
+    await waitFor(() => expect(hook.result.current.status).toBe("closed"));
+  } else {
+    if (event === "reset") await act(async () => { await hook.result.current.sessions.create(); });
+    else if (event === "idle") await act(() => agent.state("s-1", "idle", "cancelled"));
+    else await showForeground(agent, "s-1", "next");
+    expect(hook.result.current.stopping).toBe(false);
+    // Re-expose the original id to check that the local request was actually cleared.
+    await showForeground(agent, event === "reset" ? "s-2" : "s-1", "turn-m-1");
+  }
+  expect(hook.result.current.stopping).toBe(false);
+});
+
 test("v1 Stop keeps running until the prompt resolves", async () => {
   const agent = new FakeAcpAgent(1);
   agent.deferCancel = true;
@@ -1174,9 +1234,11 @@ test("v1 Stop keeps running until the prompt resolves", async () => {
   await act(async () => { await agent.chunk("s-1", "Partial"); });
   act(() => hook.result.current.runtime.thread.cancelRun());
   await waitFor(() => expect(agent.cancels).toEqual([{ sessionId: "s-1" }]));
+  expect(hook.result.current.stopping).toBe(true);
   expect(hook.result.current.runtime.thread.getState().isRunning).toBe(true);
   await act(async () => { await agent.finish("s-1", "cancelled"); });
   await waitFor(() => expect(hook.result.current.runtime.thread.getState().isRunning).toBe(false));
+  expect(hook.result.current.stopping).toBe(false);
   expect(hook.result.current.runtime.thread.getState().messages.at(-1)?.status).toEqual({ type: "incomplete", reason: "cancelled" });
 });
 

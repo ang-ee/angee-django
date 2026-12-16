@@ -266,6 +266,48 @@
       "params": {
         "sessionId": "S1",
         "update": {
+          "_meta": {
+            "angee": {
+              "stopping": true,
+              "turnId": "T1"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "stopping": true,
+              "turnId": "T1"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
           "sessionUpdate": "state_update",
           "state": "idle",
           "stopReason": "cancelled"

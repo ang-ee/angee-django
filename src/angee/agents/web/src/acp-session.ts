@@ -47,10 +47,12 @@ export interface AcpSession {
   state: "idle" | "running" | "requires_action";
   /** Public id of the foreground server turn, independent of transcript message ids. */
   foregroundTurnId?: string;
+  /** The server observed a cooperative Stop on this running turn. */
+  stopping: boolean;
 }
 
 /** The session state before the agent advertises anything. */
-export const emptySession: AcpSession = { availableCommands: [], configOptions: [], state: "idle" };
+export const emptySession: AcpSession = { availableCommands: [], configOptions: [], state: "idle", stopping: false };
 
 /** Native session-info signals invalidate the record projection and attachment. */
 export function sessionAccessChange(note: SessionNotification | UpdateSessionNotification): "changed" | "revoked" | undefined {
@@ -79,10 +81,11 @@ export function foldIntoSession(session: AcpSession, note: AcpNotification): Acp
     return { ...session, availableCommands: update.availableCommands.map(({ name, description }) => ({ name, description })) };
   }
   if (SessionUpdate.isStateUpdate(update)) {
-    if (StateUpdate.isIdle(update)) return { ...session, state: "idle", foregroundTurnId: undefined };
+    if (StateUpdate.isIdle(update)) return { ...session, state: "idle", foregroundTurnId: undefined, stopping: false };
     if (StateUpdate.isRunning(update)) {
-      const turnId = jsonObjectFromUnknown(update._meta?.[ACP_META_NAMESPACE])?.turnId;
-      return { ...session, state: "running", foregroundTurnId: typeof turnId === "string" ? turnId : undefined };
+      const meta = jsonObjectFromUnknown(update._meta?.[ACP_META_NAMESPACE]);
+      return { ...session, state: "running", foregroundTurnId: typeof meta?.turnId === "string" ? meta.turnId : undefined,
+        stopping: meta?.stopping === true };
     }
     if (StateUpdate.isRequiresAction(update)) return { ...session, state: "requires_action" };
   }
