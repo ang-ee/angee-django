@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from datetime import datetime
 from importlib import import_module
 from typing import Any
@@ -20,7 +20,6 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import OperationalError, connection, transaction
-from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -61,11 +60,13 @@ from angee.agents_runtime_pydantic import runner as pydantic_runner
 from angee.agents_runtime_pydantic.runtime import PydanticAIRuntime
 from angee.base.exceptions import RecordAccessSubjectRefused
 from angee.base.serialization import MAX_JSON_DOCUMENT_DEPTH, canonical_json
-from angee.graphql import asgi, publishing
-from angee.graphql.publishing import connect_publishers, disconnect_publishers
+from angee.graphql import publishing
+from angee.graphql.publishing import disconnect_publishers
 from angee.graphql.testing import capture_broadcasts
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.iam.testing import create_platform_admin
+
+from .conftest import AcpWire, Peer, _cookie
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -76,151 +77,6 @@ Group = apps.get_model("iam", "Group")
 InferenceModel = apps.get_model("agents", "InferenceModel")
 MCPServer = apps.get_model("agents", "MCPServer")
 MCPTool = apps.get_model("agents", "MCPTool")
-
-
-@pytest.fixture
-def chat(db: None, capture_tasks: list[Any], monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
-    owner = get_user_model().objects.create_user(username="acp-owner")
-    with system_context(reason="test ACP agent"):
-        agent = Agent.objects.create(name="Assistant", owner=owner, runtime_class="pydantic", runtime_status="running")
-    monkeypatch.setattr(settings, "ALLOWED_HOSTS", ["*"])
-    monkeypatch.setattr(settings, "DEBUG", False)
-    monkeypatch.setattr(settings, "CSRF_TRUSTED_ORIGINS", [])
-    connect_publishers(AgentTurn)
-    connect_publishers(AgentSession)
-    connect_publishers(Group)
-    try:
-        with actor_context(owner):
-            yield agent, owner, asgi.websocket_application(), capture_tasks
-    finally:
-        disconnect_publishers(AgentTurn)
-        disconnect_publishers(AgentSession)
-        disconnect_publishers(Group)
-
-
-def _cookie(user: Any) -> bytes:
-    client = Client()
-    with system_context(reason="test cookie login"):
-        client.force_login(get_user_model().objects.get(pk=user.pk), backend="angee.iam.auth.ModelBackend")
-    return f"{settings.SESSION_COOKIE_NAME}={client.cookies[settings.SESSION_COOKIE_NAME].value}".encode()
-
-
-class Peer:
-    """Keep interleaved replies and updates while driving a real communicator."""
-
-    def __init__(self, application: Any, agent: Any, cookie: bytes, version: int) -> None:
-        self.connection_args = application, agent, cookie, version
-        self.socket = WebsocketCommunicator(
-            application,
-            f"{ACP_PATH}{agent.sqid}/",
-            headers=[
-                (b"host", b"testserver"),
-                (b"origin", b"http://testserver"),
-                (b"cookie", cookie),
-            ],
-        )
-        self.version = version
-        self.next_id = 0
-        self.updates: list[dict[str, Any]] = []
-        self.notifications: list[dict[str, Any]] = []
-        self.responses: dict[int, dict[str, Any]] = {}
-        self.events: list[dict[str, Any]] = []
-
-    async def connect(self, *, boolean_config: bool = False) -> dict[str, Any]:
-        assert await self.socket.connect(timeout=5) == (True, None)
-        params = {"protocolVersion": self.version}
-        params.update(
-            {"info": {"name": "test", "version": "1"}, "capabilities": {}}
-            if self.version == 2
-            else {
-                "clientInfo": {"name": "test", "version": "1"},
-                "clientCapabilities": {"session": {"configOptions": {"boolean": {}}}} if boolean_config else {},
-            }
-        )
-        return await self.request("initialize", params)
-
-    async def reconnect_after_reset(self) -> Peer:
-        assert await self.socket.receive_output(timeout=5) == {"type": "websocket.close", "code": 1011}
-        await self.socket.disconnect()
-        fresh = Peer(*self.connection_args)
-        await fresh.connect()
-        return fresh
-
-    async def send(self, method: str, params: dict[str, Any], *, binary: bool = False) -> int:
-        self.next_id += 1
-        payload = json.dumps({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}) + "\n"
-        if binary:
-            await self.socket.send_to(bytes_data=payload.encode())
-        else:
-            await self.socket.send_to(text_data=payload)
-        return self.next_id
-
-    async def receive(self) -> None:
-        payload = json.loads(await self.socket.receive_from(timeout=5))
-        self.events.append(payload)
-        if payload.get("method") == "session/update":
-            self.updates.append(payload["params"]["update"])
-            self.notifications.append(payload["params"])
-        else:
-            self.responses[payload["id"]] = payload
-
-    async def response(self, request_id: int) -> dict[str, Any]:
-        while request_id not in self.responses:
-            await self.receive()
-        return self.responses.pop(request_id)
-
-    async def result(self, request_id: int) -> dict[str, Any]:
-        payload = await self.response(request_id)
-        assert "error" not in payload, payload
-        return payload["result"]
-
-    async def request(self, method: str, params: dict[str, Any], *, binary: bool = False) -> dict[str, Any]:
-        return await self.result(await self.send(method, params, binary=binary))
-
-    async def new(self, **kwargs: Any) -> str:
-        return (await self.request("session/new", {"cwd": "/ignored", "mcpServers": [], **kwargs}))["sessionId"]
-
-    async def prompt(self, session_id: str, text: str, *, meta: dict[str, Any] | None = None) -> int:
-        return await self.send(
-            "session/prompt",
-            {
-                "sessionId": session_id,
-                "prompt": [{"type": "text", "text": text}],
-                **({"_meta": meta} if meta is not None else {}),
-            },
-        )
-
-    async def send_resume(self, session_id: str, *, replay: bool = True) -> int:
-        params: dict[str, Any] = {"sessionId": session_id, "cwd": "/ignored", "mcpServers": []}
-        if self.version == 2 and replay:
-            params["replayFrom"] = {"type": "start"}
-        return await self.send("session/resume" if self.version == 2 else "session/load", params)
-
-    async def resume(self, session_id: str, *, replay: bool = True) -> dict[str, Any]:
-        return await self.result(await self.send_resume(session_id, replay=replay))
-
-    async def state(self, state: str, stop: str | None = None) -> dict[str, Any]:
-        def found() -> dict[str, Any] | None:
-            return next(
-                (
-                    u
-                    for u in reversed(self.updates)
-                    if u.get("state") == state and (stop is None or u.get("stopReason") == stop)
-                ),
-                None,
-            )
-
-        while found() is None:
-            await self.receive()
-        return found()  # type: ignore[return-value]
-
-    async def cancel(self, session_id: str, *, meta: dict[str, Any] | None = None) -> None:
-        params = {"sessionId": session_id, **({"_meta": meta} if meta is not None else {})}
-        await self.socket.send_json_to({"jsonrpc": "2.0", "method": "session/cancel", "params": params})
-
-    async def settlements(self, count: int) -> None:
-        while len([u for u in self.updates if "stopReason" in u]) < count:
-            await self.receive()
 
 
 def _target(turn: Any) -> dict[str, Any]:
@@ -433,15 +289,17 @@ async def _wait_turn(session: Any, *, count: int = 1) -> None:
 @pytest.mark.parametrize("version", [1, 2])
 def test_stop_keeps_the_bracket_running_until_acknowledged(chat: Any, version: int) -> None:
     agent, owner, application, _ = chat
+    wire = AcpWire() if version == 2 else None
     cookie = _cookie(owner)
 
     async def scenario() -> None:
-        first, second = Peer(application, agent, cookie, version), Peer(application, agent, cookie, version)
+        first, second = Peer(application, agent, cookie, version, wire), Peer(application, agent, cookie, version, wire)
         await first.connect()
         session_id = await first.new()
         request_id = await first.prompt(session_id, "Still queued")
         if version == 2:
             await first.response(request_id)
+            await first.state("running")
         session = await _row(session_id, owner)
         await _wait_turn(session)
         await second.connect()
@@ -469,6 +327,8 @@ def test_stop_keeps_the_bracket_running_until_acknowledged(chat: Any, version: i
         await second.socket.disconnect()
 
     asyncio.run(scenario())
+    if wire:
+        wire.check("stop-running")
 
 
 @pytest.mark.parametrize("version", [1, 2])
@@ -1488,13 +1348,14 @@ def test_v2_queued_turns_bracket_on_both_connections_before_next_claim(
     chat: Any, runner: FakeRunner, fail_first: bool
 ) -> None:
     agent, owner, application, _ = chat
+    wire = AcpWire()
     cookie = _cookie(owner)
     if fail_first:
         runner.during_turn = lambda session, turn, emit: None
         runner.error = RuntimeError("Private failure")
 
     async def scenario() -> None:
-        peers = [Peer(application, agent, cookie, 2) for _ in range(2)]
+        peers = [Peer(application, agent, cookie, 2, wire) for _ in range(2)]
         for peer in peers:
             await peer.connect()
         sid = await peers[0].new()
@@ -1503,9 +1364,9 @@ def test_v2_queued_turns_bracket_on_both_connections_before_next_claim(
         await peers[0].response(await peers[0].prompt(sid, "One"))
         for peer in peers:
             await peer.state("running")
-        await peers[0].response(await peers[0].prompt(sid, "Two"))
-        while len([u for u in peers[1].updates if u["sessionUpdate"] == "user_message"]) < 2:
-            await peers[1].receive()
+        await peers[1].response(await peers[1].prompt(sid, "Two"))
+        while len([u for u in peers[0].updates if u["sessionUpdate"] == "user_message"]) < 2:
+            await peers[0].receive()
         for peer in peers:
             assert [u.get("state", u["sessionUpdate"]) for u in peer.updates] == [
                 "user_message",
@@ -1535,7 +1396,7 @@ def test_v2_queued_turns_bracket_on_both_connections_before_next_claim(
         assert peers[0].updates == peers[1].updates
         for peer in peers:
             await peer.socket.disconnect()
-        replay = Peer(application, agent, cookie, 2)
+        replay = Peer(application, agent, cookie, 2, wire)
         await replay.connect()
         await replay.resume(sid)
         assert [u.get("state", u["sessionUpdate"]) for u in replay.updates] == [
@@ -1555,6 +1416,7 @@ def test_v2_queued_turns_bracket_on_both_connections_before_next_claim(
         await replay.socket.disconnect()
 
     asyncio.run(scenario())
+    wire.check("failure" if fail_first else "two-sockets")
 
 
 def test_v2_resume_mid_second_queued_turn_keeps_its_bracket_open(
@@ -1608,20 +1470,22 @@ def test_v2_resume_mid_second_queued_turn_keeps_its_bracket_open(
 @pytest.mark.parametrize("full_replay", [False, True])
 def test_v2_pending_cancellation_waits_for_its_own_bracket_live_and_on_resume(chat: Any, full_replay: bool) -> None:
     agent, owner, application, _ = chat
+    wire = AcpWire() if full_replay else None
     cookie = _cookie(owner)
 
     async def scenario() -> None:
-        first = Peer(application, agent, cookie, 2)
+        first = Peer(application, agent, cookie, 2, wire)
         await first.connect()
         sid = await first.new()
         await first.response(await first.prompt(sid, "Active"))
+        await first.state("running")
         session = await _row(sid, owner)
         claim = await database_sync_to_async(session.claim_turn)()
         assert claim is not None
         await first.response(await first.prompt(sid, "Cancel queued"))
         queued = await database_sync_to_async(lambda: session.turns.order_by("index").last())()
         await database_sync_to_async(session.cancel_turn)(queued, actor=owner)
-        replay = Peer(application, agent, cookie, 2)
+        replay = Peer(application, agent, cookie, 2, wire)
         await replay.connect()
         await replay.resume(sid, replay=full_replay)
         assert [u.get("state", u["sessionUpdate"]) for u in replay.updates] == [
@@ -1644,7 +1508,7 @@ def test_v2_pending_cancellation_waits_for_its_own_bracket_live_and_on_resume(ch
             ]
             assert [u["stopReason"] for u in peer.updates if "stopReason" in u] == ["end_turn", "cancelled"]
             await peer.socket.disconnect()
-        history = Peer(application, agent, cookie, 2)
+        history = Peer(application, agent, cookie, 2, wire)
         await history.connect()
         await history.resume(sid)
         assert [u.get("state", u["sessionUpdate"]) for u in history.updates] == [
@@ -1659,11 +1523,14 @@ def test_v2_pending_cancellation_waits_for_its_own_bracket_live_and_on_resume(ch
         await history.socket.disconnect()
 
     asyncio.run(scenario())
+    if wire:
+        wire.check("cancel-queued")
 
 
 @pytest.mark.parametrize("version", [1, 2])
 def test_replay_keeps_all_turns_in_order_across_transcript_batches(chat: Any, version: int) -> None:
     agent, owner, application, _ = chat
+    wire = AcpWire() if version == 2 else None
     session = AgentSession.objects.start(agent, user=owner, context={})
     indices = range(1, 102)
     with system_context(reason="fixtures.load"):
@@ -1675,7 +1542,7 @@ def test_replay_keeps_all_turns_in_order_across_transcript_batches(chat: Any, ve
     cookie = _cookie(owner)
 
     async def scenario() -> None:
-        peer = Peer(application, agent, cookie, version)
+        peer = Peer(application, agent, cookie, version, wire)
         await peer.connect()
         await peer.resume(str(session.sqid))
         dialogue = []
@@ -1687,12 +1554,15 @@ def test_replay_keeps_all_turns_in_order_across_transcript_batches(chat: Any, ve
         await peer.socket.disconnect()
 
     asyncio.run(scenario())
+    if wire:
+        wire.check("batches")
 
 
 def test_v2_segments_keep_arrival_order_and_ids_across_flushes_snapshot_and_replay(
     chat: Any, runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     agent, owner, application, _ = chat
+    wire = AcpWire()
     public_session = AgentSession.objects.start(agent, user=owner, context={})
     participant = get_user_model().objects.create_user(username="public-participant")
     public_session.with_actor(owner).grant_record_access("commenter", participant)
@@ -1716,7 +1586,7 @@ def test_v2_segments_keep_arrival_order_and_ids_across_flushes_snapshot_and_repl
     runner.during_turn = stream
 
     async def scenario() -> None:
-        peer = Peer(application, agent, cookie, 2)
+        peer = Peer(application, agent, cookie, 2, wire)
         await peer.connect()
         sid = str(public_session.sqid)
         await peer.resume(sid)
@@ -1732,7 +1602,7 @@ def test_v2_segments_keep_arrival_order_and_ids_across_flushes_snapshot_and_repl
             assert not any(u["sessionUpdate"] in ("agent_message_chunk", "agent_thought_chunk") for u in peer.updates)
             tools = [u for u in peer.updates if u["sessionUpdate"] == "tool_call_update"]
             assert [u["toolCallId"] for u in tools] == [f"{turn.sqid}:tool:2"] * 3
-            snapshot = Peer(application, agent, cookie, 2)
+            snapshot = Peer(application, agent, cookie, 2, wire)
             await snapshot.connect()
             await snapshot.resume(sid, replay=False)
             assert [u.get("state", u["sessionUpdate"]) for u in snapshot.updates] == [
@@ -1745,7 +1615,7 @@ def test_v2_segments_keep_arrival_order_and_ids_across_flushes_snapshot_and_repl
             await snapshot.settlements(1)
             assert peer.updates[-2]["messageId"] == snapshot.updates[-2]["messageId"] == f"{turn.sqid}:agent:9"
             await snapshot.socket.disconnect()
-            replay = Peer(application, agent, cookie, 2)
+            replay = Peer(application, agent, cookie, 2, wire)
             await replay.connect()
             await replay.resume(sid)
             assert replay.updates == peer.updates
@@ -1759,6 +1629,7 @@ def test_v2_segments_keep_arrival_order_and_ids_across_flushes_snapshot_and_repl
             await worker
 
     asyncio.run(scenario())
+    wire.check("resume")
 
 
 def test_v2_replays_old_journals_with_settled_text_only(chat: Any) -> None:
@@ -2429,6 +2300,7 @@ def test_lost_terminal_event_is_reconciled_before_the_next_bracket(chat: Any, de
 @pytest.mark.parametrize("admitted", [True, False])
 def test_unknown_marker_and_advice_reach_acp_clients(chat, runner, version, admitted):
     agent, owner, application, _ = chat
+    wire = AcpWire() if version == 2 and admitted else None
     cookie = _cookie(owner)
 
     def invoke(session, turn, emit):
@@ -2450,10 +2322,11 @@ def test_unknown_marker_and_advice_reach_acp_clients(chat, runner, version, admi
             assert notices[0]["messageId"].endswith(":notice") and notices[0]["sessionUpdate"] == "agent_message"
 
     async def scenario():
-        peer = Peer(application, agent, cookie, version)
+        peer = Peer(application, agent, cookie, version, wire)
         await peer.connect()
         sid = await peer.new()
-        request = await peer.prompt(sid, "Do it")
+        meta = {"angee": {"idempotencyKey": "write", "context": {"kind": "list", "type": "agents/agent"}}}
+        request = await peer.prompt(sid, "Do it", meta=meta)
         if version == 2:
             await peer.response(request)
         session = await _row(sid, owner)
@@ -2465,13 +2338,15 @@ def test_unknown_marker_and_advice_reach_acp_clients(chat, runner, version, admi
             await peer.state("idle", "end_turn")
         check(peer.updates)
         await peer.socket.disconnect()
-        replay = Peer(application, agent, cookie, version)
+        replay = Peer(application, agent, cookie, version, wire)
         await replay.connect()
         await replay.resume(sid)
         check(replay.updates)
         await replay.socket.disconnect()
 
     asyncio.run(scenario())
+    if wire:
+        wire.check("unknown-result")
 
 
 @pytest.fixture
@@ -2523,7 +2398,8 @@ def test_v2_prompt_with_an_attached_view_and_a_key(chat: Any) -> None:
 @pytest.mark.parametrize("stage", ["pending", "running", "finished", "failed"])
 def test_keyed_prompt_replay_returns_its_turn(chat: Any, posted: Any, version: int, stage: str) -> None:
     agent, owner, application, _ = chat
-    peer = Peer(application, agent, _cookie(owner), version)
+    wire = AcpWire() if version == 2 and stage in ("running", "finished") else None
+    peer = Peer(application, agent, _cookie(owner), version, wire)
     meta = {"angee": {"idempotencyKey": "retry"}}
     failed = stage == "failed"
     ended = stage in ("finished", "failed")
@@ -2579,6 +2455,8 @@ def test_keyed_prompt_replay_returns_its_turn(chat: Any, posted: Any, version: i
             await peer.socket.disconnect()
 
     asyncio.run(scenario())
+    if wire:
+        wire.check("retry-settled" if ended else "retry-open")
 
 
 @pytest.mark.parametrize("version", [1, 2])
@@ -2940,13 +2818,14 @@ def test_v2_stop_snapshot_precedes_the_database(
 @pytest.mark.parametrize("version", [1, 2])
 def test_direct_retry_delivers_skipped_history_once(chat: Any, version: int) -> None:
     agent, owner, application, _ = chat
+    wire = AcpWire() if version == 2 else None
     session = AgentSession.objects.start(agent, user=owner, context={})
     sid = str(session.sqid)
     session.post("Unrelated")
     session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text="Old"))
     turn = session.post("Once", idempotency_key="direct")
     session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text="Answer"))
-    peer = Peer(application, agent, _cookie(owner), version)
+    peer = Peer(application, agent, _cookie(owner), version, wire)
     meta = {"angee": {"idempotencyKey": "direct"}}
 
     async def scenario() -> None:
@@ -2972,6 +2851,8 @@ def test_direct_retry_delivers_skipped_history_once(chat: Any, version: int) -> 
             await peer.socket.disconnect()
 
     asyncio.run(scenario())
+    if wire:
+        wire.check("direct-retry")
 
 
 @pytest.mark.parametrize("failed", [False, True])
@@ -3036,9 +2917,10 @@ def test_v1_accept_failure_releases_waiter(chat: Any, error: type[BaseException]
 
 def test_v2_missed_admission_precedes_later_echo_and_output(chat: Any, posted: Any) -> None:
     agent, owner, application, _ = chat
+    wire = AcpWire()
     session = AgentSession.objects.start(agent, user=owner, context={})
     sid = str(session.sqid)
-    peer = Peer(application, agent, _cookie(owner), 2)
+    peer = Peer(application, agent, _cookie(owner), 2, wire)
     disconnect_publishers(AgentTurn)
 
     async def scenario() -> None:
@@ -3070,6 +2952,7 @@ def test_v2_missed_admission_precedes_later_echo_and_output(chat: Any, posted: A
             await peer.socket.disconnect()
 
     asyncio.run(scenario())
+    wire.check("missed-before-next")
 
 
 @pytest.fixture
@@ -3235,12 +3118,13 @@ def test_invalid_angee_envelope_has_one_error(chat: Any) -> None:
 
 def test_v2_skipped_retry_waits_for_the_open_foreground(chat: Any) -> None:
     agent, owner, application, _ = chat
+    wire = AcpWire()
     session = AgentSession.objects.start(agent, user=owner, context={})
     sid = str(session.sqid)
     old = session.post("Old", idempotency_key="old")
     session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text="History"))
     live = session.post("Current")
-    peer = Peer(application, agent, _cookie(owner), 2)
+    peer = Peer(application, agent, _cookie(owner), 2, wire)
 
     async def scenario() -> None:
         await peer.connect()
@@ -3266,6 +3150,7 @@ def test_v2_skipped_retry_waits_for_the_open_foreground(chat: Any) -> None:
             await peer.socket.disconnect()
 
     asyncio.run(scenario())
+    wire.check("retry-behind-open")
 
 
 @pytest.mark.parametrize("during_echo", [False, True])
@@ -3417,6 +3302,7 @@ def test_v2_missed_admission_at_a_reused_index_precedes_the_next_bracket(chat: A
 @pytest.mark.parametrize("queued", [False, True], ids=["foreground", "queued"])
 def test_v2_deleted_echo_requires_replay_after_index_reuse(chat: Any, queued: bool) -> None:
     agent, owner, application, _ = chat
+    wire = AcpWire() if not queued else None
     cookie = _cookie(owner)
     session = AgentSession.objects.start(agent, user=owner, context={})
     sid = str(session.sqid)
@@ -3434,7 +3320,7 @@ def test_v2_deleted_echo_requires_replay_after_index_reuse(chat: Any, queued: bo
             return current
 
     async def scenario() -> None:
-        peer = Peer(application, agent, cookie, 2)
+        peer = Peer(application, agent, cookie, 2, wire)
         await peer.connect()
         try:
             await peer.resume(sid)
@@ -3447,6 +3333,10 @@ def test_v2_deleted_echo_requires_replay_after_index_reuse(chat: Any, queued: bo
                 claim = await database_sync_to_async(drivers.claim)(session)
                 await database_sync_to_async(session.settle_turn)(claim, TurnOutcome(kind="completed", text=text))
             await peer.resume(sid)
+            clean = Peer(application, agent, cookie, 2, wire)
+            await clean.connect()
+            await clean.resume(sid)
+            await clean.socket.disconnect()
             turns = [(f"{current.sqid}:user", "X"), (later["messageId"], "Y")]
             if first:
                 turns.insert(0, (f"{first.sqid}:user", "First"))
@@ -3466,12 +3356,15 @@ def test_v2_deleted_echo_requires_replay_after_index_reuse(chat: Any, queued: bo
             await peer.socket.disconnect()
 
     asyncio.run(scenario())
+    if wire:
+        wire.check("deleted-echo")
 
 
 def test_v2_retry_responses_survive_revocation_and_reattachment(
     chat: Any, held_responses: asyncio.Queue[asyncio.Event]
 ) -> None:
     agent, owner, application, _ = chat
+    wire = AcpWire()
     participant = get_user_model().objects.create_user(username="retrying-participant")
     session = AgentSession.objects.start(agent, user=owner, context={})
     other = AgentSession.objects.start(agent, user=owner, context={})
@@ -3481,7 +3374,7 @@ def test_v2_retry_responses_survive_revocation_and_reattachment(
     claim = drivers.claim(session)
     sid = str(session.sqid)
     meta = {"angee": {"idempotencyKey": "once"}}
-    peer = Peer(application, agent, _cookie(participant), 2)
+    peer = Peer(application, agent, _cookie(participant), 2, wire)
 
     def progress() -> None:
         with capture_broadcasts():
@@ -3518,6 +3411,7 @@ def test_v2_retry_responses_survive_revocation_and_reattachment(
             await peer.socket.disconnect()
 
     asyncio.run(scenario())
+    wire.check("reattach")
 
 
 def test_v2_unnamed_stop_after_revocation_cannot_target_a_successor(chat: Any, stop_handled: asyncio.Event) -> None:
@@ -3601,6 +3495,272 @@ def test_v2_no_replay_resume_keeps_unrelated_history_skipped(
                 "Answer A",
                 "Answer B",
             ]
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+def test_observer_drain_failure_closes_1011(chat, monkeypatch, caplog):
+    original = SessionAgent._db
+
+    async def fail_classification(adapter, operation, *args, **kwargs):
+        # The first pending read after the response belongs to _drain's _classify.
+        if operation.__name__ == "read":
+            monkeypatch.setattr(SessionAgent, "_db", original)
+            raise OperationalError("private diagnostic")
+        return await original(adapter, operation, *args, **kwargs)
+
+    monkeypatch.setattr(SessionAgent, "_db", fail_classification)
+    _check_delivery_reset(chat, caplog, "observer")
+
+
+def _fail_update(monkeypatch, error):
+    send = WebsocketTransport.send
+
+    async def fail_once(transport, message):
+        if message.get("method") == "session/update":
+            monkeypatch.setattr(WebsocketTransport, "send", send)
+            raise error
+        await send(transport, message)
+
+    monkeypatch.setattr(WebsocketTransport, "send", fail_once)
+
+
+def test_prompt_delivery_failure_after_post_closes_1011(chat, monkeypatch, caplog):
+    _fail_update(monkeypatch, OperationalError("private diagnostic"))
+    _check_delivery_reset(chat, caplog, "prompt")
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_resume_delivery_failure_closes_1011(chat, monkeypatch, caplog, version):
+    _fail_update(monkeypatch, OperationalError("private diagnostic"))
+    _check_delivery_reset(chat, caplog, "resume", version)
+
+
+def _check_delivery_reset(chat, caplog, failure, version=2):
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    sid = str(session.sqid)
+    wire = AcpWire() if version == 2 else None
+    cookie = _cookie(owner)
+    meta = {"angee": {"idempotencyKey": "recover"}}
+    # Only the request and its observer can deliver before the reset.
+    disconnect_publishers(AgentTurn)
+    if failure == "resume":
+        session.post("Once", idempotency_key="recover")
+
+    async def scenario():
+        peer = Peer(application, agent, cookie, version, wire)
+        await peer.connect()
+        if failure == "resume":
+            await peer.send_resume(sid)
+        else:
+            request = await peer.prompt(sid, "Once", meta=meta)
+            if failure == "observer":
+                await peer.result(request)
+        fresh = await peer.reconnect_after_reset()
+        claim = await database_sync_to_async(drivers.claim)(session)
+        await database_sync_to_async(session.settle_turn)(claim, TurnOutcome(kind="completed", text="Recovered"))
+        clean = Peer(application, agent, cookie, version, wire)
+        try:
+            await fresh.resume(sid)
+            if failure == "prompt":
+                result = await fresh.result(await fresh.prompt(sid, "Once", meta=meta))
+                assert result == {"messageId": f"{claim.turn.sqid}:user", "_meta": {"angee": {"settled": "end_turn"}}}
+            await clean.connect()
+            await clean.resume(sid)
+            assert fresh.updates == clean.updates
+            assert "Recovered" in str(fresh.updates)
+        finally:
+            await fresh.socket.disconnect()
+            await clean.socket.disconnect()
+
+    asyncio.run(scenario())
+    assert session.turns.count() == 1
+    warnings = [r.message for r in caplog.records if r.name == acp_server.__name__ and r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert "ACP delivery failed; closing 1011" in warnings[0]
+    assert sid in warnings[0] and "OperationalError" in warnings[0]
+    assert "private diagnostic" not in caplog.text
+    if wire:
+        wire.check(f"{failure}-reset")
+
+
+def test_permission_denied_keeps_its_handling(chat, monkeypatch, caplog):
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    session.post("History")
+    peer = Peer(application, agent, _cookie(owner), 2)
+    _fail_update(monkeypatch, PermissionDenied())
+
+    async def scenario():
+        await peer.connect()
+        try:
+            reply = await peer.response(await peer.send_resume(str(session.sqid)))
+            assert reply["error"]["code"] == -32000
+            assert reply["error"]["data"] == {"code": "PERMISSION_DENIED"}
+            await peer.resume(str(session.sqid))
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+    assert "ACP delivery failed" not in caplog.text
+
+
+@pytest.fixture
+def reconcile_tick(monkeypatch):
+    """Advance just the ACP timer, returning when the loop reaches its next sleep."""
+    advance = asyncio.Event()
+    complete = asyncio.Event()
+    sleep = asyncio.sleep
+    interval = object()
+
+    async def pause(delay, *args, **kwargs):
+        if delay is not interval:
+            return await sleep(delay, *args, **kwargs)
+        if advance.is_set():
+            complete.set()
+            advance.clear()
+        await advance.wait()
+
+    async def tick():
+        advance.set()
+        await asyncio.wait_for(complete.wait(), timeout=5)
+
+    monkeypatch.setattr(acp_server, "ACP_PENDING_RECONCILE_SECONDS", interval)
+    monkeypatch.setattr(asyncio, "sleep", pause)
+    return tick
+
+
+def test_idle_viewer_recovers_a_missed_admission_within_one_reconcile(chat, reconcile_tick):
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    wire = AcpWire()
+    peer = Peer(application, agent, _cookie(owner), 2, wire)
+
+    def missed():
+        with drivers.drop_commit_callbacks():
+            session.post("First")
+            session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text="Earlier"))
+            return session.post("Next")
+
+    async def scenario():
+        await peer.connect()
+        try:
+            await peer.resume(str(session.sqid))
+            head = await database_sync_to_async(missed)()
+            await reconcile_tick()
+            await peer.state("running")
+            await peer.settlements(1)
+            await peer.receive()
+            assert peer.updates[-1] == _running(head)
+            claim = await database_sync_to_async(drivers.claim)(session)
+            await database_sync_to_async(session.settle_turn)(claim, TurnOutcome(kind="completed", text="Later"))
+            await peer.settlements(2)
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+    wire.check("idle-missed")
+
+
+def test_head_check_respects_index_reuse(chat, reconcile_tick):
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    old = session.post("Old")
+    session.settle_turn(drivers.claim(session), TurnOutcome(kind="completed", text="Old answer"))
+    peer = Peer(application, agent, _cookie(owner), 2)
+
+    def replace():
+        with drivers.drop_commit_callbacks():
+            old.delete()
+            first = session.post("Replacement")
+            assert first.index == old.index
+            session.post("Next")
+            return first
+
+    async def scenario():
+        await peer.connect()
+        try:
+            await peer.resume(str(session.sqid), replay=False)
+            first = await database_sync_to_async(replace)()
+            await reconcile_tick()
+            assert await peer.state("running") == _running(first)
+            assert [u["content"][0]["text"] for u in peer.updates if u["sessionUpdate"] == "user_message"] == [
+                "Replacement",
+                "Next",
+            ]
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+def test_head_check_revokes_an_unreadable_session(chat, reconcile_tick):
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    reader = get_user_model().objects.create_user(username="idle-reader")
+    session.grant_record_access("viewer", reader)
+    peer = Peer(application, agent, _cookie(reader), 2)
+
+    def revoke():
+        with drivers.drop_commit_callbacks():
+            session.revoke_record_access("viewer", reader)
+            session.post("Private")
+
+    async def scenario():
+        await peer.connect()
+        try:
+            await peer.resume(str(session.sqid))
+            await database_sync_to_async(revoke)()
+            await reconcile_tick()
+            await peer.receive()
+            assert peer.updates[-1] == {
+                "sessionUpdate": "session_info_update",
+                "_meta": {"angee": {"access": "revoked"}},
+            }
+            assert await peer.socket.receive_output(timeout=5) == {"type": "websocket.close", "code": 4403}
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+def test_head_check_is_one_read_per_attachment(chat, reconcile_tick, monkeypatch):
+    agent, owner, application, _ = chat
+    empty, settled = [AgentSession.objects.start(agent, user=owner, context={}) for _ in range(2)]
+    settled.post("Known")
+    settled.settle_turn(drivers.claim(settled), TurnOutcome(kind="completed", text="Known answer"))
+    peer = Peer(application, agent, _cookie(owner), 2)
+    queries = []
+    original = SessionAgent._db
+
+    async def count_reads(adapter, operation, *args, **kwargs):
+        def counted():
+            with CaptureQueriesContext(connection) as captured:
+                result = operation(*args, **kwargs)
+            # Count both session and turn reads. REBAC also reads its revision and actor profile.
+            queries.extend(
+                sql
+                for query in captured
+                if AgentTurn._meta.db_table in (sql := query["sql"]) or AgentSession._meta.db_table in sql
+            )
+            return result
+
+        return await original(adapter, counted, thread_sensitive=kwargs.pop("thread_sensitive", True))
+
+    async def scenario():
+        await peer.connect()
+        try:
+            for session in (empty, settled):
+                await peer.resume(str(session.sqid), replay=False)
+            monkeypatch.setattr(SessionAgent, "_db", count_reads)
+            await reconcile_tick()
+            assert len(queries) == 2
+            assert all(
+                AgentTurn._meta.db_table in sql and '"index" DESC' in sql and "LIMIT 1" in sql for sql in queries
+            )
         finally:
             await peer.socket.disconnect()
 
