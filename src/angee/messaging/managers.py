@@ -82,7 +82,7 @@ from angee.base.models.identity import actor_user_id, instances_from_public_ids
 from angee.base.models.ownership import OwnerQuerySet
 from angee.base.models.rules import lock_binding_targets, system_write_reason
 from angee.base.models.trash import TrashQuerySet
-from angee.base.pagination import InvalidKeysetCursor, KeysetOrder, KeysetPage
+from angee.base.pagination import InvalidKeysetCursor, KeysetOrder, KeysetPage, KeysetQuerySet
 from angee.base.prefetch import InstancePrefetch, ReaderMemo, prefetched_objects
 from angee.base.querysets import (
     AngeeQuerySet,
@@ -2616,7 +2616,7 @@ MessageUnscopedManager = AngeeUnscopedManager.from_queryset(MessageUnscopedQuery
 
 class MessageQuerySet[MessageT: Message](
     _MessageGraphDeletes, ThreadBindingWrites, MergeableQuerySet[MessageT], TrashQuerySet[MessageT],
-    AngeeQuerySet[MessageT],
+    AngeeQuerySet[MessageT], KeysetQuerySet[MessageT],
 ):
     """Chainable read scopes for chatter/ingest messages."""
 

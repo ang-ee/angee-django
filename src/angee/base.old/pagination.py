@@ -167,7 +167,7 @@ class KeysetOrder:
 
 
 class KeysetQuerySet[Row: models.Model](RebacQuerySet[Row]):
-    """Page an actor-scoped selection using the same order for queries and signed cuts."""
+    """Opt in to paging by composing after the model's actor-scoped queryset."""
 
     def keyset_page(
         self,

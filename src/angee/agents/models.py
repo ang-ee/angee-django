@@ -93,6 +93,7 @@ from angee.base.models.ownership import OwnerMixin
 from angee.base.models.roles import role_anchor
 from angee.base.models.rules import lock_binding_targets
 from angee.base.models.transitions import StateTransitions, save_state, transition
+from angee.base.pagination import KeysetQuerySet
 from angee.base.querysets import AngeeUnscopedQuerySet, ClosedUpdateQuerySet, reader_queryset, require_rebac_queryset
 from angee.base.refs import RecordRef
 from angee.base.signals import publish_change
@@ -2830,7 +2831,9 @@ def _matches_retained_context(record: AgentSession | AgentTurn, context: Mapping
     return retained == context
 
 
-class AgentSessionQuerySet[SessionT: AgentSession](ClosedUpdateQuerySet[SessionT], AngeeHistoryQuerySet[SessionT]):
+class AgentSessionQuerySet[SessionT: AgentSession](
+    ClosedUpdateQuerySet[SessionT], AngeeHistoryQuerySet[SessionT], KeysetQuerySet[SessionT],
+):
     """Conversation selections and their selected-set lifecycle writes."""
 
     def close_as_system(self, *, reason: str) -> None:

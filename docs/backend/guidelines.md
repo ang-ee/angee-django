@@ -719,8 +719,10 @@ Use these owners instead of maintaining another contract in an addon:
   its formats.
 - **Actor-scoped scalar subqueries and keyset cursors belong to `angee.base`.**
   The `Coalesce(Subquery(related.with_actor().scoped().filter(pk=OuterRef).values(v)[:1]), "")`
-  shape and the signed `(order_at, pk)` cursor pager are framework primitives;
-  do not copy them into another addon's queryset.
+  shape and the signed cursor pager are framework primitives. Compose
+  [`KeysetQuerySet`](../../src/angee/base/pagination.py) after the owning queryset
+  when it exposes cursor paging. A reader paging across a union uses `KeysetOrder`
+  to share the ordering and cursor positions across its branches.
 
 ## REBAC
 

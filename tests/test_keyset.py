@@ -9,8 +9,15 @@ from django.core.exceptions import BadRequest
 from django.db import models
 from rebac import SubjectRef
 
-from angee.base.pagination import MAX_PAGE_SIZE, InvalidKeysetCursor, KeysetOrder, clamp_page_size, valid_page_size
+from angee.base.pagination import (
+    MAX_PAGE_SIZE, InvalidKeysetCursor, KeysetOrder, KeysetQuerySet, clamp_page_size, valid_page_size,
+)
+from angee.base.querysets import AngeeQuerySet
 from tests.test_system_queryset import SystemQueryThing, system_query_tables  # noqa: F401
+
+
+class PaginatedSystemQuerySet(AngeeQuerySet[SystemQueryThing], KeysetQuerySet[SystemQueryThing]):
+    """Opt in using an ordinary model without domain-specific paging fields."""
 
 
 @pytest.mark.django_db(transaction=True)
@@ -20,7 +27,8 @@ def test_native_integer_keys_traverse_ties_and_keep_deleted_cuts() -> None:
 
     rows = [SystemQueryThing._base_manager.create(name=str(index)) for index in range(5)]
     SystemQueryThing._base_manager.update(created_at=datetime(2026, 1, 1, tzinfo=UTC))
-    queryset = SystemQueryThing.objects.with_actor(SubjectRef.of("iam/user", "reader"))
+    assert not hasattr(SystemQueryThing.objects, "keyset_page")
+    queryset = PaginatedSystemQuerySet(model=SystemQueryThing).with_actor(SubjectRef.of("iam/user", "reader"))
     order = KeysetOrder("created_at")
     options = {"order": order, "cursor_scope": ("things",), "limit": 2}
     first = queryset.keyset_page(**options)

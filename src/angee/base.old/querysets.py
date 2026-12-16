@@ -22,7 +22,6 @@ from rebac.watch import by_key as native_by_key
 from angee.base.models.identity import instance_from_public_id
 from angee.base.models.parent_access import ParentAccessQuerySet
 from angee.base.models.rules import PersistenceRulesQuerySet
-from angee.base.pagination import KeysetQuerySet
 
 if TYPE_CHECKING:
     from angee.base.models.merge import MergeableQuerySet as MergeableQuerySet
@@ -264,7 +263,6 @@ class AngeeQuerySetMixin(PersistenceRulesQuerySet[_ModelT], CanonicalQuerySet[_M
 class AngeeQuerySet(
     AngeeQuerySetMixin[_ModelT],
     ParentAccessQuerySet[_ModelT],
-    KeysetQuerySet[_ModelT],
 ):
     """QuerySet API shared by Angee source and runtime models."""
 
