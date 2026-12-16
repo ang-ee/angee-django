@@ -75,10 +75,8 @@ assert database['OPTIONS']['options'] == '-c jit=off'
 assert database['OPTIONS']['pool'] == {'min_size':0, 'max_size':3, 'timeout':5.0}
 assert namespace['CACHES']['default']['BACKEND'] == 'django.core.cache.backends.locmem.LocMemCache'
 assert namespace['CELERY_BROKER_URL'] == 'redis://localhost:6379/4'
-# The dotenv origin reaches the compiler's ANGEE_ environment overlay, which
-# resolves base's ANGEE_PUBLIC_ORIGIN; base's autoconfig then trusts it for CSRF.
 assert os.environ['ANGEE_PUBLIC_ORIGIN'] == 'https://example.test'
-assert namespace['CSRF_TRUSTED_ORIGINS'] == []
+assert 'CSRF_TRUSTED_ORIGINS' not in namespace
 ''', tmp_path)
 
 

@@ -298,7 +298,7 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
         """The console path that opens this question, ``/decisions/<public id>``: the decisions fragment's record route.
 
         A path, as Django's convention has it; a link sent outside the app joins it to
-        ``angee.base.origins.public_origin``.
+        ``angee.server.origins.public_origin``.
         """
         return f"/decisions/{self.public_id}"
 

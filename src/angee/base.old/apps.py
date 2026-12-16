@@ -93,7 +93,6 @@ class BaseConfig(AppConfig):
             check_parent_permission_drift,
             check_parent_permissions,
             check_parent_record_refs,
-            check_public_origin,
             check_rebac_caveats,
             check_reference_permissions,
             check_stored_impl_keys,
@@ -101,7 +100,6 @@ class BaseConfig(AppConfig):
 
         checks.register(check_settings, checks.Tags.models)
         checks.register(check_database_routers, checks.Tags.models)
-        checks.register(check_public_origin, checks.Tags.security)
         checks.register(check_stored_impl_keys, checks.Tags.database)
 
         checks.register(check_ownership, checks.Tags.models)

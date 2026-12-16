@@ -2995,7 +2995,7 @@ def test_first_admin_and_authored_history_follow_their_wrapper_flags() -> None:
 def test_dev_public_origin_is_its_localhost_ui_address_in_process_mode() -> None:
     """A process-mode dev host's request-less links use its UI address; Docker or a public domain decide otherwise."""
 
-    from angee.base.origins import public_origin
+    from angee.server.origins import public_origin
 
     for stack, origin in (
         (_render_dev_stack(), "http://localhost:5173"),

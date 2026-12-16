@@ -168,7 +168,7 @@ Decision mail renders in the deployment's default brand kit (it names none), so 
 deployment needs a default brand kit for decision mail.
 
 The button links the question's page in the app: the deployment's public origin
-(`angee.base.origins.configured_public_origin`) joined with
+(`angee.server.origins.configured_public_origin`) joined with
 `Decision.get_absolute_url()`. Each shipped template declares the link as what
 every mail of its key must print (`must_print`, in
 [`resources/install/010_messaging_templates.messagetemplate.yaml`](resources/install/010_messaging_templates.messagetemplate.yaml));

@@ -155,7 +155,7 @@ outlives this addon's backend being removed or renamed.
 
 Links open the deployment's public origin + `/sign-in-link#token=...`. Base owns
 that origin, `ANGEE_PUBLIC_ORIGIN`, and its one accessor
-(`angee.base.origins.configured_public_origin`): only an `https` origin (`http`
+(`angee.server.origins.configured_public_origin`): only an `https` origin (`http`
 only under `DEBUG`) with a valid host and port and no wildcard, user info or path
 builds links, and `angee.E051` reports any other set value.
 The token rides the fragment, which no browser request, access log or referrer

@@ -11,6 +11,7 @@ from django.urls import URLPattern, URLResolver
 from django.urls.resolvers import RegexPattern, RoutePattern
 
 from angee.base.hooks import check_hook
+from angee.server.origins import public_origin
 
 type _Route = tuple[tuple[object, ...], ...]
 
@@ -95,3 +96,19 @@ def check_profiling(**kwargs: object) -> list[CheckMessage]:
             )
         )
     return errors
+
+
+def check_public_origin(**kwargs: object) -> list[Error]:
+    """Report an invalid ``ANGEE_PUBLIC_ORIGIN`` before it is used for CSRF or links."""
+
+    del kwargs
+    value = getattr(settings, "ANGEE_PUBLIC_ORIGIN", "")
+    if not value or public_origin(value, debug=settings.DEBUG) is not None:
+        return []
+    return [
+        Error(
+            f"ANGEE_PUBLIC_ORIGIN {value!r} is not a valid public origin.",
+            hint="Use https://host[:port] (http only with DEBUG), without user info, a wildcard or a path.",
+            id="angee.E051",
+        )
+    ]

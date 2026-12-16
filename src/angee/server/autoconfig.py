@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, TypedDict
 
 from angee.server import READINESS_ROUTE
+from angee.server.origins import public_origin
 from angee.server.profiling import profiling_permitted
 
 _Settings = TypedDict(
@@ -13,6 +14,8 @@ _Settings = TypedDict(
     {
         "ROOT_URLCONF": str,
         "ASGI_APPLICATION": str,
+        "ANGEE_PUBLIC_ORIGIN": str,
+        "CSRF_TRUSTED_ORIGINS": list[str],
         "MIDDLEWARE:prepend": list[str],
         "MIDDLEWARE:append": list[str],
         "ANGEE_WEB_STATEMENT_TIMEOUT": int,
@@ -25,6 +28,8 @@ _Settings = TypedDict(
 SETTINGS: _Settings = {
     "ROOT_URLCONF": "angee.server.urls",
     "ASGI_APPLICATION": "angee.server.application",
+    "ANGEE_PUBLIC_ORIGIN": "",
+    "CSRF_TRUSTED_ORIGINS": [],
     "MIDDLEWARE:prepend": ["django.middleware.security.SecurityMiddleware"],
     "MIDDLEWARE:append": [
         "django.middleware.common.CommonMiddleware",
@@ -39,9 +44,10 @@ SETTINGS: _Settings = {
     "ANGEE_PROFILING_ALLOW_PRODUCTION": False,
 }
 
-_ProfilingSettings = TypedDict(
-    "_ProfilingSettings",
+_DerivedSettings = TypedDict(
+    "_DerivedSettings",
     {
+        "CSRF_TRUSTED_ORIGINS:append": list[str],
         "MIDDLEWARE:prepend": list[str],
         "TEMPLATES": list[dict[str, Any]],
         "SILKY_AUTHENTICATION": bool,
@@ -55,8 +61,8 @@ _ProfilingSettings = TypedDict(
 )
 
 
-def settings(namespace: Mapping[str, Any]) -> _ProfilingSettings:
-    """Profile live requests with django-silk when the project roots its ``silk`` app.
+def settings(namespace: Mapping[str, Any]) -> _DerivedSettings:
+    """Trust the configured public origin and enable profiling when the project roots ``silk``.
 
     Rooting ``silk`` in ``INSTALLED_APPS`` is the one opt-in: the compiler never lets an
     addon add a project root. Silk's middleware goes first, so no other middleware can
@@ -66,9 +72,14 @@ def settings(namespace: Mapping[str, Any]) -> _ProfilingSettings:
     ``TEMPLATES`` and ``SILKY_*`` values win over these defaults.
     """
 
+    derived: _DerivedSettings = {}
+    origin = public_origin(namespace.get("ANGEE_PUBLIC_ORIGIN"), debug=bool(namespace.get("DEBUG", False)))
+    if origin and origin not in namespace.get("CSRF_TRUSTED_ORIGINS", ()):
+        derived["CSRF_TRUSTED_ORIGINS:append"] = [origin]
     if "silk" not in namespace["COMPOSE_CLOSURE"].dependencies:
-        return {}
+        return derived
     return {
+        **derived,
         "MIDDLEWARE:prepend": ["silk.middleware.SilkyMiddleware"],
         "TEMPLATES": [
             {

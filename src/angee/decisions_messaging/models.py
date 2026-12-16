@@ -39,7 +39,6 @@ from angee.base.managers import AngeeManager
 from angee.base.models.append_only import AppendOnlyModel, AppendOnlyQuerySet
 from angee.base.models.audit import retained_set_null
 from angee.base.models.base import AngeeModel
-from angee.base.origins import configured_public_origin
 from angee.base.querysets import AngeeQuerySet
 from angee.decisions.contracts import DecisionFact, DecisionProposal, fact_runs
 from angee.messaging.backends import OutboundEmailChannelMissing, SystemChannelMissing
@@ -56,6 +55,7 @@ from angee.messaging_templates.engine import (
     fit_template_values,
     refusal_sources,
 )
+from angee.server.origins import configured_public_origin
 
 logger = logging.getLogger(__name__)
 

@@ -40,7 +40,6 @@ from rebac.schema import parse_zed
 
 import angee.iam_messaging
 from angee.base.models.identity import public_id_of
-from angee.base.origins import PublicOriginUnavailable
 from angee.graphql.testing.documents import execute_schema, graphql_request, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam import schema as iam_schema
@@ -99,6 +98,7 @@ from angee.messaging_templates.engine import INVALID_VALUES, VALUE_NOT_PRINTED
 from angee.messaging_templates.testing.faults import failing_render
 from angee.messaging_templates.testing.html import read_html as _reading
 from angee.parties.testing.contacts import merge_as_contact_manager as _merge_as_contact_manager
+from angee.server.origins import PublicOriginUnavailable
 
 BrandKit = apps.get_model("brandkit", "BrandKit")
 SignInLink = apps.get_model("iam_messaging", "SignInLink")
@@ -734,7 +734,7 @@ ORIGINS = [
     ("https://bücher.example", "https://xn--bcher-kva.example"),
     ("https://xn--bcher-kva.example", "https://xn--bcher-kva.example"),
 ]
-"""``(ANGEE_PUBLIC_ORIGIN, the origin a mail prints)`` for origins base accepts with ``DEBUG`` on and off: a name, a
+"""``(ANGEE_PUBLIC_ORIGIN, the origin a mail prints)`` for origins the server accepts with ``DEBUG`` on and off: a name, a
 trailing slash and dot, a port, a single label, an address of each family, an international name (printed in its
 ASCII form)."""
 DEBUG_ORIGINS = [
@@ -743,7 +743,7 @@ DEBUG_ORIGINS = [
     ("http://[::1]:8000", "http://[::1]:8000"),
     ("http://app.example.test", "http://app.example.test"),
 ]
-"""The same for origins base accepts only under ``DEBUG``."""
+"""The same for origins the server accepts only under ``DEBUG``."""
 
 
 @pytest.mark.parametrize(("origin", "printed", "debug"), [
@@ -751,10 +751,10 @@ DEBUG_ORIGINS = [
       for origin, printed in ORIGINS for debug in (False, True)),
     *(pytest.param(origin, printed, True, id=f"{origin}-debug-on") for origin, printed in DEBUG_ORIGINS),
 ])
-def test_every_public_origin_base_accepts_gives_a_link_the_mail_can_carry(origin, printed, debug):
+def test_every_public_origin_server_accepts_gives_a_link_the_mail_can_carry(origin, printed, debug):
     """The template's link rule admits the deployment's own origin whatever its host, so the render's
     ``VALUE_NOT_LINKABLE`` cannot come from a link ``url_for`` builds (were it to, the action answers it as any
-    refusal of the render, ``link_not_rendered``). If base's accessor and the rule ever part, this fails. No
+    refusal of the render, ``link_not_rendered``). If the server's accessor and the rule ever part, this fails. No
     database."""
 
     token = f"usr_probe.{SECRET}"

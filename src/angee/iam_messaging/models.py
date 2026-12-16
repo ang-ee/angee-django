@@ -32,8 +32,8 @@ from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeModel
 from angee.base.models.identity import instance_from_public_id
 from angee.base.models.timestamps import auto_now_stamps
-from angee.base.origins import PublicOriginUnavailable, configured_public_origin
 from angee.messaging_templates.engine import NO_BRAND_KIT, VALUE_NOT_PRINTED
+from angee.server.origins import PublicOriginUnavailable, configured_public_origin
 
 ISSUE_SIGN_IN_LINK = "issue_sign_in_link"
 """The sign-in link action name; authorization uses the account's ``manage`` permission."""
@@ -395,7 +395,7 @@ class SignInLink(AuditMixin, AngeeModel, concrete=True):
     def deliverable(cls) -> bool:
         """Whether this deployment can build links and send their mail, read from settings alone.
 
-        Its public origin (``angee.base.origins.configured_public_origin``) and
+        Its public origin (``angee.server.origins.configured_public_origin``) and
         system mail configured (``Channel.objects.system_mail_configured``). What
         settings cannot tell, the system channel's row and the template's, the
         send refuses in band with nothing written.
@@ -411,7 +411,7 @@ class SignInLink(AuditMixin, AngeeModel, concrete=True):
     def url_for(token: str) -> str:
         """Return the public URL that redeems ``token``; the token rides the fragment, which no request carries.
 
-        The origin is base's (``configured_public_origin``), which raises ``PublicOriginUnavailable`` without one.
+        The origin comes from the server addon (``configured_public_origin``), which raises ``PublicOriginUnavailable`` without one.
         """
 
         return f"{configured_public_origin()}{SIGN_IN_LINK_PATH}#{urlencode({'token': token})}"

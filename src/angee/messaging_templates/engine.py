@@ -54,8 +54,8 @@ from django.utils.safestring import SafeData, SafeString, mark_safe
 from django.views.decorators.debug import sensitive_variables
 from markdown_it import MarkdownIt
 
-from angee.base.origins import PublicOriginUnavailable, configured_public_origin
 from angee.brandkit.models import BrandKit, MailRole, MailScheme
+from angee.server.origins import PublicOriginUnavailable, configured_public_origin
 
 ALLOWED_TAGS = ("if", "for", "with", "comment", "block", "include", "extends", "templatetag")
 """The tags a message template may use; ``templatetag`` writes a literal ``{{``, ``{%`` or ``{#``."""
@@ -561,7 +561,7 @@ def _link(value: Any) -> tuple[str, str | None]:
 
 def _own_origin_authority(scheme: str, authority: str) -> str | None:
     """The authority of this deployment's public origin, as its owner gives it
-    (:func:`~angee.base.origins.configured_public_origin`), when ``scheme://authority`` (as markdown-it writes a
+    (:func:`~angee.server.origins.configured_public_origin`), when ``scheme://authority`` (as markdown-it writes a
     link) is that origin; else ``None``. So a deployment whose origin is ``http://localhost:8000`` in ``DEBUG``, an
     address or another single-label host links its own pages, an IPv6 address in its brackets, which markdown-it
     would percent-encode, and no other host of that kind."""

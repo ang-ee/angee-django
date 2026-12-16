@@ -18,8 +18,37 @@ def test_base_defaults_do_not_install_http_or_execution_policy(tmp_path: Path, m
     assert namespace["COMPOSE_ROOTS"] == ("angee.base",)
     assert namespace["USE_TZ"] is True
     assert namespace["DEFAULT_AUTO_FIELD"] == "django.db.models.BigAutoField"
-    for name in ("ROOT_URLCONF", "ASGI_APPLICATION", "CELERY_TASK_SOFT_TIME_LIMIT", "ANGEE_CHANGESET_MODEL"):
+    for name in (
+        "ROOT_URLCONF", "ASGI_APPLICATION", "ANGEE_PUBLIC_ORIGIN", "CSRF_TRUSTED_ORIGINS",
+        "CELERY_TASK_SOFT_TIME_LIMIT", "ANGEE_CHANGESET_MODEL",
+    ):
         assert name not in namespace
+
+
+@pytest.mark.parametrize(
+    ("origin", "debug", "trusted"),
+    [
+        ("https://app.example.test/", False, ["https://app.example.test"]),
+        ("https://authored.example.test/", False, []),
+        ("http://localhost:5173", True, ["http://localhost:5173"]),
+        ("http://localhost:5173", False, []),
+    ],
+)
+def test_server_adds_only_a_valid_public_origin_to_authored_csrf_origins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, origin: str, debug: bool, trusted: list[str],
+) -> None:
+    monkeypatch.setenv("DJANGO_COMPOSE_MODE", "write")
+    monkeypatch.setenv("ANGEE_PUBLIC_ORIGIN", origin)
+    namespace = {
+        "__file__": str(tmp_path / "settings.py"), "INSTALLED_APPS": ["angee.server"],
+        "COMPOSE_OUTPUT_DIR": tmp_path / "runtime", "DEBUG": debug,
+        "CSRF_TRUSTED_ORIGINS": ["https://authored.example.test"],
+    }
+
+    configure(namespace)
+
+    assert namespace["ANGEE_PUBLIC_ORIGIN"] == origin
+    assert namespace["CSRF_TRUSTED_ORIGINS"] == ["https://authored.example.test", *trusted]
 
 
 def test_empty_roots_do_not_install_base_implicitly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
