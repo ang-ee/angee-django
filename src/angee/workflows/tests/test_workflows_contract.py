@@ -8,6 +8,7 @@ from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.utils import timezone
 from pydantic import BaseModel, field_serializer
 
+from angee.workflows import steps
 from angee.workflows.context import StepContext
 from angee.workflows.runner import runner
 from angee.workflows.steps import Fail, NextPage, RetryPolicy, Settlement, Step, StepMode, resolve_step
@@ -80,6 +81,20 @@ def test_step_mode_requires_enum_member_at_class_declaration(candidate):
         class Unsupported(Step):
             key = "unsupported_contract"
             mode = candidate
+
+
+def test_workload_defaults_to_standard_in_both_modes():
+    assert Step.workload is IOContractStep.workload is steps.Workload.STANDARD
+    assert Step.workload.value == "standard"
+
+
+@pytest.mark.parametrize("candidate", ["bulk", "unsupported"])
+def test_workload_requires_enum_member_at_class_declaration(candidate):
+    with pytest.raises(ImproperlyConfigured, match="workload"):
+
+        class Unsupported(Step):
+            key = "unsupported_workload"
+            workload = candidate
 
 
 def test_next_page_serializes_once_at_the_body_boundary():

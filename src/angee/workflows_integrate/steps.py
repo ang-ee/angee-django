@@ -32,6 +32,7 @@ from angee.workflows.steps import (
     StepMode,
     Superseded,
     Wait,
+    Workload,
 )
 
 
@@ -128,6 +129,7 @@ class StreamStage(Step[StreamStageInput, StreamStageOutput, None]):
     label = "Advance sync stream"
     summary = "Fetch the next pages of an integration's sync stream."
     mode = StepMode.IO
+    workload = Workload.BULK
     effect_idempotent = True
     retry = RetryPolicy(max_attempts=3)
 
@@ -197,6 +199,7 @@ class Rescan(Step[CoverageInput, StreamStageOutput, RescanConfig]):
     label = "Recheck sync coverage"
     summary = "Recheck an integration's sync coverage and retry what is due."
     mode = StepMode.IO
+    workload = Workload.BULK
     effect_idempotent = True
     retry = RetryPolicy(max_attempts=3)
 

@@ -20,6 +20,10 @@ live in code docstrings.
   No migration is required. Run `angee stack update` to trim and validate
   extra queues and check live backend coverage. Remove reserved names from
   `celery_queues` before upgrading.
+- **[Workflow steps can declare a bulk workload](src/angee/workflows/README.md).**
+  Celery can route stream stages, rescans and archive execution to a separate
+  prefork queue on initial delivery and recovery. Bulk routing is off by
+  default. No migration or stack re-render is required for this change.
 - **A subject's owner may let its statements leave with it.** Statements stay
   retained by default, and a subject carrying them still cannot be deleted. A
   subject owner whose own hard deletion is admitted overrides

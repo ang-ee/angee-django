@@ -18,7 +18,7 @@ from angee.provenance.evidence import FactAuthority
 from angee.workflows.context import StepContext
 from angee.workflows.decision_steps import DecisionStep
 from angee.workflows.maps import MapItem
-from angee.workflows.steps import NextPage, Settlement, Step, StepMode
+from angee.workflows.steps import NextPage, Settlement, Step, StepMode, Workload
 
 
 class ArchiveProposal(BaseModel):
@@ -260,6 +260,7 @@ class ArchiveExecute(Step[ArchiveMappingUnit, ArchiveExecutionOutput, None]):
     label = "Import archive unit"
     summary = "Import one unit of an archive."
     mode = StepMode.IO
+    workload = Workload.BULK
     effect_idempotent = True
     outcomes = {"completed": "Completed"}
 

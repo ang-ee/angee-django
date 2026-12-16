@@ -21,10 +21,10 @@ from angee.jobs.testing import routed_tasks as routed_tasks
 from angee.workflows.managers import StepRunQuerySet, WorkflowRunManager, WorkflowRunQuerySet
 from angee.workflows.runner import runner
 from angee.workflows.states import RunStatus, StepRunStatus
-from angee.workflows.steps import StepMode, resolve_step
+from angee.workflows.steps import StepMode, Workload, resolve_step
 from angee.workflows.testing.concurrency import in_connection
 from angee.workflows.testing.drivers import load_workflow, observe, run_until
-from angee.workflows.testing.steps import Echo, body_rows, document, start_map
+from angee.workflows.testing.steps import Echo, MapEcho, body_rows, document, start_map
 from angee.workflows_celery.constants import TICK_TASK
 from angee.workflows_celery.delivery import CeleryScheduler
 from angee.workflows_celery.tasks import execute
@@ -138,6 +138,124 @@ def test_only_cancellation_uses_control_for_workflow_sends(
         ("workflows.wake_decisions", workflow or "celery"),
         ("workflows.wake_records", workflow or "celery"),
     ]
+
+
+class BulkEcho(MapEcho):
+    """A bulk body that accepts no configuration."""
+
+    key = "bulk_echo"
+    workload = Workload.BULK
+
+
+@pytest.fixture
+def workload_batch(celery_execution, register_step, settings):
+    """Leave two versions and repeated body keys ready with the classifier still cold."""
+    actor, sent = celery_execution
+    register_step(BulkEcho)
+    settings.ANGEE_WORKFLOW_QUEUE = "steps"
+    settings.ANGEE_BULK_QUEUE = ""
+    workflow = load_workflow(document("entry"), key="standard", actor=actor)
+    standard = StepRun.system_queryset().get(run=WorkflowRun.objects.start(workflow, actor=actor))
+    run, _ = start_map(actor, [1, 2], body=BulkEcho.key)
+    bodies = list(body_rows(run).values_list("pk", flat=True))
+    sent.clear()
+    settings.ANGEE_BULK_QUEUE = "bulk"
+    return standard.pk, bodies, sent
+
+
+@pytest.mark.parametrize("bulk", ["", "steps"])
+def test_workload_no_queries_without_a_distinct_lane(workload_batch, settings, django_assert_num_queries, bulk):
+    standard, bodies, _ = workload_batch
+    settings.ANGEE_BULK_QUEUE = bulk
+    with system_context(reason="test delivery batch"), django_assert_num_queries(0):
+        assert CeleryScheduler()._bulk_queues([standard, *bodies]) == {}
+
+
+def test_workload_queries_batch_versions_and_reuse_across_schedulers(workload_batch, django_assert_num_queries):
+    standard, bodies, _ = workload_batch
+    ids = [standard, *bodies]
+    # Dispatch and recovery have already entered their audited system context before classifying.
+    with system_context(reason="test delivery batch"):
+        for cost in (2, 1):
+            with django_assert_num_queries(cost):
+                assert CeleryScheduler()._bulk_queues(ids) == dict.fromkeys(bodies, "bulk")
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("recovery", [False, True], ids=["dispatch", "redispatch"])
+def test_workload_routes_mapped_bodies_and_standard_together(workload_batch, recovery, monkeypatch):
+    standard, bodies, sent = workload_batch
+    scheduler = CeleryScheduler()
+    ids = [standard, *bodies]
+    with system_context(reason="fixtures.load"):
+        rows = StepRun.objects.filter(pk__in=ids)
+        rows.update(dispatched_at=Now() - timedelta(minutes=2), dispatches=int(recovery))
+        ready = tuple(rows.ready_stamps())
+
+    if recovery:
+        reserve = StepRunQuerySet.reserve_delivery
+
+        def fail_one(rows, pk, stamp, **kwargs):
+            reserved = reserve(rows, pk, stamp, **kwargs)
+            if pk == bodies[0]:
+                raise RuntimeError("Roll back this reservation alone")
+            return reserved
+
+        monkeypatch.setattr(StepRunQuerySet, "reserve_delivery", fail_one)
+        assert scheduler.redispatch() == 2
+        assert StepRun.system_queryset().get(pk=bodies[0]).dispatches == 1
+        assert StepRun.system_queryset().get(pk=bodies[1]).dispatches == 2
+        bodies = bodies[1:]
+    else:
+        scheduler.dispatch(ready)
+        scheduler.dispatch(ready)
+    assert [(payload["kwargs"], payload["queue"]) for name, payload in sent if name == "workflows.execute"] == [
+        ({"step_run_id": standard}, None),
+        *(({"step_run_id": pk}, "bulk") for pk in bodies),
+    ]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_workload_recovery_isolates_bad_versions_and_ignores_invalid_config(
+    celery_execution,
+    register_step,
+    settings,
+    caplog,
+):
+    actor, sent = celery_execution
+    settings.ANGEE_BULK_QUEUE = ""
+    register_step(BulkEcho)
+    workflow = load_workflow(document("entry", step=BulkEcho.key), actor=actor)
+    expected = {}
+    # Retained versions may no longer pass publication. Insert separate snapshots without mutating published rows.
+    documents = [
+        ({"nodes": []}, None),
+        (document("elsewhere"), None),
+        (document("entry", step="retired"), None),
+        ({"nodes": {"entry": {"step": BulkEcho.key, "config": {"invalid": True}}}}, "bulk"),
+    ]
+    for number, (snapshot, queue) in enumerate(documents, start=2):
+        with system_context(reason="fixtures.load"):
+            version = workflow.versions.create(number=number, document=snapshot, content_hash=str(number))
+        for _ in range(2):
+            run = WorkflowRun.objects.start(workflow, actor=actor)
+            with system_context(reason="fixtures.load"):
+                WorkflowRun.objects.filter(pk=run.pk).update(version=version)
+            expected[StepRun.system_queryset().get(run=run).pk] = queue
+    run = WorkflowRun.objects.start(workflow, actor=actor)
+    expected[StepRun.system_queryset().get(run=run).pk] = "bulk"
+    sent.clear()
+    settings.ANGEE_BULK_QUEUE = "bulk"
+    caplog.clear()
+    for _ in range(2):
+        with system_context(reason="fixtures.load"):
+            StepRun.objects.filter(pk__in=expected).update(dispatched_at=Now() - timedelta(minutes=2))
+        assert CeleryScheduler().redispatch() == len(expected)
+        assert {p["kwargs"]["step_run_id"]: p["queue"] for name, p in sent if name == "workflows.execute"} == expected
+        sent.clear()
+    warnings = [r for r in caplog.records if r.name == CeleryScheduler.__module__ and r.levelname == "WARNING"]
+    assert len(warnings) == 3
+    assert all("entry" in r.getMessage() for r in warnings)
 
 
 @pytest.mark.django_db(transaction=True)

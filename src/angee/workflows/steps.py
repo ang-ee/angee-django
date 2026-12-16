@@ -65,6 +65,13 @@ class StepMode(StrEnum):
     IO = "IO"
 
 
+class Workload(StrEnum):
+    """Scheduling hint independent of the step's transaction boundary."""
+
+    STANDARD = "standard"
+    BULK = "bulk"
+
+
 @dataclass(frozen=True)
 class RetryPolicy:
     """Maximum attempts and exponential delay after a failed attempt."""
@@ -345,6 +352,7 @@ class Step[I, O, C](ImplBase):
     """Outcomes whose persisted output is the empty object, independent of O."""
     subject: ClassVar[str | None] = None
     mode: ClassVar[StepMode] = StepMode.DATABASE
+    workload: ClassVar[Workload] = Workload.STANDARD
     timeout: ClassVar[timedelta] = DEFAULT_DATABASE_TIMEOUT
     """Per-statement DATABASE limit or whole-attempt IO deadline.
 
@@ -374,6 +382,8 @@ class Step[I, O, C](ImplBase):
         super().__init_subclass__(**kwargs)
         if not isinstance(cls.mode, StepMode):
             raise ImproperlyConfigured("A step mode must be DATABASE or IO.")
+        if not isinstance(cls.workload, Workload):
+            raise ImproperlyConfigured("A step workload must be Workload.STANDARD or Workload.BULK.")
         if "timeout" not in cls.__dict__ and cls.mode != cast(type[Step], super(cls, cls)).mode:
             cls.timeout = DEFAULT_IO_TIMEOUT if cls.mode == StepMode.IO else Step.timeout
         cls.outcomes = validate_value(dict[Outcome, str], cls.outcomes, field="outcomes")

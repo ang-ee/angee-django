@@ -352,6 +352,14 @@ consent. Any other marked effect waits for a fresh operator confirmation.
 Pass `expected_attempt` to `StepRun.objects.retry_step` when accepting a
 possible duplicate. The locked step must still match that number.
 
+`Step.workload` defaults to `Workload.STANDARD`. Declare `Workload.BULK` on
+a step class to let a scheduler isolate expensive work. The hint leaves the
+transaction mode, timeout and retry policy unchanged. The Celery scheduler
+uses `ANGEE_BULK_QUEUE` for bulk steps only when it names a distinct queue.
+On initial delivery and recovery it resolves the class from the run's pinned
+version, including a map's body. A missing or unreadable declaration falls
+back to the workflow queue. Execution still validates the step configuration.
+
 `ANGEE_WORKFLOW_SCHEDULER` selects a [scheduler](scheduling.py) for the
 deployment. Workflow core can be installed and composed on its own. To execute
 work, either author a dotted scheduler class in host settings or enable the
