@@ -321,6 +321,13 @@ turns. If a claim holds the session lock, deletion waits for it to commit.
 or expiry diagnostic with the new state. This keeps PostgreSQL from rechecking an
 unchanged creator reference while deletion holds the user row.
 
+In [lease tests](tests/test_turn_lease.py), advance database time and the
+execution's monotonic clock together for elapsed work. Drive each renewal
+with [`lease_round`](testing/drivers.py). For worker lifecycle tests, keep
+the normal lease and wait for the committed deadline to advance. The
+[PostgreSQL tests](tests/test_turn_lease_concurrency.py) also exercise
+row locks and connection loss.
+
 ### Turn admission
 
 An [AdmissionBinding](models.py) passed to `AgentSession.post(admission=...)`
@@ -721,6 +728,19 @@ delivers the next head and ACP refreshes within 30 seconds.
    locks and pinned migration history now. Each plain `job run` runs just
    that job and leaves held services stopped. Follow the appropriate mode,
    then the common checks below.
+
+   Keep the database and the broker running throughout; only application
+   services are held.
+
+   A job whose declared prerequisite is a held service is refused with
+   "declared prerequisite is not ready in the current runtime". Don't start
+   the held service to get past this. Instead, run that job's own definition
+   without dependencies:
+   - **Docker mode:** `docker compose -f "$ANGEE_ROOT/docker-compose.yaml" run --rm --no-deps -T <job>`;
+   - **process mode:** the job's command from the provision environment, as in
+     `host_manage` below.
+
+   Then continue with the next `job run`.
 
    **Process mode.** Update the shared checkout and the host's source
    slots together. The operator updates the host `.venv` and composes the
