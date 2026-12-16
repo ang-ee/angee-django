@@ -3,7 +3,7 @@
 import asyncio
 import json
 import re
-from contextlib import nullcontext
+from contextlib import asynccontextmanager, nullcontext
 from threading import Event
 from time import monotonic
 from types import SimpleNamespace
@@ -173,9 +173,9 @@ def access(sink):
 
 
 def remote(sink, server, calls=None):
-    calls = calls or toolsets._MCPCalls()
+    calls = calls or toolsets._MCPCalls("external")
     mcp = MCPToolset(server, tool_error_behavior="error", prefer_tasks=False, process_tool_call=calls.tag)
-    return toolsets.ToolGrantToolset(mcp, access(sink), "external", mcp, calls)
+    return toolsets.ToolGrantToolset(mcp, access(sink), mcp, calls)
 
 
 class MCPWire:
@@ -194,7 +194,7 @@ class MCPWire:
         self.cancel_status = 202
         self.stop = None
         self.finish = False
-        self.hang = False
+        self.hang = None
 
     async def respond(self, request):
         if request.method == "GET":
@@ -247,6 +247,7 @@ class MCPWire:
                 self.cancelled.append(message["params"])
                 self.order.append("post")
                 if self.hang:
+                    self.hang.set()
                     await asyncio.Event().wait()
                 await asyncio.sleep(0)
                 self.order.append("response")
@@ -267,6 +268,32 @@ class MCPWire:
     async def block_writer(self):
         await self.mcp.client.session.send_progress_notification("other", 1)
         await asyncio.wait_for(self.busy.wait(), 3)
+
+    @asynccontextmanager
+    async def cancellation_clock(self):
+        """Advance the registry and AnyIO together while the real writer runs."""
+        loop = asyncio.get_running_loop()
+        real_time = loop.time
+        clock = SimpleNamespace(now=real_time(), deadlines=asyncio.Queue())
+        watchdog = clock.now + 10
+        cancel = self.mcp.client.cancel
+
+        def now():
+            # Let the outer timeout fire even if a broken writer never signals.
+            return clock.now if real_time() < watchdog else real_time()
+
+        async def observe(*args, **kwargs):
+            clock.deadlines.put_nowait(anyio.current_effective_deadline())
+            await cancel(*args, **kwargs)
+
+        async with asyncio.timeout_at(watchdog) as timeout:
+            with (
+                patch.object(loop, "time", now),
+                patch.object(toolsets, "monotonic", now),
+                patch.object(self.mcp.client, "cancel", observe),
+            ):
+                yield clock
+        assert not timeout.expired()
 
     async def stop_call(self):
         async with self.grant:
@@ -306,7 +333,7 @@ def test_remote_redirect_never_replays_a_dispatched_post(wire, bounded, status):
     wire.redirect = status
     wire.finish = True
     server = SimpleNamespace(resolved_url="https://remote.example/mcp", credential_id=None)
-    calls = toolsets._MCPCalls()
+    calls = toolsets._MCPCalls("external")
     transport = toolsets._transport_for(server, None, calls)
     sink = RecordingSink()
     outcome = run(sink, remote(sink, transport, calls), bounded=bounded)
@@ -340,29 +367,50 @@ def test_stop_sends_cancelled_for_the_inflight_call(external, session, monkeypat
     assert turn.has_unknown_effects(effective)
     assert effective[-1]["rawOutput"] == protocol.TOOL_RESULT_UNKNOWN
     assert external.cancelled == [{"requestId": external.calls[0]["id"], "reason": "angee: turn stopped"}]
+    assert external.order == ["post", "response", "delete"]
+    assert "not confirmed sent" not in caplog.text
     if status == 503:
-        assert "503" in caplog.text and "not confirmed sent" not in caplog.text
+        assert f"HTTP 503 for server {external.mcp.id}" in caplog.text
 
 
 @pytest.mark.anyio
-async def test_delayed_writer_acceptance_within_budget_is_sent(external, monkeypatch):
-    entered = asyncio.Event()
-    cancel = external.mcp.client.cancel
+async def test_cancellation_hook_skips_unrelated_posts(external):
+    request = httpx.Request("POST", "https://remote.example/mcp", json={"method": "tools/list"})
+    with patch.object(json, "loads") as loads:
+        await external.grant.calls.request(request)
+        loads.assert_not_called()
 
-    async def notify(*args, **kwargs):
-        entered.set()
-        await cancel(*args, **kwargs)
 
-    monkeypatch.setattr(external.mcp.client, "cancel", notify)
+@pytest.mark.anyio
+async def test_cancellation_send_failure_logs_only_the_cause_and_server(external, caplog):
+    async def fail(*args, **kwargs):
+        raise RuntimeError(f"private request: {external.calls[0]}")
+
+    with patch.object(external.mcp.client, "cancel", fail):
+        await external.stop_call()
+    assert external.order == ["delete"]
+    [failure] = [record for record in caplog.records if record.name == toolsets.__name__]
+    assert failure.levelname == "INFO"
+    assert "not confirmed sent" in failure.message
+    assert "RuntimeError" in failure.message and external.mcp.id in failure.message
+    assert failure.exc_info is None
+    assert "private request" not in caplog.text
+    assert external.calls[0]["params"]["_meta"]["angee/call"] not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_delayed_writer_acceptance_within_budget_is_sent(external):
     async with external.grant:
         task = await external.start()
         await external.block_writer()
-        task.cancel()
-        await asyncio.wait_for(entered.wait(), 1)
-        assert not task.done()
-        external.release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        async with external.cancellation_clock() as clock:
+            task.cancel()
+            assert await clock.deadlines.get() == clock.now + 1
+            clock.now += 0.5
+            assert not task.done()
+            external.release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
     assert external.order == ["post", "response", "delete"]
 
 
@@ -371,51 +419,56 @@ async def test_delayed_writer_acceptance_past_budget_unwinds(external, caplog):
     async with external.grant:
         task = await external.start()
         await external.block_writer()
-        began = monotonic()
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 2)
-        assert 0.95 <= monotonic() - began < 1.2
+        async with external.cancellation_clock() as clock:
+            task.cancel()
+            assert await clock.deadlines.get() == clock.now + 1
+            assert not task.done()
+            clock.now += 1
+            with pytest.raises(asyncio.CancelledError):
+                await task
     assert "not confirmed sent" in caplog.text
     assert external.order == ["delete"]
 
 
 @pytest.mark.anyio
 async def test_hung_cancellation_post_is_bounded(external, caplog):
-    external.hang = True
+    external.hang = asyncio.Event()
     async with external.grant:
         first, later = await external.start(), await external.start()
-        began = monotonic()
-        for task in (first, later):
-            task.cancel()
+        async with external.cancellation_clock() as clock:
+            first.cancel()
+            assert await clock.deadlines.get() == clock.now + 1
+            await external.hang.wait()
+            assert not first.done()
+            clock.now += 1
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(task, 2)
-        assert 0.95 <= monotonic() - began < 1.2
+                await first
+            later.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await later
+            assert clock.deadlines.empty()
     assert external.order == ["post", "delete"]
     assert caplog.text.count("not confirmed sent") == 2
 
 
 @pytest.mark.anyio
-async def test_parallel_cancellations_share_one_second(external, monkeypatch):
-    deadlines = []
-    cancel = external.mcp.client.cancel
-
-    async def observe(*args, **kwargs):
-        deadlines.append(anyio.current_effective_deadline())
-        await cancel(*args, **kwargs)
-
-    monkeypatch.setattr(external.mcp.client, "cancel", observe)
+async def test_parallel_cancellations_share_one_second(external):
     async with external.grant:
         first, second = await external.start(), await external.start()
-        began = anyio.current_time()
-        first.cancel()
-        second.cancel()
-        results = await asyncio.gather(first, second, return_exceptions=True)
-        assert all(isinstance(error, asyncio.CancelledError) for error in results)
-        assert anyio.current_time() - began < 1
+        await external.block_writer()
+        async with external.cancellation_clock() as clock:
+            deadline = clock.now + 1
+            first.cancel()
+            assert await clock.deadlines.get() == deadline
+            clock.now += 0.5
+            second.cancel()
+            assert await clock.deadlines.get() == deadline
+            assert not first.done() and not second.done()
+            external.release.set()
+            results = await asyncio.gather(first, second, return_exceptions=True)
+            assert all(isinstance(error, asyncio.CancelledError) for error in results)
     assert sorted(p["requestId"] for p in external.cancelled) == [call["id"] for call in external.calls]
-    assert deadlines[0] == pytest.approx(began + 1, rel=0, abs=0.05)
-    assert deadlines[1] == pytest.approx(deadlines[0], rel=0, abs=0.001)
+    assert external.order == ["post", "response", "post", "response", "delete"]
 
 
 @pytest.mark.anyio
@@ -509,6 +562,14 @@ async def test_cancel_uses_the_live_toolset_client(external):
     with patch.object(external.mcp.client, "cancel", wraps=external.mcp.client.cancel) as cancel:
         await external.stop_call()
         cancel.assert_awaited_once_with(external.calls[0]["id"], reason="angee: turn stopped")
+
+
+@pytest.mark.anyio
+async def test_cancellation_refuses_a_per_run_client(external):
+    ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
+    with patch.object(external.mcp, "for_run", return_value=MCPToolset("https://other.example/mcp")):
+        with pytest.raises(RuntimeError, match="static MCP toolset"):
+            await external.grant.for_run(ctx)
 
 
 @pytest.mark.anyio
@@ -764,7 +825,7 @@ def test_validated_skip_cannot_complete_beside_a_real_call(bounded, retry):
     grants.advertised_tools.return_value = {"probe": False, "sibling": False}
     grants.check.side_effect = check
     wrapped = FunctionToolset([probe, sibling])
-    tools = toolsets.ToolGrantToolset(wrapped, grants, "external", wrapped, toolsets._MCPCalls())
+    tools = toolsets.ToolGrantToolset(wrapped, grants, wrapped, toolsets._MCPCalls("external"))
     outcome = run(sink, tools, bounded=bounded, model=model)
     assert outcome.kind == "completed"
     assert executed == ([1, "retried"] if retry else [1])

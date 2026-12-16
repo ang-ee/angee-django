@@ -12,8 +12,9 @@ live in code docstrings.
 
 - **[Stop requests cancellation of remote MCP calls](src/angee/agents/README.md#tool-effects).**
   Workers send `notifications/cancelled` for plain calls in flight. Tools
-  with optional task support now run as plain calls. Tools that require
-  tasks remain available without wire cancellation. Unconfirmed effects
+  with optional task support now run as plain calls subject to the session
+  read timeout (five minutes by default). Tools that require tasks remain
+  available without wire cancellation. Unconfirmed effects
   still read **Result unknown**. Old and new workers can run together.
   No migration or stack re-render is needed.
 

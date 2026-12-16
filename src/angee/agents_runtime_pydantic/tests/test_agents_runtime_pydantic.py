@@ -706,7 +706,7 @@ def test_external_mcp_transport_sends_the_same_authorization_as_the_provisioned_
         agent.mcp_servers.add(server)
         provisioned = agent.mcp_secrets()[agent.mcp_secret_name(server)]
         rendered = agent.mcp_config()["mcpServers"]["external"]["headers"]
-        transport = _transport_for(server, agent, _MCPCalls())
+        transport = _transport_for(server, agent, _MCPCalls(str(server.sqid)))
 
     assert transport.url == "http://angee.test/mcp"
     assert transport.headers == {"Authorization": authorization}
@@ -730,7 +730,7 @@ def test_internal_mcp_transport_sends_the_per_agent_bearer() -> None:
         server.save()
         agent = Agent.objects.create(name="Internal transport agent", owner=owner)
         agent.mcp_servers.add(server)
-        transport = _transport_for(server, agent, _MCPCalls())
+        transport = _transport_for(server, agent, _MCPCalls(str(server.sqid)))
         provisioned = agent.mcp_secrets()[agent.mcp_secret_name(server)]
         bearer = server.bearer_for(agent)
 

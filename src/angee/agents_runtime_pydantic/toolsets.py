@@ -83,17 +83,11 @@ def unknown_result(message: str = TOOL_EFFECT_UNCONFIRMED) -> ToolReturn[str]:
 
 
 async def _dispatch(
-    execution: SessionUpdateSink,
-    ctx: RunContext[Any],
-    name: str,
-    args: dict[str, Any],
+    execution: SessionUpdateSink, ctx: RunContext[Any], name: str, args: dict[str, Any],
 ) -> ToolAdmission:
     admission = current_admission.get()
     await sync_to_async(execution.dispatch, thread_sensitive=True)(
-        admission,
-        call_id=ctx.tool_call_id or "",
-        tool=name,
-        args=args,
+        admission, call_id=ctx.tool_call_id or "", tool=name, args=args,
     )
     assert admission is not None
     return admission
@@ -106,11 +100,7 @@ class DispatchedToolset(WrapperToolset[Any]):
     execution: SessionUpdateSink
 
     async def call_tool(
-        self,
-        name: str,
-        tool_args: dict[str, Any],
-        ctx: RunContext[Any],
-        tool: ToolsetTool[Any],
+        self, name: str, tool_args: dict[str, Any], ctx: RunContext[Any], tool: ToolsetTool[Any],
     ) -> Any:
         await _dispatch(self.execution, ctx, name, tool_args)
         try:
@@ -146,12 +136,8 @@ class ToolGrantAccess:
 
         granted = await self.granted_ids()
         return await sync_to_async(allowed_tools, thread_sensitive=True)(
-            self.agent,
-            server_sqid,
-            names,
-            advertised_ids=granted,
-            selected_only=self.selected_only,
-            session=self.session,
+            self.agent, server_sqid, names, advertised_ids=granted,
+            selected_only=self.selected_only, session=self.session,
             allows_approval=not self.selected_only,
         )
 
@@ -167,12 +153,8 @@ class ToolGrantAccess:
                     raise PermissionDenied("The conversation is unavailable.")
                 restricted = restricted or session.agent.runtime_backend.native_read_tools_only
             allowed = allowed_tools(
-                self.agent,
-                server_sqid,
-                (tool_name,),
-                selected_only=restricted,
-                allows_approval=approved and not restricted,
-                session=session,
+                self.agent, server_sqid, (tool_name,), selected_only=restricted,
+                allows_approval=approved and not restricted, session=session,
             )
             if not allowed:
                 raise PermissionDenied(f"Agent may not use tool {tool_name!r}.")
@@ -215,7 +197,9 @@ class AngeeToolset(AbstractToolset[Any]):
                     parameters_json_schema=registered.parameters,
                     return_schema=registered.output_schema,
                     kind="unapproved" if advertised[name] else "function",
-                    defer_loading=(not self.access.selected_only and ALWAYS_LOADED_TOOL_TAG not in registered.tags),
+                    defer_loading=(
+                        not self.access.selected_only and ALWAYS_LOADED_TOOL_TAG not in registered.tags
+                    ),
                     metadata={
                         "annotations": annotations.model_dump(mode="json", by_alias=True, exclude_none=True),
                     },
@@ -299,7 +283,8 @@ _current_call: ContextVar[_MCPCall] = ContextVar("mcp_call")
 class _MCPCalls:
     """Join admitted calls to the SDK writer's JSON-RPC ids for one static MCP toolset."""
 
-    def __init__(self) -> None:
+    def __init__(self, server_sqid: str) -> None:
+        self.server_sqid = server_sqid
         self.live: dict[str, _MCPCall] = {}
         self.sending: dict[str | int, asyncio.Event] = {}
         self.deadline: float | None = None
@@ -319,13 +304,17 @@ class _MCPCalls:
             slot.request_id = None  # A later interruption during result processing cannot cancel a finished call.
             return result
         finally:
+            # FastMCP's shielded call drain gives the POST hook time to capture the id before we drop the tag.
             del self.live[tag]
 
     async def request(self, request: httpx.Request) -> None:
         if request.method != "POST":
             return
         try:
-            message = json.loads(request.content)
+            body = request.content
+            if b"angee/call" not in body and b"notifications/cancelled" not in body:
+                return
+            message = json.loads(body)
         except httpx.RequestNotRead, ValueError, RecursionError:
             return
         match message:
@@ -348,11 +337,13 @@ class _MCPCalls:
         if target is not None and (sent := self.sending.get(target)):
             sent.set()
             if not response.is_success:
-                logger.info("MCP cancellation POST returned HTTP %s.", response.status_code)
+                logger.info(
+                    "MCP cancellation POST returned HTTP %s for server %s.", response.status_code, self.server_sqid
+                )
 
     async def cancel(self, mcp: MCPToolset[Any], slot: _MCPCall) -> None:
         if slot.task_backed:
-            logger.info("Skipping MCP cancellation for a task-backed call.")
+            logger.info("Skipping MCP cancellation for a task-backed call on server %s.", self.server_sqid)
             return
         request_id = slot.request_id
         if request_id is None:
@@ -365,6 +356,7 @@ class _MCPCalls:
         if self.deadline is None:
             self.deadline = monotonic() + MCP_CANCEL_SEND_SECONDS
         sent = self.sending[request_id] = asyncio.Event()
+        cause = ""
         try:
             remaining = self.deadline - monotonic()
             if remaining <= 0:
@@ -373,13 +365,13 @@ class _MCPCalls:
                 await mcp.client.cancel(request_id, reason="angee: turn stopped")
                 # Client.cancel only hands off to the SDK's memory stream.
                 await sent.wait()
-        except Exception:
-            # A closed session must never replace the original interruption.
-            pass
+        except Exception as error:
+            # Exception text can include the tagged request.
+            cause = f" ({type(error).__name__})"
         finally:
             del self.sending[request_id]
             if not sent.is_set():
-                logger.info("MCP cancellation not confirmed sent.")
+                logger.info("MCP cancellation not confirmed sent for server %s%s.", self.server_sqid, cause)
 
 
 @dataclass
@@ -387,7 +379,6 @@ class ToolGrantToolset(WrapperToolset[Any]):
     """Apply the same REBAC grant gate to an external MCP toolset."""
 
     access: ToolGrantAccess
-    server_sqid: str
     mcp: MCPToolset[Any]
     calls: _MCPCalls
     _redirect: httpx.HTTPStatusError | None = field(default=None, init=False, repr=False)
@@ -413,7 +404,7 @@ class ToolGrantToolset(WrapperToolset[Any]):
         """Filter remote advertisement through the shared ``use`` grant set."""
 
         tools = await self.wrapped.get_tools(ctx)
-        advertised = await self.access.advertised_tools(self.server_sqid, tuple(tools))
+        advertised = await self.access.advertised_tools(self.calls.server_sqid, tuple(tools))
         allowed: dict[str, ToolsetTool[Any]] = {}
         for name, tool in tools.items():
             if name not in advertised:
@@ -433,7 +424,7 @@ class ToolGrantToolset(WrapperToolset[Any]):
         """Re-gate immediately before delegating to the remote MCP transport."""
 
         try:
-            await self.access.check(self.server_sqid, name, approved=ctx.tool_call_approved)
+            await self.access.check(self.calls.server_sqid, name, approved=ctx.tool_call_approved)
         except (DjangoPermissionDenied, PermissionDenied) as error:
             raise ToolRefused("You no longer have permission to use this tool.") from error
         await _dispatch(self.access.execution, ctx, name, tool_args)
@@ -464,22 +455,17 @@ def toolsets_for_session(session: Any, execution: SessionUpdateSink) -> list[Any
         return [native]
 
     selected: dict[Any, set[str]] = defaultdict(set)
-    external = (
-        agent.mcp_tools.system_context(reason="agents.runtime.tool_catalogue")
-        .filter(enabled=True)
-        .exclude(server_id=builtin.pk)
-        .exclude(pk__in=session.disabled_tool_ids())
-    )
+    external = agent.mcp_tools.system_context(reason="agents.runtime.tool_catalogue").filter(enabled=True).exclude(
+        server_id=builtin.pk,
+    ).exclude(pk__in=session.disabled_tool_ids())
     for server_id, name in external.values_list("server_id", "name"):
         selected[server_id].add(name)
 
     execution.require_live()
     toolsets: list[Any] = [native]
-    for server in (
-        agent.mcp_servers.system_context(reason="agents.runtime.server_catalogue")
-        .select_related("credential")
-        .order_by("name")
-    ):
+    for server in agent.mcp_servers.system_context(reason="agents.runtime.server_catalogue").select_related(
+        "credential",
+    ).order_by("name"):
         if server.builtin == BUILTIN_MCP_ANGEE:
             continue
         names = selected.get(server.pk)
@@ -487,16 +473,16 @@ def toolsets_for_session(session: Any, execution: SessionUpdateSink) -> list[Any
             continue
         # Resolving transport authorization may refresh this server's credential.
         execution.require_live()
-        calls = _MCPCalls()
+        calls = _MCPCalls(str(server.sqid))
         mcp: MCPToolset[Any] = MCPToolset(
             _transport_for(server, agent, calls),
-            id=str(server.sqid),
+            id=calls.server_sqid,
             tool_error_behavior="error",
             prefer_tasks=False,
             process_tool_call=calls.tag,
         )
         filtered = FilteredToolset(mcp.defer_loading(), filter_func=_tool_filter(frozenset(names)))
-        toolsets.append(ToolGrantToolset(filtered, access, str(server.sqid), mcp, calls))
+        toolsets.append(ToolGrantToolset(filtered, access, mcp, calls))
     return toolsets
 
 
@@ -525,7 +511,7 @@ def _bounded_tool_result(value: Any, *, writer: bool) -> Any:
     if len(serialized) <= MAX_TOOL_RESULT_CHARS:
         return value
     marker = _WRITE_TRUNCATED if writer else TOOL_RESULT_TRUNCATED
-    return serialized[: MAX_TOOL_RESULT_CHARS - len(marker)] + marker
+    return serialized[:MAX_TOOL_RESULT_CHARS - len(marker)] + marker
 
 
 def _mcp_http_client(

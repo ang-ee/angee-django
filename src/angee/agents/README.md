@@ -151,8 +151,8 @@ Stop asks a remote server to cancel a plain call in flight. The call still
 reads **Result unknown**. The server may have acted already or may ignore
 the request. The runner uses plain calls when tasks are optional. Tools
 that require tasks remain available and receive no cancellation notification.
-For MCP through `2025-11-25`, all plain calls on one toolset share up to
-one second to send cancellation before session teardown.
+For MCP through `2025-11-25`, all plain calls to the same server in one
+turn share up to one second to send cancellation before session teardown.
 
 Use [AgentTurn.effective_updates()](models.py) for outcomes. The stored
 `updates` journal is forensic. An interrupted call with a last status of
