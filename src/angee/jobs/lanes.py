@@ -11,7 +11,18 @@ from django.utils.module_loading import import_string
 from angee.jobs import drain
 from angee.jobs.kinds import CONTRACTS, JobKind
 
-DEFAULT_QUEUE = "celery"
+
+def rendered_queues() -> set[str] | None:
+    """Return the stack subscriptions, or None for an externally managed topology."""
+    queues = settings.ANGEE_JOB_QUEUES
+    return None if queues is None else {name.strip() for name in queues.split(",") if name.strip()}
+
+
+def _default_queue() -> str:
+    # The app imports LaneCheck while registering its bootsteps.
+    from angee.jobs.celery import app
+
+    return str(app.conf.task_default_queue)
 
 
 def queue_for(kind: JobKind) -> str | None:
@@ -29,7 +40,7 @@ def route(name: str, args: Any, kwargs: Any, options: Any, task: Any = None, **k
 def _queue_kinds() -> dict[str, set[JobKind]]:
     """Include permanent subscriptions even with publication disabled."""
     queues: dict[str, set[JobKind]] = defaultdict(set)
-    queues[DEFAULT_QUEUE].add(JobKind.DEFAULT)
+    queues[_default_queue()].add(JobKind.DEFAULT)
     for kind, contract in CONTRACTS.items():
         if contract.fixed_queue:
             queues[contract.fixed_queue].add(kind)
@@ -51,14 +62,27 @@ def check_lanes(**kwargs: Any) -> list[checks.Error]:
         if len(kinds) > 1:
             owners = ", ".join(CONTRACTS[k].lane_setting or k.value for k in sorted(kinds))
             errors.append(checks.Error(f"Queue {queue!r} conflicts across {owners}.", id="jobs.E002"))
+    subscribed = rendered_queues()
+    if subscribed is not None:
+        for kind, contract in CONTRACTS.items():
+            destination = queue_for(kind)
+            if destination and destination not in subscribed:
+                errors.append(
+                    checks.Error(
+                        f"{contract.lane_setting} queue {destination!r} is missing from ANGEE_JOB_QUEUES.",
+                        hint="Subscribe a compatible worker before enabling this lane.",
+                        id="jobs.E003",
+                    )
+                )
     return errors
 
 
 def check_worker(pool: str, queues: Iterable[str]) -> None:
     """Every kind on every subscribed queue must admit the worker's pool."""
     by_queue = _queue_kinds()
-    by_queue[DEFAULT_QUEUE].update(kind for kind in JobKind if kind != JobKind.LIVE)
-    for queue in sorted(queues) or [DEFAULT_QUEUE]:
+    default = _default_queue()
+    by_queue[default].update(kind for kind in JobKind if kind != JobKind.LIVE)
+    for queue in sorted(queues) or [default]:
         kinds = by_queue.get(queue, set())
         incompatible = sorted(kind for kind in kinds if pool not in CONTRACTS[kind].pools)
         if incompatible:

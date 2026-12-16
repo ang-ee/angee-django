@@ -331,19 +331,14 @@ class Mount(Bridge, inherits="integrate.Integration"):
         return cast(MountBackend, self.live_impl)
 
     def _next_sync_at(self, *, now: Any) -> Any:
-        """Continue a sync that stopped early (time budget or worker drain) at once; otherwise poll only when enabled.
+        """Manual mounts opt into intervals. Bridge owns unfinished sync continuations."""
 
-        A completed run that reported ``budget_exhausted`` left the rest of its
-        source unread, so it is due again now, whether or not the mount polls.
-        Manual mounts otherwise stay unscheduled unless ``poll_enabled``.
-        """
+        return super()._next_sync_at(now=now) if self.config.get("poll_enabled") else None
 
-        scheduled = super()._next_sync_at(now=now)
-        if scheduled is None:
-            return None
-        if self.sync_stage == self.SyncStage.COMPLETED and self.sync_budget_exhausted:
-            return now
-        return scheduled if self.config.get("poll_enabled") else None
+    def _sync_checkpoint(self) -> None:
+        """Use the scan progress reported by _reconcile instead of stream cursors."""
+
+        return None
 
     def sync(self) -> int:
         """Reconcile the external source into this mount's storage drive, then close the backend's readers."""
@@ -358,13 +353,12 @@ class Mount(Bridge, inherits="integrate.Integration"):
     def _reconcile(self, backend: MountBackend, drive: Any, *, deadline: float) -> int:
         """Mirror the source tree and files into ``drive`` and return the changed-file count.
 
-        A run that reaches ``deadline`` stops before its next directory or file
+        A deadline or worker drain stops the walk before its next directory or file
         and reports ``budget_exhausted``; the next run resumes where it stopped,
         because every file it already placed is unchanged on its File row. Only a
         complete walk trashes vanished files and prunes folders: a partial one
-        has not seen the rest of the source. A continuation that stops again
-        having placed nothing and scanned no further than the run it continues
-        would repeat forever, so it fails instead.
+        has not seen the rest of the source. A stalled scan fails at its time
+        budget. On shutdown it reports the interruption and lack of progress.
         """
 
         continued_from = self._budget_exhausted_scan()
@@ -463,11 +457,12 @@ class Mount(Bridge, inherits="integrate.Integration"):
             self._report_batch(counts)
 
         if stopped:
-            if not drain.draining() and counts["changed"] == 0 and counts["scanned"] <= continued_from:
+            stalled = counts["changed"] == 0 and counts["scanned"] <= continued_from
+            if stalled and not drain.draining():
                 raise IntegrationError(
                     "The mount's sync cannot get further within its time budget; raise its sync_time_budget.",
                 )
-            self._report_progress(counts, budget_exhausted=True)
+            self._report_progress(counts, budget_exhausted=True, stalled=stalled)
             return counts["changed"]
         seen_keys.update(backend.observed_keys)
         counts["scanned"] += backend.scan_errors
@@ -653,16 +648,12 @@ class Mount(Bridge, inherits="integrate.Integration"):
         return scanned if isinstance(scanned, int) else 0
 
     def _report_progress(
-        self, counts: dict[str, int], *, complete: bool = False, budget_exhausted: bool = False
+        self, counts: dict[str, int], *, complete: bool = False, budget_exhausted: bool = False, stalled: bool = False
     ) -> None:
-        """Publish mount counters through the generic bridge change stream.
-
-        ``budget_exhausted`` marks a run that stopped at its time budget
-        (``Bridge.sync_budget_exhausted``), so the mount continues it.
-        """
+        """Publish mount counters and any interruption through the generic bridge change stream."""
 
         details = {"backend": self.backend_class, "mode": str(self.mode), **counts}
         if budget_exhausted:
-            report_sync_budget_exhausted(**details)
+            report_sync_budget_exhausted(stalled=stalled, **details)
         else:
             report_sync_progress("Mount sync completed" if complete else "Mount sync in progress", **details)

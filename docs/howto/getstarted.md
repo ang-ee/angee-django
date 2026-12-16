@@ -190,7 +190,7 @@ materializes its framework sources and boots the complete stack.
    trips the operator's persistence check.
 
    ```sh
-   angee init myproject   # dev is the default template; add -y for non-interactive use
+   angee init myproject --input celery_lane_routing=true   # dev is the default template; add -y for non-interactive use
    cd myproject
    angee dev              # install, compose, author the history, provision, boot
    # Review and commit runtime/*/migrations.
@@ -228,37 +228,79 @@ from an older stack. For hosts without `angee.jobs` or with separately managed
 workers and beat, `enable_celery=false` omits all Celery services, their
 dependency holds and the queue settings. `INSTALLED_APPS` controls app activation.
 
-### Configure workflow worker capacity
+### Stage Celery lane changes
 
-For a stack running [`angee.workflows_celery`](../../src/angee/workflows_celery/README.md)
-and local Celery workers, set `celery_workflow_concurrency` to a positive number
-of dedicated prefork processes.
-With the default of zero, workflow executions use the shared worker. The `workflows`
-name remains [reserved](../../src/angee/jobs/README.md#worker-checks) even
-when dedicated capacity is disabled.
+For a **new stack**, pass `--input celery_lane_routing=true` at creation as
+in the examples. The template defaults to false so a plain
+`angee stack update --template` on a Step 4 stack adds the agents worker
+without publishing to it. Subsequent updates reuse the recorded answer.
 
-Pass `--input celery_workflow_concurrency=2` at init, or preview the template
-update on an existing stack:
+On an **existing stack**, deploy the job router and workflow workload
+classification first. Keep new routes off until the workers subscribe. **Before enabling bulk
+anywhere, deploy drain-aware bridge sync (#807) on every worker that can run
+syncs, including the general fallback.** A single adapter call may still
+outlast the grace. Check [capacity](../stack.md#celery-worker-shutdown) first.
+
+| Input | Default | Dedicated worker |
+| --- | --- | --- |
+| `celery_agents_concurrency` | 8 | `celery-agents` runs turns on up to eight threads |
+| `celery_bulk_concurrency` | 0 | Start with one prefork child on `celery-bulk` for syncs and bulk steps |
+| `celery_workflow_concurrency` | 0 | `celery-workflows` runs executions and wakes on prefork |
+
+Zero omits that worker. Never rename queues. With routing off, all three
+optional lane settings are absent and the general worker subscribes to
+`celery,workflows,agents,bulk`. Each configured dedicated worker also
+subscribes to its queue. Control and explicit live queues stay separate.
+
+**First upgrade** uses two renders. Preview the agents change with
 
 ```sh
-angee --root "$ANGEE_ROOT" stack update --template --dry-run --input celery_workflow_concurrency=2
+angee --root "$ANGEE_ROOT" stack update --template --dry-run --input celery_agents_concurrency=8 --input celery_lane_routing=false
 ```
 
-Apply the update without `--dry-run` and restart the application through the
-operator. [Restart the running stack](#restart-the-running-stack).
+1. Review the diff, preserve the stack's other inputs and apply without
+   `--dry-run`. Restart changed Python consumers through the operator.
+   In process mode restart the process-compose supervisor to load added
+   services. In Docker start the new service. Keep routing off.
+2. From the host run `python manage.py celery inspect active_queues`.
+   Verify replies from **every** worker, including the new worker on its
+   own queue and the general worker on all four queues above.
+3. Re-render with `--input celery_lane_routing=true` and the same capacities.
+   [Restart](#restart-the-running-stack) all changed Python consumers,
+   including Django, beat and workers. Use `angee restart` for changed
+   definitions. Verify subscriptions again. The general worker should
+   now consume `celery` plus only lanes without dedicated capacity.
+   Check `redis-cli -n <broker-db> LLEN <queue>` returns to zero at rest
+   for each queue. Watch workflow `dispatches` on narrow lanes.
 
-To disable the dedicated worker on an existing stack, apply the template update
-with `celery_workflow_concurrency=0`. Restart Django, `celery-worker`,
-`celery-control` and `celery-beat` through the operator, including
-`celery-queues` if configured, so new executions and wakes use
-the shared capacity. The update retains the old service entry. Keep its worker
-running until the `workflows` queue and its in-flight executions have drained,
-then stop and remove the service:
+**Add one lane after routing is on.** Keep `celery_lane_routing=true`.
+Set `celery_staged_lane` to `agents`, `workflows` or `bulk` in the same render
+that adds capacity. For example, after deploying #807, preview with
 
 ```sh
-angee --root "$ANGEE_ROOT" stop celery-workflows
-angee --root "$ANGEE_ROOT" service destroy celery-workflows
+angee --root "$ANGEE_ROOT" stack update --template --dry-run --input celery_bulk_concurrency=1 --input celery_staged_lane=bulk
 ```
+
+Apply and restart as above. Verify both the general worker and the new worker
+consume `bulk`. Existing agents and workflow routes remain in place. Then
+re-render with `--input celery_staged_lane=none`, restart changed consumers
+and verify only the dedicated worker now consumes `bulk`. Stage one change
+at a time. Setting `celery_lane_routing=false` returns all three lanes to
+general prefork capacity, including turns normally handled by eight threads.
+
+**Remove one lane** in the opposite order.
+
+1. Set `celery_staged_lane` to the lane being removed **with its worker still
+   rendered**. Restart changed consumers and verify the general worker now
+   consumes its queue using `inspect active_queues`.
+2. Only then set that concurrency to zero and re-render. Stop the dedicated
+   worker through the operator so reserved deliveries can return to the queue.
+   If the update retained its service entry, remove it after stopping it,
+   for example with `angee --root "$ANGEE_ROOT" service destroy celery-workflows`.
+3. Reset `celery_staged_lane=none` and verify the remaining workers.
+   Keep fallback subscriptions for old messages and retries.
+   A [rollback to an older template](../../src/angee/jobs/README.md#rolling-back-to-a-template-without-lane-coverage)
+   needs a full drain.
 
 ### A consumer product's dev stack in one command
 
@@ -266,7 +308,7 @@ When a product's addons live in their own repositories, give those
 repositories to `angee init` and name the apps to enable:
 
 ```sh
-angee init shop-dev --yes \
+angee init shop-dev --yes --input celery_lane_routing=true \
   --input project_name=shop --input addon_namespace=shop \
   --input sources_home="$HOME/Work/sources" \
   --input roots=shop.storefront,shop.checkout \
@@ -283,7 +325,7 @@ For a database on a PostgreSQL server the stack does not run, pass its database
 and role, then store the role's password once before the first start:
 
 ```sh
-angee init shop-dev --yes … --input postgres_mode=external \
+angee init shop-dev --yes … --input postgres_mode=external --input celery_lane_routing=true \
   --input postgres_db=<db> --input postgres_user=<role>
 cd shop-dev
 angee secret set db-password --stdin
@@ -314,7 +356,7 @@ Playwright MCP service behind the stack's edge, both reachable only with an
 operator-minted route token.
 
 ```sh
-angee init myproject -t dev --input runtime_mode=docker
+angee init myproject -t dev --input runtime_mode=docker --input celery_lane_routing=true
 ```
 
 On a remote host, add a public DNS name and the edge serves the whole UX over
@@ -323,7 +365,7 @@ agent chat at `wss://<domain>/<service>/`, Playwright MCP at
 `https://<domain>/playwright-mcp/mcp`):
 
 ```sh
-angee init myproject -t dev --input runtime_mode=docker --input ingress_domain=dev.example.com
+angee init myproject -t dev --input runtime_mode=docker --input ingress_domain=dev.example.com --input celery_lane_routing=true
 ```
 
 The stack root must live on the machine whose Docker daemon runs it (bind
@@ -344,7 +386,7 @@ render `stacks/staging`. It needs Docker with the compose and buildx plugins,
 git, the `angee` CLI (0.30 or later) and a DNS A record for the name:
 
 ```sh
-angee init /srv/shop -t staging --yes \
+angee init /srv/shop -t staging --yes --input celery_lane_routing=true \
   --input project_name=shop --input ingress_domain=shop.example.com \
   --repository git@github.com:acme/angee-shop.git \
   --extra-source git@github.com:acme/angee-catalog.git \
@@ -389,7 +431,7 @@ alternative), then render and boot:
 curl -fsSL https://angee.ai/install.sh | sh
 
 mkdir angee && cd angee
-angee init . -t dev --yes \
+angee init . -t dev --yes --input celery_lane_routing=true \
   --input runtime_mode=docker \
   --input ingress_domain=dev.example.com \
   --input addons_profile=full
@@ -458,7 +500,7 @@ inference. It is disabled by default because the image and model store are large
 Enable it when rendering the stack:
 
 ```sh
-angee init myproject --input enable_ollama=true --input ollama_port=11434
+angee init myproject --input enable_ollama=true --input ollama_port=11434 --input celery_lane_routing=true
 cd myproject
 angee dev
 # In another shell after the stack is up:
@@ -578,13 +620,13 @@ sets these limits in both modes.
 
 | Service | Stop grace | Work allowed to finish |
 | --- | ---: | --- |
-| `celery-worker`, `celery-workflows` | 60 s | Turn settlement or the next workflow interruption point |
+| `celery-worker`, `celery-workflows`, `celery-agents`, `celery-bulk` | 60 s | Turn settlement, workflow interruption or a sync checkpoint |
 | `celery-queues` | 70 s | Live session shutdown and child cleanup (about 65 s) |
 | `celery-control` | 30 s | Bounded ticks and recovery sweeps |
 | `celery-beat` | 10 s | Scheduler shutdown |
 
-The operator stops held services one at a time. With all five roles,
-allow up to about four minutes for Celery stops alone. On workers running
+The operator stops held services one at a time. With all seven roles,
+allow up to about six minutes for Celery stops alone. On workers running
 turns, keep the grace at least 30 seconds above `ANGEE_JOBS_DRAIN_DELAY`
 (default 10 seconds). That typically leaves 50 seconds for interruption
 and settlement. Celery task limits can cut this short, and a blocked
@@ -600,14 +642,15 @@ The old 10-second grace in either mode leaves no room after the drain delay.
    before re-rendering. Upgrade the host CLI for process stacks and the
    operator image for Docker. Update the framework to a release with both
    the worker drain and the new template.
-2. Run `angee --root "$ANGEE_ROOT" stack update --template --dry-run`.
+2. Follow [staged enablement](#stage-celery-lane-changes) for new lanes.
+   Preview with `angee --root "$ANGEE_ROOT" stack update --template --dry-run --input celery_lane_routing=false`.
    Check the role graces above and `stop_parent_only: true` on every local
    Celery service, including beat. Docker services omit the field.
 3. **Quiesce fully.** Pause submissions, approval resumptions and new
    workflow dispatch. Drain pending deliveries and wait for all active
    work to finish. Run the [turn and workflow checks](../../src/angee/agents/README.md#deploying-or-rolling-back-turn-leases)
    with ingress closed. Keep it closed through verification.
-4. Apply `angee --root "$ANGEE_ROOT" stack update --template` and run the
+4. Apply the previewed inputs without `--dry-run` and run the
    [whole-application chained restart](#restart-the-running-stack).
    Use `restart` for changed services. A plain `start` can leave the old
    definition running.
@@ -621,7 +664,9 @@ The old 10-second grace in either mode leaves no room after the drain delay.
    `WorkerLostError`. Confirm the turn finishes or settles as interrupted
    and the replacement worker runs the next message.
 
-**Rollback.** Pause submissions and resumptions. Keep the new operator
+**Rollback.** Pause submissions and resumptions. Complete the
+[lane rollback checks](../../src/angee/jobs/README.md#rolling-back-to-a-template-without-lane-coverage)
+before removing queue coverage. Keep the new operator
 while you re-render and apply the previous template and run the same
 chained restart. This stop uses the new grace. Verify that the manifest
 omits `stop_parent_only` and the live definitions again show 10 seconds

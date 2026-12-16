@@ -2352,13 +2352,18 @@ class IntegrationQuerySet[IntegrationT: Integration](AngeeHistoryQuerySet[Integr
     def due_for_enqueue(self, *, timestamp: datetime, stale_before: datetime) -> Self:
         """Return bridge rows due for a new queue attempt or stale recovery."""
 
+        queued = Q(sync_stage=Bridge.SyncStage.QUEUED)
+        syncing = Q(sync_stage=Bridge.SyncStage.SYNCING)
+        # A missing JSON key is SQL NULL. Ordinary polling bridges have no desired state.
+        polling = Q(subscription_state__desired__isnull=True) | ~Q(subscription_state__desired=Bridge.LiveState.LIVE)
+        recovery = Q(sync_run_id__isnull=True, updated_at__lte=stale_before) & (queued | syncing)
+        due = Q(next_sync_at__lte=timestamp) & ~(queued | syncing)
+        continuation = Q(sync_stage=Bridge.SyncStage.COMPLETED, sync_progress__has_key="continuation")
+        paused_request = Q(lifecycle=IntegrationLifecycle.PAUSED, sync_progress__requested=True)
         return self.ready_for_work().filter(
-            Q(lifecycle=IntegrationLifecycle.CONNECTED, next_sync_at__lte=timestamp)
-            | Q(
-                lifecycle__in=(IntegrationLifecycle.CONNECTED, IntegrationLifecycle.PAUSED),
-                sync_stage="queued",
-                updated_at__lte=stale_before,
-            )
+            polling,
+            (Q(lifecycle=IntegrationLifecycle.CONNECTED) & (due | recovery))
+            | (paused_request & ((due & continuation) | recovery)),
         )
 
     def pending_discoveries(self, *, now: datetime) -> Self:
@@ -4260,10 +4265,7 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
     sync_progress = models.JSONField(default=dict, blank=True)
     last_sync_summary = models.JSONField(default=dict, blank=True)
     next_sync_at = models.DateTimeField(null=True, blank=True, db_index=True)
-    """Next scheduler poll. NULL means unscheduled: a bridge enters the poll loop
-    when its first connected sync records a result; paused one-shot syncs keep it
-    NULL. The scheduler claims a connected due row by pushing this one interval
-    out for the duration of the run."""
+    """Next poll or unfinished sync continuation. Paused requests claim no interval."""
 
     class Meta:
         """Django model options for abstract bridge inheritance."""
@@ -4348,6 +4350,18 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
         """Whether the retained attempt stopped early at its time budget or a worker drain, its work unfinished."""
         details = self._sync_activity.get("details")
         return isinstance(details, Mapping) and details.get("budget_exhausted") is True
+
+    def _sync_checkpoint(self) -> str | None:
+        """Fingerprint durable positions at a budget stop, even when discovery opened no streams.
+
+        A page can repeat a count or touch last_advanced_at without moving the cursor.
+        A bridge that enforces progress itself can return None.
+        """
+
+        positions = self.sync_streams.model.objects.current_for_bridge(self).values_list(
+            "pk", "phase", "state", "cursor", "reconcile_state"
+        )
+        return canonical_json_sha256(chunks=(canonical_json(position) for position in positions.iterator()))
 
     @property
     def _sync_activity(self) -> Mapping[str, Any]:
@@ -4795,6 +4809,7 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
         self.sync_stage = self.SyncStage.FAILED
         self.sync_error = failure.message
         self.sync_progress = self._sync_marker(error=failure.message)
+        self.sync_progress.pop("continuation", None)
         return failure
 
     @staticmethod
@@ -4807,7 +4822,7 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
             progress["details"] = {key: value for key, value in details.items() if key != "pairing"}
         return progress
 
-    _SYNC_OUTCOME_KEYS = ("error", "items", "completed_at")
+    _SYNC_OUTCOME_KEYS = ("error", "items", "completed_at", "interrupted_at")
     """Marker keys that describe one run's outcome; a new marker starts without them."""
 
     def report_progress(
@@ -4927,45 +4942,63 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
 
         with system_context(reason="integrate.bridge.queue"), transaction.atomic():
             row = self.lock_capability()
-            admitted = row._queue_sync(now=now)
+            admitted = row._queue_sync(now=now) is not None
         self.sync_stage, self.sync_error, self.sync_progress = row.sync_stage, row.sync_error, row.sync_progress
         self.sync_run_id = row.sync_run_id
         return admitted
 
-    def _queue_sync(self, *, now: datetime, claim_interval: bool = False) -> bool:
-        """Decide and persist admission from this already-locked capability row."""
+    def _queue_sync(self, *, now: datetime, scheduled: bool = False) -> datetime | None:
+        """Return the occurrence to publish from this locked row, or None if owned."""
 
         if not self.discovery_ready:
             raise IntegrationError(_DISCOVERY_REQUIRED_MESSAGE)
-        recovering = self.sync_stage == self.SyncStage.QUEUED
-        admitted = not (self.sync_is_dispatched or self.is_syncing)
+        resend = scheduled and self.sync_stage == self.SyncStage.QUEUED
+        interrupted = scheduled and self.sync_stage == self.SyncStage.SYNCING
+        continuing = scheduled and self.sync_stage == self.SyncStage.COMPLETED and "continuation" in self.sync_progress
+        if scheduled and self.lifecycle == IntegrationLifecycle.PAUSED:
+            if not (continuing or interrupted or resend) or self.sync_progress.get("requested") is not True:
+                return None
+        owned = self.sync_is_dispatched or self.is_syncing
         fields: list[str] = []
-        if admitted:
-            self.sync_stage = self.SyncStage.QUEUED
-            self.sync_error = ""
-            self.sync_run_id = None
-            self.sync_progress = self._sync_marker(queued_at=now.isoformat())
-            fields.extend(("sync_error", "sync_run_id", "sync_progress", "sync_stage"))
-        if claim_interval and not (admitted and recovering):
+        if scheduled and not (resend or interrupted):
+            if owned and continuing:
+                # A tick can see the completion before the worker releases its lock.
+                return None
             self.next_sync_at = self._next_sync_at(now=now)
             fields.append("next_sync_at")
-        if fields:
-            self.save(update_fields=[*fields, "updated_at"])
-        return admitted
+        if owned:
+            if fields:
+                self.save(update_fields=[*fields, "updated_at"])
+            return None
 
-    def admit_due_sync(self, *, now: datetime) -> bool:
-        """Admit scheduled sync from the scheduler's locked row inside its system transaction.
+        if resend and (token := self.sync_queue_occurrence):
+            # The original may still be waiting in the broker. Any copy can win.
+            self.save(update_fields=["updated_at"])
+            return datetime.fromisoformat(token)
 
-        A fresh or declined admission claims the next interval. Recovery of a
-        stale queue retains its existing claim. The scheduler already holds the
-        capability row lock; this verb takes no second lock or savepoint.
-        """
+        self.sync_stage = self.SyncStage.QUEUED
+        self.sync_error = ""
+        self.sync_run_id = None
+        self.sync_progress = self._sync_marker(queued_at=now.isoformat())
+        if not (continuing or interrupted or resend):
+            self.sync_progress.pop("continuation", None)
+            self.sync_progress["requested"] = not scheduled
+        if interrupted:
+            self.sync_progress["interrupted_at"] = now.isoformat()
+        self.save(update_fields=[*fields, "sync_error", "sync_run_id", "sync_progress", "sync_stage", "updated_at"])
+        return now
 
-        return self._queue_sync(now=now, claim_interval=True)
+    def admit_due_sync(self, *, now: datetime) -> datetime | None:
+        """Admit from the scheduler's locked row, preserving the interval on recovery."""
+
+        return self._queue_sync(now=now, scheduled=True)
 
     def reset_sync_queue(self, *, now: datetime) -> None:
         """Make a failed queue dispatch due again for the next scheduler pass."""
 
+        # A paused request has no periodic poll. Leave its token for stale recovery.
+        if self.lifecycle == IntegrationLifecycle.PAUSED:
+            return
         self.next_sync_at = now
         self.sync_stage = self.SyncStage.IDLE
         self.sync_progress = {}
@@ -5061,7 +5094,7 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
         self.save(update_fields=["next_sync_at", "updated_at"])
 
     def record_sync(self, result: int, *, now: datetime) -> None:
-        """Persist one successful scheduler sync result and healthy status report."""
+        """Settle a healthy attempt, including work interrupted at a shutdown or budget boundary."""
 
         self.last_sync_completed_at = now
         self.last_sync_items = result
@@ -5084,7 +5117,20 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
                     "lifecycle",
                 ]
             )
+            previous = self.sync_progress.pop("continuation", None)
             self.next_sync_at = self._next_sync_at(now=now)
+            if self.sync_budget_exhausted and self.discovery_ready:
+                # A stalled shutdown is healthy, but cannot keep a paused request running.
+                paused_request = (
+                    self.lifecycle == IntegrationLifecycle.PAUSED
+                    and self.sync_progress.get("requested") is True
+                    and not self._sync_activity["details"].get("stalled")
+                )
+                if self.lifecycle == IntegrationLifecycle.CONNECTED or paused_request:
+                    checkpoint = self._sync_checkpoint()
+                    if checkpoint is None or checkpoint != previous:
+                        self.sync_progress["continuation"] = checkpoint
+                        self.next_sync_at = now
             if self.discovery_ready:
                 self.report_status(status=IntegrationRuntimeStatus.OK)
             self.save(

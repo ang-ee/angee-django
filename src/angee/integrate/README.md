@@ -14,16 +14,33 @@ domain adapters own protocol parsing and ingest policy.
 | Adapter contract and bounded execution | [BridgeImpl](impl.py) and [stream driver](streams.py) |
 | Operator actions and inspection | [Console schema](schema.py), [Streams views](web/src/IntegrationStreams.tsx) and [Integration permissions](permissions.zed) |
 
-Manual requests and scheduled polls share `Bridge.mark_sync_queued` admission.
-A live sync lock or retained workflow run keeps its progress and declines a new
-task; a declined scheduled poll still claims its interval
-(`Bridge.admit_due_sync`). A stale syncing marker without either owner remains
-recoverable. Callers use `Bridge.request_sync`'s result to report whether they
-queued work.
+Manual requests and scheduled polls share locked admission on `Bridge`.
+A live sync lock or retained workflow run keeps ownership. After 300 seconds
+without an update the [scheduler](scheduler.py) resends a queued occurrence
+with the same token and workflow request key. The first delivery to start
+consumes it. An abandoned `SYNCING` attempt with no lock or run owner gets
+an interruption marker and a new token without claiming another interval.
+The scheduler skips rows that want a live session. The live reconciler
+owns their recovery.
+
+On [worker drain](../jobs/README.md#graceful-stop), a stream sync commits its
+current page and cursor. It records unfinished work as a shutdown interruption
+and stays healthy. Like a timeout, this sets `budget_exhausted` and makes the
+sync eligible at the next tick. A paused connection continues only an explicitly
+requested sync. The first interruption gives it one continuation. Further
+continuations require a change in durable stream position, including cursor
+or reconciliation state. Repeating a count or refreshing a timestamp cannot
+keep the chain alive. A stalled connected bridge falls back to its ordinary
+schedule. A paused bridge never starts an interval.
+
+Mounts measure progress by files placed or distance scanned. A stalled scan
+at the time limit fails. A worker shutdown can interrupt even a stalled scan
+safely. A connected mount can resume it, while a paused mount needs another
+request if it made no progress.
+
+`Bridge.request_sync` returns whether it queued work.
 `Integration.request_sync` requests every bridge capability of one integration
 and counts the syncs it queued.
-
-On [worker drain](../jobs/README.md#graceful-stop), a stream sync commits its current page and cursor, records unfinished work as interrupted by shutdown without failing, and resumes on the next eligible poll.
 
 The connection's sync status combines the **current stream epochs** and the
 scheduler's state. A time-limited run can complete while an initial import waits

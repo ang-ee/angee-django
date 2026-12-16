@@ -13,7 +13,9 @@ and the enabled flag. A failed database read leaves the last schedule in use.
 | --- | --- |
 | `celery-beat` | One supervised scheduler per stack. `CELERY_BEAT_SCHEDULER` selects `angee.jobs.scheduler:DatabaseScheduler`. Two beat instances could publish the same occurrence because there is no leader lock. |
 | `celery-control` | Two threads consume only `control` with prefetch disabled. A cancellation can run alongside the serialized workflow tick. Threads do not enforce Celery time limits, so recovery tasks must bound their own work and waits. |
-| `celery-worker` | General prefork work on Celery's default `celery` queue, including jobs that require hard time limits. It excludes `control` and the optional dedicated workflow queue. |
+| `celery-worker` | Prefork on `celery` plus each of `workflows`, `agents` and `bulk` without routed dedicated capacity. |
+| `celery-agents` | Eight threads by default for agent turns, with prefetch disabled. |
+| `celery-bulk` | Optional prefork worker for syncs and bulk workflow steps, with prefetch disabled. |
 | `celery-workflows` | Optional prefork capacity for [workflow executions and wakes](../workflows_celery/README.md). |
 | `celery-queues` | Optional threads for extra queues such as long-lived bridge sessions. |
 
@@ -48,29 +50,34 @@ neither limit.
 | bulk | `ANGEE_BULK_QUEUE` → `bulk` | prefork | Global limits, sync budget at most 810 s | 60 s |
 | live | Explicit session queue only | threads | Cooperative wake loop, process isolation where needed | 70 s |
 
-An empty lane setting sends work to `celery`. This includes the workflow tick
+An empty lane setting uses Celery's configured default (`celery` on the stack). This includes the workflow tick
 and cancellation when control is unset, even with a dedicated workflow worker.
-The stack sets control for all Python consumers and sets workflows only with
-dedicated capacity. Agent and bulk settings default to empty. Subscribe compatible
-workers and verify `celery inspect active_queues` before enabling any new destination.
-Never rename a queue. Leave consumers in place for old retries.
+The stack always sets control when Celery is enabled. It sets each other
+lane only when its worker is present, `celery_lane_routing=true` and
+`celery_staged_lane` does not name that lane.
+A host-defined `CELERY_TASK_ROUTES` replaces kind routing unless it
+includes `angee.jobs.lanes.route`. Leave consumers in place for old retries.
 
 ### Worker checks
 
 [LaneCheck](bootsteps.py) checks the actual subscriptions at startup. Only
 prefork (also `processes`) and threads are supported. The pool must satisfy every
-kind on every consumed queue. The general `celery` queue can receive every kind
+kind on every consumed queue. The configured default queue can receive every kind
 except live, even while dedicated lanes are enabled. Permanent names retain their
 contracts when routing is off. Current custom lane names also carry their kind.
 Live queues come from `ANGEE_JOB_EXPLICIT_QUEUES` providers. Other custom queues
 can use either supported pool. Lane names must be distinct and cannot take
-`celery`, another kind's permanent name or a live queue.
+the configured default, another kind's permanent name or a live queue.
 
 Use `celery_queues` for extra threads queues. The template trims entries and
 rejects empty entries, duplicates and all five reserved queue names. A blank
-list disables this worker. Integrate checks installed live backends against the
-rendered `ANGEE_JOB_QUEUES` subscription list. External hosts that omit the list
-skip this check and must provide a threads consumer for each live backend.
+list disables this worker. The stack declares all subscriptions in
+`ANGEE_JOB_QUEUES`. A missing enabled lane (`jobs.E003`) or declared live
+queue (`integrate.E005`) blocks provision and dependent services. A blank
+`session_queue` warns with the backend name (`integrate.W001`) and
+`start_live` refuses it. External hosts omitting the list skip coverage
+checks. Verify every enabled queue and a threads consumer for each live
+backend with `python manage.py celery inspect active_queues`.
 When `ANGEE_JOBS_STOP_GRACE` is supplied in seconds, a worker that can run turns
 refuses a grace below the effective drain delay plus 30 s. Hosts without that
 setting must verify the supervisor grace themselves.
@@ -85,7 +92,7 @@ recovery to the following owners.
 | control | The next beat occurrence repeats tick, sweeps, message release and webform redelivery. Deferred cancellation is best effort and can be lost. |
 | workflow | Redispatch READY steps after 60 s and reap RUNNING claims at their deadlines. The tick recovers missed run, decision and record wakes. The same step rules apply to bulk overrides. |
 | agent | The [turn sweep](../agents/README.md#delivery-and-control) resends the PENDING head after 60 s. Expired RUNNING turns fail without replay. |
-| bulk | The integration scheduler recovers stale queued syncs after 300 s. A long adapter call can exceed stop grace. |
+| bulk | The [integration scheduler](../integrate/README.md) resends queued occurrences and recovers abandoned sync attempts after 300 s. A long adapter call can exceed stop grace. |
 | live | `ensure_bridge_sessions` reconciles desired sessions every 60 s. |
 | default | Delivery lease and release, webform redelivery every 300 s, embedding reconciliation over `index_retry_at`, checklist `sweep_all`, pending discoveries, hourly calendar purge and the next periodic occurrence. Lost asked or reminder decision mail is accepted loss. The daily digest covers open questions. |
 
@@ -163,8 +170,11 @@ For a slower external or TLS endpoint, tune individual host settings such as
 
 ## Upgrading a stack
 
-No migration is needed for job kinds. Re-render with `angee stack update` for
-queue normalization and the live coverage check. Review existing extra queues
+Use [staged lane changes](../../../docs/howto/getstarted.md#stage-celery-lane-changes)
+for every existing stack. The first `angee stack update --template` from
+Step 4 leaves optional routing off until you verify subscriptions and enable it.
+Deploy drain-aware bridge sync (#807) on all eligible consumers before
+enabling bulk. Review existing extra queues
 and worker pools before upgrading. Restart beat to replace persisted routes.
 
 Follow the [graceful restart procedure](../../../docs/howto/getstarted.md#graceful-celery-restarts)
@@ -176,6 +186,23 @@ before downgrading the operator. No database migration is required.
 On Linux, [replacement children after a crash](../../../docs/stack.md#celery-worker-shutdown)
 can die before the drain completes.
 
+### Mixed versions
+
+Task names and arguments stay compatible. Coverage depends on the running workers.
+
+| Producers | Consumers | Outcome |
+| --- | --- | --- |
+| Older code | Either generation | Turns and syncs use `celery`. Keep existing workflow and control subscriptions. |
+| New code with optional lanes unset | Either generation | Optional work uses the default queue. Old retries can still target a lane. |
+| New code with lanes enabled | Verified dedicated subscribers | Each routed lane has capacity. |
+| New code with lanes enabled | Only older workers using `-X control` without the new workers | `agents` and `bulk` can have no consumer. A waiting workflow turn may miss its admission deadline (default 930 seconds). |
+| New code with lanes enabled | A worker crashed or refused startup | Work waits on the affected lane until coverage returns. |
+
+For one missing consumer, set `celery_staged_lane` to the affected lane.
+For a full fallback, set `celery_lane_routing=false`. Restart changed consumers
+and verify the general worker drains the affected queues. Correct the worker
+failure and verify subscriptions before restoring routing.
+
 ### Moving from embedded beat to standalone beat
 
 Deploy only after #758 preserves beat's `expires` option and #759 supplies
@@ -185,7 +212,7 @@ threads pool (#10345, #11078). Budget memory and database connections for
 two additional full-application processes per Celery stack.
 
 Remove `control` from any extra queue list. Preview with
-`angee --root "$ANGEE_ROOT" stack update --template --dry-run` and check the
+`angee --root "$ANGEE_ROOT" stack update --template --dry-run --input celery_lane_routing=false` and check the
 diff for inputs and environment the stack set itself (for example worker
 concurrency): a re-render applies the template's answers, so pass `--input`
 for stack-specific values and restore environment the template does not own.
@@ -212,18 +239,20 @@ before retiring a dedicated worker. If reverting to an older template that
 loses subscriptions, follow the [agent quiescence procedure](../agents/README.md#deploying-or-rolling-back-turn-leases)
 and complete these steps.
 
-1. Disable lane publication on the newer template (`celery_lane_routing=false`
-   where supported, otherwise clear the workflow, agent and bulk settings).
+1. Re-render the newer template with `celery_lane_routing=false`.
    Restart every producer, including Django, beat and workers. Retries can
    still target their original queues.
-2. Keep compatible consumers on `workflows`, `agents` and `bulk`. Verify actual
-   subscriptions on every worker before removing any dedicated capacity.
+2. Keep the expanded general worker and dedicated workers running. Verify
+   subscriptions for `agents`, `bulk` and `workflows`. The old general worker
+   consumes only `celery`, so `workflows` also loses coverage if the old
+   template has no workflows worker.
 3. For each queue losing coverage, check ready lists (`LLEN`, including priority
    lists), `inspect reserved`, `inspect scheduled`, `inspect active` on every
    worker and Redis's `unacked` hash. All must be empty for that queue.
    Check for PENDING turns dispatched before the switch, READY steps reserved
    before it and QUEUED bridges with older tokens. Wait for each to be claimed
-   or reserved again under the new routing.
+   or reserved again under the new routing. A bridge resend keeps its original
+   token, so verify publication under the new routing or wait for a claim.
 4. Keep fallback consumers while broker restoration and domain sweeps finish,
    then repeat the checks. Elapsed visibility time alone cannot prove a drain.
 5. Revert the template first, then the code.

@@ -2243,15 +2243,19 @@ def test_event_feeds_apply_without_replica_links(stream_bridge: Channel) -> None
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("paused", [False, True])
 def test_worker_drain_commits_one_page_and_resumes_once(
     discovered_bridge: ConnectionBridge,
     tmp_path: Path,
     capture_tasks,
     monkeypatch: pytest.MonkeyPatch,
+    paused: bool,
 ) -> None:
     bridge = discovered_bridge
     bridge.config = {"pages": [["first"], ["last"]]}
     bridge.save(update_fields=["config"])
+    if paused:
+        bridge.pause()
     assert bridge.request_sync()
     _, envelope = capture_tasks.pop()
     module = f"""
@@ -2288,8 +2292,8 @@ def submit(**kwargs):
     assert "WorkerLostError" not in output and "succeeded" in output, output
     assert bridge.last_sync_items == 1
     assert bridge.sync_stage == bridge.SyncStage.COMPLETED and not bridge.sync_error
-    assert bridge.sync_budget_exhausted and "shutdown" in bridge.sync_progress["message"]
-    assert bridge.next_sync_at == bridge.last_sync_completed_at + timedelta(seconds=bridge.poll_interval)
+    assert bridge.sync_budget_exhausted and bridge.sync_progress["message"] == "Sync interrupted by worker shutdown"
+    assert bridge.next_sync_at == bridge.last_sync_completed_at
     stream = SyncStream.objects.get(integration=bridge)
     assert stream.cursor == {"page": 1}
     assert list(stream.links.values_list("external_key", flat=True)) == ["first"]
@@ -2313,6 +2317,11 @@ def submit(**kwargs):
     assert stream.cursor == {"page": 2}
     assert applied == ["last"]
     assert not bridge.sync_budget_exhausted
+    if paused:
+        assert bridge.next_sync_at is None
+        assert scheduler.enqueue_due_bridges(now=timezone.now() + timedelta(days=1)) == {"enqueued": 0, "skipped": 0}
+    else:
+        assert bridge.next_sync_at == bridge.last_sync_completed_at + timedelta(seconds=bridge.poll_interval)
 
 
 def test_sync_bridge_deadline_partial_page_is_not_a_repeated_cursor(

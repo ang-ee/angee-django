@@ -70,7 +70,7 @@ jobs:
           install -d -m 700 ~/.ssh
           angee init "$root" -t staging --yes \
             --repository ang-ee/angee-messaging-bridges \
-            --input deploy_keys=false \
+            --input celery_lane_routing=true --input deploy_keys=false \
             --input "ui_port=$UI_PORT" --input operator_port=9000 --input edge_port=8080 \
             ${DJANGO_IMAGE:+--input "django_image=$DJANGO_IMAGE"}
       # Supply the exact checkout to the src template. The upstream main

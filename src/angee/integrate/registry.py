@@ -47,8 +47,15 @@ def models_with(
     )
 
 
-def live_session_queues() -> set[str]:
-    """Return dedicated queues from all installed bridge selectors, without loading rows."""
+def live_session_queues(*, undeclared: set[str] | None = None) -> set[str]:
+    """Return physical queues, optionally identifying backends missing their declaration."""
     from angee.integrate.models import Bridge
 
-    return {impl.session_queue for model in models_with(base=Bridge) for impl in model.live_implementations().values()}
+    queues = set()
+    for model in models_with(base=Bridge):
+        for impl in model.live_implementations().values():
+            if impl.session_queue.strip():
+                queues.add(impl.session_queue)
+            elif undeclared is not None:
+                undeclared.add(f"{impl.__module__}.{impl.__qualname__}")
+    return queues

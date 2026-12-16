@@ -19,12 +19,13 @@
 {# localhost_public_origin makes a process-mode stack's localhost UI origin its ANGEE_PUBLIC_ORIGIN (http is valid under DEBUG only). #}
 {# Process mode always renders development, even if a caller bypasses the Copier validator. #}
 {% set effective_serve_mode = "development" %}{% if runtime_mode == "docker" %}{% set effective_serve_mode = serve_mode %}{% endif %}{% set database_url = "postgres://"|add:postgres_user|add:":${secret.db-password}@"|add:postgres_address|add:"/"|add:postgres_db|add:"?connect_timeout=5&tcp_user_timeout=10000" %}{% set redis_url = "redis://"|add:redis_address|add:"/"|add:redis_db %}{% set celery_broker_url = "redis://"|add:redis_address|add:"/"|add:redis_broker_db %}
-{# One role list drives services and dependency holds. Queue names also enable dispatch. #}
+{# Holds and subscriptions follow capacity. Only verified, routed lanes leave the general worker. #}
 {% set control_queue = "" %}{% if enable_celery %}{% set control_queue = "control" %}{% endif %}
-{% set workflow_queue = "" %}{% if enable_celery and celery_workflow_concurrency > 0 %}{% set workflow_queue = "workflows" %}{% endif %}
 {% set celery_roles = "" %}{% if control_queue %}{% set celery_roles = "worker,"|add:control_queue|add:",beat" %}{% endif %}
+{% set agent_queue = "" %}{% if enable_celery and celery_agents_concurrency > 0 %}{% set celery_roles = celery_roles|add:",agents" %}{% if celery_lane_routing and celery_staged_lane != "agents" %}{% set agent_queue = "agents" %}{% endif %}{% endif %}
+{% set bulk_queue = "" %}{% if enable_celery and celery_bulk_concurrency > 0 %}{% set celery_roles = celery_roles|add:",bulk" %}{% if celery_lane_routing and celery_staged_lane != "bulk" %}{% set bulk_queue = "bulk" %}{% endif %}{% endif %}
 {% if enable_celery and celery_queues %}{% set celery_roles = celery_roles|add:",queues" %}{% endif %}
-{% if workflow_queue %}{% set celery_roles = celery_roles|add:","|add:workflow_queue %}{% endif %}
+{% set workflow_queue = "" %}{% if enable_celery and celery_workflow_concurrency > 0 %}{% set celery_roles = celery_roles|add:",workflows" %}{% if celery_lane_routing and celery_staged_lane != "workflows" %}{% set workflow_queue = "workflows" %}{% endif %}{% endif %}
 {% set localhost_origin = "http://localhost:"|add:ui_port %}{% set public_origin = "" %}{% if ingress_domain_value == "localhost" %}{% if localhost_public_origin %}{% if runtime_mode == "process" %}{% set public_origin = localhost_origin %}{% endif %}{% endif %}{% else %}{% set public_origin = "https://"|add:ingress_domain_value %}{% endif %}
 version: 1
 kind: stack
@@ -501,21 +502,21 @@ services:
 {% for role in celery_roles|split:"," %}{% if role %}
   celery-{{ role }}:
 {% include "../_shared/python-runtime.yaml.jinja" with pool_for_django="" %}
+      ANGEE_JOBS_STOP_GRACE: "{% include "../_shared/celery-stop-grace.jinja" %}"
     # Send warm TERM to the parent so prefork children can drain. Docker uses Tini.
 {% if runtime_mode == "process" %}    stop_parent_only: true
-{% endif %}{% if role == "beat" %}    stop_grace_period: 10s
-    restart: always
-{% elif role == control_queue %}    stop_grace_period: 30s
-{% elif role == "queues" %}    stop_grace_period: 70s
-{% else %}    stop_grace_period: 60s
+{% endif %}    stop_grace_period: {% include "../_shared/celery-stop-grace.jinja" %}s
+{% if role == "beat" %}    restart: always
 {% endif %}    command: [
       "uv", "run", "--no-sync", "python", "manage.py", "celery",
 {% if role == "beat" %}      "beat",
 {% else %}      "worker",
 {% if role == "worker" %}      "--concurrency", "{{ celery_concurrency }}",
-      "-X", "{{ control_queue }}{% if workflow_queue %},{{ workflow_queue }}{% endif %}",
+      "-Q", "celery{% if not workflow_queue %},workflows{% endif %}{% if not agent_queue %},agents{% endif %}{% if not bulk_queue %},bulk{% endif %}",
 {% elif role == control_queue %}      "-Q", "{{ control_queue }}", "--pool", "threads", "--concurrency", "2", "--disable-prefetch",
-{% elif role == workflow_queue %}      "-Q", "{{ workflow_queue }}", "--pool", "processes", "--concurrency", "{{ celery_workflow_concurrency }}",
+{% elif role == "agents" %}      "-Q", "{{ role }}", "--pool", "threads", "--concurrency", "{{ celery_agents_concurrency }}", "--disable-prefetch",
+{% elif role == "bulk" %}      "-Q", "{{ role }}", "--pool", "processes", "--concurrency", "{{ celery_bulk_concurrency }}", "--disable-prefetch",
+{% elif role == "workflows" %}      "-Q", "{{ role }}", "--pool", "processes", "--concurrency", "{{ celery_workflow_concurrency }}",
 {% else %}      "-Q", "{% include "../_shared/celery-queues.jinja" %}", "--pool", "threads", "--concurrency", "{{ celery_queues|split:","|length * 8 }}",
 {% endif %}      "--hostname", "celery-{{ role }}@%h",
 {% endif %}      "--loglevel=INFO"

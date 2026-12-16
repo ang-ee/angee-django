@@ -54,12 +54,13 @@ framework and optional Arpee workspace slots. An empty input uses the
 
 Dev, local and staging render [one supervised beat and a control worker](../src/angee/jobs/README.md)
 alongside the general worker when Celery is enabled. The same role list
-controls deploy holds. Keep each queue setting and worker behind the same
-condition so every producer has a matching consumer. Reserve `control` for
-recovery and `workflows` for the optional dedicated execution and wake worker
-when enabled. Each prefork child loads the whole application, so include the
-dedicated processes in the stack's memory and database connection budgets.
-[Configure workflow worker capacity](../docs/howto/getstarted.md#configure-workflow-worker-capacity).
+controls deploy holds. Capacity renders the dedicated worker. Routing sets
+the producer queue after subscription, and the general worker covers every
+unrouted optional lane. New stacks pass `--input celery_lane_routing=true`.
+The default is false for upgrades without a recorded answer.
+[Stage Celery lane changes](../docs/howto/getstarted.md#stage-celery-lane-changes)
+before publishing to new workers or retiring existing ones. Budget for each
+additional application process and its database connections.
 
 - **`stacks/dev`** (`runtime_mode: process`) — the framework-dev stack, run on
   process-compose. It declares the consolidated framework plus optional external
@@ -101,7 +102,7 @@ the `--repository`, `--extra-source`, `roots` and `settings_file` of
 [`stacks/staging`](#deploy-a-staging-host-in-one-command):
 
 ```sh
-angee init shop-dev --yes \
+angee init shop-dev --yes --input celery_lane_routing=true \
   --input project_name=shop --input addon_namespace=shop \
   --input sources_home="$HOME/Work/sources" \
   --input roots=shop.storefront,shop.checkout \
@@ -185,7 +186,7 @@ Storybook or Playwright, a first administrator, and a job that authors the
 host's own migration history.
 
 ```sh
-angee init /srv/shop -t staging --yes \
+angee init /srv/shop -t staging --yes --input celery_lane_routing=true \
   --input project_name=shop --input ingress_domain=shop.example.com \
   --repository git@github.com:acme/angee-shop.git \
   --extra-source git@github.com:acme/angee-catalog.git \
@@ -261,7 +262,7 @@ For a new stack, render it with the external inputs, store the role's password
 as the `db-password` secret once, then bring it up:
 
 ```sh
-angee stack init <template> <root> --input postgres_mode=external \
+angee stack init <template> <root> --input postgres_mode=external --input celery_lane_routing=true \
   --input postgres_host=127.0.0.1 --input postgres_port=5433 \
   --input postgres_db=app_db --input postgres_user=app_role
 angee --root <root> secret set db-password --stdin
@@ -358,7 +359,7 @@ contract agents follow in a jj slot.
 For a new stack, pass the inputs at render:
 
 ```sh
-angee stack init <template> <root> --input slot_mode=jj --input vcs=jj
+angee stack init <template> <root> --input slot_mode=jj --input vcs=jj --input celery_lane_routing=true
 ```
 
 For an existing stack, answer the template's inputs on update:
@@ -444,7 +445,7 @@ the stack:
 ```sh
 mkdir -p ~/.angee/sources
 git clone https://github.com/ang-ee/angee-django ~/.angee/sources/angee
-angee stack init https://github.com/ang-ee/angee-django/tree/main/templates/stacks/local ~/.angee
+angee stack init https://github.com/ang-ee/angee-django/tree/main/templates/stacks/local ~/.angee --input celery_lane_routing=true
 angee dev --root ~/.angee
 export ANGEE_OPERATOR_URL=http://127.0.0.1:9000
 # `angee secret reveal` reads the stack's secrets backend — never hand-parse .env
