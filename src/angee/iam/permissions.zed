@@ -6,7 +6,7 @@ definition angee/role {
 
 definition auth/group {
     relation admin: angee/role // rebac:const=admin
-    relation member: auth/user
+    relation member: auth/user // rebac:field={"path":"members"}
 
     permission comment = write
     permission create = admin->member

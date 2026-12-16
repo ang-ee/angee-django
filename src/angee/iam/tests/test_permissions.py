@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 from django.apps import apps
-from rebac import memberships, roles, system_context
+from rebac import roles, system_context
 
 Group = apps.get_model("iam", "Group")
 User = apps.get_model("iam", "User")
@@ -21,7 +21,7 @@ def people() -> dict[str, Any]:
         bob = User.objects.create_user("bob", "bob@example.com")
         root = User.objects.create_user("root", "root@example.com")
         finance = Group.objects.create(name="Finance")
-        memberships.grant(subject=ana, container=finance)
+        finance.members.add(ana)
         roles.grant(actor=root, role="angee/role:admin")
     return {"ana": ana, "bob": bob, "root": root, "finance": finance}
 
