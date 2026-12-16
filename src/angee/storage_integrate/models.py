@@ -331,7 +331,7 @@ class Mount(Bridge, inherits="integrate.Integration"):
         return cast(MountBackend, self.live_impl)
 
     def _next_sync_at(self, *, now: Any) -> Any:
-        """Continue a sync that stopped at its time budget at once; otherwise poll only when enabled.
+        """Continue a sync that stopped early (time budget or worker drain) at once; otherwise poll only when enabled.
 
         A completed run that reported ``budget_exhausted`` left the rest of its
         source unread, so it is due again now, whether or not the mount polls.
