@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from contextvars import Context
 from typing import Any
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -14,7 +16,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import IntegrityError, connection, transaction
+from django.db import IntegrityError, OperationalError, connection, transaction
 from django.db.models.deletion import Collector
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -33,7 +35,7 @@ from angee.agents.models import (
     TurnClaim,
     TurnStatus,
 )
-from angee.agents.runners import SessionUpdateSink, TurnOutcome
+from angee.agents.runners import SessionUpdateSink, TurnOutcome, TurnStopped
 from angee.agents.tasks import run_session
 from angee.agents.testing import drivers
 from angee.agents.testing.drivers import FakeRunner, tool_call_updates
@@ -691,6 +693,99 @@ def test_provisioning_refuses_an_unsaved_agent() -> None:
 
     with pytest.raises(provisioning.ProvisioningError, match="saved agent"):
         provisioning.deprovision_agent(Agent(name="Unsaved agent"))
+
+
+@pytest.fixture
+def journal(session, monkeypatch, transactional_db):
+    monkeypatch.setattr(sessions, "monotonic", lambda: 0)
+    monkeypatch.setattr(sessions, "TURN_BATCH_MAX_BYTES", 1024)
+    session.post("Progress")
+    claim = drivers.claim(session)
+    with actor_context(claim.principal):
+        yield sessions.TurnExecution(claim, started=0)
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_results_flush_immediately_but_text_and_thought_wait_one_second(journal, monkeypatch, caplog, failed):
+    caplog.set_level("INFO", logger=sessions.journal_logger.name)
+    call = tool_call_updates("read", "a", failed=failed)
+    drivers.emit_all(journal, call)
+    turn = journal.claim.turn
+    turn.refresh_from_db()
+    assert turn.updates == call
+    monkeypatch.setattr(sessions, "monotonic", lambda: 0.99)
+    journal(_chunk("thought", thought=True))
+    turn.refresh_from_db()
+    assert turn.updates == call
+    monkeypatch.setattr(sessions, "monotonic", lambda: 1)
+    journal(_chunk("answer"))
+    turn.refresh_from_db()
+    assert turn.updates == [*call, _chunk("thought", thought=True), _chunk("answer")]
+    assert [r.items for r in caplog.records if r.message == "Agent turn journal flush"] == [2, 1, 2]
+
+
+def test_result_joining_a_running_flush_is_saved_by_that_owner(journal, monkeypatch):
+    calls = [tool_call_updates("read", str(i), output="x" * 650) for i in range(2)]
+    for call in calls:
+        drivers.emit_all(journal, call[:2])
+    append = AgentTurn.append_journal
+    batches = []
+
+    def persist(claim, batch, *, opening):
+        batches.append(batch)
+        if len(batches) == 1:
+            for call in calls:
+                journal(call[-1])
+        return append(claim, batch, opening=opening)
+
+    monkeypatch.setattr(sessions, "monotonic", lambda: 1)
+    with patch.object(AgentTurn, "append_journal", persist):
+        journal(_chunk("tick"))
+    assert [len(batch.items) for batch in batches] == [1, 1, 1]
+    turn = journal.claim.turn
+    turn.refresh_from_db()
+    assert turn.updates[-3:] == [_chunk("tick"), *(call[-1] for call in calls)]
+
+
+def test_capacity_deferred_result_is_saved_before_ownership_ends(journal):
+    call = tool_call_updates("read", "a", output="x" * 650)
+    progress = _chunk("p" * 650)
+    drivers.emit_all(journal, [*call[:2], progress])
+    with patch.object(AgentTurn, "append_journal", wraps=AgentTurn.append_journal) as append:
+        journal(call[-1])
+    assert [len(c.args[1].items) for c in append.call_args_list] == [1, 1]
+    turn = journal.claim.turn
+    turn.refresh_from_db()
+    assert turn.updates == [*call[:2], progress, call[-1]]
+
+
+def test_transient_failure_does_not_loop_and_keeps_the_fence(journal):
+    call = tool_call_updates("read", "a")
+    drivers.emit_all(journal, call[:2])
+    handle = journal.open_call("b", title="read", raw_input={})
+    with drivers.fail_once(AgentTurn, "append_journal", OperationalError, after=True):
+        journal(call[-1])
+    with pytest.raises(TurnStopped, match="uncertain"):
+        journal.dispatch(handle, call_id="b", tool="read", args={})
+    assert not handle.dispatched
+    assert json.loads(journal.finish().journal.items[0]) == call[-1]
+
+
+def test_opening_still_ends_its_own_batch(journal):
+    call = tool_call_updates("read", "a")
+    drivers.emit_all(journal, call[:2])
+    append = AgentTurn.append_journal
+    batches = []
+
+    def persist(claim, batch, *, opening):
+        batches.append((opening, json.loads(batch.items[-1])))
+        if opening:
+            journal(call[-1])
+        return append(claim, batch, opening=opening)
+
+    with patch.object(AgentTurn, "append_journal", persist):
+        journal.open_call("b", title="read", raw_input={"query": "b"})
+    assert batches == [("b", tool_call_updates("read", "b")[1]), (None, call[-1])]
 
 
 @pytest.mark.django_db(transaction=True)

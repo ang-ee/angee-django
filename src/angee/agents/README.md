@@ -97,11 +97,24 @@ If even that cannot fit, the call fails as `unsaved` before dispatch.
 Each ID and title must fit in 1 KiB of JSON text including quotes and
 escapes. Longer identities fail as `invalid`.
 
-Progress and admission flushes send at most 512 KiB each. A transient
-database error during an ordinary timed or capacity flush leaves the
-updates queued for retry. A failed admission flush, including a flush
-needed to make room for the opening, blocks dispatch. Settlement commits
-the remaining records together within the journal limit.
+The [journal writer](sessions.py) saves completed and failed tool results
+immediately. If another write is in flight, its writer drains batches of
+at most 512 KiB through the last queued result, including results waiting
+for space. A tool opening ends its own admission batch. Text and thought
+trigger a timed save on the first emission at least one second after the
+last flush. They can ride along with an earlier tool or capacity flush.
+Count `Agent turn journal flush` events on `angee.agents.journal` at INFO
+to measure the write rate.
+
+A transient database error leaves ordinary updates queued for the next
+emission. A failed admission flush, including one needed to make room
+for the opening, blocks dispatch. Settlement commits the remaining
+records together within the journal limit.
+
+Each [change broadcast](../graphql/publishing.py) from a runner flush
+waits at most one second. A timeout skips later broadcasts from that
+flush. Database time does not consume this allowance. Settlement and
+dispatch of the next turn keep their own budgets.
 
 The prefork worker [defers Celery's soft limit](../jobs/timeouts.py)
 while recording a result and consuming its reservation, while a writer
@@ -243,8 +256,12 @@ cannot select a successor.
 On v1, Stop keeps its existing scope and the web shows the turn running
 until the prompt resolves.
 
-A worker usually sees Stop within one [renewal round](keeper.py), about
-5 seconds, even during silent inference. A progress flush, admission,
+A healthy worker checks for Stop every second, even during silent inference.
+The [keeper](keeper.py) reads the exact attempts in one unlocked query
+with a 500 ms PostgreSQL statement timeout. Due renewals take priority
+and also check for Stop. If the next renewal is too close, the keeper
+skips the poll. A slow database can delay detection until the next
+[renewal round](#turn-leases). A progress flush, admission,
 dispatch, model checkpoint or native commit guard can detect it earlier.
 A live acknowledgement settles the turn as canceled with verified updates
 and confirmed usage, leaving the answer and replay history alone. An already

@@ -216,13 +216,14 @@ def test_unstorable_emission_stops_the_turn(session, runner):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_unstorable_emission_preserves_pending_tool_call(session, runner, monkeypatch):
+def test_unstorable_emission_preserves_pending_tool_call(session, runner):
     turn = session.post("Keep the completed call")
-    monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", 3600)
     updates = drivers.tool_call_updates("lookup", "one", output="Done")
 
     def emit_then_fail(active, running, emit):
-        drivers.emit_all(emit, updates)
+        drivers.emit_all(emit, updates[:2])
+        with drivers.fail_once(AgentTurn, "append_journal", OperationalError, after=False):
+            emit(updates[-1])
         with drivers.fail_once(sessions, "storable_json", RecursionError, after=False):
             emit({"bad": "event"})
 
@@ -234,17 +235,21 @@ def test_unstorable_emission_preserves_pending_tool_call(session, runner, monkey
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("interval", [0, 3600], ids=["flush", "final_batch"])
-def test_deep_tool_output_preserves_the_answer(session, runner, monkeypatch, interval):
+@pytest.mark.parametrize("final_batch", [False, True], ids=["flush", "final_batch"])
+def test_deep_tool_output_preserves_the_answer(session, runner, final_batch):
     turn = session.post("Nested tool response")
-    monkeypatch.setattr(sessions, "SESSION_UPDATE_FLUSH_SECONDS", interval)
     output = "leaf"
     for _ in range(200):
         output = [output]
     updates = drivers.tool_call_updates("lookup", "deep", output=output)
 
     def emit_tool_call(active, running, emit):
-        drivers.emit_all(emit, updates)
+        drivers.emit_all(emit, updates[:2])
+        if final_batch:
+            with drivers.fail_once(AgentTurn, "append_journal", OperationalError, after=False):
+                emit(updates[-1])
+        else:
+            emit(updates[-1])
 
     runner.during_turn = emit_tool_call
     sessions.run_next_turn(session.pk)
@@ -363,7 +368,7 @@ def transport(monkeypatch):
     publishing.connect_change_publishers()
     changes = []
 
-    def send(group, message):
+    def send(group, message, *, deadline=None):
         if message["model"] == AgentTurn._meta.label:
             changes.append(ChangePayload.from_mapping(message))
 

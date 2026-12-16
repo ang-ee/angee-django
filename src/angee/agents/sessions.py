@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import threading
 import time
 from collections.abc import AsyncIterator, Iterator, Mapping
@@ -53,6 +54,7 @@ from angee.agents.protocol import (
     minimal_tool_update,
 )
 from angee.agents.runners import StopReason, ToolAdmission, TurnOutcome, TurnStopped
+from angee.base.deadlines import bounded_effects
 from angee.base.querysets import row_lock_paths
 from angee.base.serialization import (
     canonical_json,
@@ -73,8 +75,8 @@ HORIZON_MARGIN_SECONDS = 1
 RUNNER_CLEANUP_SECONDS = 5
 RUNNER_EXIT_SECONDS = 15
 
-SESSION_UPDATE_FLUSH_SECONDS = 0.25
-"""Minimum interval between timed progress saves. Admission and capacity can force earlier saves."""
+SESSION_UPDATE_FLUSH_SECONDS = 1.0
+"""Minimum interval for ordinary progress. Admission, tool results and capacity can force earlier saves."""
 
 TURN_JOURNAL_MAX_BYTES = 4 * 1024 * 1024
 """PostgreSQL text bytes for stored updates, pending updates and reserved results."""
@@ -256,6 +258,7 @@ class TurnExecution:
         self._pending: list[tuple[str, int]] = []
         self._pending_bytes = 0
         self._stored = claim.journal_start
+        self._urgent_until = self._stored
         self._stored_bytes = sum(_item_size(item) for item in claim.turn.updates)
         self._reserved_bytes = 0
         self._minimal_only = False
@@ -490,12 +493,14 @@ class TurnExecution:
         if write.proposal:
             assert write.ident is not None
             self._calls[write.ident] = write.proposal
-        if write.result:
-            write.result.state = _State.SETTLED
-            write.result.reserve = 0
         self._pending_bytes += write.size
         self._reduced_items += write.reduced
         self._pending.extend(write.records)
+        if write.result:
+            write.result.state = _State.SETTLED
+            write.result.reserve = 0
+            # The writer can be saving an earlier prefix. Only confirmation through this offset clears urgency.
+            self._urgent_until = self._stored + len(self._pending)
 
     def _freeze_locked(
         self,
@@ -594,7 +599,7 @@ class TurnExecution:
         except PERMANENT_DATA_ERRORS:
             logger.exception("Agent turn %s emitted an unstorable update.", self.claim.turn_id)
             raise self._lose("unsaved") from None
-        with defer_broadcasts(), defer_soft_time_limit():
+        with bounded_effects(math.inf), defer_broadcasts(), defer_soft_time_limit():
             with self._transition():
                 if recovering is not None:
                     call = self._calls.get(ident) if isinstance(ident, str) else None
@@ -644,7 +649,9 @@ class TurnExecution:
                     return
                 self._queue_locked(write)
                 if self._flushing or (
-                    self._waiting is None and monotonic() - self._last_flush < SESSION_UPDATE_FLUSH_SECONDS
+                    self._waiting is None
+                    and self._stored >= self._urgent_until
+                    and monotonic() - self._last_flush < SESSION_UPDATE_FLUSH_SECONDS
                 ):
                     return
                 batch, size = self._prefix_locked()
@@ -667,7 +674,7 @@ class TurnExecution:
         except OperationalError, InterfaceError:
             close_old_connections()
             raise self._lose("uncertain") from None
-        with defer_broadcasts(), defer_soft_time_limit():
+        with bounded_effects(math.inf), defer_broadcasts(), defer_soft_time_limit():
             with self._transition():
                 if cause := self._liveness_locked().cause:
                     raise cause
@@ -819,7 +826,7 @@ class TurnExecution:
         return JournalBatch(self._stored, tuple(item for item, _ in self._pending[:count])), size
 
     def _flush(self, batch: JournalBatch, size: int, *, opening: str | None = None) -> None:
-        """Keep ownership across pre-flushes and decide the waiting write before releasing it."""
+        """Keep ownership through capacity pre-flushes, admission and all queued results."""
         while True:
             began = monotonic()
             result = None
@@ -844,6 +851,8 @@ class TurnExecution:
                         self._pending_bytes -= size
                         self._stored += count
                         self._stored_bytes += size
+                        if admit is not None:
+                            opening = None  # Results that joined the strict write get ordinary batches.
                         if result is JournalResult.STOPPED:
                             self._lose_locked("stop")
                     elif result is not None:
@@ -872,8 +881,12 @@ class TurnExecution:
                                 self._append_locked(waiting)
                         else:
                             self._queue_locked(waiting, admission=opening is not None)
-                            if self._waiting is not None or opening is not None:
-                                following = self._prefix_locked()
+                    if (
+                        stopped is None
+                        and result is JournalResult.RUNNING
+                        and (self._waiting is not None or opening is not None or self._stored < self._urgent_until)
+                    ):
+                        following = self._prefix_locked()
             _log_flush(self.claim, batch, size, monotonic() - began, result)
             if stopped is not None:
                 raise stopped
