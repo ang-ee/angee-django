@@ -177,6 +177,13 @@ was evaluated and rejected: Django adds no dependency, escapes what filters buil
 from values, isolates includes and looks filters up at compile. Its missing render
 limits and strict undefined values are the addon's walker and per-pass work budget.
 
+### Worker observations
+
+The [Operator Workers bridge](../src/angee/operator_jobs/README.md) composes
+the Jobs snapshot with Operator access and Django's shared cache. Browser
+polling runs only on the open, visible page. The deployment gate remains the
+[fresh CLI check](../src/angee/jobs/README.md#worker-coverage).
+
 ### Celery worker shutdown
 
 The [shared stack template](../templates/stacks/_shared/stack-body.yaml.jinja)

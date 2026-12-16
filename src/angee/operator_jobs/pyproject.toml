@@ -1,0 +1,14 @@
+build-system = { requires = ["hatch-angee>=1.1,<2"], build-backend = "hatch_angee" }
+
+[project]
+name = "angee-operator-jobs"
+version = "3.0.0"
+description = "Worker coverage, queue depths and in-flight counts for the Operator console"
+keywords = ["operator", "workers", "jobs"]
+dependencies = ["angee-operator>=3,<4", "angee-jobs>=3,<4", "angee-web>=3,<4"]
+dynamic = ["entry-points"]
+
+[tool.angee]
+
+[tool.angee.platform]
+category = "Integration"

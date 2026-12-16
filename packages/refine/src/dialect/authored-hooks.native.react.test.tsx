@@ -382,6 +382,17 @@ test("Query cancellation discards a late provider response even when transport i
   expect(result.current.data).toBeUndefined();
 });
 
+test("an authored read can request a fresh sample on every mount", async () => {
+  const f = fixture();
+  f.client.setDefaultOptions({ queries: { staleTime: 30_000 } });
+  const read = () => useAuthoredQuery(DOCUMENT, { id: "a" }, { refetchOnMount: "always" });
+  const first = renderHook(read, { wrapper: f.wrapper });
+  await waitFor(() => expect(first.result.current.isSuccess).toBe(true));
+  first.unmount();
+  renderHook(read, { wrapper: f.wrapper });
+  await waitFor(() => expect(f.custom).toHaveBeenCalledTimes(2));
+});
+
 test("StrictMode and pane remounts share the in-flight read when its provider cannot cancel transport", async () => {
   const pending = deferred<{ data: Data }>();
   const f = fixture(vi.fn(() => pending.promise));

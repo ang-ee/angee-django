@@ -3,6 +3,7 @@
 import json
 import ssl
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import cached_property
@@ -271,8 +272,9 @@ def snapshot(
     report: str | None = None,
     since: str | None = None,
     coverage_only: bool = False,
+    on_start: Callable[[Thread], None] | None = None,
 ) -> dict[str, Any]:
-    """Take one sample. A blocked connect or pidbox publish cannot hold the CLI open."""
+    """Take one sample. A caller limiting concurrency can track a thread past the deadline."""
     deadline = monotonic() + timeout
     evidence = _Evidence()
     cutoff = occurrence(since)
@@ -289,6 +291,8 @@ def snapshot(
 
     thread = Thread(target=collect, args=(evidence,), daemon=True)
     thread.start()
+    if on_start is not None:
+        on_start(thread)
     thread.join(max(0, deadline - monotonic()))
     if thread.is_alive() or monotonic() >= deadline:
         # Detach from a publish or socket call still running on the abandoned thread.
