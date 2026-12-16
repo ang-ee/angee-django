@@ -25,6 +25,8 @@ definition auth/user {
     permission delete = admin->member
     permission manage = admin->member
     permission read = (owner + comment)
+    permission rename = manage
+    permission set_active = manage
     permission read__email = (owner + write)
     permission write = manage
     permission write__audience = admin->member
@@ -39,4 +41,11 @@ definition auth/user {
 // Every active member; guests and inactive users are not in it.
 definition iam/audience {
     relation member: auth/user // rebac:attribute={"field":"audience","filters":{"is_active":true},"resource":"member","value":"member"}
+}
+
+// Accounts no account action may touch; other addons union their elevated roles into member.
+definition iam/protected {
+    relation admin: angee/role // rebac:const=admin
+
+    permission member = admin->member
 }

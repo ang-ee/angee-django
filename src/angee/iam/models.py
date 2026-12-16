@@ -8,15 +8,22 @@ from django.conf import settings
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.auth.models import UserManager as DjangoUserManager
 from django.contrib.auth.validators import UnicodeUsernameValidator
-from django.db import models
-from django.db.models import Q
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import models, transaction
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
-from rebac import RebacPermissionsMixin
+from rebac import ObjectRef, RebacPermissionsMixin, system_context, to_subject_ref
+from rebac import backend as rebac_backend
 
 from angee.base.fields import StateField
 from angee.base.managers import AngeeManager
 from angee.base.models.base import AngeeDataModel
+from angee.base.models.locks import OptimisticLockMixin
+from angee.base.models.roles import role_anchor
 from angee.base.querysets import AngeeQuerySet
+
+# Table-less rebac anchor for `iam/protected` (accounts no account action may touch).
+IAMProtected = role_anchor("iam/protected", name="IAMProtected")
 
 
 class Group(AngeeDataModel, concrete=True):
@@ -49,12 +56,43 @@ class UserAudience(models.TextChoices):
     GUEST = "guest", "Guest"
 
 
+class UserAccountAction(models.TextChoices):
+    """Actions on another person's account, each named by its zed permission on auth/user."""
+
+    SET_ACTIVE = "set_active", "Set active"
+    RENAME = "rename", "Rename"
+
+
 class UserQuerySet(AngeeQuerySet):
     def people(self) -> UserQuerySet:
         return self.filter(kind=UserKind.PERSON)
 
     def active_people(self) -> UserQuerySet:
         return self.people().filter(is_active=True)
+
+    def manageable_by(self, actor: Any) -> UserQuerySet:
+        """People whose account actions `actor` may run: never a protected account.
+
+        Protected: staff, superusers, members of `iam/protected:main` (admins, and
+        roles other addons add there), and the actor's own account.
+        """
+        protected = Q(is_staff=True) | Q(is_superuser=True)
+        holders = rebac_backend().lookup_subjects(
+            resource=ObjectRef("iam/protected", "main"), action="member", subject_type="auth/user"
+        )
+        ids = {subject.subject_id for subject in holders}
+        if "*" in ids:
+            return self.none()
+        protected |= Q(pk__in=ids)
+        subject = to_subject_ref(actor)
+        if subject.subject_type == "auth/user":
+            protected |= Q(pk=subject.subject_id)
+        return self.people().exclude(protected)
+
+    def may_run(self, action: str, actor: Any) -> Exists:
+        """Per-row SQL flag: `actor` holds `action` on the row and the account is manageable."""
+        rows = self.with_actor(actor).with_action(action).scoped_for_aggregate().manageable_by(actor)
+        return Exists(rows.filter(pk=OuterRef("pk")))
 
 
 class UserManager(AngeeManager.from_queryset(UserQuerySet), DjangoUserManager):
@@ -65,7 +103,7 @@ class UserManager(AngeeManager.from_queryset(UserQuerySet), DjangoUserManager):
         return super().create_superuser(username, email, password, **extra)
 
 
-class User(AbstractBaseUser, RebacPermissionsMixin, AngeeDataModel, concrete=True):
+class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDataModel, concrete=True):
     """The site's user."""
 
     sqid_prefix = "usr_"
@@ -106,6 +144,37 @@ class User(AbstractBaseUser, RebacPermissionsMixin, AngeeDataModel, concrete=Tru
 
     def __str__(self) -> str:
         return self.get_full_name() or self.username
+
+    def set_active(self, active: bool, *, expected_revision: int) -> None:
+        with transaction.atomic():
+            user = self._lock_for(UserAccountAction.SET_ACTIVE, expected_revision)
+            user.is_active = active
+            self._save_action(user, UserAccountAction.SET_ACTIVE, ["is_active"], expected_revision)
+
+    def rename(self, *, first_name: str, last_name: str, expected_revision: int) -> None:
+        with transaction.atomic():
+            user = self._lock_for(UserAccountAction.RENAME, expected_revision)
+            user.first_name, user.last_name = first_name, last_name
+            self._save_action(user, UserAccountAction.RENAME, ["first_name", "last_name"], expected_revision)
+
+    def _lock_for(self, action: str, expected_revision: int) -> User:
+        """Lock this account for `action`: rebac decides who, `manageable_by` which accounts."""
+        if not self.has_access(action):
+            raise PermissionDenied(f"You may not {action} this account.")
+        actor, _bypass = self.effective_actor(strict=True)
+        with system_context(reason=f"iam.account.{action}"):
+            user = type(self).objects.manageable_by(actor).lock_if_supported().filter(pk=self.pk).first()
+        if user is None:
+            raise ValidationError("Only unprotected person accounts can be changed here.")
+        user.require_revision(expected_revision)
+        return user
+
+    def _save_action(self, user: User, action: str, fields: list[str], expected_revision: int) -> None:
+        # The action permission is the authorization; the save skips the generic field gates.
+        with system_context(reason=f"iam.account.{action}"):
+            user.save(update_fields=[*fields, "updated_at"], expected_revision=expected_revision)
+        for field in [*fields, "revision"]:
+            setattr(self, field, getattr(user, field))
 
     def get_full_name(self) -> str:
         return f"{self.first_name} {self.last_name}".strip()

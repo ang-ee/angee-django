@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any, cast
 
 import strawberry
 import strawberry_django
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from rebac import system_context, to_subject_ref
+from django.core.exceptions import ValidationError
+from rebac import current_actor, system_context, to_subject_ref
 from strawberry import auto
 from strawberry_django.auth.utils import get_current_user
 
 from angee.base.identity import canonical_subject_ref, public_subject_ref
+from angee.graphql.actions import ActionResult, action_guard
 from angee.graphql.data.hasura import hasura_model_resource
 from angee.graphql.ids import PublicID, require_instance_for_id
 from angee.graphql.node import AngeeNode
+from angee.iam.models import UserAccountAction
 
 User = cast(type[Any], get_user_model())
 Group = cast(type[Any], apps.get_model("iam", "Group"))
@@ -41,6 +45,10 @@ class IAMGroupMemberType:
     label: str
 
 
+def _may(action: str, _info: strawberry.Info) -> Any:
+    return User.objects.may_run(action, current_actor())
+
+
 @strawberry_django.type(User)
 class UserType(AngeeNode):
     first_name: auto
@@ -49,10 +57,15 @@ class UserType(AngeeNode):
     email: str | None  # null where read__email hides it
     is_staff: auto
     is_active: auto
+    revision: auto
 
     @strawberry.field
     def assignment_subject(self) -> str:
         return _public_subject(self)
+
+    @strawberry_django.field(annotate={f"_may_{a}": partial(_may, a) for a in UserAccountAction.values})
+    def account_actions(self) -> list[str]:
+        return [action for action in UserAccountAction.values if getattr(self, f"_may_{action}")]
 
 
 @strawberry_django.type(Group)
@@ -110,6 +123,27 @@ class IAMGroupMembershipMutation:
         return True
 
 
+@strawberry.type
+class IAMUserAccountMutation:
+    # The model checks the action permission; the target only needs to be readable.
+    @strawberry.mutation
+    @action_guard("Changing account access failed.")
+    def set_user_active(self, id: PublicID, active: bool, expected_revision: int) -> ActionResult:
+        require_instance_for_id(User, id).set_active(active, expected_revision=expected_revision)
+        return ActionResult(ok=True, message="Account reactivated." if active else "Account deactivated.")
+
+    @strawberry.mutation
+    @action_guard("Renaming the account failed.")
+    def rename_user(self, id: PublicID, first_name: str, last_name: str, expected_revision: int) -> ActionResult:
+        # Input checks live here, at the API boundary (DRF style); the model trusts its callers.
+        first_name, last_name = first_name.strip(), last_name.strip()
+        if not (first_name or last_name):
+            raise ValidationError({"first_name": "Enter a first or last name."})
+        user = require_instance_for_id(User, id)
+        user.rename(first_name=first_name, last_name=last_name, expected_revision=expected_revision)
+        return ActionResult(ok=True, message="Account renamed.")
+
+
 _USER_RESOURCE = hasura_model_resource(
     UserType,
     model=User,
@@ -147,7 +181,7 @@ schemas = {
     },
     "console": {
         "query": [IAMQuery, _USER_RESOURCE.query, _GROUP_RESOURCE.query],
-        "mutation": [_GROUP_RESOURCE.mutation, IAMGroupMembershipMutation],
+        "mutation": [_GROUP_RESOURCE.mutation, IAMGroupMembershipMutation, IAMUserAccountMutation],
         "types": [
             CurrentUserType,
             UserType,
