@@ -1,0 +1,7745 @@
+[
+  {
+    "connect": true,
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "method": "initialize",
+      "params": {
+        "capabilities": {},
+        "info": {
+          "name": "test",
+          "version": "1"
+        },
+        "protocolVersion": 2
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "result": {
+        "capabilities": {
+          "session": {}
+        },
+        "info": {
+          "name": "angee",
+          "version": "<version>"
+        },
+        "protocolVersion": 2
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 2,
+      "jsonrpc": "2.0",
+      "method": "session/resume",
+      "params": {
+        "cwd": "/ignored",
+        "mcpServers": [],
+        "replayFrom": {
+          "type": "start"
+        },
+        "sessionId": "S1"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 1",
+              "type": "text"
+            }
+          ],
+          "messageId": "T1:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T1"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 1",
+            "type": "text"
+          },
+          "messageId": "T1:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 2",
+              "type": "text"
+            }
+          ],
+          "messageId": "T2:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T2"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 2",
+            "type": "text"
+          },
+          "messageId": "T2:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 3",
+              "type": "text"
+            }
+          ],
+          "messageId": "T3:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T3"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 3",
+            "type": "text"
+          },
+          "messageId": "T3:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 4",
+              "type": "text"
+            }
+          ],
+          "messageId": "T4:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T4"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 4",
+            "type": "text"
+          },
+          "messageId": "T4:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 5",
+              "type": "text"
+            }
+          ],
+          "messageId": "T5:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T5"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 5",
+            "type": "text"
+          },
+          "messageId": "T5:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 6",
+              "type": "text"
+            }
+          ],
+          "messageId": "T6:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T6"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 6",
+            "type": "text"
+          },
+          "messageId": "T6:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 7",
+              "type": "text"
+            }
+          ],
+          "messageId": "T7:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T7"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 7",
+            "type": "text"
+          },
+          "messageId": "T7:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 8",
+              "type": "text"
+            }
+          ],
+          "messageId": "T8:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T8"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 8",
+            "type": "text"
+          },
+          "messageId": "T8:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 9",
+              "type": "text"
+            }
+          ],
+          "messageId": "T9:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T9"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 9",
+            "type": "text"
+          },
+          "messageId": "T9:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 10",
+              "type": "text"
+            }
+          ],
+          "messageId": "T10:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T10"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 10",
+            "type": "text"
+          },
+          "messageId": "T10:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 11",
+              "type": "text"
+            }
+          ],
+          "messageId": "T11:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T11"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 11",
+            "type": "text"
+          },
+          "messageId": "T11:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 12",
+              "type": "text"
+            }
+          ],
+          "messageId": "T12:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T12"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 12",
+            "type": "text"
+          },
+          "messageId": "T12:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 13",
+              "type": "text"
+            }
+          ],
+          "messageId": "T13:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T13"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 13",
+            "type": "text"
+          },
+          "messageId": "T13:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 14",
+              "type": "text"
+            }
+          ],
+          "messageId": "T14:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T14"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 14",
+            "type": "text"
+          },
+          "messageId": "T14:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 15",
+              "type": "text"
+            }
+          ],
+          "messageId": "T15:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T15"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 15",
+            "type": "text"
+          },
+          "messageId": "T15:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 16",
+              "type": "text"
+            }
+          ],
+          "messageId": "T16:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T16"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 16",
+            "type": "text"
+          },
+          "messageId": "T16:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 17",
+              "type": "text"
+            }
+          ],
+          "messageId": "T17:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T17"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 17",
+            "type": "text"
+          },
+          "messageId": "T17:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 18",
+              "type": "text"
+            }
+          ],
+          "messageId": "T18:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T18"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 18",
+            "type": "text"
+          },
+          "messageId": "T18:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 19",
+              "type": "text"
+            }
+          ],
+          "messageId": "T19:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T19"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 19",
+            "type": "text"
+          },
+          "messageId": "T19:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 20",
+              "type": "text"
+            }
+          ],
+          "messageId": "T20:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T20"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 20",
+            "type": "text"
+          },
+          "messageId": "T20:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 21",
+              "type": "text"
+            }
+          ],
+          "messageId": "T21:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T21"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 21",
+            "type": "text"
+          },
+          "messageId": "T21:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 22",
+              "type": "text"
+            }
+          ],
+          "messageId": "T22:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T22"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 22",
+            "type": "text"
+          },
+          "messageId": "T22:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 23",
+              "type": "text"
+            }
+          ],
+          "messageId": "T23:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T23"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 23",
+            "type": "text"
+          },
+          "messageId": "T23:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 24",
+              "type": "text"
+            }
+          ],
+          "messageId": "T24:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T24"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 24",
+            "type": "text"
+          },
+          "messageId": "T24:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 25",
+              "type": "text"
+            }
+          ],
+          "messageId": "T25:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T25"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 25",
+            "type": "text"
+          },
+          "messageId": "T25:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 26",
+              "type": "text"
+            }
+          ],
+          "messageId": "T26:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T26"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 26",
+            "type": "text"
+          },
+          "messageId": "T26:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 27",
+              "type": "text"
+            }
+          ],
+          "messageId": "T27:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T27"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 27",
+            "type": "text"
+          },
+          "messageId": "T27:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 28",
+              "type": "text"
+            }
+          ],
+          "messageId": "T28:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T28"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 28",
+            "type": "text"
+          },
+          "messageId": "T28:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 29",
+              "type": "text"
+            }
+          ],
+          "messageId": "T29:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T29"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 29",
+            "type": "text"
+          },
+          "messageId": "T29:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 30",
+              "type": "text"
+            }
+          ],
+          "messageId": "T30:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T30"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 30",
+            "type": "text"
+          },
+          "messageId": "T30:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 31",
+              "type": "text"
+            }
+          ],
+          "messageId": "T31:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T31"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 31",
+            "type": "text"
+          },
+          "messageId": "T31:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 32",
+              "type": "text"
+            }
+          ],
+          "messageId": "T32:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T32"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 32",
+            "type": "text"
+          },
+          "messageId": "T32:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 33",
+              "type": "text"
+            }
+          ],
+          "messageId": "T33:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T33"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 33",
+            "type": "text"
+          },
+          "messageId": "T33:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 34",
+              "type": "text"
+            }
+          ],
+          "messageId": "T34:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T34"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 34",
+            "type": "text"
+          },
+          "messageId": "T34:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 35",
+              "type": "text"
+            }
+          ],
+          "messageId": "T35:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T35"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 35",
+            "type": "text"
+          },
+          "messageId": "T35:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 36",
+              "type": "text"
+            }
+          ],
+          "messageId": "T36:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T36"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 36",
+            "type": "text"
+          },
+          "messageId": "T36:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 37",
+              "type": "text"
+            }
+          ],
+          "messageId": "T37:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T37"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 37",
+            "type": "text"
+          },
+          "messageId": "T37:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 38",
+              "type": "text"
+            }
+          ],
+          "messageId": "T38:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T38"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 38",
+            "type": "text"
+          },
+          "messageId": "T38:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 39",
+              "type": "text"
+            }
+          ],
+          "messageId": "T39:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T39"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 39",
+            "type": "text"
+          },
+          "messageId": "T39:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 40",
+              "type": "text"
+            }
+          ],
+          "messageId": "T40:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T40"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 40",
+            "type": "text"
+          },
+          "messageId": "T40:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 41",
+              "type": "text"
+            }
+          ],
+          "messageId": "T41:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T41"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 41",
+            "type": "text"
+          },
+          "messageId": "T41:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 42",
+              "type": "text"
+            }
+          ],
+          "messageId": "T42:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T42"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 42",
+            "type": "text"
+          },
+          "messageId": "T42:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 43",
+              "type": "text"
+            }
+          ],
+          "messageId": "T43:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T43"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 43",
+            "type": "text"
+          },
+          "messageId": "T43:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 44",
+              "type": "text"
+            }
+          ],
+          "messageId": "T44:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T44"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 44",
+            "type": "text"
+          },
+          "messageId": "T44:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 45",
+              "type": "text"
+            }
+          ],
+          "messageId": "T45:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T45"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 45",
+            "type": "text"
+          },
+          "messageId": "T45:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 46",
+              "type": "text"
+            }
+          ],
+          "messageId": "T46:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T46"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 46",
+            "type": "text"
+          },
+          "messageId": "T46:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 47",
+              "type": "text"
+            }
+          ],
+          "messageId": "T47:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T47"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 47",
+            "type": "text"
+          },
+          "messageId": "T47:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 48",
+              "type": "text"
+            }
+          ],
+          "messageId": "T48:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T48"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 48",
+            "type": "text"
+          },
+          "messageId": "T48:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 49",
+              "type": "text"
+            }
+          ],
+          "messageId": "T49:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T49"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 49",
+            "type": "text"
+          },
+          "messageId": "T49:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 50",
+              "type": "text"
+            }
+          ],
+          "messageId": "T50:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T50"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 50",
+            "type": "text"
+          },
+          "messageId": "T50:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 51",
+              "type": "text"
+            }
+          ],
+          "messageId": "T51:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T51"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 51",
+            "type": "text"
+          },
+          "messageId": "T51:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 52",
+              "type": "text"
+            }
+          ],
+          "messageId": "T52:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T52"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 52",
+            "type": "text"
+          },
+          "messageId": "T52:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 53",
+              "type": "text"
+            }
+          ],
+          "messageId": "T53:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T53"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 53",
+            "type": "text"
+          },
+          "messageId": "T53:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 54",
+              "type": "text"
+            }
+          ],
+          "messageId": "T54:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T54"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 54",
+            "type": "text"
+          },
+          "messageId": "T54:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 55",
+              "type": "text"
+            }
+          ],
+          "messageId": "T55:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T55"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 55",
+            "type": "text"
+          },
+          "messageId": "T55:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 56",
+              "type": "text"
+            }
+          ],
+          "messageId": "T56:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T56"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 56",
+            "type": "text"
+          },
+          "messageId": "T56:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 57",
+              "type": "text"
+            }
+          ],
+          "messageId": "T57:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T57"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 57",
+            "type": "text"
+          },
+          "messageId": "T57:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 58",
+              "type": "text"
+            }
+          ],
+          "messageId": "T58:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T58"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 58",
+            "type": "text"
+          },
+          "messageId": "T58:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 59",
+              "type": "text"
+            }
+          ],
+          "messageId": "T59:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T59"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 59",
+            "type": "text"
+          },
+          "messageId": "T59:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 60",
+              "type": "text"
+            }
+          ],
+          "messageId": "T60:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T60"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 60",
+            "type": "text"
+          },
+          "messageId": "T60:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 61",
+              "type": "text"
+            }
+          ],
+          "messageId": "T61:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T61"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 61",
+            "type": "text"
+          },
+          "messageId": "T61:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 62",
+              "type": "text"
+            }
+          ],
+          "messageId": "T62:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T62"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 62",
+            "type": "text"
+          },
+          "messageId": "T62:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 63",
+              "type": "text"
+            }
+          ],
+          "messageId": "T63:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T63"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 63",
+            "type": "text"
+          },
+          "messageId": "T63:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 64",
+              "type": "text"
+            }
+          ],
+          "messageId": "T64:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T64"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 64",
+            "type": "text"
+          },
+          "messageId": "T64:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 65",
+              "type": "text"
+            }
+          ],
+          "messageId": "T65:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T65"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 65",
+            "type": "text"
+          },
+          "messageId": "T65:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 66",
+              "type": "text"
+            }
+          ],
+          "messageId": "T66:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T66"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 66",
+            "type": "text"
+          },
+          "messageId": "T66:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 67",
+              "type": "text"
+            }
+          ],
+          "messageId": "T67:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T67"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 67",
+            "type": "text"
+          },
+          "messageId": "T67:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 68",
+              "type": "text"
+            }
+          ],
+          "messageId": "T68:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T68"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 68",
+            "type": "text"
+          },
+          "messageId": "T68:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 69",
+              "type": "text"
+            }
+          ],
+          "messageId": "T69:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T69"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 69",
+            "type": "text"
+          },
+          "messageId": "T69:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 70",
+              "type": "text"
+            }
+          ],
+          "messageId": "T70:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T70"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 70",
+            "type": "text"
+          },
+          "messageId": "T70:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 71",
+              "type": "text"
+            }
+          ],
+          "messageId": "T71:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T71"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 71",
+            "type": "text"
+          },
+          "messageId": "T71:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 72",
+              "type": "text"
+            }
+          ],
+          "messageId": "T72:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T72"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 72",
+            "type": "text"
+          },
+          "messageId": "T72:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 73",
+              "type": "text"
+            }
+          ],
+          "messageId": "T73:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T73"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 73",
+            "type": "text"
+          },
+          "messageId": "T73:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 74",
+              "type": "text"
+            }
+          ],
+          "messageId": "T74:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T74"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 74",
+            "type": "text"
+          },
+          "messageId": "T74:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 75",
+              "type": "text"
+            }
+          ],
+          "messageId": "T75:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T75"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 75",
+            "type": "text"
+          },
+          "messageId": "T75:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 76",
+              "type": "text"
+            }
+          ],
+          "messageId": "T76:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T76"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 76",
+            "type": "text"
+          },
+          "messageId": "T76:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 77",
+              "type": "text"
+            }
+          ],
+          "messageId": "T77:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T77"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 77",
+            "type": "text"
+          },
+          "messageId": "T77:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 78",
+              "type": "text"
+            }
+          ],
+          "messageId": "T78:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T78"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 78",
+            "type": "text"
+          },
+          "messageId": "T78:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 79",
+              "type": "text"
+            }
+          ],
+          "messageId": "T79:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T79"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 79",
+            "type": "text"
+          },
+          "messageId": "T79:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 80",
+              "type": "text"
+            }
+          ],
+          "messageId": "T80:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T80"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 80",
+            "type": "text"
+          },
+          "messageId": "T80:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 81",
+              "type": "text"
+            }
+          ],
+          "messageId": "T81:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T81"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 81",
+            "type": "text"
+          },
+          "messageId": "T81:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 82",
+              "type": "text"
+            }
+          ],
+          "messageId": "T82:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T82"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 82",
+            "type": "text"
+          },
+          "messageId": "T82:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 83",
+              "type": "text"
+            }
+          ],
+          "messageId": "T83:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T83"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 83",
+            "type": "text"
+          },
+          "messageId": "T83:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 84",
+              "type": "text"
+            }
+          ],
+          "messageId": "T84:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T84"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 84",
+            "type": "text"
+          },
+          "messageId": "T84:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 85",
+              "type": "text"
+            }
+          ],
+          "messageId": "T85:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T85"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 85",
+            "type": "text"
+          },
+          "messageId": "T85:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 86",
+              "type": "text"
+            }
+          ],
+          "messageId": "T86:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T86"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 86",
+            "type": "text"
+          },
+          "messageId": "T86:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 87",
+              "type": "text"
+            }
+          ],
+          "messageId": "T87:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T87"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 87",
+            "type": "text"
+          },
+          "messageId": "T87:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 88",
+              "type": "text"
+            }
+          ],
+          "messageId": "T88:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T88"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 88",
+            "type": "text"
+          },
+          "messageId": "T88:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 89",
+              "type": "text"
+            }
+          ],
+          "messageId": "T89:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T89"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 89",
+            "type": "text"
+          },
+          "messageId": "T89:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 90",
+              "type": "text"
+            }
+          ],
+          "messageId": "T90:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T90"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 90",
+            "type": "text"
+          },
+          "messageId": "T90:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 91",
+              "type": "text"
+            }
+          ],
+          "messageId": "T91:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T91"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 91",
+            "type": "text"
+          },
+          "messageId": "T91:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 92",
+              "type": "text"
+            }
+          ],
+          "messageId": "T92:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T92"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 92",
+            "type": "text"
+          },
+          "messageId": "T92:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 93",
+              "type": "text"
+            }
+          ],
+          "messageId": "T93:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T93"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 93",
+            "type": "text"
+          },
+          "messageId": "T93:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 94",
+              "type": "text"
+            }
+          ],
+          "messageId": "T94:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T94"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 94",
+            "type": "text"
+          },
+          "messageId": "T94:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 95",
+              "type": "text"
+            }
+          ],
+          "messageId": "T95:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T95"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 95",
+            "type": "text"
+          },
+          "messageId": "T95:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 96",
+              "type": "text"
+            }
+          ],
+          "messageId": "T96:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T96"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 96",
+            "type": "text"
+          },
+          "messageId": "T96:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 97",
+              "type": "text"
+            }
+          ],
+          "messageId": "T97:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T97"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 97",
+            "type": "text"
+          },
+          "messageId": "T97:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 98",
+              "type": "text"
+            }
+          ],
+          "messageId": "T98:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T98"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 98",
+            "type": "text"
+          },
+          "messageId": "T98:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 99",
+              "type": "text"
+            }
+          ],
+          "messageId": "T99:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T99"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 99",
+            "type": "text"
+          },
+          "messageId": "T99:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 100",
+              "type": "text"
+            }
+          ],
+          "messageId": "T100:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T100"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 100",
+            "type": "text"
+          },
+          "messageId": "T100:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Question 101",
+              "type": "text"
+            }
+          ],
+          "messageId": "T101:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T101"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Answer 101",
+            "type": "text"
+          },
+          "messageId": "T101:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 2,
+      "jsonrpc": "2.0",
+      "result": {
+        "configOptions": []
+      }
+    },
+    "socket": "A"
+  }
+]

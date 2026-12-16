@@ -219,11 +219,14 @@ session access on the same socket and for a direct retry without loading
 history. Resuming without replay leaves skipped turns alone unless the
 client retries them individually.
 
-The server closes the socket with 1011 if session validation raises or a
-response or update fails to send. V2 also closes with 1011 if a turn this
+The server closes the socket with 1011 if session validation raises, a
+send fails, or an internal error interrupts delivery during replay, prompt
+acceptance or response release. V2 also closes with 1011 if a turn this
 socket echoed disappears before the client receives its ending. Reconnect
 and rebuild the transcript with load (v1) or resume with `replayFrom` set to
 `{"type": "start"}` (v2). Reuse the original key for an uncertain prompt.
+An unkeyed prompt whose response was lost may already be committed;
+resume with replay and look for it before resending.
 An invalid session closes with 4401 and requires authentication.
 
 The [web client](web/src/useAcpRuntime.ts) keeps an uncertain v2 draft key
@@ -409,9 +412,13 @@ or whose reservation is at least 60 seconds old, including governed work.
 Deliveries have no broker expiry. Resending never extends admission.
 A lost workflow wake leaves the record watch latched for
 the workflow tick. ACP reloads pending rows under the viewer's permissions
-on resume, before advancing brackets and every 30 seconds. A deleted turn
-ends its v1 waiter. See [ACP prompts](#acp-prompts) for v2 replay after
-deletion. Loss of read access detaches the session.
+on resume, before advancing brackets and every 30 seconds. Each tick also
+checks the newest visible turn on every attached session. An idle v2 viewer
+recovers missed prompts on the next turn event or tick, whichever comes first.
+V1 only picks up the newest visible turn on a tick. It does not backfill
+earlier missed prompts. Use `session/load` to recover the full transcript.
+A deleted turn ends its v1 waiter. See [ACP prompts](#acp-prompts) for v2
+replay after deletion. Loss of read access detaches the session.
 
 Each phase freezes its highest eligible id and walks pages of 100 across
 ticks. A busy row gets another chance next cycle despite new arrivals. This

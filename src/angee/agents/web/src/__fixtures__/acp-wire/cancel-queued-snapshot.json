@@ -1,0 +1,609 @@
+[
+  {
+    "connect": true,
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "method": "initialize",
+      "params": {
+        "capabilities": {},
+        "info": {
+          "name": "test",
+          "version": "1"
+        },
+        "protocolVersion": 2
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "result": {
+        "capabilities": {
+          "session": {}
+        },
+        "info": {
+          "name": "angee",
+          "version": "<version>"
+        },
+        "protocolVersion": 2
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 2,
+      "jsonrpc": "2.0",
+      "method": "session/new",
+      "params": {
+        "cwd": "/ignored",
+        "mcpServers": []
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 2,
+      "jsonrpc": "2.0",
+      "result": {
+        "configOptions": [],
+        "sessionId": "S1"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "local": "optimistic",
+    "message": "O1",
+    "request": 3,
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 3,
+      "jsonrpc": "2.0",
+      "method": "session/prompt",
+      "params": {
+        "prompt": [
+          {
+            "text": "Active",
+            "type": "text"
+          }
+        ],
+        "sessionId": "S1"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Active",
+              "type": "text"
+            }
+          ],
+          "messageId": "T1:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 3,
+      "jsonrpc": "2.0",
+      "result": {
+        "messageId": "T1:user"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T1"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "local": "optimistic",
+    "message": "O2",
+    "request": 4,
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 4,
+      "jsonrpc": "2.0",
+      "method": "session/prompt",
+      "params": {
+        "prompt": [
+          {
+            "text": "Cancel queued",
+            "type": "text"
+          }
+        ],
+        "sessionId": "S1"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Cancel queued",
+              "type": "text"
+            }
+          ],
+          "messageId": "T2:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 4,
+      "jsonrpc": "2.0",
+      "result": {
+        "messageId": "T2:user"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "connect": true,
+    "socket": "B"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "method": "initialize",
+      "params": {
+        "capabilities": {},
+        "info": {
+          "name": "test",
+          "version": "1"
+        },
+        "protocolVersion": 2
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "result": {
+        "capabilities": {
+          "session": {}
+        },
+        "info": {
+          "name": "angee",
+          "version": "<version>"
+        },
+        "protocolVersion": 2
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 2,
+      "jsonrpc": "2.0",
+      "method": "session/resume",
+      "params": {
+        "cwd": "/ignored",
+        "mcpServers": [],
+        "sessionId": "S1"
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Active",
+              "type": "text"
+            }
+          ],
+          "messageId": "T1:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T1"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Cancel queued",
+              "type": "text"
+            }
+          ],
+          "messageId": "T2:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 2,
+      "jsonrpc": "2.0",
+      "result": {
+        "configOptions": []
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T2"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "cancelled"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T2"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "cancelled"
+        }
+      }
+    },
+    "socket": "B"
+  },
+  {
+    "connect": true,
+    "socket": "C"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "method": "initialize",
+      "params": {
+        "capabilities": {},
+        "info": {
+          "name": "test",
+          "version": "1"
+        },
+        "protocolVersion": 2
+      }
+    },
+    "socket": "C"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "result": {
+        "capabilities": {
+          "session": {}
+        },
+        "info": {
+          "name": "angee",
+          "version": "<version>"
+        },
+        "protocolVersion": 2
+      }
+    },
+    "socket": "C"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 2,
+      "jsonrpc": "2.0",
+      "method": "session/resume",
+      "params": {
+        "cwd": "/ignored",
+        "mcpServers": [],
+        "replayFrom": {
+          "type": "start"
+        },
+        "sessionId": "S1"
+      }
+    },
+    "socket": "C"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Active",
+              "type": "text"
+            }
+          ],
+          "messageId": "T1:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "C"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T1"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "C"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "C"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Cancel queued",
+              "type": "text"
+            }
+          ],
+          "messageId": "T2:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "C"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T2"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "C"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "cancelled"
+        }
+      }
+    },
+    "socket": "C"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 2,
+      "jsonrpc": "2.0",
+      "result": {
+        "configOptions": []
+      }
+    },
+    "socket": "C"
+  }
+]

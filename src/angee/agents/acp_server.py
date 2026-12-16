@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import wraps
 from importlib import metadata
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from acp import schema as v1
 from acp.connection import StreamDirection, StreamEvent
@@ -25,7 +25,7 @@ from acp.experimental.v2 import schema as v2
 from channels.db import database_sync_to_async
 from django.apps import apps
 from django.core.exceptions import PermissionDenied
-from django.db.models import Q
+from django.db.models import Q, Subquery
 from rebac import evaluator_scope, permission_expression
 
 from angee.agents.models import ACTIVE_TURN_STATUSES, TurnStatus
@@ -39,6 +39,9 @@ from angee.base.exceptions import classify_error
 from angee.base.models.identity import instance_from_public_id
 from angee.base.pagination import InvalidKeysetCursor, KeysetOrder
 from angee.graphql.subscriptions import subscribe
+
+if TYPE_CHECKING:
+    from angee.agents.consumers import WebsocketTransport
 
 logger = logging.getLogger(__name__)
 SESSION_PAGE_SIZE = 50
@@ -120,11 +123,11 @@ class SessionAgent(ABC):
     config_id_key: str
     boolean_config = True
 
-    def __init__(self, connection: Any, user: Any, agent: Any, close_socket: Callable[..., Any]) -> None:
+    def __init__(self, connection: Any, user: Any, agent: Any, transport: WebsocketTransport) -> None:
         self.connection = connection
         self.user = user
         self.agent = agent
-        self.close_socket = close_socket
+        self.transport = transport
         self.session_model = apps.get_model("agents", "AgentSession")
         self.turn_model = apps.get_model("agents", "AgentTurn")
         self.group_model = apps.get_model("iam", "Group")
@@ -251,8 +254,9 @@ class SessionAgent(ABC):
                 actor=self.user,
                 idempotency_key=key,
             )
-            await self._observe(session_id, turn)
-            acknowledgment = await self._accepted(session_id, turn)
+            async with self._delivery_boundary(session_id):
+                await self._observe(session_id, turn)
+                acknowledgment = await self._accepted(session_id, turn)
         return await self._acknowledge(turn, acknowledgment)
 
     @abstractmethod
@@ -350,6 +354,22 @@ class SessionAgent(ABC):
         return await database_sync_to_async(scoped, thread_sensitive=thread_sensitive)()
 
     @asynccontextmanager
+    async def _delivery_boundary(self, session_id: str, *, observer: bool = False) -> AsyncIterator[None]:
+        """Abandon a partially delivered stream before the SDK can send another reply."""
+        try:
+            yield
+        except Exception as error:
+            # Only a request can return a classified refusal to the client.
+            if not observer and isinstance(error, (PermissionDenied, RequestError)):
+                raise
+            logger.warning("ACP delivery failed; closing 1011 (session %s, %s)", session_id, type(error).__name__)
+            logger.debug(
+                "ACP delivery traceback (session %s)\n%s", session_id, "".join(traceback.format_tb(error.__traceback__))
+            )
+            await self.transport.close(code=1011)
+            raise asyncio.CancelledError from error
+
+    @asynccontextmanager
     async def _attached(self, session: Any, *, replay: bool | None = None) -> AsyncIterator[str]:
         """Keep restoration and the request's registration atomic with respect to the follower."""
         if self.follower is None:
@@ -363,6 +383,8 @@ class SessionAgent(ABC):
             ready.cancel()
             await asyncio.gather(ready, return_exceptions=True)
         async with self.lock:
+            if self.transport.closed:
+                raise asyncio.CancelledError
             session_id = str(session.sqid)
             is_new = session_id not in self.attachments
             if is_new:
@@ -370,10 +392,11 @@ class SessionAgent(ABC):
                     lambda: session.with_actor(self.user).has_access('manage'), thread_sensitive=False,
                 )
                 self.attachments[session_id] = _Attachment(session, inspection)
-            if is_new or replay is not None:
-                await self._restore(session_id, self._turn_batches(session_id), replay=replay)
-            if replay is not None and session_id in self.attachments:
-                await self._report_state(session_id)
+            async with self._delivery_boundary(session_id):
+                if is_new or replay is not None:
+                    await self._restore(session_id, self._turn_batches(session_id), replay=replay)
+                if replay is not None and session_id in self.attachments:
+                    await self._report_state(session_id)
             yield session_id
 
     async def _observe(self, session_id: str, turn: Any) -> None:
@@ -477,16 +500,45 @@ class SessionAgent(ABC):
             if session_id not in self.attachments:
                 return
 
+    def _newest_turn_id(self, session: Any) -> str | None:
+        """A scoped session with no visible turns returns NULL. An unreadable session returns no row."""
+        newest = session.turns.with_actor(self.user).scoped().order_by("-index").values("sqid")[:1]
+        # Django infers the backing PK for a subquery. Keep the public field's converter.
+        public_id = Subquery(newest, output_field=self.turn_model._meta.get_field("sqid"))
+        return self._sessions().values_list(public_id, flat=True).get(pk=session.pk)
+
     async def _reconcile_pending(self) -> None:
-        """Recover missed events without polling inactive attachments."""
+        """Recover missed admissions as well as missed updates to already open turns."""
         while True:
             await asyncio.sleep(ACP_PENDING_RECONCILE_SECONDS)
             async with self.lock:
                 for session_id, attachment in list(self.attachments.items()):
                     ids = self._waiting(attachment.session.pk)
                     ids.update((key, turn.pk) for key, turn in attachment.pending.items())
+                    try:
+                        newest = await self._db(self._newest_turn_id, attachment.session, thread_sensitive=False)
+                    except self.session_model.DoesNotExist:
+                        # Like the follower, distinguish a missed cascade from loss of read access.
+                        if await self._db(
+                            self.session_model.system_queryset().filter(pk=attachment.session.pk).exists,
+                            thread_sensitive=False,
+                        ):
+                            await self._revoke_attachment(session_id)
+                        else:
+                            for turn_id in ids:
+                                await self._pending_deleted(session_id, turn_id)
+                            self.attachments.pop(session_id)
+                        continue
                     if ids:
                         await self._refresh_pending(session_id, ids)
+                    if session_id in self.attachments and newest is not None and newest not in attachment.turns:
+                        turn = await self._db(
+                            attachment.session.turns.with_actor(self.user).from_public_id,
+                            newest,
+                            thread_sensitive=False,
+                        )
+                        if turn is not None:
+                            await self._turn_changed(session_id, turn)
 
     async def _follow(self) -> None:
         try:
@@ -504,7 +556,7 @@ class SessionAgent(ABC):
                 "".join(traceback.format_tb(error.__traceback__)),
             )
             self._fail_waiters(RequestError(-32603, "The session change feed failed."))
-            await self.close_socket(code=1011)
+            await self.transport.close(code=1011)
             raise
 
     async def _follow_turns(self) -> None:
@@ -513,6 +565,8 @@ class SessionAgent(ABC):
                 record.id for record in payload.related_records if record.model == self.session_model._meta.label
             }
             async with self.lock:
+                if self.transport.closed:
+                    return
                 session_ids = related.intersection(self.attachments)
                 if not session_ids:
                     continue
@@ -545,22 +599,21 @@ class SessionAgent(ABC):
                             if payload.id in attachment.pending or payload.id in self._waiting(attachment.session.pk):
                                 await self._pending_deleted(sid, payload.id)
                     continue
-                session_id = attached[turn.session_id]
-                attachment = self.attachments[session_id]
-                delivery = attachment.turns.get(payload.id)
-                if (
-                    delivery
-                    and payload.id not in attachment.pending
-                    and (delivery.historical or delivery.status in STOP_REASONS)
-                ):
-                    # Delayed publication cannot opt into skipped history or reopen a settled stream.
-                    continue
-                try:
-                    await self._observe(session_id, turn)
-                except PermissionDenied:
-                    await self._revoke_attachment(session_id)
-                    continue
-                await self._deliver(session_id, turn)
+                await self._turn_changed(attached[turn.session_id], turn)
+
+    async def _turn_changed(self, session_id: str, turn: Any) -> None:
+        attachment = self.attachments[session_id]
+        turn_id = str(turn.sqid)
+        delivery = attachment.turns.get(turn_id)
+        if delivery and turn_id not in attachment.pending and (delivery.historical or delivery.status in STOP_REASONS):
+            # Delayed publication cannot opt into skipped history or reopen a settled stream.
+            return
+        try:
+            await self._observe(session_id, turn)
+        except PermissionDenied:
+            await self._revoke_attachment(session_id)
+            return
+        await self._deliver(session_id, turn)
 
     async def _follow_sessions(self) -> None:
         async for payload in subscribe(self.session_model, ready=self.session_ready):
@@ -641,7 +694,7 @@ class SessionAgent(ABC):
         refusal = classify_error(PermissionDenied())
         self._fail_waiters(RequestError(-32000, refusal.message, {"code": refusal.code}), attachment.session.pk)
         if not self.attachments:
-            await self.close_socket(code=4403)
+            await self.transport.close(code=4403)
 
     async def _read_projection(
         self, session_id: str, turn: Any, *, after: int,
@@ -652,7 +705,8 @@ class SessionAgent(ABC):
             inspection, updates, failure, notice = await self._db(
                 turn.acp_projection, self.user, after=after, thread_sensitive=False,
             )
-        except PermissionDenied:
+        except PermissionDenied, self.turn_model.DoesNotExist:
+            # A deletion may race the journal read even after a successful access check.
             await self._classify(session_id, {str(turn.sqid): turn.pk})
             return None
         if self.attachments[session_id].update_inspection(inspection):
@@ -932,7 +986,8 @@ class V2SessionAgent(SessionAgent):
             del self.responses[accepted_id]
             for session_id, attachment in self.attachments.items():
                 if any(message_id(turn_id, "user") == accepted_id for turn_id in attachment.pending):
-                    await self._drain(session_id)
+                    async with self._delivery_boundary(session_id, observer=True):
+                        await self._drain(session_id)
                     return
 
     async def _restore(
@@ -990,7 +1045,7 @@ class V2SessionAgent(SessionAgent):
         delivery = self.attachments[session_id].turns.pop(turn_id, None)
         if delivery is not None and delivery.prompt_sent:
             # Only replay can remove an unsettled echo, even a queued one.
-            await self.close_socket(code=1011)
+            await self.transport.close(code=1011)
             # Cancel this delivery or resume so the SDK won't send a reply on the closed socket.
             raise asyncio.CancelledError
 

@@ -48,7 +48,12 @@ SCRUBBED_NAMES = frozenset({
     "CACHE_URL", "REDIS_URL", "CELERY_BROKER_URL", "SENTRY_DSN", "HYPOTHESIS_STORAGE_DIRECTORY",
 })
 # Intentional opt-ins for pytest, never inputs to composition or the host checks.
-PYTEST_ENV_OPTIONS = ("ANGEE_RECORD_FIXTURES", "ANGEE_TEST_CHANNEL_REDIS_URL", "ANGEE_TIMED_TESTS")
+PYTEST_ENV_OPTIONS = (
+    "ANGEE_ACP_WIRE_UPDATE",
+    "ANGEE_RECORD_FIXTURES",
+    "ANGEE_TEST_CHANNEL_REDIS_URL",
+    "ANGEE_TIMED_TESTS",
+)
 # Every test host owns its in-process transport and reference currency, and starts no
 # serving warm a test has not asked for.
 TEST_HOST_SETTINGS: Mapping[str, Any] = {
