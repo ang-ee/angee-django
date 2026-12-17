@@ -7,11 +7,12 @@ from typing import Any
 import pytest
 from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
-from rebac import roles, system_context
+from rebac import system_context
 
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam import schema as iam_schema
+from angee.iam.testing import create_platform_admin
 
 User = apps.get_model("iam", "User")
 
@@ -36,9 +37,8 @@ def public() -> Any:
 @pytest.fixture
 def people() -> dict[str, Any]:
     with system_context(reason="test setup"):
-        root = User.objects.create_user("root", "root@example.com", "secret", first_name="Root", audience="member")
+        root = create_platform_admin("root", password="secret", first_name="Root")
         ana = User.objects.create_user("ana", "ana@example.com")
-        roles.grant(actor=root, role="angee/role:admin")
     return {"root": root, "ana": ana}
 
 

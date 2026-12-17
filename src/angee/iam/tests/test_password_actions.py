@@ -7,12 +7,13 @@ from typing import Any
 import pytest
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from rebac import roles, system_context
+from rebac import system_context
 
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam import schema as iam_schema
 from angee.iam.checks import check_account_actions
+from angee.iam.testing import create_platform_admin
 
 User = apps.get_model("iam", "User")
 
@@ -38,17 +39,14 @@ def console() -> Any:
 def people() -> dict[str, Any]:
     """Root and Boss are admins; Ana has no password, Bob has one, Cat and Dan are inactive."""
     with system_context(reason="test setup"):
-        found = {
-            "root": User.objects.create_user("root", audience="member"),
-            "boss": User.objects.create_user("boss", audience="member"),
+        return {
+            "root": create_platform_admin("root"),
+            "boss": create_platform_admin("boss", password=None),
             "ana": User.objects.create_user("ana"),
             "bob": User.objects.create_user("bob", password="old-secret"),
             "cat": User.objects.create_user("cat", is_active=False),
             "dan": User.objects.create_user("dan", password="old-secret", is_active=False),
         }
-        roles.grant(actor=found["root"], role="angee/role:admin")
-        roles.grant(actor=found["boss"], role="angee/role:admin")
-    return found
 
 
 def fresh(user: Any) -> Any:

@@ -6,11 +6,12 @@ from typing import Any
 
 import pytest
 from django.apps import apps
-from rebac import roles, system_context
+from rebac import system_context
 
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam import schema as iam_schema
+from angee.iam.testing import create_platform_admin
 
 User = apps.get_model("iam", "User")
 Group = apps.get_model("iam", "Group")
@@ -40,7 +41,7 @@ def console() -> Any:
 def people() -> dict[str, Any]:
     with system_context(reason="test setup"):
         found = {
-            "root": User.objects.create_user("root", audience="member", first_name="Root"),
+            "root": create_platform_admin("root", first_name="Root"),
             "ana": User.objects.create_user("ana", audience="member", first_name="Ana"),
             "bob": User.objects.create_user("bob", audience="member", first_name="Bob"),
             "gus": User.objects.create_user("gus", audience="guest", first_name="Gus"),
@@ -48,7 +49,6 @@ def people() -> dict[str, Any]:
         User.objects.create_user("cat", audience="member", is_active=False)
         User.objects.create_user("bot", audience="member", kind="service")
         found["finance"] = Group.objects.create(name="Finance")
-        roles.grant(actor=found["root"], role="angee/role:admin")
     return found
 
 

@@ -6,11 +6,12 @@ from typing import Any
 
 import pytest
 from django.apps import apps
-from rebac import roles, system_context
+from rebac import system_context
 
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam import schema as iam_schema
+from angee.iam.testing import create_platform_admin
 
 Group = apps.get_model("iam", "Group")
 User = apps.get_model("iam", "User")
@@ -36,11 +37,10 @@ def people() -> dict[str, Any]:
     with system_context(reason="test setup"):
         ana = User.objects.create_user("ana")
         bob = User.objects.create_user("bob")
-        root = User.objects.create_user("root", audience="member")
+        root = create_platform_admin("root")
         finance = Group.objects.create(name="Finance")
         Group.objects.create(name="Legal")
         finance.members.add(ana)
-        roles.grant(actor=root, role="angee/role:admin")
     return {"ana": ana, "bob": bob, "root": root, "finance": finance}
 
 

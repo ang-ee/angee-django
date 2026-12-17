@@ -8,10 +8,11 @@ import pytest
 import strawberry
 from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
-from rebac import actor_context, roles, system_context
+from rebac import actor_context, system_context
 
 from angee.graphql.testing.documents import execute_schema
 from angee.iam.permissions import ADMIN_PERMISSION_CLASSES
+from angee.iam.testing import create_platform_admin
 
 User = apps.get_model("iam", "User")
 
@@ -21,13 +22,11 @@ pytestmark = pytest.mark.django_db
 @pytest.fixture
 def people() -> dict[str, Any]:
     with system_context(reason="test setup"):
-        found = {
-            "root": User.objects.create_user("root", first_name="Root", last_name="Admin", audience="member"),
+        return {
+            "root": create_platform_admin("root", first_name="Root", last_name="Admin"),
             "ana": User.objects.create_user("ana", first_name="Ana"),
             "bob": User.objects.create_user("bob"),
         }
-        roles.grant(actor=found["root"], role="angee/role:admin")
-    return found
 
 
 def test_labels_name_anyone_in_one_query(people: dict[str, Any], django_assert_num_queries: Any) -> None:

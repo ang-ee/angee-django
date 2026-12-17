@@ -8,10 +8,11 @@ from typing import Any
 import pytest
 from django.apps import apps
 from django.test import RequestFactory
-from rebac import actor_context, roles, system_context
+from rebac import actor_context, system_context
 
 from angee.graphql.testing.documents import execute_view
 from angee.graphql.views import graphql_endpoint
+from angee.iam.testing import create_platform_admin
 
 User = apps.get_model("iam", "User")
 
@@ -23,17 +24,14 @@ WHO = "{ current_user { username has_usable_password } real_user { username } vi
 @pytest.fixture
 def people() -> dict[str, Any]:
     with system_context(reason="test setup"):
-        found = {
-            "root": User.objects.create_user("root", password="secret", audience="member"),
-            "boss": User.objects.create_user("boss", audience="member"),
+        return {
+            "root": create_platform_admin("root", password="secret"),
+            "boss": create_platform_admin("boss"),
             "ana": User.objects.create_user("ana", password="secret"),
             "bob": User.objects.create_user("bob"),
             "cat": User.objects.create_user("cat", is_active=False),
             "bot": User.objects.create_user("bot", kind="service"),
         }
-        roles.grant(actor=found["root"], role="angee/role:admin")
-        roles.grant(actor=found["boss"], role="angee/role:admin")
-    return found
 
 
 def ask(user: Any, query: str, view_as: str | None = None) -> tuple[int, dict[str, Any]]:
