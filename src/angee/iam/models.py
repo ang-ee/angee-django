@@ -38,6 +38,10 @@ logger = logging.getLogger(__name__)
 IAMProtected = role_anchor("iam/protected", name="IAMProtected")
 
 
+def admin_role() -> ObjectRef:
+    return ObjectRef.parse(settings.REBAC_UNIVERSAL_ADMIN_ROLE)
+
+
 class Group(AngeeDataModel, concrete=True):
     """A named set of users."""
 
@@ -136,8 +140,16 @@ class UserManager(AngeeManager.from_queryset(UserQuerySet), DjangoUserManager):
 
     def has_admin(self) -> bool:
         """Whether anyone holds the admin role, directly or through a group, even if deactivated."""
-        role = ObjectRef.parse(settings.REBAC_UNIVERSAL_ADMIN_ROLE)
-        return any(rebac_backend().lookup_subjects(resource=role, action="member", subject_type="auth/user"))
+        holders = rebac_backend().lookup_subjects(resource=admin_role(), action="member", subject_type="auth/user")
+        return any(holders)
+
+    def labels(self, ids: Iterable[Any]) -> dict[Any, str]:
+        """Display names by primary key, in one query. Any viewer gets them: a name on a record is not secret."""
+        with system_context(reason="iam.labels"):
+            people = self.filter(pk__in=[pk for pk in ids if pk is not None]).only(
+                "first_name", "last_name", "username"
+            )
+            return {person.pk: str(person) for person in people}
 
     def get_for_session(self, user_id: Any) -> User:
         """Load a signed-in user by id, before any actor is known."""
@@ -368,6 +380,13 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         target = public_subject_ref(to_subject_ref(user))
         transaction.on_commit(
             partial(logger.info, "IAM account action: action=%s actor=%s target=%s", action, who, target)
+        )
+
+    @property
+    def is_admin(self) -> bool:
+        """Whether this person holds the admin role, directly or through a group."""
+        return (
+            rebac_backend().check_access(subject=to_subject_ref(self), action="member", resource=admin_role()).allowed
         )
 
     def get_full_name(self) -> str:
