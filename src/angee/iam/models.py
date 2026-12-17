@@ -19,7 +19,7 @@ from django.db.models import Exists, OuterRef, Q
 from django.db.models.functions import Lower
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
-from rebac import ObjectRef, RebacPermissionsMixin, system_context, to_subject_ref
+from rebac import ObjectRef, RebacPermissionsMixin, roles, system_context, to_subject_ref
 from rebac import backend as rebac_backend
 
 from angee.base.fields import StateField
@@ -117,8 +117,17 @@ class UserManager(AngeeManager.from_queryset(UserQuerySet), DjangoUserManager):
     """Angee's permission-scoped manager with Django's create_user and create_superuser."""
 
     def create_superuser(self, username: str, email: str | None = None, password: str | None = None, **extra: Any):
+        """Create a superuser who also holds the admin role: rebac ignores `is_superuser`."""
         extra.setdefault("audience", UserAudience.MEMBER)
-        return super().create_superuser(username, email, password, **extra)
+        with transaction.atomic():
+            user = super().create_superuser(username, email, password, **extra)
+            roles.grant(actor=user, role=settings.REBAC_UNIVERSAL_ADMIN_ROLE)
+        return user
+
+    def has_admin(self) -> bool:
+        """Whether anyone holds the admin role, directly or through a group, even if deactivated."""
+        role = ObjectRef.parse(settings.REBAC_UNIVERSAL_ADMIN_ROLE)
+        return any(rebac_backend().lookup_subjects(resource=role, action="member", subject_type="auth/user"))
 
     def get_for_session(self, user_id: Any) -> User:
         """Load a signed-in user by id, before any actor is known."""

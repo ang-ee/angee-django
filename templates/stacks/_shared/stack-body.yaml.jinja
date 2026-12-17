@@ -340,9 +340,9 @@ jobs:
 {% endif %}
   provision:
 {% include "../_shared/python-runtime.yaml.jinja" with pool_for_django="" %}
-{% if bootstrap_admin %}      YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_USERNAME: "{{ admin_username }}"
-      YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_EMAIL: "{{ admin_email }}"
-      YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_PASSWORD: "${secret.admin-password}"
+{% if bootstrap_admin %}      DJANGO_SUPERUSER_USERNAME: "{{ admin_username }}"
+      DJANGO_SUPERUSER_EMAIL: "{{ admin_email }}"
+      DJANGO_SUPERUSER_PASSWORD: "${secret.admin-password}"
 {% endif %}    command: ["uv", "run", "--no-sync", "python", "manage.py", "provision", "--wait-db", "60"]
     depends_on: [compose{% if author_history %}, makemigrations{% endif %}{% if runtime_mode == "docker" %}{% if postgres_mode == "external" %}{% else %}, postgres{% endif %}{% endif %}]
 
