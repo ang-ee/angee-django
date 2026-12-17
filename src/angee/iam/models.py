@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import secrets
+from functools import partial
 from typing import Any
 
 from django.conf import settings
@@ -19,11 +21,14 @@ from rebac import ObjectRef, RebacPermissionsMixin, system_context, to_subject_r
 from rebac import backend as rebac_backend
 
 from angee.base.fields import StateField
+from angee.base.identity import public_subject_ref
 from angee.base.managers import AngeeManager
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.locks import OptimisticLockMixin
 from angee.base.models.roles import role_anchor
 from angee.base.querysets import AngeeQuerySet
+
+logger = logging.getLogger(__name__)
 
 # Table-less rebac anchor for `iam/protected` (accounts no account action may touch).
 IAMProtected = role_anchor("iam/protected", name="IAMProtected")
@@ -66,6 +71,7 @@ class UserAccountAction(models.TextChoices):
     RENAME = "rename", "Rename"
     ISSUE_PASSWORD = "issue_password", "Issue password"
     RESET_PASSWORD = "reset_password", "Reset password"
+    SET_PASSWORD = "set_password", "Set password"
 
 
 class UserQuerySet(AngeeQuerySet):
@@ -174,6 +180,8 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
             return (inactive, (~no_password, "This account already has a password; reset it instead."))
         if action == UserAccountAction.RESET_PASSWORD:
             return (inactive, (no_password, "This account has no password to reset; issue one instead."))
+        if action == UserAccountAction.SET_PASSWORD:
+            return (inactive,)
         return ()
 
     def set_active(self, active: bool, *, expected_revision: int) -> None:
@@ -188,22 +196,31 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
             user.first_name, user.last_name = first_name, last_name
             self._save_action(user, UserAccountAction.RENAME, ["first_name", "last_name"], expected_revision)
 
+    @sensitive_variables("password")
     def issue_password(self) -> str:
         """Give a person without a password a random one, and return it this once."""
-        return self._replace_password(UserAccountAction.ISSUE_PASSWORD, expected_revision=None)
-
-    def reset_password(self, *, expected_revision: int) -> str:
-        """Replace a person's password with a random one, and return it this once."""
-        return self._replace_password(UserAccountAction.RESET_PASSWORD, expected_revision=expected_revision)
+        password = secrets.token_urlsafe(24)
+        self._replace_password(UserAccountAction.ISSUE_PASSWORD, password, expected_revision=None)
+        return password
 
     @sensitive_variables("password")
-    def _replace_password(self, action: str, *, expected_revision: int | None) -> str:
+    def reset_password(self, *, expected_revision: int) -> str:
+        """Replace a person's password with a random one, and return it this once."""
         password = secrets.token_urlsafe(24)
+        self._replace_password(UserAccountAction.RESET_PASSWORD, password, expected_revision=expected_revision)
+        return password
+
+    @sensitive_variables("password")
+    def set_account_password(self, password: str, *, expected_revision: int) -> None:
+        """Give another person the password an admin typed; the caller checks its strength."""
+        self._replace_password(UserAccountAction.SET_PASSWORD, password, expected_revision=expected_revision)
+
+    @sensitive_variables("password")
+    def _replace_password(self, action: str, password: str, *, expected_revision: int | None) -> None:
         with transaction.atomic():
             user = self.lock_for_account_action(action, expected_revision)
             user.set_password(password)
             self._save_action(user, action, ["password"], expected_revision)
-        return password
 
     def lock_for_account_action(self, action: str, expected_revision: int | None) -> User:
         """Lock this account for `action`.
@@ -231,6 +248,12 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
             user.save(update_fields=[*fields, "updated_at"], expected_revision=expected_revision)
         for field in [*fields, "revision"]:
             setattr(self, field, getattr(user, field))
+        actor, _bypass = self.effective_actor(strict=True)
+        who = public_subject_ref(actor) if actor is not None else None
+        target = public_subject_ref(to_subject_ref(user))
+        transaction.on_commit(
+            partial(logger.info, "IAM account action: action=%s actor=%s target=%s", action, who, target)
+        )
 
     def get_full_name(self) -> str:
         return f"{self.first_name} {self.last_name}".strip()

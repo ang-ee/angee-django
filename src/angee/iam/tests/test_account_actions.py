@@ -106,7 +106,7 @@ def test_account_actions_skip_protected_and_service_accounts(console: Any, peopl
 
     offered = {row["first_name"]: row["account_actions"] for row in rows}
     assert offered == {
-        "Ana": ["set_active", "rename", "issue_password"],  # she has no password yet
+        "Ana": ["set_active", "rename", "issue_password", "set_password"],  # no password yet, so no reset
         "Boss": [],  # another admin: protected
         "Bot": [],  # service account
         "Root": [],  # own account
@@ -123,5 +123,5 @@ def test_an_addon_can_add_an_action(people: dict[str, Any], monkeypatch: pytest.
     importlib.reload(iam_schema)
 
     offered = {row["first_name"]: row["account_actions"] for row in rows}
-    assert offered["Ana"] == ["set_active", "rename", "issue_password", "manage"]
+    assert offered["Ana"] == ["set_active", "rename", "issue_password", "set_password", "manage"]
     assert offered["Boss"] == []  # still protected

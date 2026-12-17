@@ -32,6 +32,7 @@ definition auth/user {
     permission rename = manage
     permission issue_password = manage
     permission reset_password = manage
+    permission set_password = manage
 
     // Field gates.
     permission read__email = (owner + write)

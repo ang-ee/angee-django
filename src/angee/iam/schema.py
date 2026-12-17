@@ -9,13 +9,15 @@ import strawberry
 import strawberry_django
 from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
+from django.views.decorators.debug import sensitive_variables
 from rebac import current_actor, system_context, to_subject_ref
 from strawberry import auto
 from strawberry_django.auth.utils import get_current_user
 
 from angee.base.identity import canonical_subject_ref, public_subject_ref
-from angee.graphql.actions import ActionResult, action_guard
+from angee.graphql.actions import ActionResult, action_guard, authorized_permission_target
 from angee.graphql.data.hasura import hasura_model_resource
 from angee.graphql.ids import PublicID, require_instance_for_id
 from angee.graphql.node import AngeeNode
@@ -160,6 +162,21 @@ class IAMUserAccountMutation:
         user = require_instance_for_id(User, id)
         password = user.reset_password(expected_revision=expected_revision)
         return IssuedUserPassword(username=user.username, password=password)
+
+    @strawberry.mutation
+    @action_guard("Setting the password failed.")
+    @sensitive_variables("password")
+    def set_user_password(
+        self, info: strawberry.Info, id: PublicID, password: str, expected_revision: int
+    ) -> ActionResult:
+        # Permission first: a caller without it must not learn the password rules.
+        user = authorized_permission_target(info, User, id, "set_password")
+        try:
+            validate_password(password, user)
+        except ValidationError as error:
+            raise ValidationError({"password": error.messages}) from None
+        user.set_account_password(password, expected_revision=expected_revision)
+        return ActionResult(ok=True, message="Password set.")
 
 
 _USER_RESOURCE = hasura_model_resource(

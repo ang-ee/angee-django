@@ -1,4 +1,4 @@
-"""Spec: openspec iam-account-actions (brick iam-08b-issue-reset-password)."""
+"""Spec: openspec iam-account-actions (bricks iam-08b-issue-reset-password, iam-08c-set-password)."""
 
 from __future__ import annotations
 
@@ -22,7 +22,11 @@ ISSUE = "mutation($id: ID!) { issue_user_password(id: $id) { username password }
 RESET = """mutation($id: ID!, $rev: Int!) {
   reset_user_password(id: $id, expected_revision: $rev) { username password }
 }"""
+SET = """mutation($id: ID!, $pw: String!, $rev: Int!) {
+  set_user_password(id: $id, password: $pw, expected_revision: $rev) { ok validation_errors }
+}"""
 ACTIONS = "{ users { username account_actions } }"
+STRONG = "maple-Orbit-29-kettle"
 
 
 @pytest.fixture
@@ -92,8 +96,8 @@ def test_the_account_state_decides_which_action_is_open(console: Any, people: di
     assert offered == {
         "root": [],  # own account
         "boss": [],  # another admin: protected
-        "ana": ["issue_password"],
-        "bob": ["reset_password"],
+        "ana": ["issue_password", "set_password"],
+        "bob": ["reset_password", "set_password"],
         "cat": [],  # inactive
         "dan": [],  # inactive
     }
@@ -110,6 +114,34 @@ def test_only_admins_may_and_never_on_a_protected_account(console: Any, people: 
     assert [e.extensions["code"] for e in own.errors] == ["PERMISSION_DENIED"]
     assert "unprotected" in refusal(console, ISSUE, people["root"], id=boss.sqid)
     assert not fresh(ana).has_usable_password()
+    assert not fresh(boss).has_usable_password()
+
+
+def test_an_admin_sets_a_typed_password(console: Any, people: dict[str, Any]) -> None:
+    root, bob = people["root"], people["bob"]
+
+    done = result_data(execute_schema(console, SET, {"id": bob.sqid, "pw": STRONG, "rev": bob.revision}, user=root))
+
+    assert done["set_user_password"]["ok"]
+    assert fresh(bob).check_password(STRONG)
+
+
+def test_a_weak_password_is_refused(console: Any, people: dict[str, Any]) -> None:
+    root, bob = people["root"], people["bob"]
+
+    done = result_data(execute_schema(console, SET, {"id": bob.sqid, "pw": "a", "rev": bob.revision}, user=root))
+
+    assert not done["set_user_password"]["ok"]
+    assert "too short" in done["set_user_password"]["validation_errors"]["password"][0]
+    assert fresh(bob).check_password("old-secret")
+
+
+def test_a_typed_password_never_reaches_another_admin(console: Any, people: dict[str, Any]) -> None:
+    root, boss = people["root"], people["boss"]
+
+    done = result_data(execute_schema(console, SET, {"id": boss.sqid, "pw": STRONG, "rev": boss.revision}, user=root))
+
+    assert not done["set_user_password"]["ok"]
     assert not fresh(boss).has_usable_password()
 
 
