@@ -11,7 +11,7 @@ from angee.iam.checks import check_account_actions
 class IAMConfig(AppConfig):
     default = True
     name = "angee.iam"
-    requires_apps = ("django.contrib.auth",)
+    requires_apps = ("axes", "django.contrib.auth", "django.contrib.sessions")
 
     def ready(self) -> None:
         checks.register(check_account_actions, checks.Tags.security)

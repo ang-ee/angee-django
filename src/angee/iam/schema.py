@@ -8,13 +8,16 @@ from typing import Any, cast
 import strawberry
 import strawberry_django
 from django.apps import apps
-from django.contrib.auth import get_user_model
+from django.contrib.auth import authenticate, get_user_model
+from django.contrib.auth import login as auth_login
+from django.contrib.auth import logout as auth_logout
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.views.decorators.debug import sensitive_variables
 from rebac import current_actor, system_context, to_subject_ref
 from strawberry import auto
 from strawberry_django.auth.utils import get_current_user
+from strawberry_django.utils.requests import get_request
 
 from angee.base.identity import canonical_subject_ref, public_subject_ref
 from angee.graphql.actions import ActionResult, action_guard, authorized_permission_target
@@ -101,6 +104,32 @@ class IAMQuery:
     def current_user(self, info: strawberry.Info) -> CurrentUserType | None:
         user = get_current_user(info)
         return cast(CurrentUserType, user) if user.is_authenticated else None
+
+
+@strawberry.type
+class LoginPayload:
+    ok: bool
+    user: CurrentUserType | None = None
+
+
+@strawberry.type
+class IAMSessionMutation:
+    @strawberry.mutation
+    @sensitive_variables("password")
+    def login(self, info: strawberry.Info, username: str, password: str) -> LoginPayload:
+        request = get_request(info)
+        # Nobody is signed in yet, so there is no actor to read the account or stamp last_login.
+        with system_context(reason="iam.login"):
+            user = authenticate(request, username=username, password=password)
+            if user is None:
+                return LoginPayload(ok=False)
+            auth_login(request, user)
+        return LoginPayload(ok=True, user=cast(CurrentUserType, user))
+
+    @strawberry.mutation
+    def logout(self, info: strawberry.Info) -> bool:
+        auth_logout(get_request(info))
+        return True
 
 
 def _user_pk(subject: str) -> str:
@@ -212,11 +241,17 @@ _GROUP_RESOURCE = hasura_model_resource(
 schemas = {
     "public": {
         "query": [IAMQuery],
+        "mutation": [IAMSessionMutation],
         "types": [CurrentUserType],
     },
     "console": {
         "query": [IAMQuery, _USER_RESOURCE.query, _GROUP_RESOURCE.query],
-        "mutation": [_GROUP_RESOURCE.mutation, IAMGroupMembershipMutation, IAMUserAccountMutation],
+        "mutation": [
+            IAMSessionMutation,
+            _GROUP_RESOURCE.mutation,
+            IAMGroupMembershipMutation,
+            IAMUserAccountMutation,
+        ],
         "types": [
             CurrentUserType,
             UserType,

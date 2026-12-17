@@ -115,6 +115,10 @@ class UserManager(AngeeManager.from_queryset(UserQuerySet), DjangoUserManager):
         extra.setdefault("audience", UserAudience.MEMBER)  # a superuser cannot be a guest
         return super().create_superuser(username, email, password, **extra)
 
+    def get_for_session(self, user_id: Any) -> User:
+        """Load a signed-in user by id, before any actor is known."""
+        return self.system_context(reason="iam.session").get(pk=user_id)
+
 
 class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDataModel, concrete=True):
     """The site's user."""
