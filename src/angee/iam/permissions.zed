@@ -8,27 +8,33 @@ definition auth/group {
     relation admin: angee/role // rebac:const=admin
     relation member: auth/user // rebac:field={"path":"members"}
 
-    permission comment = write
+    permission manage = admin->member
     permission create = admin->member
     permission delete = manage
-    permission manage = admin->member
-    permission read = (member + comment)
     permission write = manage
+    permission comment = write
+    permission read = (member + comment)
 }
 
 definition auth/user {
     relation admin: angee/role // rebac:const=admin
     relation owner: auth/user // rebac:attribute={"field":"id"}
 
-    permission comment = write
+    permission manage = admin->member
     permission create = admin->member
     permission delete = admin->member
-    permission manage = admin->member
-    permission read = (owner + comment)
-    permission rename = manage
-    permission set_active = manage
-    permission read__email = (owner + write)
     permission write = manage
+    permission comment = write
+    permission read = (owner + comment)
+
+    // Account actions, one permission each.
+    permission set_active = manage
+    permission rename = manage
+    permission issue_password = manage
+    permission reset_password = manage
+
+    // Field gates.
+    permission read__email = (owner + write)
     permission write__audience = admin->member
     permission write__email = admin->member
     permission write__is_active = admin->member

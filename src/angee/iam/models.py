@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import secrets
 from typing import Any
 
 from django.conf import settings
 from django.contrib.auth.base_user import AbstractBaseUser
+from django.contrib.auth.hashers import UNUSABLE_PASSWORD_PREFIX
 from django.contrib.auth.models import UserManager as DjangoUserManager
 from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models, transaction
 from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
+from django.views.decorators.debug import sensitive_variables
 from rebac import ObjectRef, RebacPermissionsMixin, system_context, to_subject_ref
 from rebac import backend as rebac_backend
 
@@ -61,6 +64,8 @@ class UserAccountAction(models.TextChoices):
 
     SET_ACTIVE = "set_active", "Set active"
     RENAME = "rename", "Rename"
+    ISSUE_PASSWORD = "issue_password", "Issue password"
+    RESET_PASSWORD = "reset_password", "Reset password"
 
 
 class UserQuerySet(AngeeQuerySet):
@@ -74,7 +79,8 @@ class UserQuerySet(AngeeQuerySet):
         """People whose account actions `actor` may run: never a protected account.
 
         Protected: staff, superusers, members of `iam/protected:main` (admins, and
-        roles other addons add there), and the actor's own account.
+        roles other addons add there), and the actor's own account. System code has no
+        actor, so only the last rule does not apply to it.
         """
         protected = Q(is_staff=True) | Q(is_superuser=True)
         holders = rebac_backend().lookup_subjects(
@@ -84,14 +90,15 @@ class UserQuerySet(AngeeQuerySet):
         if "*" in ids:
             return self.none()
         protected |= Q(pk__in=ids)
-        subject = to_subject_ref(actor)
-        if subject.subject_type == "auth/user":
+        if actor is not None and (subject := to_subject_ref(actor)).subject_type == "auth/user":
             protected |= Q(pk=subject.subject_id)
         return self.people().exclude(protected)
 
     def may_run(self, action: str, actor: Any) -> Exists:
-        """Per-row SQL flag: `actor` holds `action` on the row and the account is manageable."""
+        """Per-row SQL flag: `actor` holds `action` on the row, the account is manageable and nothing blocks it."""
         rows = self.with_actor(actor).with_action(action).scoped_for_aggregate().manageable_by(actor)
+        for condition, _message in self.model.account_action_blockers(action):
+            rows = rows.exclude(condition)
         return Exists(rows.filter(pk=OuterRef("pk")))
 
 
@@ -154,6 +161,21 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         """
         return tuple(UserAccountAction.values)
 
+    @classmethod
+    def account_action_blockers(cls, action: str) -> tuple[tuple[Q, str], ...]:
+        """Account states that refuse `action`, each with the message the caller sees.
+
+        An addon adds its own through `super()`. Protected accounts are not listed
+        here: `manageable_by` refuses them first, whatever this returns.
+        """
+        inactive = (Q(is_active=False), "Only active accounts can receive a password.")
+        no_password = Q(password__startswith=UNUSABLE_PASSWORD_PREFIX)
+        if action == UserAccountAction.ISSUE_PASSWORD:
+            return (inactive, (~no_password, "This account already has a password; reset it instead."))
+        if action == UserAccountAction.RESET_PASSWORD:
+            return (inactive, (no_password, "This account has no password to reset; issue one instead."))
+        return ()
+
     def set_active(self, active: bool, *, expected_revision: int) -> None:
         with transaction.atomic():
             user = self.lock_for_account_action(UserAccountAction.SET_ACTIVE, expected_revision)
@@ -166,19 +188,44 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
             user.first_name, user.last_name = first_name, last_name
             self._save_action(user, UserAccountAction.RENAME, ["first_name", "last_name"], expected_revision)
 
-    def lock_for_account_action(self, action: str, expected_revision: int) -> User:
-        """Lock this account for `action`: rebac decides who, `manageable_by` which accounts."""
+    def issue_password(self) -> str:
+        """Give a person without a password a random one, and return it this once."""
+        return self._replace_password(UserAccountAction.ISSUE_PASSWORD, expected_revision=None)
+
+    def reset_password(self, *, expected_revision: int) -> str:
+        """Replace a person's password with a random one, and return it this once."""
+        return self._replace_password(UserAccountAction.RESET_PASSWORD, expected_revision=expected_revision)
+
+    @sensitive_variables("password")
+    def _replace_password(self, action: str, *, expected_revision: int | None) -> str:
+        password = secrets.token_urlsafe(24)
+        with transaction.atomic():
+            user = self.lock_for_account_action(action, expected_revision)
+            user.set_password(password)
+            self._save_action(user, action, ["password"], expected_revision)
+        return password
+
+    def lock_for_account_action(self, action: str, expected_revision: int | None) -> User:
+        """Lock this account for `action`.
+
+        rebac decides who, `manageable_by` which accounts, `account_action_blockers` in which state.
+        """
         if not self.has_access(action):
             raise PermissionDenied(f"You may not {action} this account.")
         actor, _bypass = self.effective_actor(strict=True)
         with system_context(reason=f"iam.account.{action}"):
-            user = type(self).objects.manageable_by(actor).lock_if_supported().filter(pk=self.pk).first()
-        if user is None:
-            raise ValidationError("Only unprotected person accounts can be changed here.")
-        user.require_revision(expected_revision)
+            users = type(self).objects
+            user = users.manageable_by(actor).lock_if_supported().filter(pk=self.pk).first()
+            if user is None:
+                raise ValidationError("Only unprotected person accounts can be changed here.")
+            if expected_revision is not None:
+                user.require_revision(expected_revision)
+            for condition, message in self.account_action_blockers(action):
+                if users.filter(condition, pk=self.pk).exists():
+                    raise ValidationError(message)
         return user
 
-    def _save_action(self, user: User, action: str, fields: list[str], expected_revision: int) -> None:
+    def _save_action(self, user: User, action: str, fields: list[str], expected_revision: int | None) -> None:
         # The action permission is the authorization; the save skips the generic field gates.
         with system_context(reason=f"iam.account.{action}"):
             user.save(update_fields=[*fields, "updated_at"], expected_revision=expected_revision)

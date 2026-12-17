@@ -123,6 +123,14 @@ class IAMGroupMembershipMutation:
 
 
 @strawberry.type
+class IssuedUserPassword:
+    """Sign-in details, returned this once; only the hash is stored."""
+
+    username: str
+    password: str
+
+
+@strawberry.type
 class IAMUserAccountMutation:
     # The model checks the action permission; the target only needs to be readable.
     @strawberry.mutation
@@ -141,6 +149,17 @@ class IAMUserAccountMutation:
         user = require_instance_for_id(User, id)
         user.rename(first_name=first_name, last_name=last_name, expected_revision=expected_revision)
         return ActionResult(ok=True, message="Account renamed.")
+
+    @strawberry.mutation
+    def issue_user_password(self, id: PublicID) -> IssuedUserPassword:
+        user = require_instance_for_id(User, id)
+        return IssuedUserPassword(username=user.username, password=user.issue_password())
+
+    @strawberry.mutation
+    def reset_user_password(self, id: PublicID, expected_revision: int) -> IssuedUserPassword:
+        user = require_instance_for_id(User, id)
+        password = user.reset_password(expected_revision=expected_revision)
+        return IssuedUserPassword(username=user.username, password=password)
 
 
 _USER_RESOURCE = hasura_model_resource(
