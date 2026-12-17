@@ -34,6 +34,7 @@ dependencies = [
     "angee-extraction-calendar==3.0.0",
     "angee-graphql==3.0.0",
     "angee-iam==3.0.0",
+    "angee-iam-console==3.0.0",
     "angee-iam-integrate-oidc==3.0.0",
     "angee-iam-messaging==3.0.0",
     "angee-intake==3.0.0",
@@ -179,6 +180,7 @@ angee-extraction-knowledge = {workspace = true}
 angee-extraction-calendar = {workspace = true}
 angee-graphql = {workspace = true}
 angee-iam = {workspace = true}
+angee-iam-console = {workspace = true}
 angee-iam-integrate-oidc = {workspace = true}
 angee-iam-messaging = {workspace = true}
 angee-intake = {workspace = true}
