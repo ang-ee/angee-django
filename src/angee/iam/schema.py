@@ -84,6 +84,7 @@ class UserType(AngeeNode):
     last_name: auto
     username: auto
     email: str | None  # null where read__email hides it
+    audience: auto
     is_staff: auto
     is_active: auto
     revision: auto
@@ -273,8 +274,8 @@ _USER_RESOURCE = hasura_model_resource(
     sortable=["first_name", "last_name"],
     aggregatable=["id"],
     record_search_fields=("first_name", "last_name"),
-    insert=False,
-    update=False,
+    insertable=["username", "email", "first_name", "last_name", "audience"],
+    updatable=["username", "email", "is_staff", "audience"],
     delete=False,
     id_column="sqid",
     subject_field="assignment_subject",
@@ -305,6 +306,7 @@ schemas = {
         "query": [IAMQuery, IAMViewAsQuery, _USER_RESOURCE.query, _GROUP_RESOURCE.query],
         "mutation": [
             IAMSessionMutation,
+            _USER_RESOURCE.mutation,
             _GROUP_RESOURCE.mutation,
             IAMGroupMembershipMutation,
             IAMUserAccountMutation,

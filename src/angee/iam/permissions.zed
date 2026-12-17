@@ -46,6 +46,7 @@ definition auth/user {
     permission write__is_superuser = admin->member
     permission write__kind = admin->member
     permission write__password = admin->member
+    permission write__username = admin->member
 }
 
 // Every active member; guests and inactive users are not in it.

@@ -10,12 +10,13 @@ from typing import Any
 
 from django.conf import settings
 from django.contrib.auth.base_user import AbstractBaseUser
-from django.contrib.auth.hashers import UNUSABLE_PASSWORD_PREFIX
+from django.contrib.auth.hashers import UNUSABLE_PASSWORD_PREFIX, make_password
 from django.contrib.auth.models import UserManager as DjangoUserManager
 from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models, transaction
 from django.db.models import Exists, OuterRef, Q
+from django.db.models.functions import Lower
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 from rebac import ObjectRef, RebacPermissionsMixin, system_context, to_subject_ref
@@ -131,6 +132,10 @@ class UserManager(AngeeManager.from_queryset(UserQuerySet), DjangoUserManager):
         return copy(person) if person is not None else None
 
 
+def no_password() -> str:
+    return make_password(None)
+
+
 class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDataModel, concrete=True):
     """The site's user."""
 
@@ -140,6 +145,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
     first_name = models.CharField(max_length=150, blank=True)
     last_name = models.CharField(max_length=150, blank=True)
     email = models.EmailField(blank=True)
+    password = models.CharField(max_length=128, default=no_password)
     kind = StateField(choices_enum=UserKind, default=UserKind.PERSON, db_index=True)
     audience = StateField(
         choices_enum=UserAudience, default=UserAudience.GUEST, db_default=UserAudience.GUEST, db_index=True
@@ -163,6 +169,12 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
             models.CheckConstraint(
                 condition=~Q(is_superuser=True, audience=UserAudience.GUEST),
                 name="iam_user_superuser_not_guest",
+            ),
+            models.UniqueConstraint(
+                Lower("email"),
+                condition=Q(kind=UserKind.PERSON) & ~Q(email=""),
+                name="iam_user_person_email_unique",
+                violation_error_message="An account with this email already exists.",
             ),
         ]
 
