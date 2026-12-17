@@ -19,7 +19,6 @@ from angee.graphql.actions import ActionResult, action_guard
 from angee.graphql.data.hasura import hasura_model_resource
 from angee.graphql.ids import PublicID, require_instance_for_id
 from angee.graphql.node import AngeeNode
-from angee.iam.models import UserAccountAction
 
 User = cast(type[Any], get_user_model())
 Group = cast(type[Any], apps.get_model("iam", "Group"))
@@ -45,7 +44,7 @@ class IAMGroupMemberType:
     label: str
 
 
-def _may(action: str, _info: strawberry.Info) -> Any:
+def _may_run(action: str, _info: strawberry.Info) -> Any:
     return User.objects.may_run(action, current_actor())
 
 
@@ -63,9 +62,9 @@ class UserType(AngeeNode):
     def assignment_subject(self) -> str:
         return _public_subject(self)
 
-    @strawberry_django.field(annotate={f"_may_{a}": partial(_may, a) for a in UserAccountAction.values})
+    @strawberry_django.field(annotate={f"_may_{a}": partial(_may_run, a) for a in User.account_actions()})
     def account_actions(self) -> list[str]:
-        return [action for action in UserAccountAction.values if getattr(self, f"_may_{action}")]
+        return [action for action in User.account_actions() if getattr(self, f"_may_{action}")]
 
 
 @strawberry_django.type(Group)

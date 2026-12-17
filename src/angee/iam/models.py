@@ -57,7 +57,7 @@ class UserAudience(models.TextChoices):
 
 
 class UserAccountAction(models.TextChoices):
-    """Actions on another person's account, each named by its zed permission on auth/user."""
+    """IAM's own actions on another person's account; `User.account_actions` offers them."""
 
     SET_ACTIVE = "set_active", "Set active"
     RENAME = "rename", "Rename"
@@ -145,19 +145,28 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
     def __str__(self) -> str:
         return self.get_full_name() or self.username
 
+    @classmethod
+    def account_actions(cls) -> tuple[str, ...]:
+        """The actions offered on an account, each named by its zed permission on auth/user.
+
+        An addon adds one by extending this through `super()`, and runs it under
+        `lock_for_account_action`.
+        """
+        return tuple(UserAccountAction.values)
+
     def set_active(self, active: bool, *, expected_revision: int) -> None:
         with transaction.atomic():
-            user = self._lock_for(UserAccountAction.SET_ACTIVE, expected_revision)
+            user = self.lock_for_account_action(UserAccountAction.SET_ACTIVE, expected_revision)
             user.is_active = active
             self._save_action(user, UserAccountAction.SET_ACTIVE, ["is_active"], expected_revision)
 
     def rename(self, *, first_name: str, last_name: str, expected_revision: int) -> None:
         with transaction.atomic():
-            user = self._lock_for(UserAccountAction.RENAME, expected_revision)
+            user = self.lock_for_account_action(UserAccountAction.RENAME, expected_revision)
             user.first_name, user.last_name = first_name, last_name
             self._save_action(user, UserAccountAction.RENAME, ["first_name", "last_name"], expected_revision)
 
-    def _lock_for(self, action: str, expected_revision: int) -> User:
+    def lock_for_account_action(self, action: str, expected_revision: int) -> User:
         """Lock this account for `action`: rebac decides who, `manageable_by` which accounts."""
         if not self.has_access(action):
             raise PermissionDenied(f"You may not {action} this account.")

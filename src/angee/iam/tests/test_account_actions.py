@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 from typing import Any
 
 import pytest
@@ -111,3 +112,16 @@ def test_account_actions_skip_protected_and_service_accounts(console: Any, peopl
         "Root": [],  # own account
         "Sam": [],  # staff
     }
+
+
+def test_an_addon_can_add_an_action(people: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    own_actions = User.account_actions()
+    with monkeypatch.context() as patch:
+        patch.setattr(User, "account_actions", classmethod(lambda cls: (*own_actions, "manage")))
+        console = addon_schema(importlib.reload(iam_schema).schemas, "console")
+        rows = result_data(execute_schema(console, ACTIONS, {}, user=people["root"]))["users"]
+    importlib.reload(iam_schema)
+
+    offered = {row["first_name"]: row["account_actions"] for row in rows}
+    assert offered["Ana"] == ["set_active", "rename", "manage"]
+    assert offered["Boss"] == []  # still protected
