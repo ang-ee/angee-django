@@ -153,6 +153,7 @@ default-groups = ["dev"]
 
 [tool.uv.workspace]
 members = ["src/angee/*", "examples/src/example/*", "tests/blankchoices"]
+exclude = ["src/angee/*.old", "examples/src/example/*.old"]
 
 [tool.uv.sources]
 angee-agents = {workspace = true}

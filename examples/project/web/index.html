@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Notes</title>
+<style>
+  body { font: 15px/1.4 system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; }
+  form, li { display: flex; gap: .5rem; align-items: center; margin: .4rem 0; }
+  input[type=text], input:not([type]), input[type=password] { flex: 1; padding: .35rem; }
+  ul { list-style: none; padding: 0; }
+  li { border-bottom: 1px solid #ddd; padding: .4rem 0; }
+  li small { color: #666; white-space: nowrap; }
+  #error { color: #b00020; min-height: 1.4em; }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<h1>Notes</h1>
+<p id="error"></p>
+
+<form id="login" hidden>
+  <input name="username" placeholder="username" autocomplete="username" required>
+  <input name="password" type="password" placeholder="password" autocomplete="current-password" required>
+  <button>Sign in</button>
+</form>
+
+<section id="app" hidden>
+  <p>Signed in as <b id="who"></b> <button id="logout">Sign out</button></p>
+  <form id="create">
+    <input name="title" placeholder="title" required>
+    <input name="body" placeholder="body">
+    <button>Add</button>
+  </form>
+  <ul id="notes"></ul>
+</section>
+
+<script>
+const ENDPOINT = "/graphql/console/";
+const NOTE = "id title body status wordCount isStarred";
+const $ = (id) => document.getElementById(id);
+
+/** Run one GraphQL operation; show and throw the first error. */
+async function gql(query, variables = {}) {
+  const csrf = document.cookie.match(/csrftoken=([^;]+)/)?.[1] ?? "";
+  const response = await fetch(ENDPOINT, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
+    body: JSON.stringify({ query, variables }),
+  });
+  const payload = await response.json();
+  $("error").textContent = payload.errors?.[0]?.message ?? "";
+  if (payload.errors) throw new Error(payload.errors[0].message);
+  return payload.data;
+}
+
+function button(label, onClick) {
+  const element = document.createElement("button");
+  element.textContent = label;
+  element.onclick = () => onClick().then(refresh, () => {});
+  return element;
+}
+
+function row(note) {
+  const setNote = (changes) =>
+    gql(`mutation ($id: String!, $set: notes_set_input!) {
+           update_notes_by_pk(pk_columns: {id: $id}, _set: $set) { id } }`, { id: note.id, set: changes });
+  const title = document.createElement("input");
+  const body = document.createElement("input");
+  title.value = note.title;
+  body.value = note.body ?? "";
+  const meta = document.createElement("small");
+  meta.textContent = `${note.status} · ${note.wordCount} words · ${note.id}`;
+  const item = document.createElement("li");
+  item.append(
+    button(note.isStarred ? "★" : "☆", () => setNote({ is_starred: !note.isStarred })),
+    title, body, meta,
+    button("Save", () => setNote({ title: title.value, body: body.value })),
+    button("Delete", () => gql("mutation ($id: String!) { delete_notes_by_pk(id: $id) { id } }", { id: note.id })),
+  );
+  return item;
+}
+
+async function refresh() {
+  const { me } = await gql("{ me { username } }");
+  $("login").hidden = Boolean(me);
+  $("app").hidden = !me;
+  if (!me) return;
+  $("who").textContent = me.username;
+  const { notes } = await gql(`{ notes { ${NOTE} } }`);
+  $("notes").replaceChildren(...notes.map(row));
+}
+
+$("login").onsubmit = async (event) => {
+  event.preventDefault();
+  const { username, password } = Object.fromEntries(new FormData(event.target));
+  const { login } = await gql(
+    "mutation ($u: String!, $p: String!) { login(username: $u, password: $p) { ok } }", { u: username, p: password });
+  if (!login.ok) $("error").textContent = "Wrong username or password.";
+  event.target.reset();
+  refresh();
+};
+
+$("create").onsubmit = async (event) => {
+  event.preventDefault();
+  const object = Object.fromEntries(new FormData(event.target));
+  await gql("mutation ($object: notes_insert_input!) { insert_notes_one(object: $object) { id } }", { object });
+  event.target.reset();
+  refresh();
+};
+
+$("logout").onclick = () => gql("mutation { logout }").then(refresh);
+
+refresh();
+</script>
+</body>
+</html>

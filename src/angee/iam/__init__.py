@@ -1,1 +1,1 @@
-"""Identity and access-management addon for Angee."""
+"""Identity for Angee: the user model, sign-in and the platform roles."""
