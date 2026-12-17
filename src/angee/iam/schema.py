@@ -102,6 +102,7 @@ class UserType(AngeeNode):
     audience: auto
     is_staff: auto
     is_active: auto
+    last_login: auto
     revision: auto
 
     @strawberry.field
@@ -144,6 +145,25 @@ class IAMQuery:
     def current_user(self, info: strawberry.Info) -> CurrentUserType | None:
         user = get_current_user(info)
         return cast(CurrentUserType, user) if user.is_authenticated else None
+
+
+@strawberry.type
+class SubjectLabel:
+    subject: str
+    label: str
+
+
+@strawberry.type
+class IAMPeopleQuery:
+    @strawberry.field
+    def colleagues(self, info: strawberry.Info, limit: int = 20) -> list[UserType]:
+        people = User.objects.colleagues_of(session_user(info))[: max(1, min(limit, 100))]
+        return cast(list[UserType], list(people))
+
+    @strawberry.field
+    def iam_assignment_subject_labels(self, info: strawberry.Info, subjects: list[str]) -> list[SubjectLabel]:
+        labels = User.objects.subject_labels(session_user(info), subjects)
+        return [SubjectLabel(subject=subject, label=label) for subject, label in labels.items()]
 
 
 @strawberry.type
@@ -321,7 +341,7 @@ schemas = {
         "types": [CurrentUserType],
     },
     "console": {
-        "query": [IAMQuery, IAMViewAsQuery, _USER_RESOURCE.query, _GROUP_RESOURCE.query],
+        "query": [IAMQuery, IAMPeopleQuery, IAMViewAsQuery, _USER_RESOURCE.query, _GROUP_RESOURCE.query],
         "mutation": [
             IAMSessionMutation,
             _USER_RESOURCE.mutation,

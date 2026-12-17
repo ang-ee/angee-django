@@ -21,12 +21,12 @@ from django.db.models import Exists, OuterRef, Q
 from django.db.models.functions import Lower
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
-from rebac import ObjectRef, RebacPermissionsMixin, check_new, roles, system_context, to_subject_ref
+from rebac import ObjectRef, RebacPermissionsMixin, SubjectRef, check_new, roles, system_context, to_subject_ref
 from rebac import backend as rebac_backend
 from rebac.resources import model_resource_type
 
 from angee.base.fields import StateField
-from angee.base.identity import public_subject_ref
+from angee.base.identity import canonical_subject_ref, public_subject_ref
 from angee.base.managers import AngeeManager
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.locks import OptimisticLockMixin
@@ -115,6 +115,13 @@ class UserQuerySet(AngeeQuerySet):
         """People `actor` may view the app as: active, and never a protected account."""
         return self.with_actor(actor).with_action("view_as").manageable_by(actor).filter(is_active=True)
 
+    def colleagues_of(self, viewer: Any) -> UserQuerySet:
+        """Active members `viewer` may read, by name. A guest has no colleagues."""
+        if viewer.audience != UserAudience.MEMBER:
+            return self.none()
+        members = self.with_actor(viewer).active_people().filter(audience=UserAudience.MEMBER)
+        return members.order_by("first_name", "last_name", "username")
+
 
 class UserManager(AngeeManager.from_queryset(UserQuerySet), DjangoUserManager):
     """Angee's permission-scoped manager with Django's create_user and create_superuser."""
@@ -141,6 +148,35 @@ class UserManager(AngeeManager.from_queryset(UserQuerySet), DjangoUserManager):
         person = self.viewable_by(actor).filter(sqid=public_id).first()
         # rebac's copy drops the actor the row was read with, so the preview has only the person's own rights.
         return copy(person) if person is not None else None
+
+    def subject_labels(self, viewer: Any, subjects: Iterable[str]) -> dict[str, str]:
+        """Names of saved `auth/user:…` and `auth/group:…#member` choices that `viewer` may read."""
+        refs = {value: ref for value in subjects if (ref := _parse_subject(value)) is not None}
+        group_rows = apps.get_model("iam", "Group").objects.with_actor(viewer)
+        names = {
+            "auth/user": _names_by_id(self.with_actor(viewer), refs, "auth/user"),
+            "auth/group": _names_by_id(group_rows, refs, "auth/group"),
+        }
+        labels = {}
+        for value, ref in refs.items():
+            if ref.subject_id in names[ref.subject_type]:
+                labels[value] = names[ref.subject_type][ref.subject_id]
+        return labels
+
+
+def _parse_subject(value: str) -> SubjectRef | None:
+    """A user, or a group's members; anything else is not a saved choice."""
+    try:
+        ref = canonical_subject_ref(value)
+    except ValueError:
+        return None
+    allowed = {("auth/user", ""), ("auth/group", "member")}
+    return ref if (ref.subject_type, ref.optional_relation) in allowed else None
+
+
+def _names_by_id(rows: models.QuerySet[Any], refs: dict[str, SubjectRef], subject_type: str) -> dict[str, str]:
+    ids = [ref.subject_id for ref in refs.values() if ref.subject_type == subject_type]
+    return {str(row.pk): str(row) for row in rows.filter(pk__in=ids)}
 
 
 def no_password() -> str:
