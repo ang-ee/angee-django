@@ -41,6 +41,7 @@ dependencies = [
     "angee-integrate-github==3.0.0",
     "angee-integrate-google==3.0.0",
     "angee-integrate-iphone==3.0.0",
+    "angee-integrate-microsoft==3.0.0",
     "angee-integrate-vcs==3.0.0",
     "angee-jobs==3.0.0",
     "angee-knowledge==3.0.0",
@@ -186,6 +187,7 @@ angee-integrate = {workspace = true}
 angee-integrate-github = {workspace = true}
 angee-integrate-google = {workspace = true}
 angee-integrate-iphone = {workspace = true}
+angee-integrate-microsoft = {workspace = true}
 angee-integrate-vcs = {workspace = true}
 angee-jobs = {workspace = true}
 angee-knowledge = {workspace = true}
@@ -404,7 +406,7 @@ forbidden_modules = ["angee.messaging", "angee.intake", "angee.webforms_messagin
 [[tool.importlinter.contracts]]
 name = "OAuth and its vendor presets do not import the login addon"
 type = "forbidden"
-source_modules = ["angee.integrate", "angee.integrate_google"]
+source_modules = ["angee.integrate", "angee.integrate_google", "angee.integrate_microsoft"]
 forbidden_modules = ["angee.iam_integrate_oidc"]
 
 [[tool.importlinter.contracts]]
