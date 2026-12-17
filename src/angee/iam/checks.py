@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 from django.contrib.auth import get_user_model
 from django.core import checks
 
+from angee.base.checks import check_sealed_permissions
 from angee.base.rebac_schema import declared_rebac_definition
+
+# Whoever holds view_as sees everything that person sees, so no addon may widen it.
+check_view_as = partial(
+    check_sealed_permissions,
+    "iam",
+    {"auth/user": ("view_as",)},
+    "angee.iam.E001",
+    "Remove view_as from the addon's zed file. To show a record to more people, widen that record's own read.",
+)
 
 
 def check_account_actions(app_configs: Any = None, **kwargs: Any) -> list[checks.CheckMessage]:

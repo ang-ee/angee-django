@@ -24,9 +24,15 @@ from angee.graphql.actions import ActionResult, action_guard, authorized_permiss
 from angee.graphql.data.hasura import hasura_model_resource
 from angee.graphql.ids import PublicID, require_instance_for_id
 from angee.graphql.node import AngeeNode
+from angee.graphql.view_as import ViewAs
 
 User = cast(type[Any], get_user_model())
 Group = cast(type[Any], apps.get_model("iam", "Group"))
+
+
+def _view_as(info: strawberry.Info) -> ViewAs | None:
+    """Who is really signed in and whom they view as, or None outside a preview."""
+    return ViewAs.bound_to(get_request(info))
 
 
 @strawberry_django.type(User)
@@ -36,8 +42,14 @@ class CurrentUserType(AngeeNode):
     last_name: auto
 
     @strawberry_django.field(only=["password"])
-    def has_usable_password(self) -> bool:
-        return cast(Any, self).has_usable_password()
+    def has_usable_password(self, info: strawberry.Info) -> bool | None:
+        # An admin viewing as this person must not learn it.
+        return None if _view_as(info) else cast(Any, self).has_usable_password()
+
+
+@strawberry_django.type(User)
+class ViewablePersonType(AngeeNode):
+    """A person in the view-as picker: id and display name only."""
 
 
 def _public_subject(row: Any) -> str:
@@ -117,6 +129,24 @@ class IAMQuery:
     def current_user(self, info: strawberry.Info) -> CurrentUserType | None:
         user = get_current_user(info)
         return cast(CurrentUserType, user) if user.is_authenticated else None
+
+
+@strawberry.type
+class IAMViewAsQuery:
+    @strawberry.field
+    def real_user(self, info: strawberry.Info) -> CurrentUserType | None:
+        """The admin behind a preview; `current_user` is the person they view as."""
+        view_as = _view_as(info)
+        return cast(CurrentUserType, view_as.real_user) if view_as else None
+
+    @strawberry.field
+    def viewable_people(self, info: strawberry.Info) -> list[ViewablePersonType]:
+        view_as = _view_as(info)
+        viewer = view_as.real_user if view_as else get_current_user(info)
+        if not viewer.is_authenticated:
+            return []
+        people = User.objects.viewable_by(viewer).order_by("first_name", "last_name", "username")
+        return cast(list[ViewablePersonType], list(people))
 
 
 @strawberry.type
@@ -272,7 +302,7 @@ schemas = {
         "types": [CurrentUserType],
     },
     "console": {
-        "query": [IAMQuery, _USER_RESOURCE.query, _GROUP_RESOURCE.query],
+        "query": [IAMQuery, IAMViewAsQuery, _USER_RESOURCE.query, _GROUP_RESOURCE.query],
         "mutation": [
             IAMSessionMutation,
             _GROUP_RESOURCE.mutation,
@@ -281,6 +311,7 @@ schemas = {
         ],
         "types": [
             CurrentUserType,
+            ViewablePersonType,
             UserType,
             GroupType,
             IAMGroupMemberType,

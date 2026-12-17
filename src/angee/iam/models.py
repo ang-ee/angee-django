@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+from copy import copy
 from functools import partial
 from typing import Any
 
@@ -107,6 +108,10 @@ class UserQuerySet(AngeeQuerySet):
             rows = rows.exclude(condition)
         return Exists(rows.filter(pk=OuterRef("pk")))
 
+    def viewable_by(self, actor: Any) -> UserQuerySet:
+        """People `actor` may view the app as: active, and never a protected account."""
+        return self.with_actor(actor).with_action("view_as").manageable_by(actor).filter(is_active=True)
+
 
 class UserManager(AngeeManager.from_queryset(UserQuerySet), DjangoUserManager):
     """Angee's permission-scoped manager with Django's create_user and create_superuser."""
@@ -118,6 +123,12 @@ class UserManager(AngeeManager.from_queryset(UserQuerySet), DjangoUserManager):
     def get_for_session(self, user_id: Any) -> User:
         """Load a signed-in user by id, before any actor is known."""
         return self.system_context(reason="iam.session").get(pk=user_id)
+
+    def admit_view_as(self, actor: Any, public_id: str) -> User | None:
+        """The person `actor` asks to view the app as, or None to refuse. GraphQL's view-as calls this."""
+        person = self.viewable_by(actor).filter(sqid=public_id).first()
+        # rebac's copy drops the actor the row was read with, so the preview has only the person's own rights.
+        return copy(person) if person is not None else None
 
 
 class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDataModel, concrete=True):

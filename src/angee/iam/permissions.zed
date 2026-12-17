@@ -35,6 +35,7 @@ definition auth/user {
     permission set_password = manage
 
     permission change_password = owner
+    permission view_as = admin->member
 
     // Field gates.
     permission read__email = (owner + write)
