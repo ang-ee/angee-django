@@ -13,7 +13,8 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rebac import PermissionDenied, actor_context, system_context
 from rebac.actors import to_subject_ref
@@ -1004,6 +1005,124 @@ def test_suggest_for_exact_match_autolinks_at_full_confidence(db: None) -> None:
     assert link.confidence == 1.0
 
 
+@pytest.mark.parametrize(
+    ("platform", "value", "family"),
+    [
+        pytest.param("whatsapp", "+44 20 7946 0958", "phone_number", id="a-whatsapp-number"),
+        pytest.param("signal", "+44 20 7946 0958", "phone_number", id="a-signal-number-as-typed"),
+        pytest.param("telegram", "+442079460958", "phone_number", id="a-telegram-number"),
+        pytest.param("imessage", "+44 20 7946 0958", "phone_number", id="an-imessage-number"),
+        pytest.param("imessage", "Ada@Example.com", "email_address", id="an-imessage-address"),
+        pytest.param("email", "ada@example.com", "email_address", id="an-email-address"),
+        pytest.param("telegram", "6518531355", "telegram", id="a-telegram-account-id"),
+        pytest.param("signal", "ada.01", "signal", id="a-signal-username"),
+        pytest.param("phone", "020 7946 0958", "phone", id="the-phone-rule-fallback-digits"),
+        pytest.param("slack", "ada@acme.test", "slack", id="an-address-on-another-platform"),
+    ],
+)
+def test_handle_address_family_names_the_address_space_a_key_spans(platform: str, value: str, family: str) -> None:
+    """A number or an email address is one address across its platforms; any other key stays on its own platform."""
+
+    assert Handle.address_family(platform, Handle.normalize_value(platform, value)) == family
+
+
+def test_signal_and_telegram_read_a_number_only_when_it_starts_with_a_plus() -> None:
+    """Usernames and account ids keep their own key; a number reads as E.164 and is never a fallback key."""
+
+    assert Handle.normalize_value("signal", "+44 20 7946 0958") == "+442079460958"
+    assert Handle.normalize_value("telegram", "6518531355") == "6518531355"
+    assert Handle.normalize_value("signal", "Ada.01") == "ada.01"
+    assert not Handle.is_fallback_key("telegram", "6518531355")
+    assert Handle.is_fallback_key("phone", "02079460958")
+
+
+def _card(owner: Any, name: str, value: str, *, platform: str = "phone") -> tuple[Any, Any]:
+    """A party holding one resolved handle, as an address book states it."""
+
+    party = Party._base_manager.create(display_name=name, created_by=owner)
+    handle = Handle._base_manager.create(platform=platform, value=value, created_by=owner)
+    Party.objects.assert_handle(party, handle, asserted_by=owner, confidence=1.0)
+    return party, handle
+
+
+def test_suggest_for_links_a_chat_number_to_the_card_holding_it(db: None) -> None:
+    """A WhatsApp number the address book gives one party is that party's; an account id with the same digits is not."""
+
+    del db
+    with system_context(reason="test suggest cross-platform"):
+        owner = _user("cross-platform")
+        ada, _ = _card(owner, "Ada", "+44 20 7946 0958")
+        chat = Handle._base_manager.create(platform="whatsapp", value="+442079460958", created_by=owner)
+        account_id = Handle._base_manager.create(platform="telegram", value="442079460958", created_by=owner)
+
+        link = Party.objects.suggest_for(chat)
+        unrelated = Party.objects.suggest_for(account_id)
+
+    chat.refresh_from_db()
+    assert link is not None and link.confidence == 1.0 and not link.is_confirmed
+    assert chat.party_id == ada.pk
+    assert unrelated is None
+
+
+def test_suggest_for_a_number_several_live_parties_hold_decides_nothing(db: None) -> None:
+    """A shared line suggests each holder for review; a trashed holder is no twin at all."""
+
+    del db
+    with system_context(reason="test suggest shared number"):
+        owner = _user("shared-number")
+        gone, _ = _card(owner, "Gone", "+44 20 7946 0958")
+        gone.trash(reason="test")
+        ada, _ = _card(owner, "Ada", "+44 (20) 7946-0958")
+        bob, _ = _card(owner, "Bob", "+442079460958", platform="whatsapp")
+        chat = Handle._base_manager.create(platform="signal", value="+442079460958", created_by=owner)
+
+        Party.objects.suggest_for(chat)
+        links = {link.subject_id: link.confidence for link in Party.statements.filter(handle=chat)}
+
+    chat.refresh_from_db()
+    assert links == {ada.pk: 0.3, bob.pk: 0.3}
+    assert chat.party_id is None
+
+
+def test_reconcile_suggestions_reaches_twins_imported_history_never_asked_about(db: None) -> None:
+    """The scheduled pass states each unresolved twin once, keeps to the partition, and never revives a dismissal."""
+
+    del db
+    with system_context(reason="test reconcile twins"):
+        owner = _user("reconcile-twins")
+        other = _user("reconcile-twins-other")
+        ada, _ = _card(owner, "Ada", "+44 20 7946 0958")
+        _card(other, "Eve", "+33 1 23 45 67 89")
+        acme = apps.get_model("parties", "Organization")._base_manager.create(
+            display_name="Acme", domain="acme.test", created_by=owner
+        )
+        _card(owner, "Slacker", "ada@acme.test", platform="slack")
+        chat = Handle._base_manager.create(platform="whatsapp", value="+442079460958", created_by=owner)
+        signal = Handle._base_manager.create(platform="signal", value="+44 20 7946 0958", created_by=owner)
+        foreign = Handle._base_manager.create(platform="whatsapp", value="+33123456789", created_by=owner)
+        mail = Handle._base_manager.create(platform="email", value="ada@acme.test", created_by=owner)
+
+        Party.objects.reconcile_suggestions()
+        asked = Party.statements.filter(handle__in=(chat, signal, foreign, mail))
+        first = {link.handle_id: link.subject_id for link in asked}
+        Party.statements.get(handle=signal).with_actor(owner).dismiss()
+        with CaptureQueriesContext(connection) as queries:
+            again = Party.objects._reconcile_twins()
+        # The proposal and the person's dismissal: the pass wrote no third.
+        signal_statements = Party.statements.filter(handle=signal).count()
+
+    chat.refresh_from_db()
+    signal.refresh_from_db()
+    assert first == {chat.pk: ada.pk, signal.pk: ada.pk}
+    assert acme.pk not in first.values()
+    assert chat.party_id == ada.pk and signal.party_id is None
+    assert again == 0
+    statements = [query["sql"].lstrip().upper() for query in queries.captured_queries]
+    writes = [sql for sql in statements if sql.startswith(("INSERT", "UPDATE")) and "\"PARTIES_" in sql]
+    assert not writes
+    assert signal_statements == 2
+
+
 def test_suggest_for_resolved_handle_returns_without_competing_links(db: None) -> None:
     """A resolved handle is final input to suggest_for, even when a twin disagrees."""
 
@@ -1067,7 +1186,7 @@ def test_suggest_for_keeps_dismissed_link_dismissed(db: None) -> None:
 
 
 def test_suggest_for_records_conflicting_normalized_twins(db: None) -> None:
-    """Resolved normalized twins create one strong suggestion plus weak competing links."""
+    """Resolved twins held by two parties are each a weak suggestion for review; none decides."""
 
     del db
     with system_context(reason="test suggest conflicts"):
@@ -1098,8 +1217,11 @@ def test_suggest_for_records_conflicting_normalized_twins(db: None) -> None:
     assert winner is not None
     by_party = {link.subject_id: link for link in links}
     assert set(by_party) == {alice.pk, alicia.pk}
-    assert by_party[alice.pk].confidence == 1.0
+    # Two parties hold the address: neither decides the handle's party.
+    assert by_party[alice.pk].confidence == 0.3
     assert by_party[alicia.pk].confidence == 0.3
+    fresh.refresh_from_db()
+    assert fresh.party_id is None
     assert all(not link.is_confirmed for link in links)
     assert all(link.source_kind == "rule" for link in links)
 

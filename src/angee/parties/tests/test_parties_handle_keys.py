@@ -723,6 +723,18 @@ NORMALIZATION_SAMPLE: dict[int, tuple[dict[Any, str], ...]] = {
         {**_VERSION_2[2], **{("email", value): key for value, key in _FINAL_SIGMA.items()}},
     ),
 }
+# Version 4: Signal and Telegram read a value starting with ``+`` as a number; a username or account id stays as it is.
+NORMALIZATION_SAMPLE[4] = (
+    {
+        **NORMALIZATION_SAMPLE[3][0],
+        ("signal", " +44 20 7946 0958 "): "+442079460958",
+        ("telegram", "+44 (20) 7946-0958"): "+442079460958",
+        ("telegram", "6518531355"): "6518531355",
+        ("signal", "+999"): "999",
+    },
+    NORMALIZATION_SAMPLE[3][1],
+    NORMALIZATION_SAMPLE[3][2],
+)
 """What the normalization rule returns for a fixed sample, by ``Handle.NORMALIZATION_VERSION``.
 
 The first mapping is ``Handle.normalize_value`` by ``(platform, value)``, with every
@@ -742,7 +754,7 @@ returned.
 """
 
 
-NORMALIZATION_UNICODE: dict[int, str] = {3: "16.0.0"}
+NORMALIZATION_UNICODE: dict[int, str] = {3: "16.0.0", 4: "16.0.0"}
 """The Unicode data (``unicodedata.unidata_version``) each version's outputs were pinned under.
 
 ``str.lower``, and so the local part's case, the kept characters and the final sigma's context, read the interpreter's

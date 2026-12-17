@@ -286,6 +286,31 @@ class HolderRepair(NamedTuple):
 class HandleQuerySet[HandleT: Handle](MergeableQuerySet[HandleT], AngeeHistoryQuerySet[HandleT]):
     """Handle read scopes over the Angee base."""
 
+    def address_twins(self, *, family: Any, key: Any, created_by_id: Any, exclude_pk: Any) -> Self:
+        """Return the resolved handles naming the same address in its creator's partition, held by a live party.
+
+        The normalized-twin rule's one read, for one handle or, given ``OuterRef``
+        values, for a set of them: a canonical handle of the same
+        ``Handle.address_family`` and person-matching key, created by the same user,
+        resolved to a party that user owns and that is neither trashed nor merged
+        away (a handle keeps pointing at a trashed party until it is restored).
+        ``exclude_pk`` leaves the asking handle out.
+        """
+
+        return (
+            self.canonical()
+            .alias(_address_family=self.model.address_family_expression())
+            .filter(
+                _address_family=family,
+                normalized_value=key,
+                created_by_id=created_by_id,
+                party__owner_id=created_by_id,
+                party__is_trashed=False,
+                party__merged_into__isnull=True,
+            )
+            .exclude(pk=exclude_pk)
+        )
+
     def at_domain(self, domain: str) -> Self:
         """Return the email handles among these whose address is at ``domain``, in any spelling the rule joins.
 
@@ -2515,10 +2540,9 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
     def suggest_for(self, handle: Any) -> Any:
         """Propose a party for a freshly-seen, unresolved ``handle`` (the EMAIL_MATCH producer).
 
-        Three branches, none confirming its link and none duplicating an existing
-        pair: indexed normalized twins contribute distinct candidate parties (the
-        first at ``1.0``, which decides the handle's party, competing parties at ``0.3``,
-        below ``Party.REVIEW_CONFIDENCE``, for review); otherwise an email whose
+        Two branches, none confirming its link and none duplicating an existing
+        pair: the handle's resolved twins (:meth:`_suggest_twins`) suggest their
+        parties; otherwise an email whose
         non-generic domain matches tracked organizations suggests them, by the rule
         ``email_domain``. One matching organization is the organization, suggested at
         ``0.4``, below review confidence too, so a person confirms it. Several sharing the
@@ -2540,36 +2564,9 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             return None
         if handle.created_by_id is None:
             return None
+        if twins := self._suggest_twins(handle, self.rule_source("normalized_twin")):
+            return twins[0]
         handle_model = apps.get_model("parties", "Handle")
-        twins = (
-            handle_model.objects.canonical().filter(
-                platform=handle.platform,
-                normalized_value=handle.normalized_value,
-                party__isnull=False,
-                created_by_id=handle.created_by_id,
-                party__owner_id=handle.created_by_id,
-            )
-            .exclude(pk=handle.pk)
-            .select_related("party")
-            .order_by("sqid")
-        )
-        strongest = None
-        seen_parties: set[Any] = set()
-        for candidate in twins:
-            if candidate.party_id in seen_parties:
-                continue
-            seen_parties.add(candidate.party_id)
-            link = self.assert_handle(
-                candidate.party,
-                handle,
-                confidence=1.0 if strongest is None else 0.3,
-                asserted_by=self.rule_source("normalized_twin"),
-                evidence=[candidate],
-            )
-            if strongest is None:
-                strongest = link
-        if strongest is not None:
-            return strongest
         domain = handle_model.domain_of(handle.platform, handle.value)
         if domain and domain not in GENERIC_EMAIL_DOMAINS:
             organization_model = apps.get_model("parties", "Organization")
@@ -2858,8 +2855,12 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
     def reconcile_suggestions(self, *, shared: Collection[Any] | None = None) -> int:
         """Reconcile the evidence-backed suggestions with every registered evidence provider.
 
-        Display-name evidence is parties' own. Downstream addons contribute the rest
-        as dotted callables, so parties reads no other addon's models:
+        Twin and display-name evidence are parties' own: the ``normalized_twin``
+        rule states the twins' parties for unresolved handles it has not yet judged
+        (:meth:`_reconcile_twins`), which reaches the addresses imported history
+        brought in without asking.
+        Downstream addons contribute the rest as dotted callables, so parties reads
+        no other addon's models:
 
         - ``shared`` handles, by default the ones ``ANGEE_PARTIES_SHARED_SENDER_PROVIDERS``
           name (:meth:`shared_sender_ids`), are addresses whose display names are no
@@ -2876,12 +2877,91 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         """
 
         with system_context(reason="parties.reconcile_suggestions"):
-            changed = self._reconcile_display_names(
+            changed = self._reconcile_twins()
+            changed += self._reconcile_display_names(
                 self.shared_sender_ids() if shared is None else frozenset(shared)
             )
             if providers := resolve_hooks("ANGEE_PARTIES_SIGNING_PROVIDERS"):
                 changed += self._reconcile_signatures(chain.from_iterable(provider() for provider in providers))
         return changed
+
+    def _suggest_twins(self, handle: Any, rule: Any) -> list[Any]:
+        """State the parties of ``handle``'s resolved twins (``HandleQuerySet.address_twins``) by ``rule``.
+
+        Twins span the handle's address family: a card's number and the WhatsApp,
+        iMessage or Signal account on it, or an email address and the iMessage
+        account on it. One live party among them is the handle's: its statement at
+        ``1.0`` decides the handle's party. Several parties holding the same address
+        (a household line, a switchboard, a shared mailbox) decide nothing: each is
+        a ``0.3`` suggestion, below ``Party.REVIEW_CONFIDENCE``, for review, in the
+        order of their earliest twin's ``sqid``. Returns the statements, or ``[]``.
+        """
+
+        handle_model = apps.get_model("parties", "Handle")
+        if not handle.normalized_value:
+            return []
+        twins = (
+            handle_model.objects.address_twins(
+                family=handle_model.address_family(handle.platform, handle.normalized_value),
+                key=handle.normalized_value,
+                created_by_id=handle.created_by_id,
+                exclude_pk=handle.pk,
+            )
+            .select_related("party")
+            .order_by("sqid")
+        )
+        evidence: dict[Any, Any] = {}
+        for twin in twins:
+            evidence.setdefault(twin.party_id, twin)
+        confidence = 1.0 if len(evidence) == 1 else 0.3
+        return [
+            self.assert_handle(twin.party, handle, confidence=confidence, asserted_by=rule, evidence=[twin])
+            for twin in evidence.values()
+        ]
+
+    TWIN_RECONCILE_LIMIT: ClassVar[int] = 1000
+    """The most handles one :meth:`_reconcile_twins` run asks about; the next run continues."""
+
+    def _reconcile_twins(self) -> int:
+        """State the twins' parties for every unresolved handle the ``normalized_twin`` rule has not yet judged.
+
+        A handle first seen in imported history is never suggested on arrival
+        (historical ingest has no side effects), so this pass reaches it: an
+        unresolved handle with a resolved twin (``HandleQuerySet.address_twins``)
+        and no statement of the rule, current or superseded, at most
+        :attr:`TWIN_RECONCILE_LIMIT` a run in primary-key order. A judged handle is
+        never asked again, so a dismissed suggestion stays dismissed and a rerun
+        writes nothing; a twin holder appearing later is the arrival path's. Each
+        handle runs in its own savepoint, so one that fails is logged and the rest
+        go on. Returns the statements written.
+        """
+
+        handle_model = apps.get_model("parties", "Handle")
+        rule = self.rule_source("normalized_twin")
+        twins = handle_model.objects.address_twins(
+            family=OuterRef("_address_family"),
+            key=OuterRef("normalized_value"),
+            created_by_id=OuterRef("created_by_id"),
+            exclude_pk=OuterRef("pk"),
+        )
+        stated = self.handle_statements().filter(handle_id=OuterRef("pk"), asserted_by=str(to_subject_ref(rule)))
+        candidates = (
+            handle_model.objects.canonical()
+            .filter(party__isnull=True, created_by__isnull=False)
+            .exclude(normalized_value="")
+            .annotate(_address_family=handle_model.address_family_expression())
+            .filter(Exists(twins))
+            .exclude(Exists(stated))
+            .order_by("pk")[: self.TWIN_RECONCILE_LIMIT]
+        )
+        written = 0
+        for handle in candidates:
+            try:
+                with transaction.atomic():
+                    written += len(self._suggest_twins(handle, rule))
+            except (DatabaseError, ValidationError, PermissionDenied):
+                logger.exception("Could not suggest a party for handle %s from its twins.", handle.pk)
+        return written
 
     def _reconcile_signatures(self, signings: Iterable[Signing]) -> int:
         """Reconcile weak party-to-phone suggestions with every signature in the owners' mail.
