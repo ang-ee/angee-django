@@ -32,7 +32,6 @@ from angee.base.querysets import AngeeQuerySet
 
 logger = logging.getLogger(__name__)
 
-# Table-less rebac anchor for `iam/protected` (accounts no account action may touch).
 IAMProtected = role_anchor("iam/protected", name="IAMProtected")
 
 
@@ -118,7 +117,7 @@ class UserManager(AngeeManager.from_queryset(UserQuerySet), DjangoUserManager):
     """Angee's permission-scoped manager with Django's create_user and create_superuser."""
 
     def create_superuser(self, username: str, email: str | None = None, password: str | None = None, **extra: Any):
-        extra.setdefault("audience", UserAudience.MEMBER)  # a superuser cannot be a guest
+        extra.setdefault("audience", UserAudience.MEMBER)
         return super().create_superuser(username, email, password, **extra)
 
     def get_for_session(self, user_id: Any) -> User:
@@ -281,7 +280,6 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         return user
 
     def _save_action(self, user: User, action: str, fields: list[str], expected_revision: int | None) -> None:
-        # The action permission is the authorization; the save skips the generic field gates.
         with system_context(reason=f"iam.account.{action}"):
             user.save(update_fields=[*fields, "updated_at"], expected_revision=expected_revision)
         for field in [*fields, "revision"]:

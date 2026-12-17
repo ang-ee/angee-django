@@ -43,7 +43,6 @@ class CurrentUserType(AngeeNode):
 
     @strawberry_django.field(only=["password"])
     def has_usable_password(self, info: strawberry.Info) -> bool | None:
-        # An admin viewing as this person must not learn it.
         return None if _view_as(info) else cast(Any, self).has_usable_password()
 
 
@@ -83,7 +82,7 @@ class UserType(AngeeNode):
     first_name: auto
     last_name: auto
     username: auto
-    email: str | None  # null where read__email hides it
+    email: str | None
     audience: auto
     is_staff: auto
     is_active: auto
@@ -109,7 +108,6 @@ class GroupType(AngeeNode):
 
     @strawberry.field
     def members(self) -> list[IAMGroupMemberType]:
-        # Group readers see every member, though they may not read those users' rows.
         with system_context(reason="iam.group.members"):
             users = cast(Any, self).members.order_by("username")
             return [
@@ -182,14 +180,13 @@ class IAMSessionMutation:
         user, request = session_user(info), get_request(info)
         if not user.has_usable_password():
             raise ValidationError({"current_password": "This account has no password; ask an admin for one."})
-        # The sign-in check, so wrong tries count towards the same lockout.
         with system_context(reason="iam.change_password"):
             user = authenticate(request, username=user.username, password=current_password)
         if user is None:
             raise ValidationError({"current_password": "The current password is not correct."})
         _check_strength("new_password", new_password, user)
         user.change_password(new_password)
-        update_session_auth_hash(request, user)  # stay signed in here; other sessions end
+        update_session_auth_hash(request, user)
         return ActionResult(ok=True, message="Password changed.")
 
 
@@ -202,7 +199,6 @@ def _user_pk(subject: str) -> str:
 
 @strawberry.type
 class IAMGroupMembershipMutation:
-    # rebac refuses the M2M change unless the actor can write the group.
     @strawberry.mutation
     def add_group_member(self, group_id: PublicID, subject: str) -> bool:
         require_instance_for_id(Group, group_id).members.add(_user_pk(subject))
@@ -224,7 +220,6 @@ class IssuedUserPassword:
 
 @strawberry.type
 class IAMUserAccountMutation:
-    # The model checks the action permission; the target only needs to be readable.
     @strawberry.mutation
     @action_guard("Changing account access failed.")
     def set_user_active(self, id: PublicID, active: bool, expected_revision: int) -> ActionResult:
@@ -234,7 +229,6 @@ class IAMUserAccountMutation:
     @strawberry.mutation
     @action_guard("Renaming the account failed.")
     def rename_user(self, id: PublicID, first_name: str, last_name: str, expected_revision: int) -> ActionResult:
-        # Input checks live here, at the API boundary (DRF style); the model trusts its callers.
         first_name, last_name = first_name.strip(), last_name.strip()
         if not (first_name or last_name):
             raise ValidationError({"first_name": "Enter a first or last name."})

@@ -27,7 +27,6 @@ definition auth/user {
     permission comment = write
     permission read = (owner + comment)
 
-    // Account actions, one permission each.
     permission set_active = manage
     permission rename = manage
     permission issue_password = manage
@@ -37,7 +36,6 @@ definition auth/user {
     permission change_password = owner
     permission view_as = admin->member
 
-    // Field gates.
     permission read__email = (owner + write)
     permission write__audience = admin->member
     permission write__email = admin->member
