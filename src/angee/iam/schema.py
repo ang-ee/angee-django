@@ -14,8 +14,9 @@ from django.contrib.auth import logout as auth_logout
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.views.decorators.debug import sensitive_variables
-from rebac import current_actor, system_context, to_subject_ref
+from rebac import current_actor, roles, system_context, to_subject_ref
 from strawberry import auto
+from strawberry.scalars import JSON
 from strawberry_django.auth.utils import get_current_user
 from strawberry_django.utils.requests import get_request
 
@@ -40,10 +41,25 @@ class CurrentUserType(AngeeNode):
     username: auto
     first_name: auto
     last_name: auto
+    email: auto
+    is_staff: auto
+    is_active: auto
+    preferences: JSON
 
     @strawberry_django.field(only=["password"])
     def has_usable_password(self, info: strawberry.Info) -> bool | None:
         return None if _view_as(info) else cast(Any, self).has_usable_password()
+
+    @strawberry.field
+    def role_refs(self) -> list[str]:
+        return sorted(str(role) for role in roles.roles_of(cast(Any, self)))
+
+    @strawberry.field
+    def permitted(self, refs: list[str]) -> list[str]:
+        try:
+            return cast(Any, self).permitted(refs)
+        except ValueError as error:
+            raise ValidationError(str(error)) from None
 
 
 @strawberry_django.type(User)
@@ -172,6 +188,14 @@ class IAMSessionMutation:
     def logout(self, info: strawberry.Info) -> bool:
         auth_logout(get_request(info))
         return True
+
+    @strawberry.mutation
+    def update_preferences(self, info: strawberry.Info, preferences: JSON) -> CurrentUserType:
+        user = session_user(info)
+        if not isinstance(preferences, dict):
+            raise ValidationError({"preferences": "Preferences must be a JSON object."})
+        user.update_preferences(preferences)
+        return cast(CurrentUserType, user)
 
     @strawberry.mutation
     @action_guard("Changing the password failed.")

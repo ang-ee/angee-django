@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import logging
 import secrets
+from collections.abc import Iterable
 from copy import copy
 from functools import partial
 from typing import Any
 
+from django.apps import apps
 from django.conf import settings
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.auth.hashers import UNUSABLE_PASSWORD_PREFIX, make_password
@@ -19,8 +21,9 @@ from django.db.models import Exists, OuterRef, Q
 from django.db.models.functions import Lower
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
-from rebac import ObjectRef, RebacPermissionsMixin, roles, system_context, to_subject_ref
+from rebac import ObjectRef, RebacPermissionsMixin, check_new, roles, system_context, to_subject_ref
 from rebac import backend as rebac_backend
+from rebac.resources import model_resource_type
 
 from angee.base.fields import StateField
 from angee.base.identity import public_subject_ref
@@ -161,6 +164,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
     is_staff = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
     date_joined = models.DateTimeField(default=timezone.now)
+    preferences = models.JSONField(default=dict, blank=True)
 
     objects = UserManager()
 
@@ -192,6 +196,36 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
 
     def __str__(self) -> str:
         return self.get_full_name() or self.username
+
+    def permitted(self, refs: Iterable[str]) -> list[str]:
+        """The `<app_label.Model>#<permission>` refs this person holds on new rows of that model.
+
+        It only answers what roles give, without any particular row, so the app can hide menus. An
+        unknown model or permission raises ValueError, so a misspelt menu fails loudly.
+        """
+        targets = {ref: self._permission_target(ref) for ref in dict.fromkeys(refs)}
+        return [ref for ref, target in targets.items() if self._holds_on_new_rows(*target)]
+
+    @staticmethod
+    def _permission_target(ref: str) -> tuple[str, str]:
+        """Turn `iam.User#create` into rebac's `("auth/user", "create")`, or raise ValueError."""
+        label, _, permission = ref.partition("#")
+        try:
+            resource_type = model_resource_type(apps.get_model(label))
+        except LookupError, ValueError:
+            resource_type = None
+        if resource_type is None or rebac_backend().schema().get_permission(resource_type, permission) is None:
+            raise ValueError(f"Unknown permission {ref!r}; expected '<app_label.Model>#<permission>'.")
+        return resource_type, permission
+
+    def _holds_on_new_rows(self, resource_type: str, permission: str) -> bool:
+        return check_new(subject=to_subject_ref(self), action=permission, resource_type=resource_type).allowed
+
+    def update_preferences(self, preferences: dict[str, Any]) -> None:
+        # An update, not save(): the person's own settings must not make an admin's open edit stale.
+        with system_context(reason="iam.preferences"):
+            type(self).objects.filter(pk=self.pk).update(preferences=preferences)
+        self.preferences = preferences
 
     @classmethod
     def account_actions(cls) -> tuple[str, ...]:
