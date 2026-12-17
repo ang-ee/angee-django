@@ -4,39 +4,18 @@ from __future__ import annotations
 
 from typing import Any
 
-from django.conf import settings
-from django.contrib.contenttypes.fields import GenericRelation
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
-from rebac import ObjectRef
 
-from angee.base.fields.state import StateField
-from angee.base.models.audit import AuditMixin
-from angee.base.models.base import AngeeDataModel
-from angee.base.models.ownership import OwnerMixin
-from angee.messaging.models import ThreadedModelMixin
-from angee.provenance.contrib.angee.history import HistoryMixin
-from angee.workflows.triggers import DelegationTarget, RecordChangedOptIn
+from angee.base.fields import StateField
+from angee.base.models import AngeeDataModel, AuditMixin, OwnerMixin, SharingMixin
 
 
-class Note(RecordChangedOptIn, OwnerMixin, AuditMixin, ThreadedModelMixin, HistoryMixin, AngeeDataModel, concrete=True):
-    """A short note used to exercise backend composition.
-
-    Metadata and body changes are recorded through native ``history``.
-    """
-
-
-    @classmethod
-    def record_changed_grant_targets(cls, trigger: Any) -> tuple[DelegationTarget, ...]:
-        """Let this workflow principal publish notes through the example's role."""
-        return (DelegationTarget(
-            ObjectRef("notes/role", "trigger_editor"), "member", "member",
-            ObjectRef("angee/role", "admin"),
-        ),)
-
-    rebac_grantable = {"reader": "share", "editor": "share"}
+class Note(OwnerMixin, AuditMixin, SharingMixin, AngeeDataModel, concrete=True):
+    """A short note used to exercise backend composition."""
 
     sqid_prefix = "nte_"
+    shareable_relations = ("reader",)
 
     class Status(models.TextChoices):
         """Lifecycle states a note moves through."""
@@ -53,21 +32,12 @@ class Note(RecordChangedOptIn, OwnerMixin, AuditMixin, ThreadedModelMixin, Histo
     tags = models.JSONField(blank=True, default=list)
     is_starred = models.BooleanField(default=False, db_index=True)
     reminder_at = models.DateTimeField(null=True, blank=True, db_index=True)
-    reviewer = models.ForeignKey(
-        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
-    )
-    files = GenericRelation(
-        "storage.File",
-        content_type_field="parent_content_type",
-        object_id_field="parent_object_id",
-        related_query_name="note",
-    )
 
     class Meta:
         """Django model options."""
 
         abstract = True
-        ordering = ("-updated_at", "title", "sqid")
+        ordering = ("-updated_at", "title", "id")
         rebac_resource_type = "notes/note"
 
     def __str__(self) -> str:
@@ -86,12 +56,8 @@ class Note(RecordChangedOptIn, OwnerMixin, AuditMixin, ThreadedModelMixin, Histo
 
         self.word_count = self.count_words(self.body)
         update_fields = kwargs.get("update_fields")
-        if update_fields is not None:
-            field_names = set(update_fields)
-            if "body" in field_names:
-                field_names.add("word_count")
-                field_names.add("updated_at")
-                kwargs["update_fields"] = field_names
+        if update_fields is not None and "body" in update_fields:
+            kwargs["update_fields"] = {*update_fields, "word_count"}
         super().save(*args, **kwargs)
 
     def publication_summary(self) -> dict[str, str]:
@@ -104,8 +70,6 @@ class Note(RecordChangedOptIn, OwnerMixin, AuditMixin, ThreadedModelMixin, Histo
             errors["body"] = "Note content is required for publication."
         if self.status != self.Status.IN_REVIEW:
             errors["status"] = "A note must be in review before publication."
-        if self.reviewer_id is not None and self.reviewer_id == self.created_by_id:
-            errors["reviewer"] = "The reviewer must be someone other than the note's author."
         if errors:
             raise ValidationError(errors)
         return {
