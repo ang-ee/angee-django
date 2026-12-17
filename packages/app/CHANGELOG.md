@@ -1,5 +1,55 @@
 # @angee/app
 
+## 0.3.0
+
+### Minor Changes
+
+- 920418f: A grantable relation's label comes from its model: each `grantable` entry of the
+  resource metadata carries the `label` declared beside the grant in
+  `rebac_grantable` (`RecordGrant` in `angee.base.permissions`), and `label` is now
+  required. `ResourceVocabulary.relations` is removed, with the app vocabulary's
+  validation of it: an app no longer relabels a relation, so several addons label
+  their own relations of one model in every app. `ManageAccessDialog` shows the
+  label as given; it no longer lower-cases a relation name in its place.
+- 16842e9: A `shell#drawers-<edge>` child may declare `attach(tab)` instead of `render`: `DrawerRail` renders its tab, hands the
+  tab's button to `attach` and runs the detach it returns on unmount, and the tab opens no drawer. With an error-reporting
+  DSN, `@angee/app` starts Sentry's feedback form and adds a Feedback tab (`base.feedback`) to the console's right edge to
+  open it. Feedback names the signed-in person, and error events carry none.
+- fcd09ae: With a console schema, the identity read every route waits on is the console's `AngeeViewAsIdentity` alone: the
+  public read sent first only to learn whether a session existed is gone, and the view-as picker's people are a read of
+  their own, `AngeeViewablePeople`, that fills `useRuntimeViewAs().viewablePeople` when it answers.
+  `AuthIdentity.viewablePeople` is removed; read the people from `useRuntimeViewAs()`.
+
+### Patch Changes
+
+- 9ed3083: `@angee/app` and `@angee/ui` require `react-hook-form` `^7.92.0`, and `@angee/ui`
+  requires `@base-ui/react` `^1.9.0`; the earlier ranges admitted releases these
+  packages do not work with. React Hook Form 7.92.0 replaces a field array's errors
+  with its resolver's answer after a row operation, which a record form's lines rely
+  on to drop a server's reasons when a line is added, duplicated, removed or moved.
+  Base UI 1.9.0 accepts a readonly array as a multiple combobox's value, which the
+  resource search box passes; on 1.8.0 and earlier `@angee/ui` does not typecheck.
+- 200ba48: Keep selected search predicates specific to their field and render fixed board grouping without a misleading remove action. Keyboard removal continues to clear editable filters beside fixed grouping.
+
+  Make the reconnect control an immediate retry button with a reduced-motion-aware spinner, retaining the native recovery schedule and unsaved edits.
+
+- Updated dependencies [5a7d50d]
+- Updated dependencies [20e2aed]
+- Updated dependencies [c590fdd]
+- Updated dependencies [920418f]
+- Updated dependencies [25b2556]
+- Updated dependencies [d0df380]
+- Updated dependencies [88cdcc0]
+- Updated dependencies [4dce0cf]
+- Updated dependencies [d1ab1fc]
+- Updated dependencies [9ed3083]
+- Updated dependencies [200ba48]
+- Updated dependencies [16842e9]
+- Updated dependencies [ea90e0a]
+  - @angee/ui@0.3.0
+  - @angee/metadata@0.3.0
+  - @angee/refine@0.3.0
+
 ## 0.2.0
 
 ### Minor Changes
