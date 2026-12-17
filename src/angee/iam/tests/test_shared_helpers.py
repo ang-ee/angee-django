@@ -22,7 +22,7 @@ pytestmark = pytest.mark.django_db
 def people() -> dict[str, Any]:
     with system_context(reason="test setup"):
         found = {
-            "root": User.objects.create_user("root", first_name="Root", last_name="Admin"),
+            "root": User.objects.create_user("root", first_name="Root", last_name="Admin", audience="member"),
             "ana": User.objects.create_user("ana", first_name="Ana"),
             "bob": User.objects.create_user("bob"),
         }

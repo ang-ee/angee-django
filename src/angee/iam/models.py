@@ -37,6 +37,7 @@ from angee.base.querysets import AngeeQuerySet
 logger = logging.getLogger(__name__)
 
 IAMProtected = role_anchor("iam/protected", name="IAMProtected")
+Role = role_anchor("angee/role", name="Role")
 
 
 def admin_role() -> ObjectRef:
@@ -141,7 +142,7 @@ class UserManager(AngeeManager.from_queryset(UserQuerySet), DjangoUserManager):
 
     def has_admin(self) -> bool:
         """Whether anyone holds the admin role, directly or through a group, even if deactivated."""
-        holders = rebac_backend().lookup_subjects(resource=admin_role(), action="member", subject_type="auth/user")
+        holders = rebac_backend().lookup_subjects(resource=admin_role(), action="holder", subject_type="auth/user")
         return any(holders)
 
     def labels(self, ids: Iterable[Any]) -> dict[Any, str]:
@@ -440,7 +441,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
     def is_admin(self) -> bool:
         """Whether this person holds the admin role, directly or through a group."""
         return (
-            rebac_backend().check_access(subject=to_subject_ref(self), action="member", resource=admin_role()).allowed
+            rebac_backend().check_access(subject=to_subject_ref(self), action="holder", resource=admin_role()).allowed
         )
 
     def deactivate_service(self) -> None:

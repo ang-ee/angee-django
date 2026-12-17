@@ -36,7 +36,7 @@ def people() -> dict[str, Any]:
     with system_context(reason="test setup"):
         ana = User.objects.create_user("ana")
         bob = User.objects.create_user("bob")
-        root = User.objects.create_user("root")
+        root = User.objects.create_user("root", audience="member")
         finance = Group.objects.create(name="Finance")
         Group.objects.create(name="Legal")
         finance.members.add(ana)

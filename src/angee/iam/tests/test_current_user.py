@@ -36,7 +36,7 @@ def public() -> Any:
 @pytest.fixture
 def people() -> dict[str, Any]:
     with system_context(reason="test setup"):
-        root = User.objects.create_user("root", "root@example.com", "secret", first_name="Root")
+        root = User.objects.create_user("root", "root@example.com", "secret", first_name="Root", audience="member")
         ana = User.objects.create_user("ana", "ana@example.com")
         roles.grant(actor=root, role="angee/role:admin")
     return {"root": root, "ana": ana}

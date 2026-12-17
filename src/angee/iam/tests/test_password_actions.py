@@ -39,8 +39,8 @@ def people() -> dict[str, Any]:
     """Root and Boss are admins; Ana has no password, Bob has one, Cat and Dan are inactive."""
     with system_context(reason="test setup"):
         found = {
-            "root": User.objects.create_user("root"),
-            "boss": User.objects.create_user("boss"),
+            "root": User.objects.create_user("root", audience="member"),
+            "boss": User.objects.create_user("boss", audience="member"),
             "ana": User.objects.create_user("ana"),
             "bob": User.objects.create_user("bob", password="old-secret"),
             "cat": User.objects.create_user("cat", is_active=False),

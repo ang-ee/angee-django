@@ -19,7 +19,7 @@ def people() -> dict[str, Any]:
     with system_context(reason="test setup"):
         ana = User.objects.create_user("ana", "ana@example.com")
         bob = User.objects.create_user("bob", "bob@example.com")
-        root = User.objects.create_user("root", "root@example.com")
+        root = User.objects.create_user("root", "root@example.com", audience="member")
         finance = Group.objects.create(name="Finance")
         finance.members.add(ana)
         roles.grant(actor=root, role="angee/role:admin")

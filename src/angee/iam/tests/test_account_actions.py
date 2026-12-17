@@ -34,8 +34,8 @@ def console() -> Any:
 @pytest.fixture
 def people() -> dict[str, Any]:
     with system_context(reason="test setup"):
-        root = User.objects.create_user("root", first_name="Root")
-        other_admin = User.objects.create_user("boss", first_name="Boss")
+        root = User.objects.create_user("root", first_name="Root", audience="member")
+        other_admin = User.objects.create_user("boss", first_name="Boss", audience="member")
         ana = User.objects.create_user("ana", first_name="Ana")
         User.objects.create_user("bot", first_name="Bot", kind="service")
         User.objects.create_user("sam", first_name="Sam", is_staff=True)

@@ -24,8 +24,8 @@ WHO = "{ current_user { username has_usable_password } real_user { username } vi
 def people() -> dict[str, Any]:
     with system_context(reason="test setup"):
         found = {
-            "root": User.objects.create_user("root", password="secret"),
-            "boss": User.objects.create_user("boss"),
+            "root": User.objects.create_user("root", password="secret", audience="member"),
+            "boss": User.objects.create_user("boss", audience="member"),
             "ana": User.objects.create_user("ana", password="secret"),
             "bob": User.objects.create_user("bob"),
             "cat": User.objects.create_user("cat", is_active=False),

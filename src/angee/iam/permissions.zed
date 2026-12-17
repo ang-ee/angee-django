@@ -1,15 +1,19 @@
 use typechecking
 
+// A guest or inactive account holding a role gets no power from it.
 definition angee/role {
     relation member: auth/group#member | auth/user
+    relation audience: iam/audience // rebac:const=member
+
+    permission holder = member & audience->member
 }
 
 definition auth/group {
     relation admin: angee/role // rebac:const=admin
     relation member: auth/user // rebac:field={"path":"members"}
 
-    permission manage = admin->member
-    permission create = admin->member
+    permission manage = admin->holder
+    permission create = admin->holder
     permission delete = manage
     permission write = manage
     permission comment = write
@@ -20,9 +24,9 @@ definition auth/user {
     relation admin: angee/role // rebac:const=admin
     relation owner: auth/user // rebac:attribute={"field":"id"}
 
-    permission manage = admin->member
-    permission create = admin->member
-    permission delete = admin->member
+    permission manage = admin->holder
+    permission create = admin->holder
+    permission delete = admin->holder
     permission write = manage
     permission comment = write
     permission read = (owner + comment)
@@ -34,17 +38,17 @@ definition auth/user {
     permission set_password = manage
 
     permission change_password = owner
-    permission view_as = admin->member
+    permission view_as = admin->holder
 
     permission read__email = (owner + write)
-    permission write__audience = admin->member
-    permission write__email = admin->member
-    permission write__is_active = admin->member
-    permission write__is_staff = admin->member
-    permission write__is_superuser = admin->member
-    permission write__kind = admin->member
-    permission write__password = admin->member
-    permission write__username = admin->member
+    permission write__audience = admin->holder
+    permission write__email = admin->holder
+    permission write__is_active = admin->holder
+    permission write__is_staff = admin->holder
+    permission write__is_superuser = admin->holder
+    permission write__kind = admin->holder
+    permission write__password = admin->holder
+    permission write__username = admin->holder
 }
 
 // Every active member; guests and inactive users are not in it.
@@ -56,5 +60,5 @@ definition iam/audience {
 definition iam/protected {
     relation admin: angee/role // rebac:const=admin
 
-    permission member = admin->member
+    permission member = admin->holder
 }

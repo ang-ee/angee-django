@@ -19,7 +19,7 @@ pytestmark = pytest.mark.django_db
 def people() -> dict[str, Any]:
     with system_context(reason="test setup"):
         ana = User.objects.create_user("ana")
-        bob = User.objects.create_user("bob")
+        bob = User.objects.create_user("bob", audience="member")
         finance = Group.objects.create(name="Finance")
         finance.members.add(ana)
     return {"ana": ana, "bob": bob, "finance": finance}

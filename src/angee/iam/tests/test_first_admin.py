@@ -49,7 +49,7 @@ def test_provision_creates_a_working_first_admin() -> None:
 def test_provision_never_brings_back_a_retired_admin() -> None:
     provision()
     with system_context(reason="test setup"):
-        roles.grant(actor=User.objects.create_user("ana"), role="angee/role:admin")
+        roles.grant(actor=User.objects.create_user("ana", audience="member"), role="angee/role:admin")
         roles.revoke(actor=account("root"), role="angee/role:admin")
         User.objects.filter(username="root").update(is_active=False)
 

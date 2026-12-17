@@ -36,7 +36,7 @@ def console() -> Any:
 def people() -> dict[str, Any]:
     with system_context(reason="test setup"):
         ana = User.objects.create_user("ana", "ana@example.com", first_name="Ana", last_name="Rahman")
-        root = User.objects.create_user("root", first_name="Root")
+        root = User.objects.create_user("root", first_name="Root", audience="member")
         User.objects.create_user("bob", first_name="Bob")
         roles.grant(actor=root, role="angee/role:admin")
     return {"ana": ana, "root": root}
