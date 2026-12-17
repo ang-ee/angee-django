@@ -10,6 +10,14 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[An Outlook.com or Hotmail mailbox connects with a Microsoft account](docs/howto/microsoft-oauth-client.md).**
+  The new `angee.integrate_microsoft` addon owns the `microsoft` provider preset
+  (`MicrosoftType`: the Microsoft identity platform's endpoints for personal
+  accounts, `offline_access` among the default scopes, Outlook's IMAP server and
+  scope as its `imap_access`) and seeds the deployment's bare `microsoft` client.
+  The IMAP channel's account connect offers it once the client is registered; no
+  IMAP or connect code changed. A host enabling it adds the addon and provisions.
+
 - **People's citations of a retired subject may follow its replacement.** A
   subject owner overrides `StatementsMixin.statement_recite_blocker(to)`, which
   refuses by default; then `subject.recite_citations(to, actor=actor, reason=...)`

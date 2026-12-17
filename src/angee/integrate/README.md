@@ -248,7 +248,8 @@ userinfo cannot; token material is never among them. Presets seed both through
 `defaults`, like the other registration fields.
 Product presets and registrations belong to their capability addons; a vendor
 whose one client serves several capabilities has its own addon
-([`integrate_google`](../integrate_google/__init__.py)).
+([`integrate_google`](../integrate_google/__init__.py),
+[`integrate_microsoft`](../integrate_microsoft/__init__.py)).
 
 One client serves every consumer of a provider: a capability declares its client,
 its scopes and the credentials it admits once (`OAuthConnectIntent` in
