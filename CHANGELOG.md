@@ -10,6 +10,14 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[An Outlook.com or Hotmail mailbox connects with a Microsoft account](docs/howto/microsoft-oauth-client.md).**
+  The new `angee.integrate_microsoft` addon owns the `microsoft` provider preset
+  (`MicrosoftType`: the Microsoft identity platform's endpoints for personal
+  accounts, `offline_access` among the default scopes, Outlook's IMAP server and
+  scope as its `imap_access`) and seeds the deployment's bare `microsoft` client.
+  The IMAP channel's account connect offers it once the client is registered; no
+  IMAP or connect code changed. A host enabling it adds the addon and provisions.
+
 - **[Job maintenance reports](src/angee/jobs/README.md#maintenance-reports).**
   `jobs status` adds database time, beat history and in-flight counts.
   `--report quiesced` and `--report drained=<queue> --since <time>` list
