@@ -226,6 +226,17 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
             user.set_password(password)
             self._save_action(user, action, ["password"], expected_revision)
 
+    @sensitive_variables("password")
+    def change_password(self, password: str) -> None:
+        """Replace the person's own password; the caller has checked the current one and the new one's strength.
+
+        Refused as stale if the account changed since this instance was loaded, such as by an admin's reset.
+        """
+        if not self.has_access("change_password"):
+            raise PermissionDenied("You can change only your own password.")
+        self.set_password(password)
+        self._save_action(self, "change_password", ["password"], self.revision)
+
     def lock_for_account_action(self, action: str, expected_revision: int | None) -> User:
         """Lock this account for `action`.
 

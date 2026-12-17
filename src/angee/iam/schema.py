@@ -8,7 +8,7 @@ from typing import Any, cast
 import strawberry
 import strawberry_django
 from django.apps import apps
-from django.contrib.auth import authenticate, get_user_model
+from django.contrib.auth import authenticate, get_user_model, update_session_auth_hash
 from django.contrib.auth import login as auth_login
 from django.contrib.auth import logout as auth_logout
 from django.contrib.auth.password_validation import validate_password
@@ -20,7 +20,7 @@ from strawberry_django.auth.utils import get_current_user
 from strawberry_django.utils.requests import get_request
 
 from angee.base.identity import canonical_subject_ref, public_subject_ref
-from angee.graphql.actions import ActionResult, action_guard, authorized_permission_target
+from angee.graphql.actions import ActionResult, action_guard, authorized_permission_target, session_user
 from angee.graphql.data.hasura import hasura_model_resource
 from angee.graphql.ids import PublicID, require_instance_for_id
 from angee.graphql.node import AngeeNode
@@ -35,9 +35,22 @@ class CurrentUserType(AngeeNode):
     first_name: auto
     last_name: auto
 
+    @strawberry_django.field(only=["password"])
+    def has_usable_password(self) -> bool:
+        return cast(Any, self).has_usable_password()
+
 
 def _public_subject(row: Any) -> str:
     return str(public_subject_ref(to_subject_ref(row)))
+
+
+@sensitive_variables("password")
+def _check_strength(field: str, password: str, user: Any) -> None:
+    """Apply Django's password rules to a typed password, with the refusal on its form field."""
+    try:
+        validate_password(password, user)
+    except ValidationError as error:
+        raise ValidationError({field: error.messages}) from None
 
 
 @strawberry.type
@@ -131,6 +144,23 @@ class IAMSessionMutation:
         auth_logout(get_request(info))
         return True
 
+    @strawberry.mutation
+    @action_guard("Changing the password failed.")
+    @sensitive_variables("current_password", "new_password")
+    def change_password(self, info: strawberry.Info, current_password: str, new_password: str) -> ActionResult:
+        user, request = session_user(info), get_request(info)
+        if not user.has_usable_password():
+            raise ValidationError({"current_password": "This account has no password; ask an admin for one."})
+        # The sign-in check, so wrong tries count towards the same lockout.
+        with system_context(reason="iam.change_password"):
+            user = authenticate(request, username=user.username, password=current_password)
+        if user is None:
+            raise ValidationError({"current_password": "The current password is not correct."})
+        _check_strength("new_password", new_password, user)
+        user.change_password(new_password)
+        update_session_auth_hash(request, user)  # stay signed in here; other sessions end
+        return ActionResult(ok=True, message="Password changed.")
+
 
 def _user_pk(subject: str) -> str:
     ref = canonical_subject_ref(subject)
@@ -200,10 +230,7 @@ class IAMUserAccountMutation:
     ) -> ActionResult:
         # Permission first: a caller without it must not learn the password rules.
         user = authorized_permission_target(info, User, id, "set_password")
-        try:
-            validate_password(password, user)
-        except ValidationError as error:
-            raise ValidationError({"password": error.messages}) from None
+        _check_strength("password", password, user)
         user.set_account_password(password, expected_revision=expected_revision)
         return ActionResult(ok=True, message="Password set.")
 
