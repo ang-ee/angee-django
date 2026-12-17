@@ -11,8 +11,6 @@ from django.contrib.auth.models import AnonymousUser
 from rebac import system_context
 
 from angee.graphql.testing.documents import execute_schema, graphql_request, result_data
-from angee.graphql.testing.schemas import addon_schema
-from angee.iam import schema as iam_schema
 
 User = apps.get_model("iam", "User")
 
@@ -23,11 +21,6 @@ LOGIN = """mutation($name: String!, $pw: String!) {
 }"""
 PASSWORD = "maple-Orbit-29-kettle"
 REFUSED = {"ok": False, "user": None}
-
-
-@pytest.fixture
-def public() -> Any:
-    return addon_schema(iam_schema.schemas, "public")
 
 
 @pytest.fixture(autouse=True)

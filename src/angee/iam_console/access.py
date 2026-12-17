@@ -17,18 +17,9 @@ from rebac.roles import ROLE_RELATION, ROLE_TYPE_SUFFIX, is_role_type
 from rebac.schema import Schema, named_object_refs, relation_is_writable, render_allowed_subject
 
 from angee.base.identity import public_subject_ref
+from angee.iam.models import SUBJECT_KINDS
 
 LIST_LIMIT = 1000
-
-
-def role_types(schema: Schema) -> list[str]:
-    return sorted(d.resource_type for d in schema.definitions if is_role_type(d.resource_type))
-
-
-def grantable(schema: Schema, role: ObjectRef) -> bool:
-    """A role the schema declares and whose membership is written as tuples, not computed."""
-    declared = role in named_object_refs(schema, object_type=role.resource_type)
-    return declared and relation_is_writable(schema, resource=role, relation=ROLE_RELATION)
 
 
 class RoleRow(BaseModel):
@@ -39,22 +30,40 @@ class RoleRow(BaseModel):
     declared: bool
     grantable: bool
 
+    @staticmethod
+    def types(schema: Schema) -> list[str]:
+        return sorted(d.resource_type for d in schema.definitions if is_role_type(d.resource_type))
+
+    @staticmethod
+    def namespace_of(resource_type: str) -> str:
+        return resource_type.removesuffix(ROLE_TYPE_SUFFIX)
+
+    @staticmethod
+    def is_grantable(schema: Schema, role: ObjectRef) -> bool:
+        """A role the schema declares and whose membership is written as tuples, not computed."""
+        declared = role in named_object_refs(schema, object_type=role.resource_type)
+        return declared and relation_is_writable(schema, resource=role, relation=ROLE_RELATION)
+
     @classmethod
     def catalog(cls) -> list[RoleRow]:
         """Declared roles, plus roles only old grants still name, so an admin can revoke those grants."""
         schema = rebac_backend().schema()
-        declared = {ref for kind in role_types(schema) for ref in named_object_refs(schema, object_type=kind)}
-        granted = {ObjectRef(row.resource_type, row.resource_id) for row in GrantRow.relationships(schema)}
-        rows = [cls._of(ref, declared=ref in declared, can_grant=grantable(schema, ref)) for ref in declared | granted]
+        declared = {ref for kind in cls.types(schema) for ref in named_object_refs(schema, object_type=kind)}
+        granted_ids = GrantRow.relationships(schema).values_list("resource_type", "resource_id").distinct()
+        granted = {ObjectRef(resource_type, resource_id) for resource_type, resource_id in granted_ids}
+        rows = [
+            cls._of(ref, declared=ref in declared, can_grant=cls.is_grantable(schema, ref))
+            for ref in declared | granted
+        ]
         return sorted(rows, key=lambda row: (row.namespace, row.role_id))
 
     @classmethod
     def _of(cls, ref: ObjectRef, *, declared: bool, can_grant: bool) -> RoleRow:
         role_id = str(ref.resource_id)
         return cls(
-            id=f"{ref.resource_type}:{role_id}",
+            id=str(ref),
             role_id=role_id,
-            namespace=ref.resource_type.removesuffix(ROLE_TYPE_SUFFIX),
+            namespace=cls.namespace_of(ref.resource_type),
             label=role_id.replace("_", " ").replace("-", " ").title(),
             declared=declared,
             grantable=can_grant,
@@ -76,10 +85,13 @@ class GrantRow(BaseModel):
     @classmethod
     def relationships(cls, schema: Schema) -> Any:
         """Direct role grants to a user or to a group's members."""
-        to_user = Q(subject_type="auth/user", optional_subject_relation="")
-        to_group = Q(subject_type="auth/group", optional_subject_relation="member")
-        rows = active_relationship_model().objects.filter(resource_type__in=role_types(schema), relation=ROLE_RELATION)
-        return rows.filter(to_user | to_group).order_by_resource()
+        kinds = Q()
+        for subject_type, relation in SUBJECT_KINDS:
+            kinds |= Q(subject_type=subject_type, optional_subject_relation=relation)
+        rows = active_relationship_model().objects.filter(
+            resource_type__in=RoleRow.types(schema), relation=ROLE_RELATION
+        )
+        return rows.filter(kinds).order_by_resource()
 
     @classmethod
     def catalog(cls) -> list[GrantRow]:
@@ -91,7 +103,7 @@ class GrantRow(BaseModel):
     @classmethod
     def _of(cls, row: Any, subject: SubjectRef, label: str | None) -> GrantRow:
         public = public_subject_ref(subject)
-        role = f"{row.resource_type}:{row.resource_id}"
+        role = str(ObjectRef(row.resource_type, row.resource_id))
         caveat = str(row.caveat_name)
         return cls(
             id=f"{public}|{role}|{caveat}",
@@ -102,7 +114,7 @@ class GrantRow(BaseModel):
             subject_label=label or str(public),
             role=role,
             role_name=str(row.resource_id),
-            namespace=str(row.resource_type).removesuffix(ROLE_TYPE_SUFFIX),
+            namespace=RoleRow.namespace_of(row.resource_type),
             caveat_name=caveat,
         )
 
@@ -153,19 +165,18 @@ class PrincipalAccess:
         rows = []
         for source, label, direct in sources:
             public = str(public_subject_ref(source))
-            for role in roles.roles_of(source):
-                ref = f"{role.resource_type}:{role.resource_id}"
-                rows.append(
-                    PrincipalRole(
-                        id=f"{public}|{ref}",
-                        role=ref,
-                        role_name=str(role.resource_id),
-                        namespace=role.resource_type.removesuffix(ROLE_TYPE_SUFFIX),
-                        source=public,
-                        source_label=label,
-                        direct=direct,
-                    )
+            rows.extend(
+                PrincipalRole(
+                    id=f"{public}|{role}",
+                    role=str(role),
+                    role_name=str(role.resource_id),
+                    namespace=RoleRow.namespace_of(role.resource_type),
+                    source=public,
+                    source_label=label,
+                    direct=direct,
                 )
+                for role in roles.roles_of(source)
+            )
         return sorted(rows, key=lambda row: (not row.direct, row.role))
 
     @staticmethod
@@ -176,6 +187,7 @@ class PrincipalAccess:
             if model_for_resource_type(definition.resource_type) is None:
                 continue
             for permission in definition.permissions:
+                # rebac names per-field write rules `write__<field>`; they are not actions on a record.
                 if "__" in permission.name:
                     continue
                 if check_new(subject=subject, action=permission.name, resource_type=definition.resource_type).allowed:
@@ -270,8 +282,7 @@ class Overview:
         roles_by_space = Counter(row.namespace for row in RoleRow.catalog())
         grants = GrantRow.relationships(rebac_backend().schema())
         grants_by_space = Counter(
-            str(resource_type).removesuffix(ROLE_TYPE_SUFFIX)
-            for resource_type in grants.values_list("resource_type", flat=True)
+            RoleRow.namespace_of(resource_type) for resource_type in grants.values_list("resource_type", flat=True)
         )
         spaces = sorted(roles_by_space.keys() | grants_by_space.keys())
         return cls(

@@ -9,6 +9,9 @@ from django.apps import apps
 from django.core.exceptions import PermissionDenied
 from rebac import roles, system_context
 
+from angee.iam.models import admin_role
+from angee.iam.testing import can
+
 Group = apps.get_model("iam", "Group")
 User = apps.get_model("iam", "User")
 
@@ -23,10 +26,6 @@ def people() -> dict[str, Any]:
         finance = Group.objects.create(name="Finance")
         finance.members.add(ana)
     return {"ana": ana, "bob": bob, "finance": finance}
-
-
-def can(actor: Any, action: str, row: Any) -> bool:
-    return row.with_actor(actor).has_access(action)
 
 
 def test_removed_members_lose_access(people: dict[str, Any]) -> None:
@@ -57,6 +56,6 @@ def test_a_group_in_a_role_gives_its_members_the_role(people: dict[str, Any]) ->
     with system_context(reason="test"):
         admins = Group.objects.create(name="Admins")
         admins.members.add(bob)
-        roles.grant(actor=admins, role="angee/role:admin")
+        roles.grant(actor=admins, role=admin_role())
 
     assert can(bob, "create", Group(name="Sales"))

@@ -8,21 +8,13 @@ import pytest
 from rebac import system_context
 
 from angee.graphql.testing.documents import execute_schema
-from angee.graphql.testing.schemas import addon_schema
-from angee.iam import schema as iam_schema
 from angee.iam.testing import create_platform_admin, create_user
-from angee.iam_console import schema as console_schema
 
 pytestmark = pytest.mark.django_db
 
 OVERVIEW = "{ iam_overview { user_count role_count grant_count namespaces { namespace role_count grant_count } } }"
 SCHEMA = "{ rebac_schema { resource_type relations { name } permissions { name expression } } }"
 TUPLES = "{ rebac_relationships { resource_type resource_id relation subject_type } }"
-
-
-@pytest.fixture
-def console() -> Any:
-    return addon_schema({**iam_schema.schemas, **console_schema.schemas}, "console")
 
 
 @pytest.fixture

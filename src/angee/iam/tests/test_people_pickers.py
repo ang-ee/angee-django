@@ -9,8 +9,6 @@ from django.apps import apps
 from rebac import system_context
 
 from angee.graphql.testing.documents import execute_schema, result_data
-from angee.graphql.testing.schemas import addon_schema
-from angee.iam import schema as iam_schema
 from angee.iam.testing import create_platform_admin
 
 User = apps.get_model("iam", "User")
@@ -30,11 +28,6 @@ ASSIGNEES = """query IamAssignmentSubjects($limit: Int = 500, $subjects: [String
   groups(limit: $limit, order_by: [{ name: asc }]) { id name assignment_subject }
   groups_aggregate { aggregate { count } }
 }"""
-
-
-@pytest.fixture
-def console() -> Any:
-    return addon_schema(iam_schema.schemas, "console")
 
 
 @pytest.fixture

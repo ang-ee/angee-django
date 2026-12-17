@@ -12,7 +12,7 @@ from rebac import system_context
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam import schema as iam_schema
-from angee.iam.testing import create_platform_admin
+from angee.iam.testing import create_platform_admin, fresh
 
 User = apps.get_model("iam", "User")
 
@@ -25,11 +25,6 @@ RENAME = """mutation($id: ID!, $first: String!, $last: String!, $rev: Int!) {
   rename_user(id: $id, first_name: $first, last_name: $last, expected_revision: $rev) { ok validation_errors }
 }"""
 ACTIONS = "{ users(order_by: [{first_name: asc}]) { first_name account_actions } }"
-
-
-@pytest.fixture
-def console() -> Any:
-    return addon_schema(iam_schema.schemas, "console")
 
 
 @pytest.fixture
@@ -46,11 +41,6 @@ def people() -> dict[str, Any]:
 def run(console: Any, query: str, user: Any, **variables: Any) -> dict[str, Any]:
     data = result_data(execute_schema(console, query, variables, user=user))
     return next(iter(data.values()))
-
-
-def fresh(user: Any) -> Any:
-    with system_context(reason="test check"):
-        return User.objects.get(pk=user.pk)
 
 
 def test_admin_deactivates_and_reactivates_a_person(console: Any, people: dict[str, Any]) -> None:

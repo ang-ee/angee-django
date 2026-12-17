@@ -1,11 +1,12 @@
 name: IAM pilot report
 
-# Reports Django-style lint findings for angee.iam on any PR that touches it.
+# Reports Django-style lint findings for angee.iam and angee.iam_console on any PR that touches them.
 # It never fails the PR: the author decides which findings to fix.
 on:
   pull_request:
     paths:
       - "src/angee/iam/**"
+      - "src/angee/iam_console/**"
       - ".github/iam-pilot/**"
       - ".github/workflows/iam-pilot-report.yml"
 
@@ -22,7 +23,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      IAM: src/angee/iam
+      # Unquoted on purpose: two paths.
+      IAM: src/angee/iam src/angee/iam_console
+      # Semgrep skips tests/ folders in a directory scan, so it gets the file list.
+      IAM_FILES: "src/angee/iam/*.py src/angee/iam_console/*.py"
       RUFF_CONFIG: .github/iam-pilot/ruff.toml
       SEMGREP_CONFIG: .github/iam-pilot/semgrep.yml
       RUFF: ruff@0.17.4
@@ -39,16 +43,17 @@ jobs:
           git worktree add ../base "${{ github.event.pull_request.base.sha }}"
           # Use this PR's rules on both sides, so the counts compare like with like.
           mkdir -p ../base/.github/iam-pilot && cp .github/iam-pilot/* ../base/.github/iam-pilot/
-          (cd ../base && uvx "$RUFF" check "$IAM" --config "$RUFF_CONFIG" --output-format=concise --no-cache --exit-zero) > ruff-base.txt
-          (cd ../base && uvx "$SEMGREP" scan --config "$SEMGREP_CONFIG" "$IAM" --emacs --metrics=off -q) > semgrep-base.txt || true
+          (cd ../base && uvx "$RUFF" check $IAM --config "$RUFF_CONFIG" --output-format=concise --no-cache --exit-zero) > ruff-base.txt
+          (cd ../base && uvx "$SEMGREP" scan --config "$SEMGREP_CONFIG" $(git ls-files $IAM_FILES) --emacs --metrics=off -q) > semgrep-base.txt || true
 
       - name: Ruff (annotations)
-        run: uvx "$RUFF" check "$IAM" --config "$RUFF_CONFIG" --output-format=github --no-cache --exit-zero
+        run: uvx "$RUFF" check $IAM --config "$RUFF_CONFIG" --output-format=github --no-cache --exit-zero
 
       - name: Count findings on this PR
         run: |
-          uvx "$RUFF" check "$IAM" --config "$RUFF_CONFIG" --output-format=concise --no-cache --exit-zero > ruff-head.txt
-          uvx "$SEMGREP" scan --config "$SEMGREP_CONFIG" "$IAM" --emacs --metrics=off -q > semgrep-head.txt || true
+          uvx "$RUFF" check $IAM --config "$RUFF_CONFIG" --output-format=concise --no-cache --exit-zero > ruff-head.txt
+          uvx "$SEMGREP" scan --config "$SEMGREP_CONFIG" $(git ls-files $IAM_FILES) --emacs --metrics=off -q > semgrep-head.txt || true
+          uvx "$RUFF" format --check $IAM --config "$RUFF_CONFIG" > format-head.txt 2>&1 || true
 
       - name: Write the report
         run: |
@@ -64,6 +69,7 @@ jobs:
             echo "|---|---|---|"
             echo "| ruff | $(count ruff-base.txt) | $(count ruff-head.txt) |"
             echo "| semgrep | $(count semgrep-base.txt) | $(count semgrep-head.txt) |"
+            echo "| ruff format (files to reformat) | — | $(grep -c '^Would reformat' format-head.txt || true) |"
             echo
             echo "<details><summary>By rule (this PR)</summary>"
             echo

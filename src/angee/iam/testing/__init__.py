@@ -10,6 +10,8 @@ import pytest
 from django.contrib.auth import get_user_model
 from rebac import roles, system_context
 
+from angee.iam.models import admin_role
+
 
 def create_user(username: str, *args: Any, **fields: Any) -> Any:
     """A member whose password is its username, unless one is given."""
@@ -26,8 +28,18 @@ def create_platform_admin(username: str, **fields: Any) -> Any:
     fields.setdefault("password", "admin")
     with system_context(reason="test admin"):
         user = get_user_model().objects.create_user(username, **fields)
-        roles.grant(actor=user, role="angee/role:admin")
+        roles.grant(actor=user, role=admin_role())
     return user
+
+
+def fresh(user: Any) -> Any:
+    """The user as stored now."""
+    with system_context(reason="test check"):
+        return get_user_model().objects.get(pk=user.pk)
+
+
+def can(actor: Any, action: str, row: Any) -> bool:
+    return row.with_actor(actor).has_access(action)
 
 
 @pytest.fixture

@@ -10,8 +10,6 @@ from django.contrib.auth.models import AnonymousUser
 from rebac import system_context
 
 from angee.graphql.testing.documents import execute_schema, result_data
-from angee.graphql.testing.schemas import addon_schema
-from angee.iam import schema as iam_schema
 from angee.iam.testing import create_platform_admin
 
 User = apps.get_model("iam", "User")
@@ -27,11 +25,6 @@ IDENTITY = """query AngeeCurrentUser($refs: [String!]!) {
   }
 }"""
 SAVE = "mutation($p: JSON!) { update_preferences(preferences: $p) { preferences } }"
-
-
-@pytest.fixture
-def public() -> Any:
-    return addon_schema(iam_schema.schemas, "public")
 
 
 @pytest.fixture

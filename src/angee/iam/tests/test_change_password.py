@@ -12,8 +12,7 @@ from django.core.exceptions import PermissionDenied
 from rebac import actor_context, system_context
 
 from angee.graphql.testing.documents import execute_schema, graphql_request, result_data
-from angee.graphql.testing.schemas import addon_schema
-from angee.iam import schema as iam_schema
+from angee.iam.testing import fresh
 
 User = apps.get_model("iam", "User")
 
@@ -24,11 +23,6 @@ CHANGE = """mutation($current: String!, $new: String!) {
 }"""
 OLD = "maple-Orbit-29-kettle"
 NEW = "copper-Lantern-84-river"
-
-
-@pytest.fixture
-def public() -> Any:
-    return addon_schema(iam_schema.schemas, "public")
 
 
 @pytest.fixture
@@ -48,11 +42,6 @@ def browser(user: Any) -> Any:
 def change(public: Any, request: Any, current: str, new: str) -> dict[str, Any]:
     result = execute_schema(public, CHANGE, {"current": current, "new": new}, request=request)
     return result_data(result)["change_password"]
-
-
-def fresh(user: Any) -> Any:
-    with system_context(reason="test check"):
-        return User.objects.get(pk=user.pk)
 
 
 def test_changing_it_keeps_this_browser_and_signs_out_the_others(public: Any, ana: Any) -> None:

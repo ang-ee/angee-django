@@ -340,6 +340,12 @@ ignore_imports = [
 ]
 
 [[tool.importlinter.contracts]]
+name = "IAM does not import its admin console"
+type = "forbidden"
+source_modules = ["angee.iam"]
+forbidden_modules = ["angee.iam_console"]
+
+[[tool.importlinter.contracts]]
 name = "Integrate does not import workflows"
 type = "forbidden"
 source_modules = ["angee.integrate"]

@@ -10,10 +10,8 @@ from django.core.exceptions import ValidationError
 from rebac import system_context
 
 from angee.graphql.testing.documents import execute_schema, result_data
-from angee.graphql.testing.schemas import addon_schema
-from angee.iam import schema as iam_schema
 from angee.iam.checks import check_account_actions
-from angee.iam.testing import create_platform_admin
+from angee.iam.testing import create_platform_admin, fresh
 
 User = apps.get_model("iam", "User")
 
@@ -31,11 +29,6 @@ STRONG = "maple-Orbit-29-kettle"
 
 
 @pytest.fixture
-def console() -> Any:
-    return addon_schema(iam_schema.schemas, "console")
-
-
-@pytest.fixture
 def people() -> dict[str, Any]:
     """Root and Boss are admins; Ana has no password, Bob has one, Cat and Dan are inactive."""
     with system_context(reason="test setup"):
@@ -47,11 +40,6 @@ def people() -> dict[str, Any]:
             "cat": User.objects.create_user("cat", is_active=False),
             "dan": User.objects.create_user("dan", password="old-secret", is_active=False),
         }
-
-
-def fresh(user: Any) -> Any:
-    with system_context(reason="test check"):
-        return User.objects.get(pk=user.pk)
 
 
 def refusal(console: Any, query: str, user: Any, **variables: Any) -> str:

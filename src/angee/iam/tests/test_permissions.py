@@ -8,7 +8,7 @@ import pytest
 from django.apps import apps
 from rebac import system_context
 
-from angee.iam.testing import create_platform_admin
+from angee.iam.testing import can, create_platform_admin
 
 Group = apps.get_model("iam", "Group")
 User = apps.get_model("iam", "User")
@@ -25,10 +25,6 @@ def people() -> dict[str, Any]:
         finance = Group.objects.create(name="Finance")
         finance.members.add(ana)
     return {"ana": ana, "bob": bob, "root": root, "finance": finance}
-
-
-def can(actor: Any, action: str, row: Any) -> bool:
-    return row.with_actor(actor).has_access(action)
 
 
 def test_members_read_a_group_and_outsiders_do_not(people: dict[str, Any]) -> None:

@@ -1,5 +1,3 @@
-"""GraphQL surface of IAM."""
-
 from __future__ import annotations
 
 from functools import partial
@@ -125,18 +123,16 @@ class GroupType(AngeeNode):
 
     @strawberry.field
     def members(self) -> list[IAMGroupMemberType]:
-        with system_context(reason="iam.group.members"):
-            users = cast(Any, self).members.order_by("username")
-            return [
-                IAMGroupMemberType(
-                    id=user.sqid,
-                    subject=_public_subject(user),
-                    subject_type="auth/user",
-                    subject_id=user.sqid,
-                    label=str(user),
-                )
-                for user in users
-            ]
+        return [
+            IAMGroupMemberType(
+                id=user.sqid,
+                subject=_public_subject(user),
+                subject_type="auth/user",
+                subject_id=user.sqid,
+                label=str(user),
+            )
+            for user in cast(Any, self).member_list()
+        ]
 
 
 @strawberry.type
@@ -180,8 +176,7 @@ class IAMViewAsQuery:
         viewer = view_as.real_user if view_as else get_current_user(info)
         if not viewer.is_authenticated:
             return []
-        people = User.objects.viewable_by(viewer).order_by("first_name", "last_name", "username")
-        return cast(list[ViewablePersonType], list(people))
+        return cast(list[ViewablePersonType], list(User.objects.viewable_by(viewer)))
 
 
 @strawberry.type

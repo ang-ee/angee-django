@@ -9,10 +9,7 @@ from django.apps import apps
 from rebac import system_context
 
 from angee.graphql.testing.documents import execute_schema
-from angee.graphql.testing.schemas import addon_schema
-from angee.iam import schema as iam_schema
 from angee.iam.testing import create_platform_admin, create_user
-from angee.iam_console import schema as console_schema
 
 User = apps.get_model("iam", "User")
 Group = apps.get_model("iam", "Group")
@@ -24,11 +21,6 @@ ROLES = "{ iam_roles(order_by: [{role_id: asc}]) { id declared grantable } }"
 GRANTS = "{ iam_grants { subject subject_label role } }"
 GRANT = "mutation($s: String!, $r: String!) { grant_role(subject: $s, role: $r) }"
 REVOKE = "mutation($s: String!, $r: String!) { revoke_role(subject: $s, role: $r) }"
-
-
-@pytest.fixture
-def console() -> Any:
-    return addon_schema({**iam_schema.schemas, **console_schema.schemas}, "console")
 
 
 @pytest.fixture

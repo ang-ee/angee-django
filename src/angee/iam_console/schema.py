@@ -5,16 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 import strawberry
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from rebac import ObjectRef, SubjectRef, resolve_subjects, roles, system_context
 from rebac import backend as rebac_backend
 from rebac.roles import is_role_type
-from strawberry_django.auth.utils import get_current_user
 
-from angee.base.identity import canonical_subject_ref
 from angee.graphql.data.pydantic_resource import hasura_pydantic_resource
-from angee.iam.models import UserAudience, admin_role
-from angee.iam.permissions import ADMIN_PERMISSION_CLASSES
+from angee.iam.permissions import ADMIN_PERMISSION_CLASSES, PlatformAdminPermission
 from angee.iam_console.access import (
     GrantRow,
     NamespaceCount,
@@ -27,14 +25,13 @@ from angee.iam_console.access import (
     SchemaDefinition,
     SchemaPermission,
     SchemaRelation,
-    grantable,
 )
 
 
 def _admins_only(rows: Any) -> Any:
     def read(info: strawberry.Info) -> list[Any]:
-        user = get_current_user(info)
-        if not (user.is_authenticated and user.is_admin):
+        # A list answers a non-admin with no rows instead of an error, so the page shows "nothing here".
+        if not PlatformAdminPermission().has_permission(None, info):
             return []
         with system_context(reason="iam_console.lists"):
             return rows()
@@ -74,13 +71,8 @@ _GRANT_RESOURCE = hasura_pydantic_resource(
 
 
 def _subject(value: str) -> SubjectRef:
-    """A user, or a group's members."""
-    try:
-        subject = canonical_subject_ref(value)
-    except ValueError:
-        subject = None
-    allowed = {("auth/user", ""), ("auth/group", "member")}
-    if subject is None or (subject.subject_type, subject.optional_relation) not in allowed:
+    subject = get_user_model().objects.parse_subject(value)
+    if subject is None:
         raise ValidationError({"subject": "Choose a person (auth/user:<id>) or a group (auth/group:<id>#member)."})
     return subject
 
@@ -140,13 +132,12 @@ class IAMRoleGrantMutation:
     def grant_role(self, subject: str, role: str) -> bool:
         holder, target = _subject(subject), _role(role)
         with system_context(reason="iam_console.grant_role"):
-            if not grantable(rebac_backend().schema(), target):
+            if not RoleRow.is_grantable(rebac_backend().schema(), target):
                 raise ValidationError({"role": "This role cannot be granted directly."})
             found = resolve_subjects([holder]).get(holder)
             if found is None:
                 raise ValidationError({"subject": "This person or group does not exist."})
-            # zed already gives a guest no admin power; refusing keeps the role list honest.
-            if target == admin_role() and getattr(found, "audience", None) == UserAudience.GUEST:
+            if holder.subject_type == "auth/user" and not found.may_hold(target):
                 raise ValidationError({"subject": "A guest cannot be an admin. Make them a member first."})
             roles.grant(actor=holder, role=target)
         return True

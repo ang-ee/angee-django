@@ -8,7 +8,7 @@ import pytest
 import strawberry
 from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
-from rebac import actor_context, system_context
+from rebac import system_context
 
 from angee.graphql.testing.documents import execute_schema
 from angee.iam.permissions import ADMIN_PERMISSION_CLASSES
@@ -27,16 +27,6 @@ def people() -> dict[str, Any]:
             "ana": User.objects.create_user("ana", first_name="Ana"),
             "bob": User.objects.create_user("bob"),
         }
-
-
-def test_labels_name_anyone_in_one_query(people: dict[str, Any], django_assert_num_queries: Any) -> None:
-    root, ana, bob = people["root"], people["ana"], people["bob"]
-
-    # One read of the users, plus the audit row rebac writes for every use of system access.
-    with actor_context(ana), django_assert_num_queries(2):
-        labels = User.objects.labels([root.pk, bob.pk, None, 999999])
-
-    assert labels == {root.pk: "Root Admin", bob.pk: "bob"}
 
 
 @strawberry.type

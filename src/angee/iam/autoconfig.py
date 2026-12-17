@@ -26,5 +26,6 @@ SETTINGS = {
     "AXES_COOLOFF_TIME": 1,
     "AXES_LOCKOUT_PARAMETERS": [["username", "ip_address"]],
     "REBAC_UNIVERSAL_ADMIN_ROLE": "angee/role:admin",
+    # Angee asks rebac directly, never Django's has_perm, so rebac's auth backend is not installed.
     "SILENCED_SYSTEM_CHECKS:append": ["rebac.W001"],
 }

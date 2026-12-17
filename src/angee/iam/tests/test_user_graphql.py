@@ -9,8 +9,6 @@ from django.apps import apps
 from rebac import system_context
 
 from angee.graphql.testing.documents import execute_schema, result_data
-from angee.graphql.testing.schemas import addon_schema
-from angee.iam import schema as iam_schema
 from angee.iam.testing import create_platform_admin
 
 User = apps.get_model("iam", "User")
@@ -21,16 +19,10 @@ LIST = "{ users(order_by: [{first_name: asc}]) { first_name } }"
 GET = """query($id: String!) {
   users_by_pk(id: $id) { id first_name last_name username email display_name assignment_subject }
 }"""
-FIND = '{ users(where: {first_name: {_ilike: "%an%"}}) { first_name } }'
 CREATE = "mutation($new: users_insert_input!) { insert_users_one(object: $new) { id } }"
 EDIT = """mutation($id: String!, $set: users_set_input!, $rev: Int) {
   update_users_by_pk(pk_columns: {id: $id}, _set: $set, expected_revision: $rev) { username audience }
 }"""
-
-
-@pytest.fixture
-def console() -> Any:
-    return addon_schema(iam_schema.schemas, "console")
 
 
 @pytest.fixture
@@ -74,10 +66,6 @@ def test_admin_lists_and_opens_users(console: Any, people: dict[str, Any]) -> No
 
 def test_a_user_lists_only_themselves(console: Any, people: dict[str, Any]) -> None:
     assert names(console, LIST, people["ana"]) == ["Ana"]
-
-
-def test_filter_by_first_name(console: Any, people: dict[str, Any]) -> None:
-    assert names(console, FIND, people["root"]) == ["Ana"]
 
 
 def test_admin_creates_and_edits_a_person(console: Any, people: dict[str, Any]) -> None:

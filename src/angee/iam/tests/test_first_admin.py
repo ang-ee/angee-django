@@ -12,6 +12,7 @@ from django.core.management.base import OutputWrapper
 from django_compose.provision import ProvisionContext
 from rebac import roles, system_context
 
+from angee.iam.models import admin_role
 from angee.iam.testing import create_platform_admin
 
 User = apps.get_model("iam", "User")
@@ -52,7 +53,7 @@ def test_provision_never_brings_back_a_retired_admin() -> None:
     provision()
     with system_context(reason="test setup"):
         create_platform_admin("ana")
-        roles.revoke(actor=account("root"), role="angee/role:admin")
+        roles.revoke(actor=account("root"), role=admin_role())
         User.objects.filter(username="root").update(is_active=False)
 
     provision()

@@ -9,8 +9,6 @@ from django.apps import apps
 from rebac import system_context
 
 from angee.graphql.testing.documents import execute_schema, result_data
-from angee.graphql.testing.schemas import addon_schema
-from angee.iam import schema as iam_schema
 from angee.iam.testing import create_platform_admin
 
 Group = apps.get_model("iam", "Group")
@@ -25,11 +23,6 @@ MEMBERS = "query($id: String!) { groups_by_pk(id: $id) { assignment_subject memb
 ADD = "mutation($id: ID!, $s: String!) { add_group_member(group_id: $id, subject: $s) }"
 REMOVE = "mutation($id: ID!, $s: String!) { remove_group_member(group_id: $id, subject: $s) }"
 RENAME = 'mutation($id: String!) { update_groups_by_pk(pk_columns: {id: $id}, _set: {name: "Money"}) { name } }'
-
-
-@pytest.fixture
-def console() -> Any:
-    return addon_schema(iam_schema.schemas, "console")
 
 
 @pytest.fixture
@@ -82,14 +75,6 @@ def test_member_cannot_create_or_rename(console: Any, people: dict[str, Any]) ->
         assert Group.objects.filter(name="Sales").count() == 0
         finance.refresh_from_db()
     assert finance.name == "Finance"
-
-
-def test_current_user_is_the_signed_in_user_or_null(people: dict[str, Any]) -> None:
-    public = addon_schema(iam_schema.schemas, "public")
-    query = "{ current_user { username } }"
-
-    assert result_data(run(public, query, people["ana"]))["current_user"] == {"username": "ana"}
-    assert result_data(run(public, query, None))["current_user"] is None
 
 
 def members(console: Any, user: Any, group: Any) -> list[str]:

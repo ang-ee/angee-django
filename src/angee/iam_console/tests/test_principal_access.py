@@ -9,10 +9,8 @@ from django.apps import apps
 from rebac import roles, system_context
 
 from angee.graphql.testing.documents import execute_schema
-from angee.graphql.testing.schemas import addon_schema
-from angee.iam import schema as iam_schema
+from angee.iam.models import admin_role
 from angee.iam.testing import create_platform_admin, create_user
-from angee.iam_console import schema as console_schema
 
 Group = apps.get_model("iam", "Group")
 
@@ -23,17 +21,12 @@ ACCESS = """query($s: String!) { iam_principal_access(subject: $s) {
 
 
 @pytest.fixture
-def console() -> Any:
-    return addon_schema({**iam_schema.schemas, **console_schema.schemas}, "console")
-
-
-@pytest.fixture
 def people() -> dict[str, Any]:
     with system_context(reason="test setup"):
         admins = Group.objects.create(name="Admins")
         ana = create_user("ana")
         admins.members.add(ana)
-        roles.grant(actor=admins, role="angee/role:admin")
+        roles.grant(actor=admins, role=admin_role())
         return {"root": create_platform_admin("root"), "ana": ana, "bob": create_user("bob"), "admins": admins}
 
 

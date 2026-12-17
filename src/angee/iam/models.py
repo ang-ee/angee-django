@@ -1,5 +1,3 @@
-"""IAM models."""
-
 from __future__ import annotations
 
 import logging
@@ -40,13 +38,15 @@ IAMProtected = role_anchor("iam/protected", name="IAMProtected")
 Role = role_anchor("angee/role", name="Role")
 
 
+# The subjects a role or a people picker names: a person, or a group's members.
+SUBJECT_KINDS = (("auth/user", ""), ("auth/group", "member"))
+
+
 def admin_role() -> ObjectRef:
     return ObjectRef.parse(settings.REBAC_UNIVERSAL_ADMIN_ROLE)
 
 
 class Group(AngeeDataModel, concrete=True):
-    """A named set of users."""
-
     sqid_prefix = "igr_"
 
     name = models.CharField(max_length=150, unique=True)
@@ -60,6 +60,11 @@ class Group(AngeeDataModel, concrete=True):
 
     def __str__(self) -> str:
         return self.name
+
+    def member_list(self) -> list[Any]:
+        """Members by username. Whoever may read the group sees all of them."""
+        with system_context(reason="iam.group.members"):
+            return list(self.members.order_by("username"))
 
 
 class UserKind(models.TextChoices):
@@ -119,7 +124,8 @@ class UserQuerySet(AngeeQuerySet):
 
     def viewable_by(self, actor: Any) -> UserQuerySet:
         """People `actor` may view the app as: active, and never a protected account."""
-        return self.with_actor(actor).with_action("view_as").manageable_by(actor).filter(is_active=True)
+        people = self.with_actor(actor).with_action("view_as").manageable_by(actor).filter(is_active=True)
+        return people.order_by("first_name", "last_name", "username")
 
     def colleagues_of(self, viewer: Any) -> UserQuerySet:
         """Active members `viewer` may read, by name. A guest has no colleagues."""
@@ -130,8 +136,6 @@ class UserQuerySet(AngeeQuerySet):
 
 
 class UserManager(AngeeManager.from_queryset(UserQuerySet), DjangoUserManager):
-    """Angee's permission-scoped manager with Django's create_user and create_superuser."""
-
     def create_superuser(self, username: str, email: str | None = None, password: str | None = None, **extra: Any):
         """Create a superuser who also holds the admin role: rebac ignores `is_superuser`."""
         extra.setdefault("audience", UserAudience.MEMBER)
@@ -145,20 +149,14 @@ class UserManager(AngeeManager.from_queryset(UserQuerySet), DjangoUserManager):
         holders = rebac_backend().lookup_subjects(resource=admin_role(), action="holder", subject_type="auth/user")
         return any(holders)
 
-    def labels(self, ids: Iterable[Any]) -> dict[Any, str]:
-        """Display names by primary key, in one query. Any viewer gets them: a name on a record is not secret."""
-        with system_context(reason="iam.labels"):
-            people = self.filter(pk__in=[pk for pk in ids if pk is not None]).only(
-                "first_name", "last_name", "username"
-            )
-            return {person.pk: str(person) for person in people}
-
     def upsert_service_account(self, *, username: str, name: str, user_id: Any = None) -> User:
         """Create an owner's service account, or rename the one it has; it is a member that cannot sign in."""
         identity = {"username": username, "first_name": name, "last_name": "", "email": "", "kind": UserKind.SERVICE}
         with system_context(reason="iam.service_account"), transaction.atomic():
             if user_id is None:
-                user, created = self.get_or_create(username=username, defaults={**identity, "audience": "member"})
+                user, created = self.get_or_create(
+                    username=username, defaults={**identity, "audience": UserAudience.MEMBER}
+                )
                 if created:
                     return user
             else:
@@ -182,11 +180,11 @@ class UserManager(AngeeManager.from_queryset(UserQuerySet), DjangoUserManager):
 
     def subject_labels(self, viewer: Any, subjects: Iterable[str]) -> dict[str, str]:
         """Names of saved `auth/user:…` and `auth/group:…#member` choices that `viewer` may read."""
-        refs = {value: ref for value in subjects if (ref := _parse_subject(value)) is not None}
+        refs = {value: ref for value in subjects if (ref := self.parse_subject(value)) is not None}
         group_rows = apps.get_model("iam", "Group").objects.with_actor(viewer)
         names = {
-            "auth/user": _names_by_id(self.with_actor(viewer), refs, "auth/user"),
-            "auth/group": _names_by_id(group_rows, refs, "auth/group"),
+            "auth/user": self._names_by_id(self.with_actor(viewer), refs, "auth/user"),
+            "auth/group": self._names_by_id(group_rows, refs, "auth/group"),
         }
         labels = {}
         for value, ref in refs.items():
@@ -194,20 +192,18 @@ class UserManager(AngeeManager.from_queryset(UserQuerySet), DjangoUserManager):
                 labels[value] = names[ref.subject_type][ref.subject_id]
         return labels
 
+    def parse_subject(self, value: str) -> SubjectRef | None:
+        """`auth/user:<id>` or `auth/group:<id>#member`, as one of SUBJECT_KINDS; anything else is None."""
+        try:
+            ref = canonical_subject_ref(value)
+        except ValueError:
+            return None
+        return ref if (ref.subject_type, ref.optional_relation) in SUBJECT_KINDS else None
 
-def _parse_subject(value: str) -> SubjectRef | None:
-    """A user, or a group's members; anything else is not a saved choice."""
-    try:
-        ref = canonical_subject_ref(value)
-    except ValueError:
-        return None
-    allowed = {("auth/user", ""), ("auth/group", "member")}
-    return ref if (ref.subject_type, ref.optional_relation) in allowed else None
-
-
-def _names_by_id(rows: models.QuerySet[Any], refs: dict[str, SubjectRef], subject_type: str) -> dict[str, str]:
-    ids = [ref.subject_id for ref in refs.values() if ref.subject_type == subject_type]
-    return {str(row.pk): str(row) for row in rows.filter(pk__in=ids)}
+    @staticmethod
+    def _names_by_id(rows: models.QuerySet[Any], refs: dict[str, SubjectRef], subject_type: str) -> dict[str, str]:
+        ids = [ref.subject_id for ref in refs.values() if ref.subject_type == subject_type]
+        return {str(row.pk): str(row) for row in rows.filter(pk__in=ids)}
 
 
 def no_password() -> str:
@@ -222,6 +218,9 @@ class ServiceUserMixin(models.Model):
     """
 
     service_user_prefix: ClassVar[str]
+    public_id: str
+    user: Any
+    user_id: Any
 
     class Meta:
         abstract = True
@@ -229,26 +228,22 @@ class ServiceUserMixin(models.Model):
     def sync_service_user(self) -> User:
         if self.pk is None:
             raise ValueError("Save the owner before syncing its service account.")
-        owner: Any = self
         user = get_user_model().objects.upsert_service_account(
-            username=f"{self.service_user_prefix}-{owner.public_id}", name=str(self), user_id=owner.user_id
+            username=f"{self.service_user_prefix}-{self.public_id}", name=str(self), user_id=self.user_id
         )
-        if owner.user_id != user.pk:
+        if self.user_id != user.pk:
             type(self)._base_manager.filter(pk=self.pk).update(user_id=user.pk)
-        owner.user = user
+        self.user = user
         return user
 
     def deactivate_service_user(self) -> None:
         """Switch the account off but keep it, so old records still name it."""
-        owner: Any = self
-        if owner.user_id is not None:
+        if self.user_id is not None:
             with system_context(reason="iam.service_account"):
-                get_user_model().objects.get(pk=owner.user_id).deactivate_service()
+                get_user_model().objects.get(pk=self.user_id).deactivate_service()
 
 
 class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDataModel, concrete=True):
-    """The site's user."""
-
     sqid_prefix = "usr_"
 
     username = models.CharField(max_length=150, unique=True, validators=[UnicodeUsernameValidator()])
@@ -443,6 +438,10 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         return (
             rebac_backend().check_access(subject=to_subject_ref(self), action="holder", resource=admin_role()).allowed
         )
+
+    def may_hold(self, role: ObjectRef) -> bool:
+        """Whether granting `role` makes sense: zed gives a guest no admin power, so the grant would only mislead."""
+        return role != admin_role() or self.audience == UserAudience.MEMBER
 
     def deactivate_service(self) -> None:
         if self.kind != UserKind.SERVICE:
