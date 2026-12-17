@@ -36,7 +36,7 @@ def people() -> None:
         User.objects.create_user("ana", password=PASSWORD)
         User.objects.create_user("bob", password=PASSWORD)
         User.objects.create_user("cat", password=PASSWORD, is_active=False)
-        User.objects.create_user("bot", password=PASSWORD, kind="service")
+        User.objects.create_user("bot", kind="service")
 
 
 def visitor() -> Any:
@@ -62,8 +62,8 @@ def test_a_person_signs_in_stays_signed_in_and_signs_out(public: Any) -> None:
     assert not get_user(request).is_authenticated
 
 
-@pytest.mark.parametrize(("username", "password"), [("ana", "wrong"), ("cat", PASSWORD), ("bot", PASSWORD)])
-def test_wrong_passwords_inactive_people_and_bots_are_refused(public: Any, username: str, password: str) -> None:
+@pytest.mark.parametrize(("username", "password"), [("ana", "wrong"), ("cat", PASSWORD)])
+def test_wrong_passwords_and_inactive_people_are_refused(public: Any, username: str, password: str) -> None:
     assert sign_in(public, username, password) == REFUSED
 
 

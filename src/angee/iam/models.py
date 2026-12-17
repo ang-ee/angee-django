@@ -7,10 +7,11 @@ import secrets
 from collections.abc import Iterable
 from copy import copy
 from functools import partial
-from typing import Any
+from typing import Any, ClassVar
 
 from django.apps import apps
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.auth.hashers import UNUSABLE_PASSWORD_PREFIX, make_password
 from django.contrib.auth.models import UserManager as DjangoUserManager
@@ -151,6 +152,23 @@ class UserManager(AngeeManager.from_queryset(UserQuerySet), DjangoUserManager):
             )
             return {person.pk: str(person) for person in people}
 
+    def upsert_service_account(self, *, username: str, name: str, user_id: Any = None) -> User:
+        """Create an owner's service account, or rename the one it has; it is a member that cannot sign in."""
+        identity = {"username": username, "first_name": name, "last_name": "", "email": "", "kind": UserKind.SERVICE}
+        with system_context(reason="iam.service_account"), transaction.atomic():
+            if user_id is None:
+                user, created = self.get_or_create(username=username, defaults={**identity, "audience": "member"})
+                if created:
+                    return user
+            else:
+                user = self.get(pk=user_id)
+            changed = [field for field, value in identity.items() if getattr(user, field) != value]
+            for field in changed:
+                setattr(user, field, identity[field])
+            if changed:
+                user.save(update_fields=[*changed, "updated_at"])
+            return user
+
     def get_for_session(self, user_id: Any) -> User:
         """Load a signed-in user by id, before any actor is known."""
         return self.system_context(reason="iam.session").get(pk=user_id)
@@ -195,6 +213,38 @@ def no_password() -> str:
     return make_password(None)
 
 
+class ServiceUserMixin(models.Model):
+    """An owner that acts through its own service account, such as a workflow or an agent.
+
+    The owner declares `service_user_prefix` and a nullable, protected one-to-one `user` to the user
+    model. It calls `sync_service_user()` after its own save and `deactivate_service_user()` when deleted.
+    """
+
+    service_user_prefix: ClassVar[str]
+
+    class Meta:
+        abstract = True
+
+    def sync_service_user(self) -> User:
+        if self.pk is None:
+            raise ValueError("Save the owner before syncing its service account.")
+        owner: Any = self
+        user = get_user_model().objects.upsert_service_account(
+            username=f"{self.service_user_prefix}-{owner.public_id}", name=str(self), user_id=owner.user_id
+        )
+        if owner.user_id != user.pk:
+            type(self)._base_manager.filter(pk=self.pk).update(user_id=user.pk)
+        owner.user = user
+        return user
+
+    def deactivate_service_user(self) -> None:
+        """Switch the account off but keep it, so old records still name it."""
+        owner: Any = self
+        if owner.user_id is not None:
+            with system_context(reason="iam.service_account"):
+                get_user_model().objects.get(pk=owner.user_id).deactivate_service()
+
+
 class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDataModel, concrete=True):
     """The site's user."""
 
@@ -235,6 +285,10 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
                 condition=Q(kind=UserKind.PERSON) & ~Q(email=""),
                 name="iam_user_person_email_unique",
                 violation_error_message="An account with this email already exists.",
+            ),
+            models.CheckConstraint(
+                condition=~Q(kind=UserKind.SERVICE) | Q(password__startswith=UNUSABLE_PASSWORD_PREFIX),
+                name="iam_user_service_has_no_password",
             ),
         ]
 
@@ -388,6 +442,13 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         return (
             rebac_backend().check_access(subject=to_subject_ref(self), action="member", resource=admin_role()).allowed
         )
+
+    def deactivate_service(self) -> None:
+        if self.kind != UserKind.SERVICE:
+            raise ValidationError("Only service accounts are switched off by their owner.")
+        if self.is_active:
+            self.is_active = False
+            self.save(update_fields=["is_active", "updated_at"])
 
     def get_full_name(self) -> str:
         return f"{self.first_name} {self.last_name}".strip()
