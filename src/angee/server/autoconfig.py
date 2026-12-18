@@ -10,4 +10,7 @@ SETTINGS = {
         "django.middleware.common.CommonMiddleware",
         "django.middleware.csp.ContentSecurityPolicyMiddleware",
     ],
+    # Enabled addons append dotted command-context factories; see ``angee.server.management``.
+    "ANGEE_SERVER_COMMAND_CONTEXT": [],
 }
+
