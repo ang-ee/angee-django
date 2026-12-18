@@ -144,7 +144,7 @@ Checks and choices project that same mapping, without a registry-of-registries. 
 policy and GraphQL adaptation compose through `angee.graphql.impl`. Python entry points were
 evaluated and rejected because composition facts belong to project settings,
 not package metadata.
-Callable settings belong to [`angee.base.conf`](../src/angee/base/conf/__init__.py).
+Callable settings are dotted paths the owning addon imports with Django's `import_string`.
 Addons own [validation and invocation](backend/guidelines.md#rules).
 Resource sources and trigger sources are implementation class registries,
 not caller-maintained loaders.

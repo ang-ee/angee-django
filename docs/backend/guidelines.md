@@ -612,12 +612,8 @@ Use these owners instead of maintaining another contract in an addon:
   [`addon_contribution`](../../src/angee/base/addons.py) instead of probing
   module attributes through runtime Protocols.
 - **Callable settings are separate from keyed registries.** The owning addon
-  uses [`angee.base.conf`](../../src/angee/base/conf/__init__.py) to resolve a single
-  dotted string with `get_callable` or an ordered list or tuple with `get_callables`.
-  An absent setting contributes no provider. An empty string disables a single
-  provider. Register `check_callable_settings` with Django for the addon's
-  `single` and `multiple` setting names. Checks import providers without calling
-  them. The addon owns invocation and decides how to use the results.
+  resolves its dotted paths with Django's `import_string` and owns invocation; a
+  bad path fails loudly when it is imported (e.g. `ANGEE_SERVER_COMMAND_CONTEXT`).
 - Cross-addon dependencies are one-way (e.g. `integrate → iam`, never the
   reverse); reject a bridge/diamond addon that would couple both ways.
 - GraphQL authoring is native Strawberry. Addons expose a `schemas` mapping in
@@ -2505,7 +2501,7 @@ working directory, and use Python settings only for facts that need Python.
 Follow [settings bootstrap](../composer.md#settings-bootstrap) and
 [autoconfig](../composer.md#autoconfig) for the current loading and merge owners.
 `django_compose.conf.configure` owns settings order and the immutable snapshot.
-[`angee.base.conf.configure`](../../src/angee/base/conf/__init__.py) loads
+[`angee.base.conf.configure`](../../src/angee/base/conf.py) loads
 bounded source/deployment overlays before delegating once. The compiler owns
 native migration mappings and verified serving output. An enclosing stack never
 silently supplies settings to a nested project.

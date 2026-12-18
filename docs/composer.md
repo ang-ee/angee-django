@@ -13,7 +13,7 @@ the linked source and the installed `django_compose` modules.
 1. **Install distributions.** Native `uv sync --locked` resolves project and
    per-addon requirements. `uv build` builds archives. Neither composes a host.
 2. **Load authored settings.** The project's `settings.py` calls
-   [`angee.base.conf.configure`](../src/angee/base/conf/__init__.py).
+   [`angee.base.conf.configure`](../src/angee/base/conf.py).
    It loads deployment inputs and delegates once to `django_compose.conf.configure`.
    The compiler derives the enabled closure from the project's `INSTALLED_APPS`.
 3. **Compose explicitly.** The rendered `manage.py` calls
@@ -59,7 +59,7 @@ Custom integrations consume `django_compose.components` and
 |---|---|
 | Distribution requirements, entry points, editable installs and locks | Native Python metadata, uv and Hatchling |
 | Component providers, requirement closure and Django app identity | `django_compose.components` and Django `AppConfig` |
-| Deployment YAML, `.env`, service URLs and Angee defaults | [`angee.base.conf`](../src/angee/base/conf/__init__.py) and [`base.autoconfig`](../src/angee/base/autoconfig.py) |
+| Deployment YAML, `.env` and Angee defaults | [`angee.base.conf`](../src/angee/base/conf.py) and [`base.autoconfig`](../src/angee/base/autoconfig.py) |
 | Settings merge, structural provenance and immutable snapshot | `django_compose.conf` and `django_compose.snapshot` |
 | Angee package data and optional modules | [`angee.base.addons`](../src/angee/base/addons.py) reads packaged `[tool.angee.*]` tables through the native installed index and discovers optional addon modules; capability owners interpret their declarations |
 | Source declarations, model composition and collision checks | `django_compose.models.Composable`, `model_composition`, and Django |
@@ -159,7 +159,7 @@ starts. Messaging's [mailers](../src/angee/messaging/README.md#mailers) are the 
 An addon contributes its own implementation registry entries and callable
 settings. Project roots and generated-output identity stay with the host.
 Each capability registers its own checks and invokes its providers.
-[`angee.base.conf`](../src/angee/base/conf/__init__.py) resolves the dotted paths.
+The owning addon resolves the dotted paths with Django's `import_string`.
 Bare source-model tests use ordinary Django settings with explicit registry inputs.
 
 ## Runtime Build And Import
