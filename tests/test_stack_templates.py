@@ -2957,15 +2957,15 @@ def test_first_admin_and_authored_history_follow_their_wrapper_flags() -> None:
     for stack in (staging, local, _render_dev_stack(), _render_dev_docker_stack()):
         assert stack["secrets"]["admin-password"] == {"generated": True, "length": 32}
         env = stack["jobs"]["provision"]["env"]
-        assert env["YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_USERNAME"] == "admin"
-        assert env["YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_EMAIL"] == "admin@example.com"
-        assert env["YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_PASSWORD"] == "${secret.admin-password}"
+        assert env["DJANGO_SUPERUSER_USERNAME"] == "admin"
+        assert env["DJANGO_SUPERUSER_EMAIL"] == "admin@example.com"
+        assert env["DJANGO_SUPERUSER_PASSWORD"] == "${secret.admin-password}"
     renamed = _render_dev_stack(admin_username="root", admin_email="root@example.test")["jobs"]["provision"]["env"]
-    assert renamed["YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_USERNAME"] == "root"
-    assert renamed["YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_EMAIL"] == "root@example.test"
+    assert renamed["DJANGO_SUPERUSER_USERNAME"] == "root"
+    assert renamed["DJANGO_SUPERUSER_EMAIL"] == "root@example.test"
     # Only provision receives the bootstrap values.
     dev = _render_dev_stack()
-    assert {name for name, env in _env_nodes(dev, "YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_PASSWORD").items()} == {"provision"}
+    assert {name for name, env in _env_nodes(dev, "DJANGO_SUPERUSER_PASSWORD").items()} == {"provision"}
 
     # Dev and staging author the history provision then checks with one job, after compose and
     # before provision: it adopts a database whose history has no files, then writes every pending

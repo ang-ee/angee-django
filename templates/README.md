@@ -436,8 +436,8 @@ install it through the stack's dependency workflow, and enable its app in
 > `framework=baked` runs the code-baked `ghcr.io/ang-ee/django-angee` runtime image
 > instead. It runs on `pgvector/pgvector:pg17`, drives first start through a
 > provision job running
-> `manage.py angee provision --after-if-installed bootstrap_admin` (which creates
-> the generated `admin` user when IAM is installed), and serves the built SPA through
+> `manage.py provision` (which creates the first `admin` user when IAM is
+> installed and the site has no admin), and serves the built SPA through
 > Caddy. The operator's template-chain resolver renders the project host and stack
 > overlay in one command.
 

@@ -1,0 +1,18 @@
+# IAM pilot lint rules, on top of the repo's own ruff config.
+extend = "../../pyproject.toml"
+[lint]
+extend-select = ["DJ","B","SIM","C90","PIE","PERF","RET","PLC0415","PLR0913","PLR0917","S610","S611","TID251","ERA"]
+[lint.mccabe]
+max-complexity = 10
+[lint.flake8-tidy-imports.banned-api]
+"django.db.connection".msg = "Raw SQL belongs in a QuerySet or Manager method."
+"django.db.models.signals".msg = "Prefer save() or Manager methods; signals.py is the one exception."
+"django.dispatch.receiver".msg = "Prefer save() or Manager methods; signals.py is the one exception."
+"django.forms".msg = "No forms.py: input shaping lives in the GraphQL mutation, invariants in DB constraints."
+[lint.per-file-ignores]
+"**/signals.py" = ["TID251"]
+"**/tests/**" = ["PLR0913","PLR0917","C90","PLC0415"]
+[lint.isort]
+# VS Code runs ruff from the IAM folder, where the repo's relative `src` paths
+# don't resolve. Name our own package so imports sort the same everywhere.
+known-first-party = ["angee"]
