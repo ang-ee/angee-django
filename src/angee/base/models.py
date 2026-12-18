@@ -6,7 +6,9 @@ from typing import Any, ClassVar, Self
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.db import models
+from django.utils import timezone
 from django_compose.models import Composable
 from rebac import (
     PermissionDenied,
@@ -21,7 +23,7 @@ from rebac import (
 )
 
 from angee.base.fields import SqidField
-from angee.base.managers import AngeeManager
+from angee.base.managers import AngeeManager, TrashManager
 
 
 class TimestampMixin(models.Model):
@@ -174,3 +176,60 @@ class SharingMixin(models.Model):
         if not self.has_access("share"):
             raise PermissionDenied("Share access to the record is required to change who it is shared with.")
         return RelationshipTuple(resource=to_object_ref(self), relation=relation, subject=to_subject_ref(subject))
+
+
+class ArchiveMixin(models.Model):
+    """Let a record be archived: kept and readable, but hidden from default lists.
+
+    The model's queryset inherits ``ArchiveQuerySet`` for ``archived()`` and
+    ``unarchived()``. Archiving is an ordinary field write, unlike trash.
+    """
+
+    is_archived = models.BooleanField(default=False, db_index=True)
+
+    class Meta:
+        abstract = True
+
+
+class TrashMixin(models.Model):
+    """Let a record be moved to the trash and restored, instead of deleted.
+
+    ``objects`` leaves trashed rows out; ``objects.trashed()`` and
+    ``objects.including_trashed()`` reach them. Both verbs need ``delete`` on
+    the record, and ``write`` as any save does. List this mixin before
+    ``AngeeModel`` so its manager is the default one.
+    """
+
+    is_trashed = models.BooleanField(default=False, db_index=True, editable=False)
+    trashed_at = models.DateTimeField(null=True, blank=True, editable=False)
+    trashed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, editable=False, on_delete=models.SET_NULL, related_name="+",
+    )
+    trash_reason = models.TextField(blank=True, default="", editable=False)
+
+    objects: ClassVar[TrashManager[Self]] = TrashManager()
+
+    class Meta:
+        abstract = True
+
+    def trash(self, *, reason: str = "") -> None:
+        """Move this record to the trash, recording who did it, when and why."""
+
+        self._set_trashed(True, reason)
+
+    def restore(self) -> None:
+        """Take this record out of the trash and clear its trash stamps."""
+
+        self._set_trashed(False, "")
+
+    def _set_trashed(self, trashed: bool, reason: str) -> None:
+        if self.is_trashed == trashed:
+            state = "already in" if trashed else "not in"
+            raise ValidationError(f"This {self._meta.verbose_name} is {state} the trash.")
+        if not self.has_access("delete"):
+            raise PermissionDenied("Delete access to the record is required to trash or restore it.")
+        self.is_trashed = trashed
+        self.trashed_at = timezone.now() if trashed else None
+        self.trashed_by_id = self.acting_user_id() if trashed else None
+        self.trash_reason = reason
+        self.save(update_fields={"is_trashed", "trashed_at", "trashed_by", "trash_reason"})

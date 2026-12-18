@@ -1,4 +1,4 @@
-"""The queryset every Angee record shares."""
+"""The queryset every Angee record shares, and the scopes of its opt-in mixins."""
 
 from __future__ import annotations
 
@@ -15,3 +15,23 @@ class AngeeQuerySet[T: models.Model](RebacQuerySet[T]):
         """Narrow to the row a public id names. An unknown id matches no row."""
 
         return self.filter(sqid=public_id)
+
+
+class ArchiveQuerySet[T: models.Model](AngeeQuerySet[T]):
+    """Scopes for ``ArchiveMixin`` models."""
+
+    def archived(self) -> Self:
+        return self.filter(is_archived=True)
+
+    def unarchived(self) -> Self:
+        return self.filter(is_archived=False)
+
+
+class TrashQuerySet[T: models.Model](AngeeQuerySet[T]):
+    """Scopes for ``TrashMixin`` models."""
+
+    def trashed(self) -> Self:
+        return self.filter(is_trashed=True)
+
+    def untrashed(self) -> Self:
+        return self.filter(is_trashed=False)

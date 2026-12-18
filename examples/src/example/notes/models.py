@@ -8,10 +8,10 @@ from django.core.exceptions import ValidationError
 from django.db import models, transaction
 
 from angee.base.fields import StateField
-from angee.base.models import AngeeDataModel, AuditMixin, OwnerMixin, SharingMixin
+from angee.base.models import AngeeDataModel, AuditMixin, OwnerMixin, SharingMixin, TrashMixin
 
 
-class Note(OwnerMixin, AuditMixin, SharingMixin, AngeeDataModel, concrete=True):
+class Note(TrashMixin, OwnerMixin, AuditMixin, SharingMixin, AngeeDataModel, concrete=True):
     """A short note used to exercise backend composition."""
 
     sqid_prefix = "nte_"

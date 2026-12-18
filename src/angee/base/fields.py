@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from django.apps import apps
+from django.core.exceptions import ValidationError
+from django.core.validators import RegexValidator
 from django.db import models
 from django_choices_field import TextChoicesField
 from django_sqids import SqidsField
@@ -40,3 +43,45 @@ class StateField(TextChoicesField):
     def __init__(self, *, choices_enum: type[models.TextChoices] | None = None, **kwargs: Any) -> None:
         kwargs.setdefault("db_index", True)
         super().__init__(choices_enum=choices_enum, **kwargs)
+
+
+class ColorField(models.CharField):
+    """A colour stored as ``#rrggbb``. Blank means no colour."""
+
+    default_validators = (RegexValidator(r"^#[0-9a-fA-F]{6}$", "Enter a colour as #rrggbb."),)
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("max_length", 7)
+        super().__init__(*args, **kwargs)
+
+
+class ModelLabelField(models.CharField):
+    """The name of an installed model, stored as Django's ``app_label.ModelName``.
+
+    Any spelling Django accepts (``"notes.note"``) is stored in the one
+    canonical form (``"notes.Note"``); a name no installed model has is refused.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("max_length", 100)
+        super().__init__(*args, **kwargs)
+
+    @staticmethod
+    def get_model(label: str) -> type[models.Model]:
+        """Return the installed model a label names, or raise ``ValidationError``."""
+
+        try:
+            return apps.get_model(label)
+        except (LookupError, ValueError) as error:
+            raise ValidationError(f"Unknown model label {label!r}.") from error
+
+    def to_python(self, value: Any) -> Any:
+        value = super().to_python(value)
+        return self.get_model(value)._meta.label if value else value
+
+    def pre_save(self, model_instance: models.Model, add: bool) -> Any:
+        """Store the canonical label even when the caller skipped validation."""
+
+        value = self.to_python(super().pre_save(model_instance, add))
+        setattr(model_instance, self.attname, value)
+        return value
