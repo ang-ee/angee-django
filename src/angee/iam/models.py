@@ -219,6 +219,12 @@ class UserManager(AngeeManager.from_queryset(UserQuerySet), DjangoUserManager):
         pk = model_for_resource_type(ref.subject_type).pk_from_public_id(ref.subject_id)
         return SubjectRef.of(ref.subject_type, str(pk), ref.optional_relation) if pk is not None else None
 
+    def public_subject(self, ref: SubjectRef) -> SubjectRef:
+        """The client form of a SUBJECT_KINDS ref: the model's public id in place of the primary key."""
+        model = model_for_resource_type(ref.subject_type)
+        row = model(pk=model._meta.pk.to_python(ref.subject_id))
+        return SubjectRef.of(ref.subject_type, row.public_id, ref.optional_relation)
+
     @staticmethod
     def _names_by_id(rows: models.QuerySet[Any], refs: dict[str, SubjectRef], subject_type: str) -> dict[str, str]:
         ids = [ref.subject_id for ref in refs.values() if ref.subject_type == subject_type]
