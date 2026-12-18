@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
 from functools import partial
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import strawberry
 import strawberry_django
@@ -14,16 +15,53 @@ from django.core.exceptions import ValidationError
 from django.views.decorators.debug import sensitive_variables
 from rebac import SubjectRef, current_actor, roles, system_context, to_subject_ref
 from strawberry import auto
+from strawberry.extensions import SchemaExtension
 from strawberry.scalars import JSON
+from strawberry.types.graphql import OperationType
 from strawberry_django.auth.utils import get_current_user
 from strawberry_django.permissions import IsAuthenticated
 from strawberry_django.utils.requests import get_request
 
+from angee.base.exceptions import DomainError
 from angee.graphql.data.hasura import hasura_model_resource
 from angee.graphql.node import AngeeNode
 
+if TYPE_CHECKING:
+    from angee.iam.middleware import ViewAs
+
 User = cast(type[Any], get_user_model())
 Group = cast(type[Any], apps.get_model("iam", "Group"))
+
+
+class ViewAsReadOnly(DomainError):
+    """A preview accepts queries only."""
+
+    code = "VIEW_AS_READ_ONLY"
+
+
+class ViewAsReadOnlyExtension(SchemaExtension):
+    """Reject non-query documents before execution, including HTTP subscriptions."""
+
+    def on_parse(self) -> Iterator[None]:
+        yield
+        context = self.execution_context.context
+        # Strawberry permits mapping contexts and custom objects carrying request.
+        request = context.get("request") if isinstance(context, Mapping) else getattr(context, "request", None)
+        preview: ViewAs | None = getattr(request, "view_as", None)
+        if preview is None or self.execution_context.graphql_document is None:
+            return
+        try:
+            operation = self.execution_context.operation_type
+        except RuntimeError:
+            # Strawberry owns missing/ambiguous operation selection and its 400.
+            return
+        preview.operations.append(self.execution_context.operation_name or operation.value)
+        if operation is not OperationType.QUERY:
+            raise ViewAsReadOnly()
+
+
+def _view_as(info: strawberry.Info) -> ViewAs | None:
+    return getattr(get_request(info), "view_as", None)
 
 
 @strawberry_django.type(User)
@@ -37,8 +75,8 @@ class CurrentUserType(AngeeNode):
     preferences: JSON
 
     @strawberry_django.field(only=["password"])
-    def has_usable_password(self) -> bool:
-        return cast(Any, self).has_usable_password()
+    def has_usable_password(self, info: strawberry.Info) -> bool | None:
+        return None if _view_as(info) else cast(Any, self).has_usable_password()
 
     @strawberry.field
     def role_refs(self) -> list[str]:
@@ -156,9 +194,19 @@ class IAMPeopleQuery:
 
 @strawberry.type
 class IAMViewAsQuery:
-    @strawberry_django.field(extensions=[IsAuthenticated()])
+    @strawberry.field
+    def real_user(self, info: strawberry.Info) -> CurrentUserType | None:
+        """The admin behind a preview; `current_user` is the person they view as."""
+        view_as = _view_as(info)
+        return cast(CurrentUserType, view_as.real_user) if view_as else None
+
+    @strawberry.field
     def viewable_people(self, info: strawberry.Info) -> list[ViewablePersonType]:
-        return cast(list[ViewablePersonType], list(User.objects.viewable_by(get_current_user(info))))
+        view_as = _view_as(info)
+        viewer = view_as.real_user if view_as else get_current_user(info)
+        if not viewer.is_authenticated:
+            return []
+        return cast(list[ViewablePersonType], list(User.objects.viewable_by(viewer)))
 
 
 @strawberry.type
@@ -306,6 +354,7 @@ schemas = {
         "query": [IAMQuery],
         "mutation": [IAMSessionMutation],
         "types": [CurrentUserType],
+        "extensions": [ViewAsReadOnlyExtension],
     },
     "console": {
         "query": [IAMQuery, IAMPeopleQuery, IAMViewAsQuery, _USER_RESOURCE.query, _GROUP_RESOURCE.query],
@@ -325,5 +374,6 @@ schemas = {
             *_USER_RESOURCE.types,
             *_GROUP_RESOURCE.types,
         ],
+        "extensions": [ViewAsReadOnlyExtension],
     },
 }
