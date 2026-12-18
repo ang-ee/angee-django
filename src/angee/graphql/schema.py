@@ -19,6 +19,7 @@ from django.utils.module_loading import module_has_submodule
 from django_compose.components import installed_components
 from strawberry.tools import merge_types
 from strawberry.types import ExecutionContext
+from strawberry_django_hasura import hasura_config
 
 from angee.base.exceptions import DomainError
 from graphql import GraphQLError
@@ -55,4 +56,5 @@ def build_schema(name: str) -> strawberry.Schema:
         mutation=merge_types("Mutation", tuple(parts["mutation"])) if parts["mutation"] else None,
         types=parts["types"],
         extensions=parts["extensions"],
+        config=hasura_config(),
     )
