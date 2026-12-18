@@ -15,5 +15,5 @@ def index(request: HttpRequest) -> FileResponse:
 
 urlpatterns = [
     path("", index),
-    path("", include("angee.graphql.urls")),
+    path("graphql/", include("angee.graphql.urls")),
 ]

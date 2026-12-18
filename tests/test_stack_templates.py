@@ -2289,7 +2289,7 @@ def test_process_render_is_development_even_when_serve_validator_is_bypassed() -
     )
 
 
-@pytest.mark.parametrize("application", ("angee.server.application", "custom.asgi.application"))
+@pytest.mark.parametrize("application", ("angee.server.asgi.application", "custom.asgi.application"))
 def test_production_serve_workers_use_configured_app_cpu_count_and_reject_one(
     monkeypatch: pytest.MonkeyPatch, settings: Any, application: str,
 ) -> None:

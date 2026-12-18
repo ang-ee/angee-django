@@ -135,7 +135,6 @@ dev = [
     "html5lib>=1.1,<2",
     "import-linter>=2.1",
     "psycopg[binary,pool]>=3.2",
-    "angee-server[profiling]==3.0.0",
     "pytest-randomly>=3.16",
     "vulture>=2.16",
     "example-notes==3.0.0",

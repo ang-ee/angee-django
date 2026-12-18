@@ -187,7 +187,7 @@ runs the autoreloading ASGI `runserver` and Vite HMR. Its single process
 serializes synchronous GraphQL requests, so local page-burst timings do not
 represent production concurrency.
 Instances keep their built SPA and single uvicorn worker in development.
-Production uses `manage.py serve` to run the configured `angee.server.application`
+Production uses `manage.py serve` to run the configured `angee.server.asgi.application`
 under uvicorn without autoreload. GraphQL's ready-phase `SchemaIntegration` emits
 SDL during compose; `schema --check` is read-only. Serving children consume verified output
 without regenerating artifacts. Development composition runs in the native

@@ -326,16 +326,12 @@ web, GraphQL or MCP declares it through native requirements. Model-only projects
 need no HTTP server. Ordinary Django URL settings remain valid.
 
 [`angee.server.urls`](../src/angee/server/urls.py) is the default `ROOT_URLCONF`:
-its readiness route, django-silk's UI under `profiling/` with Django's
-DEBUG-only static view when the project roots `silk`, then each enabled addon's
-`urls` module through Django's `include()`, in
-installed app order; an addon's `app_name` selects its namespace. The registered
-`angee.server.E001` check reports identical native matching chains;
-`angee.server.E002` refuses silk with `DEBUG` off unless
-`ANGEE_PROFILING_ALLOW_PRODUCTION` is true.
-The first ASGI call into [`angee.server.application`](../src/angee/server/__init__.py)
-loads [`angee.server.asgi`](../src/angee/server/asgi.py) once, off the event loop,
-so its Django setup and the addon contributions it reads may use the database.
+its readiness route, then each enabled addon's `urls` module through Django's
+`include()` under the addon's app label (`storage/`, `graphql/`). Django keeps app
+labels unique, so two addons cannot claim the same prefix. An addon's `app_name`
+selects its namespace.
+[`angee.server.asgi.application`](../src/angee/server/asgi.py) sets Django up
+when imported, so addon contributions must not read the database while being built.
 After Django setup, it serves
 Django's `ASGIHandler` with the `http_mounts` and `lifespans` contributions and
 the `protocols()` mapping of enabled addons' `asgi` modules, rejects mount and
