@@ -24,9 +24,11 @@ from django.core.asgi import get_asgi_application
 from django.core.exceptions import ImproperlyConfigured
 
 from angee.base.addons import addon_contribution, addon_modules
+from angee.server.signals import connect_web_statement_timeout
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "settings")
 django_application = cast(ASGI3Application, get_asgi_application())
+connect_web_statement_timeout()
 
 type _Lifespan = Callable[[], AbstractAsyncContextManager[object]]
 

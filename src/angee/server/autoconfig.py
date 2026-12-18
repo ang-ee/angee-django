@@ -16,6 +16,7 @@ SETTINGS = {
         "django.middleware.common.CommonMiddleware",
         "django.middleware.csp.ContentSecurityPolicyMiddleware",
     ],
+    "ANGEE_WEB_STATEMENT_TIMEOUT": 60,
     # Enabled addons append dotted command-context factories; see ``angee.server.management``.
     "ANGEE_SERVER_COMMAND_CONTEXT": [],
 }

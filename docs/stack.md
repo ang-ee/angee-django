@@ -84,7 +84,7 @@ into a remote permission store.
 | django-yamlconf | Native YAML overlays, merge syntax and source provenance | `angee.base.conf` loads bounded authored/deployment settings; `django_compose.conf` composes ordered app contributions and owns strict error handling without losing structural provenance |
 | django-environ | Typed boot environment access and URL parsers | `angee.base.conf` reads Angee deployment env vars and honors the standard service URLs a deployment injects — `DATABASE_URL`→`DATABASES`, `CACHE_URL`→`CACHES` — override-safe (an explicit project setting wins), falling back to the SQLite/Django floor when unset. |
 | psycopg pool | Bounded PostgreSQL connections per process through Django's native `OPTIONS.pool` | `angee.base.conf` maps `ANGEE_DB_POOL`, `ANGEE_DB_POOL_MIN_SIZE`, `ANGEE_DB_POOL_MAX_SIZE`, and `ANGEE_DB_POOL_TIMEOUT` into the PostgreSQL database config when enabled. The stack template enables it only for production Django workers; Celery and management jobs keep Django's short-lived connection default. |
-| psycopg prepared statements | Statements a PostgreSQL connection prepares and plans once, through Django's native `server_side_binding` and `prepare_threshold` options, and psycopg's per-connection cap on them | `angee.base.conf` sets both options on a PostgreSQL `DATABASE_URL` when `ANGEE_DB_PREPARED_STATEMENTS` is on (off by default) and refuses a URL that names them; the ASGI server applies `ANGEE_DB_PREPARED_STATEMENTS_MAX` to each connection it opens. [Prepared statements](#prepared-statements) says when it pays, what it costs and where it must stay off. |
+| psycopg prepared statements | Statements a PostgreSQL connection prepares and plans once, through Django's native `server_side_binding` and `prepare_threshold` options | `angee.base.conf` sets both options on a PostgreSQL `DATABASE_URL` when `ANGEE_DB_PREPARED_STATEMENTS` is on (off by default) and refuses a URL that names them. [Prepared statements](#prepared-statements) says when it pays, what it costs and where it must stay off. |
 | sentry-sdk >= 2.71 | Error and event transport; its Django, Celery and logging integrations; `SENTRY_DSN` / `SENTRY_ENVIRONMENT` / `SENTRY_RELEASE` read from the environment | [`angee.base.conf`](../src/angee/base/conf/__init__.py) starts it when `SENTRY_DSN` is set (stack input `sentry_dsn`), after addon settings compose or before a composition failure propagates. Initialization disables default PII, frame-local variables and request-body capture. GraphQL's [autoconfig](../src/angee/graphql/autoconfig.py) excludes native Strawberry HTTP error capture through `SENTRY_DISABLED_INTEGRATIONS`, and [`AngeeSchema`](../src/angee/graphql/schema.py) writes nothing to Strawberry's `strawberry.execution` logger. Unexpected resolver errors arrive once through the logging integration as the schema sanitizer's record (class, path, frames; no exception value, request text or variable) |
 | django-silk >= 5.6, < 6 | Live request recording: headers, bodies, responses, each ORM statement with its traceback and timing, optional cProfile profiling, and the inspection UI; its own middleware, models, migrations and `SILKY_*` settings | Opt-in at the [server](../src/angee/server/autoconfig.py): the `profiling` extra installs it and a project roots `silk` in `INSTALLED_APPS`. The server then prepends silk's middleware, mounts its UI at `profiling/` (assets through Django's DEBUG-only static view) for actors the `ANGEE_PROFILING_PERMISSION` hook admits (IAM contributes platform admins) and refuses it with `DEBUG` off unless `ANGEE_PROFILING_ALLOW_PRODUCTION` is true (`angee.server.E002`). Off by default: no app, middleware, route or tables |
 | django-anymail | Vendor-neutral Django email backend API across transactional ESPs, plus the deterministic test backend | `angee.messaging` renders outbound `Message` parts and envelopes into `AnymailMessage` and delivers them through the one mailer a deployment names `MAILERS["transport"]` (an Anymail ESP backend with `ANYMAIL`/`ANYMAIL_*` settings, or Django's SMTP backend); Django's default mailer is messaging's system mailer, which records each email Django sends on the system channel as system mail. An unconfigured stack declines delivery without touching Django's implicit localhost SMTP backend |
@@ -310,17 +310,14 @@ a project-defined `DATABASES` takes precedence. While it is off, the URL builds 
 what django-environ parses, with `-c jit=off` before its libpq `options`.
 
 **It pays only while each connection's working set stays under its cap.**
-`ANGEE_DB_PREPARED_STATEMENTS_MAX` (default 100, psycopg's own) is each connection's
-`prepared_max` in psycopg, which enforces it only when the connection runs a statement
+psycopg's `prepared_max` (100) is each connection's cap, which psycopg enforces only when the connection runs a statement
 new to it: it then drops the least recently used prepared statement past the cap, one for
 each new statement. A statement prepared on its second execution is added without
 dropping any, so the cap is not a hard bound and a connection can hold up to twice as
 many. psycopg also remembers only a cap's worth of statements it has run once; one pushed
 out of that list before its second execution starts over, so above the cap only the
-statements a session repeats most are prepared, and the gain shrinks to theirs. The
-ASGI server applies the cap to every connection it opens, pooled or not, and stops at
-boot on a value that is not a whole number of at least 1; processes that do not serve
-HTTP (Celery workers, `migrate`, other commands) keep psycopg's 100. Statement text
+statements a session repeats most are prepared, and the gain shrinks to theirs.
+Statement text
 differs between actors with different grant profiles, so the working set grows with the
 number of such actors a connection serves.
 
@@ -341,10 +338,9 @@ generic plan once chosen, in the backend process of its connection for as long a
 stays prepared, so each connection holds the trees and plans of its working set, up to
 twice its cap. Both grow with the statement, and a permission-scoped read is wide. The
 bound is
-**`serve_workers × db_pool_max_size × 2 × ANGEE_DB_PREPARED_STATEMENTS_MAX × statement size`**:
+**`serve_workers × db_pool_max_size × 2 × 100 × statement size`**:
 every pooled connection of every web worker can hold twice the cap of statements, though
-a connection normally holds only what its working set needs. Raising the cap, the pool or
-the worker count raises the bound in proportion; measure the backends' memory on the host
+a connection normally holds only what its working set needs. Raising the pool or the worker count raises the bound in proportion; measure the backends' memory on the host
 before raising any of them.
 
 **Schema changes need the operator's chained restart.** A migration that changes the
