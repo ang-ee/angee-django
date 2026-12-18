@@ -12,26 +12,18 @@ from django.contrib.auth import logout as auth_logout
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.views.decorators.debug import sensitive_variables
-from rebac import current_actor, roles, system_context, to_subject_ref
+from rebac import SubjectRef, current_actor, roles, system_context, to_subject_ref
 from strawberry import auto
 from strawberry.scalars import JSON
 from strawberry_django.auth.utils import get_current_user
+from strawberry_django.permissions import IsAuthenticated
 from strawberry_django.utils.requests import get_request
 
-from angee.base.identity import canonical_subject_ref, public_subject_ref
-from angee.graphql.actions import ActionResult, action_guard, authorized_permission_target, session_user
 from angee.graphql.data.hasura import hasura_model_resource
-from angee.graphql.ids import PublicID, require_instance_for_id
 from angee.graphql.node import AngeeNode
-from angee.graphql.view_as import ViewAs
 
 User = cast(type[Any], get_user_model())
 Group = cast(type[Any], apps.get_model("iam", "Group"))
-
-
-def _view_as(info: strawberry.Info) -> ViewAs | None:
-    """Who is really signed in and whom they view as, or None outside a preview."""
-    return ViewAs.bound_to(get_request(info))
 
 
 @strawberry_django.type(User)
@@ -45,8 +37,8 @@ class CurrentUserType(AngeeNode):
     preferences: JSON
 
     @strawberry_django.field(only=["password"])
-    def has_usable_password(self, info: strawberry.Info) -> bool | None:
-        return None if _view_as(info) else cast(Any, self).has_usable_password()
+    def has_usable_password(self) -> bool:
+        return cast(Any, self).has_usable_password()
 
     @strawberry.field
     def role_refs(self) -> list[str]:
@@ -66,7 +58,7 @@ class ViewablePersonType(AngeeNode):
 
 
 def _public_subject(row: Any) -> str:
-    return str(public_subject_ref(to_subject_ref(row)))
+    return str(SubjectRef.of(to_subject_ref(row).subject_type, row.public_id))
 
 
 @sensitive_variables("password")
@@ -151,32 +143,22 @@ class SubjectLabel:
 
 @strawberry.type
 class IAMPeopleQuery:
-    @strawberry.field
+    @strawberry_django.field(extensions=[IsAuthenticated()])
     def colleagues(self, info: strawberry.Info, limit: int = 20) -> list[UserType]:
-        people = User.objects.colleagues_of(session_user(info))[: max(1, min(limit, 100))]
+        people = User.objects.colleagues_of(get_current_user(info))[: max(1, min(limit, 100))]
         return cast(list[UserType], list(people))
 
-    @strawberry.field
+    @strawberry_django.field(extensions=[IsAuthenticated()])
     def iam_assignment_subject_labels(self, info: strawberry.Info, subjects: list[str]) -> list[SubjectLabel]:
-        labels = User.objects.subject_labels(session_user(info), subjects)
+        labels = User.objects.subject_labels(get_current_user(info), subjects)
         return [SubjectLabel(subject=subject, label=label) for subject, label in labels.items()]
 
 
 @strawberry.type
 class IAMViewAsQuery:
-    @strawberry.field
-    def real_user(self, info: strawberry.Info) -> CurrentUserType | None:
-        """The admin behind a preview; `current_user` is the person they view as."""
-        view_as = _view_as(info)
-        return cast(CurrentUserType, view_as.real_user) if view_as else None
-
-    @strawberry.field
+    @strawberry_django.field(extensions=[IsAuthenticated()])
     def viewable_people(self, info: strawberry.Info) -> list[ViewablePersonType]:
-        view_as = _view_as(info)
-        viewer = view_as.real_user if view_as else get_current_user(info)
-        if not viewer.is_authenticated:
-            return []
-        return cast(list[ViewablePersonType], list(User.objects.viewable_by(viewer)))
+        return cast(list[ViewablePersonType], list(User.objects.viewable_by(get_current_user(info))))
 
 
 @strawberry.type
@@ -204,19 +186,18 @@ class IAMSessionMutation:
         auth_logout(get_request(info))
         return True
 
-    @strawberry.mutation
+    @strawberry_django.mutation(extensions=[IsAuthenticated()])
     def update_preferences(self, info: strawberry.Info, preferences: JSON) -> CurrentUserType:
-        user = session_user(info)
+        user = get_current_user(info)
         if not isinstance(preferences, dict):
             raise ValidationError({"preferences": "Preferences must be a JSON object."})
         user.update_preferences(preferences)
         return cast(CurrentUserType, user)
 
-    @strawberry.mutation
-    @action_guard("Changing the password failed.")
+    @strawberry_django.mutation(extensions=[IsAuthenticated()])
     @sensitive_variables("current_password", "new_password")
-    def change_password(self, info: strawberry.Info, current_password: str, new_password: str) -> ActionResult:
-        user, request = session_user(info), get_request(info)
+    def change_password(self, info: strawberry.Info, current_password: str, new_password: str) -> bool:
+        user, request = get_current_user(info), get_request(info)
         if not user.has_usable_password():
             raise ValidationError({"current_password": "This account has no password; ask an admin for one."})
         with system_context(reason="iam.change_password"):
@@ -226,26 +207,26 @@ class IAMSessionMutation:
         _check_strength("new_password", new_password, user)
         user.change_password(new_password)
         update_session_auth_hash(request, user)
-        return ActionResult(ok=True, message="Password changed.")
+        return True
 
 
 def _user_pk(subject: str) -> str:
-    ref = canonical_subject_ref(subject)
-    if ref.subject_type != "auth/user" or ref.optional_relation:
-        raise ValueError("A group member is a user: auth/user:<id>.")
+    ref = User.objects.parse_subject(subject)
+    if ref is None or ref.subject_type != "auth/user":
+        raise ValidationError({"subject": "A group member is a user: auth/user:<id>."})
     return ref.subject_id
 
 
 @strawberry.type
 class IAMGroupMembershipMutation:
     @strawberry.mutation
-    def add_group_member(self, group_id: PublicID, subject: str) -> bool:
-        require_instance_for_id(Group, group_id).members.add(_user_pk(subject))
+    def add_group_member(self, group_id: strawberry.ID, subject: str) -> bool:
+        Group.objects.with_public_id(group_id).get().members.add(_user_pk(subject))
         return True
 
     @strawberry.mutation
-    def remove_group_member(self, group_id: PublicID, subject: str) -> bool:
-        require_instance_for_id(Group, group_id).members.remove(_user_pk(subject))
+    def remove_group_member(self, group_id: strawberry.ID, subject: str) -> bool:
+        Group.objects.with_public_id(group_id).get().members.remove(_user_pk(subject))
         return True
 
 
@@ -260,43 +241,39 @@ class IssuedUserPassword:
 @strawberry.type
 class IAMUserAccountMutation:
     @strawberry.mutation
-    @action_guard("Changing account access failed.")
-    def set_user_active(self, id: PublicID, active: bool, expected_revision: int) -> ActionResult:
-        require_instance_for_id(User, id).set_active(active, expected_revision=expected_revision)
-        return ActionResult(ok=True, message="Account reactivated." if active else "Account deactivated.")
+    def set_user_active(self, id: strawberry.ID, active: bool, expected_revision: int) -> UserType:
+        user = User.objects.with_public_id(id).get()
+        user.set_active(active, expected_revision=expected_revision)
+        return cast(UserType, user)
 
     @strawberry.mutation
-    @action_guard("Renaming the account failed.")
-    def rename_user(self, id: PublicID, first_name: str, last_name: str, expected_revision: int) -> ActionResult:
+    def rename_user(self, id: strawberry.ID, first_name: str, last_name: str, expected_revision: int) -> UserType:
         first_name, last_name = first_name.strip(), last_name.strip()
         if not (first_name or last_name):
             raise ValidationError({"first_name": "Enter a first or last name."})
-        user = require_instance_for_id(User, id)
+        user = User.objects.with_public_id(id).get()
         user.rename(first_name=first_name, last_name=last_name, expected_revision=expected_revision)
-        return ActionResult(ok=True, message="Account renamed.")
+        return cast(UserType, user)
 
     @strawberry.mutation
-    def issue_user_password(self, id: PublicID) -> IssuedUserPassword:
-        user = require_instance_for_id(User, id)
+    def issue_user_password(self, id: strawberry.ID) -> IssuedUserPassword:
+        user = User.objects.with_public_id(id).get()
         return IssuedUserPassword(username=user.username, password=user.issue_password())
 
     @strawberry.mutation
-    def reset_user_password(self, id: PublicID, expected_revision: int) -> IssuedUserPassword:
-        user = require_instance_for_id(User, id)
+    def reset_user_password(self, id: strawberry.ID, expected_revision: int) -> IssuedUserPassword:
+        user = User.objects.with_public_id(id).get()
         password = user.reset_password(expected_revision=expected_revision)
         return IssuedUserPassword(username=user.username, password=password)
 
     @strawberry.mutation
-    @action_guard("Setting the password failed.")
     @sensitive_variables("password")
-    def set_user_password(
-        self, info: strawberry.Info, id: PublicID, password: str, expected_revision: int
-    ) -> ActionResult:
+    def set_user_password(self, id: strawberry.ID, password: str, expected_revision: int) -> UserType:
         # Permission first: a caller without it must not learn the password rules.
-        user = authorized_permission_target(info, User, id, "set_password")
+        user = User.objects.with_action("set_password").with_public_id(id).get()
         _check_strength("password", password, user)
         user.set_account_password(password, expected_revision=expected_revision)
-        return ActionResult(ok=True, message="Password set.")
+        return cast(UserType, user)
 
 
 _USER_RESOURCE = hasura_model_resource(
@@ -306,12 +283,9 @@ _USER_RESOURCE = hasura_model_resource(
     filterable=["id", "first_name", "last_name", "is_active"],
     sortable=["first_name", "last_name"],
     aggregatable=["id"],
-    record_search_fields=("first_name", "last_name"),
     insertable=["username", "email", "first_name", "last_name", "audience"],
     updatable=["username", "email", "is_staff", "audience"],
     delete=False,
-    id_column="sqid",
-    subject_field="assignment_subject",
 )
 
 
@@ -324,8 +298,6 @@ _GROUP_RESOURCE = hasura_model_resource(
     aggregatable=["id"],
     groupable=["name"],
     writable=["name", "description"],
-    id_column="sqid",
-    subject_field="assignment_subject",
 )
 
 
