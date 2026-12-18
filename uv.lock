@@ -35,6 +35,7 @@ members = [
     "angee-extraction-proposals",
     "angee-graphql",
     "angee-iam",
+    "angee-iam-console",
     "angee-iam-integrate-oidc",
     "angee-iam-messaging",
     "angee-intake",
@@ -178,6 +179,7 @@ dependencies = [
     { name = "angee-extraction-proposals" },
     { name = "angee-graphql" },
     { name = "angee-iam" },
+    { name = "angee-iam-console" },
     { name = "angee-iam-integrate-oidc" },
     { name = "angee-iam-messaging" },
     { name = "angee-intake" },
@@ -323,6 +325,7 @@ requires-dist = [
     { name = "angee-extraction-proposals", editable = "src/angee/extraction_proposals" },
     { name = "angee-graphql", editable = "src/angee/graphql" },
     { name = "angee-iam", editable = "src/angee/iam" },
+    { name = "angee-iam-console", editable = "src/angee/iam_console" },
     { name = "angee-iam-integrate-oidc", editable = "src/angee/iam_integrate_oidc" },
     { name = "angee-iam-messaging", editable = "src/angee/iam_messaging" },
     { name = "angee-intake", editable = "src/angee/intake" },
@@ -998,12 +1001,33 @@ source = { editable = "src/angee/iam" }
 dependencies = [
     { name = "angee-base" },
     { name = "angee-graphql" },
+    { name = "angee-web" },
+    { name = "django-axes" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "angee-base", editable = "src/angee/base" },
     { name = "angee-graphql", editable = "src/angee/graphql" },
+    { name = "angee-web", editable = "src/angee/web" },
+    { name = "django-axes", specifier = ">=9.0" },
+]
+
+[[package]]
+name = "angee-iam-console"
+version = "3.0.0"
+source = { editable = "src/angee/iam_console" }
+dependencies = [
+    { name = "angee-base" },
+    { name = "angee-graphql" },
+    { name = "angee-iam" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-base", editable = "src/angee/base" },
+    { name = "angee-graphql", editable = "src/angee/graphql" },
+    { name = "angee-iam", editable = "src/angee/iam" },
 ]
 
 [[package]]
@@ -3291,6 +3315,19 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/0b/f9/7fb704db13b2de283d51f1524861e37a87d1e4c345068c90dd578047404f/django_anymail-15.2.tar.gz", hash = "sha256:65b26b1c99e6a09051b71b012ac4dfdd75a33aeb057315944dd9fb872cae57cf", size = 110533, upload-time = "2026-09-05T23:04:17.67Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/bc/5a/fe84e7afa8297f86b95b0120e3e635d045719d217fbca321cf56d363286e/django_anymail-15.2-py3-none-any.whl", hash = "sha256:866ed547e9d3110210e6fad343a2311eead55dbd4d544195fb628d06ae25d737", size = 150759, upload-time = "2026-09-05T23:04:16.007Z" },
+]
+
+[[package]]
+name = "django-axes"
+version = "9.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "asgiref" },
+    { name = "django" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/3b/31/0b17d2c059493b201ab4c2fbc914324c7411962947e9e5c532838ea4c853/django_axes-9.1.0.tar.gz", hash = "sha256:cb28091b39a5d6d291ca049f2329f06f08c70dbba78627a42b59ae1e2defb906", size = 267235, upload-time = "2026-11-22T19:07:47.602Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/35/58/6f94a0350cf0a9df9bb7288c48d446ef42e88b04f028cca29a0afe250363/django_axes-9.1.0-py3-none-any.whl", hash = "sha256:45898b0ab88b8a429d8cca0fac72fd3b000bd53989a4ee41e62fa9350fea2045", size = 79620, upload-time = "2026-11-22T19:07:45.765Z" },
 ]
 
 [[package]]
