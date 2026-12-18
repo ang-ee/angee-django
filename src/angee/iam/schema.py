@@ -94,6 +94,10 @@ class CurrentUserType(AngeeNode):
 class ViewablePersonType(AngeeNode):
     """A person in the view-as picker: id and display name only."""
 
+    @strawberry_django.field(only=["first_name", "last_name", "username"])
+    def display_name(self) -> str:
+        return str(self)
+
 
 def _public_subject(row: Any) -> str:
     return str(SubjectRef.of(to_subject_ref(row).subject_type, row.public_id))
