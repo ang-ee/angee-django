@@ -56,6 +56,7 @@ members = [
     "angee-money",
     "angee-nexus",
     "angee-operator",
+    "angee-operator-jobs",
     "angee-parties",
     "angee-parties-integrate-carddav",
     "angee-parties-integrate-hubspot",
@@ -199,6 +200,7 @@ dependencies = [
     { name = "angee-money" },
     { name = "angee-nexus" },
     { name = "angee-operator" },
+    { name = "angee-operator-jobs" },
     { name = "angee-parties" },
     { name = "angee-parties-integrate-carddav" },
     { name = "angee-parties-integrate-hubspot" },
@@ -344,6 +346,7 @@ requires-dist = [
     { name = "angee-money", editable = "src/angee/money" },
     { name = "angee-nexus", editable = "src/angee/nexus" },
     { name = "angee-operator", editable = "src/angee/operator" },
+    { name = "angee-operator-jobs", editable = "src/angee/operator_jobs" },
     { name = "angee-parties", editable = "src/angee/parties" },
     { name = "angee-parties-integrate-carddav", editable = "src/angee/parties_integrate_carddav" },
     { name = "angee-parties-integrate-hubspot", editable = "src/angee/parties_integrate_hubspot" },
@@ -1588,6 +1591,25 @@ requires-dist = [
     { name = "angee-integrate", editable = "src/angee/integrate" },
     { name = "angee-web", editable = "src/angee/web" },
     { name = "httpx2", specifier = ">=2.10,<3" },
+]
+
+[[package]]
+name = "angee-operator-jobs"
+version = "3.0.0"
+source = { editable = "src/angee/operator_jobs" }
+dependencies = [
+    { name = "angee-jobs" },
+    { name = "angee-operator" },
+    { name = "angee-web" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-jobs", editable = "src/angee/jobs" },
+    { name = "angee-operator", editable = "src/angee/operator" },
+    { name = "angee-web", editable = "src/angee/web" },
+    { name = "pydantic", specifier = ">=2.14" },
 ]
 
 [[package]]

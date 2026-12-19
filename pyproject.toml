@@ -55,6 +55,7 @@ dependencies = [
     "angee-money==3.0.0",
     "angee-nexus==3.0.0",
     "angee-operator==3.0.0",
+    "angee-operator-jobs==3.0.0",
     "angee-parties==3.0.0",
     "angee-parties-integrate-carddav==3.0.0",
     "angee-parties-integrate-hubspot==3.0.0",
@@ -200,6 +201,7 @@ angee-messaging-templates = {workspace = true}
 angee-money = {workspace = true}
 angee-nexus = {workspace = true}
 angee-operator = {workspace = true}
+angee-operator-jobs = {workspace = true}
 angee-parties = {workspace = true}
 angee-parties-integrate-carddav = {workspace = true}
 angee-parties-integrate-hubspot = {workspace = true}
@@ -339,10 +341,13 @@ ignore_imports = [
 ]
 
 [[tool.importlinter.contracts]]
-name = "Jobs does not import its in-flight providers"
+name = "Jobs does not import its in-flight providers or the console"
 type = "forbidden"
 source_modules = ["angee.jobs"]
-forbidden_modules = ["angee.agents", "angee.integrate", "angee.workflows", "angee.workflows_celery"]
+forbidden_modules = [
+  "angee.agents", "angee.integrate", "angee.workflows", "angee.workflows_celery",
+  "angee.operator", "angee.operator_jobs", "angee.graphql", "angee.iam", "angee.web", "strawberry",
+]
 
 [[tool.importlinter.contracts]]
 name = "Integrate does not import workflows"
