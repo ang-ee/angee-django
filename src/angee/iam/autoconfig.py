@@ -13,6 +13,7 @@ SETTINGS = {
         "django.middleware.csrf.CsrfViewMiddleware",
         "django.contrib.auth.middleware.AuthenticationMiddleware",
         "rebac.middleware.ActorMiddleware",
+        "angee.iam.middleware.ViewAsMiddleware",
         "axes.middleware.AxesMiddleware",
     ],
     # Axes first, so a locked-out sign-in never reaches the password check.

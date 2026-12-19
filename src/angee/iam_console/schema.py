@@ -10,8 +10,8 @@ from django.core.exceptions import ValidationError
 from rebac import ObjectRef, SubjectRef, resolve_subjects, roles, system_context
 from rebac import backend as rebac_backend
 from rebac.roles import is_role_type
+from strawberry_django_hasura.run_query import InMemoryRowSource, hasura_run_query_resource
 
-from angee.graphql.data.pydantic_resource import hasura_pydantic_resource
 from angee.iam.permissions import ADMIN_PERMISSION_CLASSES, PlatformAdminPermission
 from angee.iam_console.access import (
     GrantRow,
@@ -39,19 +39,17 @@ def _admins_only(rows: Any) -> Any:
     return read
 
 
-_ROLE_RESOURCE = hasura_pydantic_resource(
-    RoleRow,
+_ROLE_RESOURCE = hasura_run_query_resource(
+    strawberry.type(RoleRow),
     name="iam_roles",
-    model_label="iam.Role",
     filterable=["id", "role_id", "namespace", "label", "declared", "grantable"],
     sortable=["role_id", "namespace", "label", "declared", "grantable"],
-    rows=_admins_only(RoleRow.catalog),
+    source=InMemoryRowSource(_admins_only(RoleRow.catalog)),
 )
 
-_GRANT_RESOURCE = hasura_pydantic_resource(
-    GrantRow,
+_GRANT_RESOURCE = hasura_run_query_resource(
+    strawberry.type(GrantRow),
     name="iam_grants",
-    model_label="iam.Grant",
     filterable=[
         "id",
         "subject",
@@ -64,9 +62,8 @@ _GRANT_RESOURCE = hasura_pydantic_resource(
         "namespace",
         "caveat_name",
     ],
-    record_search_fields=("subject_label", "role_name"),
     sortable=["subject_label", "subject_type", "role", "role_name", "namespace", "caveat_name"],
-    rows=_admins_only(GrantRow.catalog),
+    source=InMemoryRowSource(_admins_only(GrantRow.catalog)),
 )
 
 
@@ -87,13 +84,12 @@ def _role(value: str) -> ObjectRef:
     return role
 
 
-_RELATIONSHIP_RESOURCE = hasura_pydantic_resource(
-    RelationshipRow,
+_RELATIONSHIP_RESOURCE = hasura_run_query_resource(
+    strawberry.type(RelationshipRow),
     name="rebac_relationships",
-    model_label="iam.Relationship",
     filterable=["id", "resource_type", "relation", "subject_type", "subject_relation", "caveat_name"],
     sortable=["resource_type", "relation", "subject_type"],
-    rows=_admins_only(RelationshipRow.catalog),
+    source=InMemoryRowSource(_admins_only(RelationshipRow.catalog)),
 )
 
 IAMRelationType = strawberry.type(SchemaRelation, name="IAMRelationType")

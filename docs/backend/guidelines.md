@@ -612,12 +612,8 @@ Use these owners instead of maintaining another contract in an addon:
   [`addon_contribution`](../../src/angee/base/addons.py) instead of probing
   module attributes through runtime Protocols.
 - **Callable settings are separate from keyed registries.** The owning addon
-  uses [`angee.base.conf`](../../src/angee/base/conf/__init__.py) to resolve a single
-  dotted string with `get_callable` or an ordered list or tuple with `get_callables`.
-  An absent setting contributes no provider. An empty string disables a single
-  provider. Register `check_callable_settings` with Django for the addon's
-  `single` and `multiple` setting names. Checks import providers without calling
-  them. The addon owns invocation and decides how to use the results.
+  resolves its dotted paths with Django's `import_string` and owns invocation; a
+  bad path fails loudly when it is imported (e.g. `ANGEE_SERVER_COMMAND_CONTEXT`).
 - Cross-addon dependencies are one-way (e.g. `integrate → iam`, never the
   reverse); reject a bridge/diamond addon that would couple both ways.
 - GraphQL authoring is native Strawberry. Addons expose a `schemas` mapping in
@@ -2005,9 +2001,8 @@ open fresh evaluator scopes for authorization and change-feed reads.
   checks the real actor's `view_as` permission and the target's eligibility;
   [ViewAs](../../src/angee/graphql/view_as.py) binds both `request.user` and
   the ambient actor to that target. `auth/user#view_as` is IAM's platform-admin
-  arm alone: IAM seals it ([`angee.iam.E001`](../../src/angee/iam/checks.py), a
-  sealed-permission check), refusing a permission fragment that extends it, so
-  an addon grants its display need through its own record's read. Mutations and HTTP subscriptions fail with
+  arm alone: an addon grants its display need through its own record's read, never
+  by extending `view_as`. Mutations and HTTP subscriptions fail with
   `VIEW_AS_READ_ONLY`; query database writes are rolled back. The
   [GraphQL WebSocket consumer](../../src/angee/graphql/consumers.py) retains its
   handshake actor and does not support this header. [MCP execution](../../src/angee/mcp/graphql.py)
@@ -2506,7 +2501,7 @@ working directory, and use Python settings only for facts that need Python.
 Follow [settings bootstrap](../composer.md#settings-bootstrap) and
 [autoconfig](../composer.md#autoconfig) for the current loading and merge owners.
 `django_compose.conf.configure` owns settings order and the immutable snapshot.
-[`angee.base.conf.configure`](../../src/angee/base/conf/__init__.py) loads
+[`angee.base.conf.configure`](../../src/angee/base/conf.py) loads
 bounded source/deployment overlays before delegating once. The compiler owns
 native migration mappings and verified serving output. An enclosing stack never
 silently supplies settings to a nested project.
