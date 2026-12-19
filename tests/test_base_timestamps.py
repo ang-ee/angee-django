@@ -20,7 +20,8 @@ from django.forms.models import model_to_dict
 from django.utils import timezone
 from rebac import system_context
 
-from angee.base.models.timestamps import CreatedAtField, TimestampMixin
+from angee.base.fields import CreatedAtField
+from angee.base.models import TimestampMixin
 from tests.core_persistence import OwnedRow, TrashRow
 
 SOURCE_CREATED = datetime(2019, 4, 2, 10, 30, tzinfo=UTC)
@@ -89,6 +90,19 @@ def test_a_saved_row_cannot_be_dated_through_its_insert_and_its_saves_stamp_noth
     row.refresh_from_db()
     assert (row.title, row.created_at) == ("edited", SOURCE_CREATED)
     assert row.updated_at > SOURCE_CREATED
+
+
+@pytest.mark.django_db
+def test_partial_save_updates_the_modification_time_and_keeps_the_source_date() -> None:
+    row = stated()
+    before = timezone.now()
+    row.title = "edited"
+    row.save(update_fields=["title"])
+
+    row.refresh_from_db()
+    assert row.title == "edited"
+    assert row.created_at == SOURCE_CREATED
+    assert row.updated_at >= before
 
 
 @pytest.mark.django_db

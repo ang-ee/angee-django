@@ -10,7 +10,7 @@ from django.db import models
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from angee.base.fields.email import EmailField
+from angee.base.fields import EmailField
 
 
 def _every_code_point() -> Iterator[str]:
