@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 from threading import Thread, current_thread
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+import uvicorn
 from django.conf import settings
 from django.core.management.commands.runserver import Command as RunserverCommand
 from django.db import connections
 from django.utils import autoreload
 from django.utils.module_loading import import_string
-
-if TYPE_CHECKING:
-    import uvicorn
 
 
 class Command(RunserverCommand):
@@ -55,8 +53,6 @@ class Command(RunserverCommand):
         thread, not to the ASGI workers. The base ``run()`` owns the reload
         decision, so ``args`` is unused.
         """
-
-        import uvicorn
 
         del args
         autoreload.raise_last_exception()

@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from django.apps import apps
+from django.contrib.auth import get_user_model
 from django.db.models import Q
-from pydantic import BaseModel
 from rebac import ObjectRef, SubjectRef, check_new, evaluator_scope, resolve_subjects, roles
 from rebac import backend as rebac_backend
 from rebac.models import active_relationship_model
@@ -16,13 +16,13 @@ from rebac.resources import model_for_resource_type
 from rebac.roles import ROLE_RELATION, ROLE_TYPE_SUFFIX, is_role_type
 from rebac.schema import Schema, named_object_refs, relation_is_writable, render_allowed_subject
 
-from angee.base.rebac import public_subject_ref
 from angee.iam.models import SUBJECT_KINDS
 
 LIST_LIMIT = 1000
 
 
-class RoleRow(BaseModel):
+@dataclass
+class RoleRow:
     id: str
     role_id: str
     namespace: str
@@ -70,7 +70,8 @@ class RoleRow(BaseModel):
         )
 
 
-class GrantRow(BaseModel):
+@dataclass
+class GrantRow:
     id: str
     subject: str
     subject_id: str
@@ -102,7 +103,7 @@ class GrantRow(BaseModel):
 
     @classmethod
     def _of(cls, row: Any, subject: SubjectRef, label: str | None) -> GrantRow:
-        public = public_subject_ref(subject)
+        public = get_user_model().objects.public_subject(subject)
         role = str(ObjectRef(row.resource_type, row.resource_id))
         caveat = str(row.caveat_name)
         return cls(
@@ -119,7 +120,7 @@ class GrantRow(BaseModel):
         )
 
 
-@dataclass(frozen=True)
+@dataclass
 class PrincipalRole:
     id: str
     role: str
@@ -130,14 +131,14 @@ class PrincipalRole:
     direct: bool
 
 
-@dataclass(frozen=True)
+@dataclass
 class PrincipalPermission:
     id: str
     resource_type: str
     permission: str
 
 
-@dataclass(frozen=True)
+@dataclass
 class PrincipalAccess:
     """What one person or group holds: roles, and what they may do on each kind of record."""
 
@@ -150,7 +151,7 @@ class PrincipalAccess:
         schema = rebac_backend().schema()
         with evaluator_scope():
             return cls(
-                subject=str(public_subject_ref(subject)),
+                subject=str(get_user_model().objects.public_subject(subject)),
                 roles=cls._roles(subject),
                 permissions=cls._permissions(subject, schema),
             )
@@ -164,7 +165,7 @@ class PrincipalAccess:
             sources += [(SubjectRef.of("auth/group", str(group.pk), "member"), str(group), False) for group in groups]
         rows = []
         for source, label, direct in sources:
-            public = str(public_subject_ref(source))
+            public = str(get_user_model().objects.public_subject(source))
             rows.extend(
                 PrincipalRole(
                     id=f"{public}|{role}",
@@ -196,7 +197,8 @@ class PrincipalAccess:
         return rows
 
 
-class RelationshipRow(BaseModel):
+@dataclass
+class RelationshipRow:
     id: str
     resource_type: str
     resource_id: str
@@ -225,19 +227,19 @@ class RelationshipRow(BaseModel):
         ]
 
 
-@dataclass(frozen=True)
+@dataclass
 class SchemaRelation:
     name: str
     allowed_subject_types: list[str]
 
 
-@dataclass(frozen=True)
+@dataclass
 class SchemaPermission:
     name: str
     expression: str
 
 
-@dataclass(frozen=True)
+@dataclass
 class SchemaDefinition:
     resource_type: str
     relations: list[SchemaRelation]
@@ -262,14 +264,14 @@ class SchemaDefinition:
         ]
 
 
-@dataclass(frozen=True)
+@dataclass
 class NamespaceCount:
     namespace: str
     role_count: int
     grant_count: int
 
 
-@dataclass(frozen=True)
+@dataclass
 class Overview:
     user_count: int
     role_count: int

@@ -5,8 +5,11 @@ from __future__ import annotations
 import os
 from typing import Any
 
+import uvicorn
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
+from django.db import connections
+from django_compose.provision import require_provisioned
 
 
 class Command(BaseCommand):
@@ -25,14 +28,15 @@ class Command(BaseCommand):
         parser.add_argument("--forwarded-allow-ips", default="127.0.0.1")
 
     def handle(self, **options: Any) -> None:
-        import uvicorn
-        from django_compose.provision import require_provisioned
-
+        workers = options["workers"]
+        if workers < 0:
+            raise CommandError("--workers must be 0 or more; 0 uses the CPU count.")
+        if options["production"] and workers == 1:
+            raise CommandError("Production serving requires at least two workers, or 0 for CPU count.")
         if options["require_provisioned"]:
             require_provisioned(using=options["database"], timeout=options["wait_db"])
-        workers = options["workers"]
-        if workers < 0 or (options["production"] and workers != 0 and workers < 2):
-            raise CommandError("Production serving requires at least two workers, or 0 for CPU count.")
+            # This supervisor never queries again; its workers open their own connections.
+            connections.close_all()
         workers = workers or max(2, os.cpu_count() or 2)
         module, _, attribute = settings.ASGI_APPLICATION.rpartition(".")
         uvicorn.run(

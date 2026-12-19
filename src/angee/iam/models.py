@@ -22,18 +22,36 @@ from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 from rebac import ObjectRef, RebacPermissionsMixin, SubjectRef, check_new, roles, system_context, to_subject_ref
 from rebac import backend as rebac_backend
-from rebac.resources import model_resource_type
+from rebac.resources import model_for_resource_type, model_resource_type
 
 from angee.base.fields import StateField
-from angee.base.rebac import canonical_subject_ref, public_subject_ref
 from angee.base.managers import AngeeManager
-from angee.base.models import AngeeDataModel, OptimisticLockMixin, role_anchor
+from angee.base.models import AngeeDataModel, AngeeModel, RevisionMixin
 from angee.base.querysets import AngeeQuerySet
 
 logger = logging.getLogger(__name__)
 
-IAMProtected = role_anchor("iam/protected", name="IAMProtected")
-Role = role_anchor("angee/role", name="Role")
+
+class IAMProtected(AngeeModel, concrete=True):
+    """Table-less rebac type for `iam/protected`: accounts no one may manage."""
+
+    id = models.CharField(max_length=64, primary_key=True)
+
+    class Meta:
+        abstract = True
+        managed = False
+        rebac_resource_type = "iam/protected"
+
+
+class Role(AngeeModel, concrete=True):
+    """Table-less rebac type for `angee/role`: a role's holders live in zed."""
+
+    id = models.CharField(max_length=64, primary_key=True)
+
+    class Meta:
+        abstract = True
+        managed = False
+        rebac_resource_type = "angee/role"
 
 
 # The subjects a role or a people picker names: a person, or a group's members.
@@ -115,7 +133,7 @@ class UserQuerySet(AngeeQuerySet):
 
     def may_run(self, action: str, actor: Any) -> Exists:
         """Per-row SQL flag: `actor` holds `action` on the row, the account is manageable and nothing blocks it."""
-        rows = self.with_actor(actor).with_action(action).scoped_for_aggregate().manageable_by(actor)
+        rows = self.with_actor(actor).with_action(action).manageable_by(actor)
         for condition, _message in self.model.account_action_blockers(action):
             rows = rows.exclude(condition)
         return Exists(rows.filter(pk=OuterRef("pk")))
@@ -193,10 +211,19 @@ class UserManager(AngeeManager.from_queryset(UserQuerySet), DjangoUserManager):
     def parse_subject(self, value: str) -> SubjectRef | None:
         """`auth/user:<id>` or `auth/group:<id>#member`, as one of SUBJECT_KINDS; anything else is None."""
         try:
-            ref = canonical_subject_ref(value)
+            ref = SubjectRef.parse(value)
         except ValueError:
             return None
-        return ref if (ref.subject_type, ref.optional_relation) in SUBJECT_KINDS else None
+        if (ref.subject_type, ref.optional_relation) not in SUBJECT_KINDS:
+            return None
+        pk = model_for_resource_type(ref.subject_type).pk_from_public_id(ref.subject_id)
+        return SubjectRef.of(ref.subject_type, str(pk), ref.optional_relation) if pk is not None else None
+
+    def public_subject(self, ref: SubjectRef) -> SubjectRef:
+        """The client form of a SUBJECT_KINDS ref: the model's public id in place of the primary key."""
+        model = model_for_resource_type(ref.subject_type)
+        row = model(pk=model._meta.pk.to_python(ref.subject_id))
+        return SubjectRef.of(ref.subject_type, row.public_id, ref.optional_relation)
 
     @staticmethod
     def _names_by_id(rows: models.QuerySet[Any], refs: dict[str, SubjectRef], subject_type: str) -> dict[str, str]:
@@ -241,7 +268,7 @@ class ServiceUserMixin(models.Model):
                 get_user_model().objects.get(pk=self.user_id).deactivate_service()
 
 
-class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDataModel, concrete=True):
+class User(AbstractBaseUser, RebacPermissionsMixin, RevisionMixin, AngeeDataModel, concrete=True):
     sqid_prefix = "usr_"
 
     username = models.CharField(max_length=150, unique=True, validators=[UnicodeUsernameValidator()])
@@ -353,13 +380,13 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         with transaction.atomic():
             user = self.lock_for_account_action(UserAccountAction.SET_ACTIVE, expected_revision)
             user.is_active = active
-            self._save_action(user, UserAccountAction.SET_ACTIVE, ["is_active"], expected_revision)
+            self._save_action(user, UserAccountAction.SET_ACTIVE, ["is_active"])
 
     def rename(self, *, first_name: str, last_name: str, expected_revision: int) -> None:
         with transaction.atomic():
             user = self.lock_for_account_action(UserAccountAction.RENAME, expected_revision)
             user.first_name, user.last_name = first_name, last_name
-            self._save_action(user, UserAccountAction.RENAME, ["first_name", "last_name"], expected_revision)
+            self._save_action(user, UserAccountAction.RENAME, ["first_name", "last_name"])
 
     @sensitive_variables("password")
     def issue_password(self) -> str:
@@ -385,7 +412,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         with transaction.atomic():
             user = self.lock_for_account_action(action, expected_revision)
             user.set_password(password)
-            self._save_action(user, action, ["password"], expected_revision)
+            self._save_action(user, action, ["password"])
 
     @sensitive_variables("password")
     def change_password(self, password: str) -> None:
@@ -395,8 +422,12 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         """
         if not self.has_access("change_password"):
             raise PermissionDenied("You can change only your own password.")
-        self.set_password(password)
-        self._save_action(self, "change_password", ["password"], self.revision)
+        with transaction.atomic():
+            with system_context(reason="iam.account.change_password"):
+                user = type(self).objects.select_for_update().get(pk=self.pk)
+            user.require_revision(self.revision)
+            user.set_password(password)
+            self._save_action(user, "change_password", ["password"])
 
     def lock_for_account_action(self, action: str, expected_revision: int | None) -> User:
         """Lock this account for `action`.
@@ -408,7 +439,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         actor, _bypass = self.effective_actor(strict=True)
         with system_context(reason=f"iam.account.{action}"):
             users = type(self).objects
-            user = users.manageable_by(actor).lock_if_supported().filter(pk=self.pk).first()
+            user = users.manageable_by(actor).select_for_update().filter(pk=self.pk).first()
             if user is None:
                 raise ValidationError("Only unprotected person accounts can be changed here.")
             if expected_revision is not None:
@@ -418,16 +449,15 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
                     raise ValidationError(message)
         return user
 
-    def _save_action(self, user: User, action: str, fields: list[str], expected_revision: int | None) -> None:
+    def _save_action(self, user: User, action: str, fields: list[str]) -> None:
         with system_context(reason=f"iam.account.{action}"):
-            user.save(update_fields=[*fields, "updated_at"], expected_revision=expected_revision)
+            user.save(update_fields=fields)
         for field in [*fields, "revision"]:
             setattr(self, field, getattr(user, field))
         actor, _bypass = self.effective_actor(strict=True)
-        who = public_subject_ref(actor) if actor is not None else None
-        target = public_subject_ref(to_subject_ref(user))
+        target = to_subject_ref(user)
         transaction.on_commit(
-            partial(logger.info, "IAM account action: action=%s actor=%s target=%s", action, who, target)
+            partial(logger.info, "IAM account action: action=%s actor=%s target=%s", action, actor, target)
         )
 
     @property

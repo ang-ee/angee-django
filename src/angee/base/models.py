@@ -63,6 +63,42 @@ class SqidMixin(models.Model):
 
         return "" if self.pk is None else str(self.sqid)
 
+    @classmethod
+    def pk_from_public_id(cls, public_id: str) -> Any | None:
+        """Return the primary key ``public_id`` names, or ``None`` if it is not one of this model's ids."""
+
+        field = cls._meta.get_field("sqid")
+        pk = field.get_prep_value(public_id)
+        # sqids decodes some non-canonical strings to a number; only the id the model would issue counts.
+        return pk if pk is not None and field.from_db_value(pk, None, None) == public_id else None
+
+
+class RevisionMixin(models.Model):
+    """Count saves, so a writer holding a row lock can tell whether the row changed since a client read it."""
+
+    revision = models.PositiveIntegerField(default=1, editable=False)
+
+    class Meta:
+        abstract = True
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        bump = not self._state.adding
+        if bump:
+            self.revision = models.F("revision") + 1
+            if kwargs.get("update_fields"):
+                kwargs["update_fields"] = {*kwargs["update_fields"], "revision"}
+        super().save(*args, **kwargs)
+        if bump:
+            self.refresh_from_db(fields=["revision"])
+
+    def require_revision(self, expected: int) -> None:
+        """Refuse a change based on an older read of this row. Call it on a row locked with ``select_for_update``."""
+
+        if self.revision != expected:
+            raise ValidationError(
+                "Someone else changed this record since you loaded it. Reload and try again.", code="stale"
+            )
+
 
 class AngeeModel(TimestampMixin, RebacMixin, Composable):
     """A permission-scoped record.

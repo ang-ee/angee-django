@@ -7,5 +7,5 @@ from django.urls import path
 from angee.graphql.views import graphql_endpoint
 
 urlpatterns = [
-    path("graphql/<str:schema_name>/", graphql_endpoint),
+    path("<str:schema_name>/", graphql_endpoint),
 ]

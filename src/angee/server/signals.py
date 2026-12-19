@@ -11,7 +11,6 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db.backends.signals import connection_created
 
 WEB_STATEMENT_TIMEOUT_UID = "angee.server.web_statement_timeout"
-PREPARED_STATEMENTS_MAX_UID = "angee.server.prepared_statements_max"
 
 
 def web_statement_timeout_ms() -> int:
@@ -23,6 +22,9 @@ def web_statement_timeout_ms() -> int:
 
     raw = settings.ANGEE_WEB_STATEMENT_TIMEOUT
     try:
+        # YAML `true` would otherwise read as a one-second bound on every query.
+        if isinstance(raw, bool):
+            raise TypeError
         seconds = float(raw)
     except TypeError, ValueError:
         raise ImproperlyConfigured(f"ANGEE_WEB_STATEMENT_TIMEOUT must be a number of seconds, not {raw!r}.") from None
@@ -38,7 +40,7 @@ def bound_web_statements(*, connection: Any, timeout_ms: int, **_signal: Any) ->
 
     The bound caps every statement a request, subscription or mounted app
     issues; it applies per statement, not per request. Only
-    :func:`angee.server.application` connects this receiver: Celery workers, migrations,
+    :mod:`angee.server.asgi` connects this receiver: Celery workers, migrations,
     imports and other management commands never import this entrypoint and keep
     the server's own timeout.
     """
@@ -59,45 +61,3 @@ def connect_web_statement_timeout() -> None:
             weak=False,
             dispatch_uid=WEB_STATEMENT_TIMEOUT_UID,
         )
-
-
-def bound_prepared_statements(*, connection: Any, limit: int, **_signal: Any) -> None:
-    """Cap the statements psycopg keeps prepared on a web-process connection that prepares any.
-
-    ``prepared_max`` is not a hard bound. psycopg drops the least recently used
-    prepared statement past it, and the oldest execution count past it, only when
-    the connection runs a statement new to it, one for each; a statement prepared
-    on a later execution is added without dropping any. A connection therefore
-    holds up to twice ``prepared_max`` prepared statements. A connection whose
-    options set no ``prepare_threshold`` prepares nothing and is left alone.
-    """
-
-    if connection.vendor == "postgresql" and connection.settings_dict["OPTIONS"].get("prepare_threshold") is not None:
-        connection.connection.prepared_max = limit
-
-
-def prepared_statements_max() -> int:
-    """Read ``ANGEE_DB_PREPARED_STATEMENTS_MAX`` once, at boot: a whole number of statements, at least 1."""
-
-    raw = settings.ANGEE_DB_PREPARED_STATEMENTS_MAX
-    if isinstance(raw, bool) or not isinstance(raw, (int, str)) or not str(raw).strip().isdecimal() or int(raw) < 1:
-        raise ImproperlyConfigured(
-            f"ANGEE_DB_PREPARED_STATEMENTS_MAX must be a whole number of statements, at least 1, not {raw!r}."
-        )
-    return int(raw)
-
-
-def connect_prepared_statements_max() -> None:
-    """Apply ``ANGEE_DB_PREPARED_STATEMENTS_MAX`` to each connection the ASGI host opens that prepares statements.
-
-    ``ANGEE_DB_PREPARED_STATEMENTS`` decides whether a connection prepares any.
-    Processes that do not serve HTTP (Celery workers, ``migrate``, other
-    commands) keep psycopg's own ``prepared_max``.
-    ``docs/stack.md`` (Prepared statements) says how to size it.
-    """
-
-    connection_created.connect(
-        partial(bound_prepared_statements, limit=prepared_statements_max()),
-        weak=False,
-        dispatch_uid=PREPARED_STATEMENTS_MAX_UID,
-    )
