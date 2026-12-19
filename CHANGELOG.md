@@ -10,6 +10,18 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **People's citations of a retired subject may follow its replacement.** A
+  subject owner overrides `StatementsMixin.statement_recite_blocker(to)`, which
+  refuses by default; then `subject.recite_citations(to, actor=actor, reason=...)`
+  points each person's statement citing the subject as evidence
+  (`recitable_citations()`) at `to`, or drops the reference where it already
+  cites `to`. Values, source, status and time stay; each change is recorded in
+  the statement history with the reason. The actor needs `delete` on the subject
+  and `read` on `to`. Other sources' citations stay and keep the subject cited;
+  `cited_by_statements(besides_recitable=True)` leaves people's citations out,
+  and `evidence_citations()` lists the citing statements by table. No migration
+  or stack re-render.
+
 - **[Job maintenance reports](src/angee/jobs/README.md#maintenance-reports).**
   `jobs status` adds database time, beat history and in-flight counts.
   `--report quiesced` and `--report drained=<queue> --since <time>` list

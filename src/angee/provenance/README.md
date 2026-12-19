@@ -48,6 +48,20 @@ holds on another record (`holds_live_claims()`), or a statement of another sourc
 that names the subject in a column, pairs it or cites it as evidence
 (`cited_by_statements()`), refuses the purge, so the subject stays.
 
+A person's statement citing such a subject may follow the record that replaces
+it, the same thing recorded again. The subject's owner admits it by overriding
+`statement_recite_blocker(to)`, which refuses by default and is asked under the
+subject's lock in the caller's context. `subject.recite_citations(to, actor=actor,
+reason=reason)` then points each person's evidence citation of the subject
+(`recitable_citations()`) at `to`, with the same pointer, or drops it where the
+statement already cites `to`. Only the evidence changes: values, source, status
+and time stay, and each change is recorded in the statement history under its
+own changeset with `reason`. The actor needs `delete` on the subject and `read`
+on `to`. Statements of another kind of source keep citing the subject, so
+`cited_by_statements()` stays true and its purge refuses;
+`cited_by_statements(besides_recitable=True)` tells whether anything but people's
+citations would.
+
 A person's save of a statement subject asserts the aspects whose fields it
 changed, as normal-rank rows. A caller applying a person's deliberate choice
 passes two arguments to that save: `statement_evidence` is cited by each
