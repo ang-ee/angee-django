@@ -604,6 +604,7 @@ name = "angee-base"
 version = "3.0.0"
 source = { editable = "src/angee/base" }
 dependencies = [
+    { name = "cryptography" },
     { name = "django" },
     { name = "django-choices-field" },
     { name = "django-compose" },
@@ -616,6 +617,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", specifier = ">=44" },
     { name = "django", specifier = ">=6.1.2,<6.2" },
     { name = "django-choices-field", git = "https://github.com/ang-ee/django-choices-field.git?rev=b02c1488660d0bf1f4483d2e73bc842b41b70632" },
     { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },

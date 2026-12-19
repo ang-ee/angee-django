@@ -6,6 +6,7 @@ version = "3.0.0"
 description = "Django model foundation: public identity, timestamps and permission-scoped records"
 keywords = ["models", "identity", "permissions"]
 dependencies = [
+    "cryptography>=44",
     "django>=6.1.2,<6.2",
     "django-compose>=0.1.0.dev15,<0.2",
     "django-environ>=0.12",
