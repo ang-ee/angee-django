@@ -25,11 +25,9 @@ from rebac import backend as rebac_backend
 from rebac.resources import model_resource_type
 
 from angee.base.fields import StateField
-from angee.base.identity import canonical_subject_ref, public_subject_ref
+from angee.base.rebac import canonical_subject_ref, public_subject_ref
 from angee.base.managers import AngeeManager
-from angee.base.models.base import AngeeDataModel
-from angee.base.models.locks import OptimisticLockMixin
-from angee.base.models.roles import role_anchor
+from angee.base.models import AngeeDataModel, OptimisticLockMixin, role_anchor
 from angee.base.querysets import AngeeQuerySet
 
 logger = logging.getLogger(__name__)

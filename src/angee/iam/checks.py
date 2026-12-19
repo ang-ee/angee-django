@@ -9,7 +9,7 @@ from django.contrib.auth import get_user_model
 from django.core import checks
 
 from angee.base.checks import check_sealed_permissions
-from angee.base.rebac_schema import declared_rebac_definition
+from angee.base.rebac import declared_rebac_definition
 
 # Whoever holds view_as sees everything that person sees, so no addon may widen it.
 check_view_as = partial(

@@ -16,7 +16,7 @@ from rebac.resources import model_for_resource_type
 from rebac.roles import ROLE_RELATION, ROLE_TYPE_SUFFIX, is_role_type
 from rebac.schema import Schema, named_object_refs, relation_is_writable, render_allowed_subject
 
-from angee.base.identity import public_subject_ref
+from angee.base.rebac import public_subject_ref
 from angee.iam.models import SUBJECT_KINDS
 
 LIST_LIMIT = 1000

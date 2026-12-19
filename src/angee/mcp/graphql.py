@@ -67,7 +67,7 @@ from strawberry.utils.str_converters import to_camel_case, to_snake_case
 from strawberry_django.fields.field import StrawberryDjangoField
 
 from angee.base.models.identity import actor_user_id
-from angee.base.rebac_schema import declared_rebac_definition
+from angee.base.rebac import declared_rebac_definition
 from angee.graphql.access import assert_no_gated_read_fields
 from angee.graphql.actions import ActionResult
 from angee.graphql.introspection import django_model

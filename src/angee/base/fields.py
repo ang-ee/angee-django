@@ -31,6 +31,16 @@ class SqidField(SqidsField):
             return None
         return super().from_db_value(value, expression, connection, *args)
 
+    def encode(self, pk: int) -> str:
+        """Return the public id of the row with primary key ``pk``."""
+
+        return f"{self.prefix}{self.sqids_instance.encode([pk])}"
+
+    def decode(self, public_id: str) -> int | None:
+        """Return the primary key a public id names, or ``None`` when it is not one of ours."""
+
+        return self.get_prep_value(public_id)
+
 
 class StateField(TextChoicesField):
     """A finite state stored as text and read back as its ``TextChoices`` member.

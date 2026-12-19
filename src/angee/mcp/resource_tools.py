@@ -21,7 +21,7 @@ from fastmcp.tools import Tool
 from graphql import GraphQLInputObjectType, get_named_type
 from strawberry.utils.str_converters import to_snake_case
 
-from angee.base.rebac_schema import declared_rebac_definition
+from angee.base.rebac import declared_rebac_definition
 from angee.graphql.access import is_gated_read_axis
 from angee.graphql.data.contracts import DataResourceFieldMetadata, DataResourceMetadata
 from angee.graphql.schema import GraphQLSchemas

@@ -25,6 +25,20 @@ class DomainError(Exception):
         super().__init__(self.code)
 
 
+class StaleRevisionError(DomainError):
+    """A save expected a revision that is no longer the stored one.
+
+    ``current`` is ``None`` when the row no longer exists.
+    """
+
+    code = "STALE_REVISION"
+
+    def __init__(self, expected: int, current: int | None) -> None:
+        self.expected = expected
+        self.current = current
+        Exception.__init__(self, f"Expected revision {expected}; current revision is {current}.")
+
+
 def exception_text(error: BaseException) -> str:
     """Render an error as one line, naming the fields of a Django validation error."""
 

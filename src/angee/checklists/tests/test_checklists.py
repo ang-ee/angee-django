@@ -962,7 +962,7 @@ def test_bounded_results_keep_a_stricter_authored_policy(world: Any, expression:
         # Treat the real effective rule as the authored declaration: equality
         # alone is insufficient proof that a parent reader can read the result.
         definition = effective_rebac_definition(ChecklistResult)
-        with patch("angee.base.rebac_schema.declared_rebac_definition", return_value=definition):
+        with patch("angee.base.rebac.declared_rebac_definition", return_value=definition):
             assert not ChecklistResult.objects.for_parents(
                 Inspection,
                 [world.inspection.pk],

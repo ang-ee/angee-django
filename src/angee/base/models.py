@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Any, ClassVar, Self
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
+from django.db.models import F
 from django.utils import timezone
 from django_compose.models import Composable
 from rebac import (
@@ -22,6 +24,7 @@ from rebac import (
     write_relationships,
 )
 
+from angee.base.exceptions import StaleRevisionError
 from angee.base.fields import SqidField
 from angee.base.managers import AngeeManager, TrashManager
 
@@ -233,3 +236,69 @@ class TrashMixin(models.Model):
         self.trashed_by_id = self.acting_user_id() if trashed else None
         self.trash_reason = reason
         self.save(update_fields={"is_trashed", "trashed_at", "trashed_by", "trash_reason"})
+
+
+class OptimisticLockMixin(models.Model):
+    """Refuse a save made from a stale copy of the row.
+
+    Every save of an existing row must match the stored ``revision`` and
+    advances it by one. By default the revision the instance was loaded with is
+    the one expected; a caller holding the revision a client last saw passes it
+    as ``save(expected_revision=...)``. A mismatch raises ``StaleRevisionError``
+    and writes nothing. Queryset ``update()`` is not checked. List this mixin
+    before ``AngeeModel``.
+    """
+
+    revision = models.PositiveIntegerField(default=1, editable=False)
+
+    class Meta:
+        abstract = True
+
+    def require_revision(self, expected: int) -> None:
+        """Raise ``StaleRevisionError`` unless this row is at the revision the caller expects."""
+
+        if expected != self.revision:
+            raise StaleRevisionError(expected, self.revision)
+
+    def save(self, *args: Any, expected_revision: int | None = None, **kwargs: Any) -> None:
+        update_fields = kwargs.get("update_fields")
+        if self._state.adding or (update_fields is not None and not update_fields):
+            super().save(*args, **kwargs)
+            return
+        loaded = self.revision
+        expected = loaded if expected_revision is None else expected_revision
+        rows = type(self)._base_manager.filter(pk=self.pk)
+        with transaction.atomic():
+            if not rows.filter(revision=expected).update(revision=F("revision") + 1):
+                raise StaleRevisionError(expected, rows.values_list("revision", flat=True).first())
+            self.revision = expected + 1
+            try:
+                super().save(*args, **kwargs)
+            except Exception:
+                self.revision = loaded
+                raise
+
+
+def role_anchor(resource_type: str, *, name: str, module: str | None = None) -> type[AngeeModel]:
+    """Return the table-less model that stands for a role namespace such as ``"storage/role"``.
+
+    ``permissions.zed`` may name a role as a constant subject
+    (``relation admin: storage/role // rebac:const=admin``). REBAC needs a model
+    carrying that resource type, though a role has no rows. An addon declares
+    one beside its models, binding it to the same ``name``::
+
+        StorageRole = role_anchor("storage/role", name="StorageRole")
+
+    ``module`` defaults to the calling module, where the composer looks the
+    model up. Pass ``module=__name__`` when calling through a helper.
+    """
+
+    meta = type("Meta", (), {"abstract": True, "managed": False, "rebac_resource_type": resource_type})
+    namespace = {
+        "__module__": module or sys._getframe(1).f_globals["__name__"],
+        "__qualname__": name,
+        "__doc__": f"Table-less anchor for the ``{resource_type}`` roles.",
+        "id": models.CharField(max_length=64, primary_key=True),
+        "Meta": meta,
+    }
+    return type(name, (AngeeModel,), namespace, concrete=True)

@@ -53,7 +53,7 @@ from angee.base.models.derived import DerivedFrom
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
-from angee.base.rebac_schema import declared_rebac_definition
+from angee.base.rebac import declared_rebac_definition
 from angee.base.querysets import ReaderBatch, ReaderMemo
 from angee.base.models.identity import RecordRef
 from angee.checklists.contracts import Checklist, ChecklistFinding, ChecklistStatus, ChecklistWait

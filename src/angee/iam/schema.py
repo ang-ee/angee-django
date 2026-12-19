@@ -18,7 +18,7 @@ from strawberry.scalars import JSON
 from strawberry_django.auth.utils import get_current_user
 from strawberry_django.utils.requests import get_request
 
-from angee.base.identity import canonical_subject_ref, public_subject_ref
+from angee.base.rebac import canonical_subject_ref, public_subject_ref
 from angee.graphql.actions import ActionResult, action_guard, authorized_permission_target, session_user
 from angee.graphql.data.hasura import hasura_model_resource
 from angee.graphql.ids import PublicID, require_instance_for_id

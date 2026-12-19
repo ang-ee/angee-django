@@ -18,7 +18,7 @@ from rebac.models import SchemaRelation, active_relationship_model
 from angee.base.build import (
     render_zed,
 )
-from angee.base.rebac_schema import declared_rebac_schema
+from angee.base.rebac import declared_rebac_schema
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.documents import assert_private_hasura_insert_access, execute_schema, result_data
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
