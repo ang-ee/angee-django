@@ -1,8 +1,8 @@
 """Assemble a named GraphQL schema from the installed apps' contributions.
 
 An addon contributes by defining ``schemas`` in its ``schema`` module: a mapping
-of schema name to ``{"query": [...], "mutation": [...], "types": [...], "extensions": [...]}``;
-every key but ``query`` may be left out.
+of schema name to lists of queries, mutations, types, extensions and Hasura
+resources. A resource contributes its roots, types and frontend metadata together.
 Only addons are asked: an unrelated app may have a ``schema`` module of its own.
 """
 
@@ -38,18 +38,38 @@ class AngeeSchema(strawberry.Schema):
         super().process_errors(errors, execution_context)
 
 
-def build_schema(name: str) -> strawberry.Schema:
-    """Merge every enabled addon's contribution to the schema called ``name``."""
-
+def schema_parts() -> dict[str, dict[str, list[Any]]]:
+    """Collect schema contributions once per discovery, in installed app order."""
     addons = installed_components(settings.COMPOSE_COMPONENT_GROUP).providers
-    parts: dict[str, list[Any]] = {"query": [], "mutation": [], "types": [], "extensions": []}
+    result: dict[str, dict[str, list[Any]]] = {}
     for config in apps.get_app_configs():
         if config.name not in addons or not module_has_submodule(config.module, "schema"):
             continue
-        contributed = getattr(import_module(f"{config.name}.schema"), "schemas", {}).get(name, {})
-        for key, values in contributed.items():
-            parts[key].extend(values)
-    if not parts["query"]:
+        contributions = getattr(import_module(f"{config.name}.schema"), "schemas", {})
+        for name, contributed in contributions.items():
+            if not isinstance(name, str) or not name.isidentifier():
+                raise ImproperlyConfigured(f"{config.name} declares invalid GraphQL schema name {name!r}.")
+            parts = result.setdefault(name, {
+                "query": [], "mutation": [], "types": [], "extensions": [], "resources": [],
+            })
+            for key, values in contributed.items():
+                if key not in parts:
+                    raise ImproperlyConfigured(f"{config.name} contributes unsupported {key!r} to schema {name!r}.")
+                parts[key].extend(values)
+    for parts in result.values():
+        for resource in parts["resources"]:
+            parts["query"].append(resource.query)
+            parts["mutation"].append(resource.mutation)
+            parts["types"].extend((resource.node_type, *resource.types))
+
+    return result
+
+
+def build_schema(name: str, *, parts: dict[str, list[Any]] | None = None) -> AngeeSchema:
+    """Build the same named schema for HTTP serving and the compose snapshot."""
+    if parts is None:
+        parts = schema_parts().get(name)
+    if not parts or not parts["query"]:
         raise ImproperlyConfigured(f"No enabled addon contributes a query to the {name!r} GraphQL schema.")
     return AngeeSchema(
         query=merge_types("Query", tuple(parts["query"])),

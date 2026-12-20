@@ -10,3 +10,6 @@ class GraphQLConfig(AppConfig):
 
     default = True
     name = "angee.graphql"
+
+    def ready(self) -> None:
+        from angee.graphql import field_types  # noqa: F401 - register scalar mappings before schema discovery
