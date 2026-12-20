@@ -5150,9 +5150,9 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
         """Persist one failed sync result and, unless a live session owns the outcome, an error status report.
 
         A live-desired bridge's runtime health is its live session's
-        (:meth:`record_live_session_failure`): a transient failure of a sync it
-        runs leaves health as it is, so the session's runner can still defer
-        the restart instead of finding the account latched broken.
+        (:meth:`record_live_session_failure`): a transient failure leaves health
+        as it is, so the session's runner can still defer the restart instead of
+        finding the account latched broken.
         """
 
         failure = self._mark_sync_failed(error)

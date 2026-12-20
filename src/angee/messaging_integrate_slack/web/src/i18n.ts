@@ -13,5 +13,5 @@ export const enMessagingSlackMessages: Record<string, string> = {
   "channel.slack.appTokenPlaceholder": "xapp-…",
   "channel.slack.appTokenHelp":
     "For messages that arrive within seconds: in the app's Basic Information, generate an app-level token with connections:write. Without one, the channel reads Slack on its sync interval.",
-  "channel.slack.appToken.button": "Set app token",
+  "channel.slack.appTokenButton": "Set app token",
 };

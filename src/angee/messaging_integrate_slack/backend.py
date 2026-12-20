@@ -37,6 +37,7 @@ read timeout, a reset connection) fail it transiently
 from __future__ import annotations
 
 import logging
+import math
 from collections import deque
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -45,7 +46,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from time import monotonic, sleep
 from typing import Any, ClassVar
-from urllib.error import URLError
 from urllib.parse import urlsplit
 
 from slack_sdk import WebClient
@@ -72,6 +72,8 @@ _DEFAULT_MAX_MEDIA_BYTES = 50_000_000
 _DEFAULT_MAX_BATCH_BYTES = 64_000_000
 _MAX_REQUEST_RETRIES = 5
 _MAX_RATE_LIMIT_SLEEP_SECONDS = 60.0
+_MAX_RETRY_AFTER = timedelta(hours=1)
+"""Longest ``Retry-After`` an exhausted rate limit carries forward as its ``retry_after``."""
 _UNREADABLE_CONVERSATION_ERRORS = frozenset(
     {"channel_not_found", "not_in_channel", "channel_is_limited_access", "team_access_not_granted"}
 )
@@ -105,9 +107,19 @@ logger = logging.getLogger(__name__)
 
 
 class SlackRateLimitError(IntegrationError):
-    """Slack kept this poll rate-limited beyond its bounded retry/time budget."""
+    """Slack kept this poll rate-limited beyond its bounded retry/time budget.
+
+    Slack's last ``Retry-After`` becomes :attr:`retry_after` (at most
+    :data:`_MAX_RETRY_AFTER`), so the next attempt waits at least that long.
+    """
 
     transient = True
+
+    def __init__(self, public_message: str, *, retry_after_seconds: float | None = None) -> None:
+        hint = None
+        if retry_after_seconds is not None and retry_after_seconds > 0:
+            hint = timedelta(seconds=min(retry_after_seconds, _MAX_RETRY_AFTER.total_seconds()))
+        super().__init__(public_message, retry_after=hint)
 
 
 class SlackUnavailableError(IntegrationError):
@@ -140,27 +152,42 @@ def slack_error_code(error: SlackApiError) -> str:
     return str(response_data(error.response).get("error") or "")
 
 
+def _retry_after_seconds(headers: Mapping[str, Any]) -> float | None:
+    """Return the ``Retry-After`` seconds Slack sent, or ``None`` when it is absent or unreadable."""
+
+    value = next((value for key, value in headers.items() if key.lower() == "retry-after"), None)
+    if isinstance(value, list | tuple):
+        value = value[0] if value else None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    return seconds if math.isfinite(seconds) else None
+
+
 def slack_failure(error: Exception) -> Exception:
     """Return the integration failure one Slack Web API call's ``error`` means, else ``error`` itself.
 
     A rate limit the retries did not outlast, a Slack server error and a failed
-    transport (a read timeout, a refused or reset connection, also when urllib
-    wraps it in ``URLError``) are transient; a token or scope refusal is
+    transport (a read timeout, a refused or reset connection) are transient
+    (:func:`~angee.integrate.errors.is_transient_failure`); a token or scope refusal is
     :class:`SlackTokenRefused`. Any other refusal is its caller's to decide.
     """
 
     if isinstance(error, SlackApiError):
         status = error.response.status_code
         if status == 429:
-            return SlackRateLimitError("Slack rate-limit retry budget exhausted; resume on the next poll.")
+            return SlackRateLimitError(
+                "Slack rate-limit retry budget exhausted; resume on the next poll.",
+                retry_after_seconds=_retry_after_seconds(error.response.headers),
+            )
         code = slack_error_code(error)
         if is_transient_status(status) or code in _UNAVAILABLE_ERRORS:
             return SlackUnavailableError()
         return SlackTokenRefused() if code in REFUSED_TOKEN_ERRORS else error
     if isinstance(error, IntegrationError):
         return error
-    cause = error.reason if isinstance(error, URLError) and isinstance(error.reason, BaseException) else error
-    return SlackUnavailableError() if is_transient_failure(cause) else error
+    return SlackUnavailableError() if is_transient_failure(error) else error
 
 
 @contextmanager
@@ -221,20 +248,16 @@ class _RateLimitRetryHandler(RateLimitErrorRetryHandler):
 
         if response is None:
             raise ValueError("A rate-limit retry requires a Slack response.")
-        raw_delay = next((value for key, value in response.headers.items() if key.lower() == "retry-after"), ["1"])
-        try:
-            delay = min(_MAX_RATE_LIMIT_SLEEP_SECONDS, max(0.0, float(raw_delay[0])))
-        except TypeError, ValueError:
-            delay = 1.0
+        retry_after = _retry_after_seconds(response.headers)
+        delay = 1.0 if retry_after is None else min(_MAX_RATE_LIMIT_SLEEP_SECONDS, max(0.0, retry_after))
+        exhausted = "Slack sync time budget exhausted while rate limited; resume next poll."
         if self._deadline is not None and delay >= self._deadline - monotonic():
-            raise SlackRateLimitError(
-                "Slack sync time budget exhausted while rate limited; resume next poll."
-            ) from error
+            raise SlackRateLimitError(exhausted, retry_after_seconds=retry_after) from error
         sleep(delay)
         if self._deadline is not None and monotonic() >= self._deadline:
-            raise SlackRateLimitError(
-                "Slack sync time budget exhausted while rate limited; resume next poll."
-            ) from error
+            # The capped sleep already waited ``delay`` of Slack's horizon.
+            rest = None if retry_after is None else retry_after - delay
+            raise SlackRateLimitError(exhausted, retry_after_seconds=rest) from error
         state.next_attempt_requested = True
         state.increment_current_attempt()
 

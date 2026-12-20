@@ -387,13 +387,20 @@ live in code docstrings.
   `update_slack_app_token`. The session then also opens Socket Mode, and each
   pushed `message` event lands within seconds. Events are acknowledged on
   receipt, so one that fails to land, or one missed during a disconnect, is
-  read by the next timed sync. A failed sync ends the session. A transient
-  failure (a read timeout, a dropped connection, a Slack server error or an
-  exhausted rate limit) leaves the channel healthy, and the live-session
-  reconciler restarts the session after `live_retry_at` on its doubling
-  backoff. A refusal of the user token or its scopes ends it with a runtime
-  error that names the token. The manifest is now named Angee Automations. It
-  enables Socket Mode, subscribes the installing user's `message.channels`,
+  read by the next timed sync; a transient failure landing one (a dropped
+  database connection, Slack not answering) ends the session instead. The
+  session reports itself paired once its first sync succeeds. A failed sync
+  ends the session. A transient failure (a read timeout, a dropped
+  connection, a Slack server error or an exhausted rate limit, which keeps
+  Slack's `Retry-After` as its `retry_after`) leaves the channel healthy, and
+  the live-session reconciler restarts the session after `live_retry_at` on
+  its doubling backoff, which keeps doubling until a sync succeeds. A refusal
+  of the user token or its scopes ends it with a runtime error that names the
+  token. Slack refusing the app-level token does not: the session keeps
+  syncing on its interval and its pairing report says why. A running session
+  notices a new or cleared app-level token within one wake and ends cleanly;
+  the reconciler starts it again with the change. The manifest is now named
+  Angee Automations. It enables Socket Mode, subscribes the installing user's `message.channels`,
   `message.groups`, `message.im` and `message.mpim` events, and adds
   `users:read.email`, whose address lands on the sender's Slack handle as
   `metadata.email`.
@@ -404,7 +411,8 @@ live in code docstrings.
 - **A transiently failed partition no longer makes a bridge sync permanent.**
   `BridgeSyncError` is transient when `is_transient_failure` says every
   partition's cause is, so a raw read timeout or reset connection counts like a
-  declared transient `IntegrationError`. `Bridge.record_sync_error` leaves a
+  declared transient `IntegrationError`. `is_transient_failure` also judges a
+  urllib `URLError` by the failure it wraps. `Bridge.record_sync_error` leaves a
   live-desired bridge's runtime health alone on a transient failure: the live
   session's runner (`Bridge.record_live_session_failure`) owns that outcome and
   defers the restart through `live_retry_at` instead of finding the bridge

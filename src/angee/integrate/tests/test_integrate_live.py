@@ -1362,6 +1362,37 @@ def test_queued_session_revalidates_terminal_health(live_tables: Any, monkeypatc
 
 
 @pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("desired", "error", "status"),
+    [
+        (Channel.LiveState.LIVE, ConnectionError("dropped"), IntegrationRuntimeStatus.OK),
+        (Channel.LiveState.LIVE, RuntimeError("terminal"), IntegrationRuntimeStatus.ERROR),
+        (Channel.LiveState.STOPPED, ConnectionError("dropped"), IntegrationRuntimeStatus.ERROR),
+    ],
+    ids=["live-transient", "live-permanent", "stopped-transient"],
+)
+def test_a_failed_sync_latches_health_unless_a_live_bridge_failed_transiently(
+    live_tables: Any, desired: str, error: Exception, status: IntegrationRuntimeStatus,
+) -> None:
+    """``record_sync_error`` shows every failure; a live-desired bridge's transient one spares health.
+
+    That failure is the live session runner's to classify
+    (``Bridge.record_live_session_failure``), which defers a restart a latched
+    ``runtime_status`` would forbid. A permanent failure, or any failure of a
+    bridge that is not live-desired, latches as the scheduler's sync always has.
+    """
+
+    channel = _live_channel(f"fake-live-sync-error-{desired}-{type(error).__name__}")
+    with system_context(reason="fixtures.load"):
+        channel.merge_subscription_state(desired=desired)
+        channel.record_sync_error(error, now=timezone.now())
+    channel.refresh_from_db()
+    assert channel.sync_stage == channel.SyncStage.FAILED
+    assert channel.sync_error == "Integration operation failed."
+    assert channel.runtime_status == status
+
+
+@pytest.mark.django_db(transaction=True)
 def test_pairing_clears_a_previous_runs_sync_failure(live_tables: Any) -> None:
     """A live session that reaches PAIRED drops a stale poll failure but keeps pairing."""
 

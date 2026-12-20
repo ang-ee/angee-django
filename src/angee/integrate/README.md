@@ -21,7 +21,8 @@ with the same token and workflow request key. The first delivery to start
 consumes it. An abandoned `SYNCING` attempt with no lock or run owner gets
 an interruption marker and a new token without claiming another interval.
 The scheduler skips rows that want a live session. The live reconciler
-owns their recovery.
+owns their recovery: a transient failure of such a row's sync leaves its
+runtime health to the live session's runner (`Bridge.record_live_session_failure`).
 
 On [worker drain](../jobs/README.md#graceful-stop), a stream sync commits its
 current page and cursor. It records unfinished work as a shutdown interruption

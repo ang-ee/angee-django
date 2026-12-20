@@ -42,14 +42,17 @@ class MessagingSlackMutation:
         """Set a Slack channel's app-level token for live Socket Mode events, or clear it with ``""``.
 
         The channel's writer verifies the token with Slack before it is stored;
-        the channel's session restarts to open (or drop) its Socket Mode connection.
+        the running session notices the change and restarts to open (or drop)
+        its Socket Mode connection.
         """
 
         channel = authorized_action_target(info, Channel, id, "write")
         set_slack_app_token(channel, app_token=app_token)
         if app_token.strip():
-            return ActionResult(ok=True, message="Slack messages now arrive live.")
-        return ActionResult(ok=True, message="Slack messages now arrive on the channel's sync interval.")
+            return ActionResult(ok=True, message="Slack messages arrive live once the channel's session restarts.")
+        return ActionResult(
+            ok=True, message="Slack messages arrive on the channel's sync interval once its session restarts."
+        )
 
 
 schemas = {

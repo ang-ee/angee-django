@@ -69,11 +69,12 @@ def create_slack_channel(user: Any, *, name: str, token: str, app_token: str = "
 
 @sensitive_variables("app_token", "clean_app_token")
 def set_slack_app_token(channel: Any, *, app_token: str) -> Any:
-    """Probe and store a Slack channel's app-level token, or clear it with ``""``; restart its session.
+    """Probe and store a Slack channel's app-level token, or clear it with ``""``.
 
-    The running session reads the token when it opens its connection, so it is
-    stopped and started again: with a token it listens over Socket Mode, without
-    one it only runs the timed sync.
+    A running session compares the stored token with the one it opened at each
+    wake (``SlackSession._still_wanted``) and ends cleanly when it changed; the
+    live-session reconciler then starts it again, with Socket Mode for a token
+    and only the timed sync without one.
     """
 
     if channel.backend_class != SlackChannelBackend.key:
@@ -84,9 +85,6 @@ def set_slack_app_token(channel: Any, *, app_token: str) -> Any:
         if credential is None:
             raise ValueError("This Slack channel has no credential; connect it again.")
         credential.update_material(**{APP_TOKEN_KEY: clean_app_token or None})
-        if channel.subscription_state.get("desired") == channel.LiveState.LIVE:
-            channel.stop_live()
-            channel.start_live()
     return channel
 
 
