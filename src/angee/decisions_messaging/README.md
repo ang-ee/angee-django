@@ -31,7 +31,8 @@ questions whose reminder is due.
   question was mailed to in the day before the run (`DIGEST_WINDOW`).
 
 A question answered, withdrawn or no longer readable to a person when their mail is
-sent is not mailed to them.
+sent is not mailed to them. A question whose kind's audience is `none` is mailed to
+nobody on any of these occasions (below).
 
 ## Who is mailed
 
@@ -57,18 +58,46 @@ so a question's mail and a person's digest always agree (`MailAudience`):
   deciders, whoever it is assigned to. An administrator who may not answer a
   question (an owner's `owner_managed` takes the administrator arm's `act` away) is
   never mailed about it.
+- **`none`:** nobody, from either side, for a kind whose questions never leave the
+  application by mail, such as one whose facts or reason carry text that stays in
+  the app. Its questions are mailed on no occasion: not when asked, not when a
+  supersede asks them again, not when their reminder is due, the scheduled
+  reminders of [Celery reminders](../decisions_celery/README.md) included, and no
+  digest lists them. They are still asked, reminded and decided in the app;
+  `decision_asked` and `decision_reminder_due` still schedule their task, which
+  mails nobody and reads no template.
 
 An explicitly addressed decision uses its current deciders for asked mail,
-reminders, and the digest. This takes precedence over the per-kind audience.
-Asked mail and reminders recheck that same audience for each person's mail
+reminders, and the digest. This takes precedence over the per-kind audience, but
+for `none`: an addressed question of a kind mapped to `none` is mailed to nobody
+either. Asked mail and reminders recheck that same audience for each person's mail
 before rendering, including on a retry.
 
 A deployment that has its administrators set things up while one kind still goes to
 the people who decide it maps its default to administrators and that kind to its
 deciders. A deployment whose kinds are sentences names each by the kind exactly as
 it is asked, as `{"*": "administrators", "Approve order": "deciders"}` does. A
-mapping that is not one of kinds to `deciders` or `administrators` is refused at
-start-up (`decisions_messaging.E001`), naming the entry it refuses.
+mapping that is not one of kinds to `deciders`, `administrators` or `none` is
+refused at start-up (`decisions_messaging.E001`), naming the entry it refuses.
+
+An addon that asks its own kinds contributes their audiences from its
+`autoconfig.py` with django-yamlconf's `:append` operator
+([Autoconfig](../../../docs/composer.md#autoconfig)), which merges the entries it
+names into the mapping, one per kind:
+
+```python
+SETTINGS = {
+    "ANGEE_DECISIONS_MESSAGING_AUDIENCES:append": {"<kind>": "none"},
+}
+```
+
+Addon contributions apply after the deployment's own settings, so an appended kind
+wins over the same kind in a deployment's mapping, and the kinds it does not name,
+`"*"` among them, keep the deployment's or this addon's audience. Use `:append`,
+not the other spellings: a second addon's plain `ANGEE_DECISIONS_MESSAGING_AUDIENCES`
+mapping is ignored once one is set, and a dotted key
+(`ANGEE_DECISIONS_MESSAGING_AUDIENCES.<kind>`) splits a kind at its dots, so
+`intake.access` becomes a nested mapping, which the check refuses.
 
 ## What each person reads
 

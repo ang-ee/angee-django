@@ -1,9 +1,10 @@
 """Open decisions mailed to the people they can be put to, and the record of whom each mail reached.
 
 A question is mailed to the audience its kind has (:class:`MailAudience`, chosen by
-``ANGEE_DECISIONS_MESSAGING_AUDIENCES``: its deciders by default) when it is asked and
-when its reminder is due; a daily digest mails each active person the open questions
-whose audience includes them, the same rule read from their side. Each mail is a shipped message
+``ANGEE_DECISIONS_MESSAGING_AUDIENCES``: its deciders by default, nobody for a kind
+mapped to ``none``) when it is asked and when its reminder is due; a daily digest
+mails each active person the open questions whose audience includes them, the same
+rule read from their side. Each mail is a shipped message
 template sent as named system work through ``MessageTemplate.objects.send_as_system``,
 in the recipient's language, from values read in that recipient's own scope, and it
 links the question's page in the app, where the person decides. "Mailed" means
@@ -276,10 +277,15 @@ class MailAudience(models.TextChoices):
     ``act`` and ``read``, with no "assigned to me" clause, the digest included.
     ``administrators`` is ``DecisionQuerySet.administrators`` and
     ``for_administrator``: the platform administrators among the deciders.
+    ``none`` is nobody from either side, for a kind whose questions never leave the
+    application by mail: it is never mailed when asked, asked again or reminded, and no
+    digest lists it. It is the one kind audience an addressed question
+    (``assigned_only``) does not trade for its deciders.
     """
 
     DECIDERS = "deciders", "Deciders"
     ADMINISTRATORS = "administrators", "Administrators"
+    NONE = "none", "Nobody"
 
     @classmethod
     def _table(cls) -> tuple[dict[str, MailAudience], MailAudience]:
@@ -294,12 +300,11 @@ class MailAudience(models.TextChoices):
 
     @classmethod
     def of(cls, kind: str, *, assigned_only: bool = False) -> MailAudience:
-        """Use an addressed question's deciders, else the configured kind audience."""
+        """The configured audience of ``kind``; an addressed question's deciders unless that audience is ``none``."""
 
-        if assigned_only:
-            return cls.DECIDERS
         named, others = cls._table()
-        return named.get(kind, others)
+        audience = named.get(kind, others)
+        return cls.DECIDERS if assigned_only and audience is not cls.NONE else audience
 
     @classmethod
     def used(cls) -> list[MailAudience]:
@@ -309,25 +314,37 @@ class MailAudience(models.TextChoices):
         used = {cls.DECIDERS, others, *named.values()}
         return [audience for audience in cls if audience in used]
 
+    def _mapped(self, named: dict[str, MailAudience], others: MailAudience) -> models.Q:
+        """The decisions whose kind the setting maps to this audience, addressed or not, as a queryset filter."""
+
+        if others is self:
+            return ~models.Q(kind__in=sorted(kind for kind, audience in named.items() if audience is not self))
+        return models.Q(kind__in=sorted(kind for kind, audience in named.items() if audience is self))
+
     def kinds(self) -> models.Q:
         """The decisions :meth:`of` gives this audience, as a queryset filter."""
 
         named, others = type(self)._table()
-        if others is self:
-            kinds = ~models.Q(kind__in=sorted(kind for kind, audience in named.items() if audience is not self))
-        else:
-            kinds = models.Q(kind__in=sorted(kind for kind, audience in named.items() if audience is self))
-        legacy = models.Q(assigned_only=False) & kinds
-        return legacy | models.Q(assigned_only=True) if self is self.DECIDERS else legacy
+        mapped = self._mapped(named, others)
+        if self is MailAudience.NONE:
+            return mapped
+        unaddressed = models.Q(assigned_only=False) & mapped
+        if self is not MailAudience.DECIDERS:
+            return unaddressed
+        return unaddressed | (models.Q(assigned_only=True) & ~MailAudience.NONE._mapped(named, others))
 
     def people(self, questions: Any) -> dict[Any, list[Any]]:
         """Each of ``questions``' people in this audience, keyed by primary key, from the question's side."""
 
+        if self is MailAudience.NONE:
+            return {}
         return questions.deciders() if self is MailAudience.DECIDERS else questions.administrators()
 
     def put_to(self, questions: Any, person: Any) -> Any:
         """The open ``questions`` whose people in this audience include ``person``, from the person's side."""
 
+        if self is MailAudience.NONE:
+            return questions.with_actor(person).none()
         return questions.put_to(person) if self is MailAudience.DECIDERS else questions.for_administrator(person)
 
 
@@ -1107,8 +1124,9 @@ class DecisionNoticeManager[NoticeT: DecisionNotice](
         question and occasion is not mailed again unless messaging recorded that mail
         as failed (:meth:`MailNoticeQuerySet.standing`), when they are mailed once more
         and their one notice points at the new mail. An uncertain one is never sent
-        again. A question that closed since, or that nobody
-        can be put to, mails nobody. Each person's values are read in their own scope
+        again. A question that closed since, that nobody can be put to, or whose kind's
+        audience is ``none`` mails nobody, before any run starts. Each person's values
+        are read in their own scope
         as their mail is sent (:func:`question_values`), so a question since closed or
         no longer readable to them is not mailed (``skipped``); this does not depend
         on the authority ``decision_asked`` was sent under, which a supersede elevates.

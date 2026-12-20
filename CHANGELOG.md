@@ -10,6 +10,16 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[A decision kind can be mailed to nobody](src/angee/decisions_messaging/README.md#who-is-mailed).**
+  `ANGEE_DECISIONS_MESSAGING_AUDIENCES` accepts a third audience, `none`
+  (`MailAudience.NONE`), for a kind whose questions never leave the application by
+  mail. Its questions are never mailed, whether asked, asked again by a supersede or
+  reminded (the scheduled reminders included), and no digest lists them. Addressing
+  does not override it: an addressed question of that kind is not mailed either. An
+  addon that asks its own kinds adds their audiences from its `autoconfig.py`:
+  `"ANGEE_DECISIONS_MESSAGING_AUDIENCES:append": {"<kind>": "none"}`. No migration;
+  existing mappings mail as before.
+
 - **[An automated reader states what it read as an extraction](src/angee/provenance/README.md).**
   Provenance adds `Extractor`, a statement principal beside `Rule` and `Seed`
   (`xtr_`, `provenance/extractor`): one row per automated reader and what it reads
