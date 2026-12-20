@@ -92,6 +92,8 @@ class Disposable(StatementsMixin, AngeeDataModel):
     """
 
     sqid_prefix = "xdp_"
+    system_write_reasons = ("tests.statement.teardown",)
+    """The audited scope its edge-teardown stand-in purges under, with no actor."""
     spent = models.BooleanField(default=False)
     name = models.CharField(max_length=100, blank=True, default="")
     partner = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="+")

@@ -43,7 +43,11 @@ refuses by default and is asked under the subject's lock in the caller's context
 every MTI table and its own withdrawn, unapplied claims on other records
 (`asserted_claims()`), so nothing is left citing it. It records each deletion in
 the statement history and leaves the caller to delete the subject in the same
-transaction. The actor needs `delete` on the subject. A claim the subject still
+transaction. An explicit actor needs `delete` on the subject. With no actor, the
+caller's audited system scope must carry a reason the subject's model lists in
+`system_write_reasons`: a record-reference edge's `teardown_for_target` purges
+its statement-bearing rows that way, since a target's deletion carries no actor and
+never waits on its edges. A claim the subject still
 holds on another record (`holds_live_claims()`), or a statement of another source
 that names the subject in a column, pairs it or cites it as evidence
 (`cited_by_statements()`), refuses the purge, so the subject stays.

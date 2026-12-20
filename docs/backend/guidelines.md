@@ -2389,7 +2389,9 @@ importing the composed model toolkit.
 native reverse relation's exclusion from automatic collection.
 Each edge declares `on_target_delete` as `CASCADE`, `PROTECT`, or `SET_NULL`; a
 model needing row-aware cleanup implements `teardown_for_target(target)` instead,
-which never blocks the target's deletion. An edge whose owner declares rows that
+which never blocks the target's deletion. An edge row that carries statements purges them
+(`purge_statements()` with no actor) under a system reason its model lists in
+`system_write_reasons`, then deletes itself. An edge whose owner declares rows that
 block (`blocks_target_delete`, narrowed by `live_reference_filter`) has them refuse
 first, with `ProtectedError`, as creation undo does; its teardown or policy then
 runs only while a row of it names the target, as
