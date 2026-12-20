@@ -128,6 +128,9 @@ INSTALLED_APPS:
   - angee.platform_integrate_operator
 {% endif %}
   - angee.operator
+{% if addons_profile == "full" %}
+  - angee.operator_jobs
+{% endif %}
   # Consumer addons land here as they are built.
   # - {{ addon_namespace }}.example
 {% for root in roots|split:"," %}{% if root %}

@@ -9,6 +9,7 @@ export {
   OperatorTransportProvider,
   useOperatorConnectionState,
   useOperatorConnection,
+  useOperatorQuery,
   useOperatorSnapshot,
   useOperatorAction,
   useOperatorSubscription,
