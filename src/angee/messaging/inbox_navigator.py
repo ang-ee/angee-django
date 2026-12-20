@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
-from typing import Any
+from typing import Any, ClassVar
 from zoneinfo import ZoneInfo
 
 from django.apps import apps
+from django.core.exceptions import ImproperlyConfigured
 from django.db import models
 from django.db.models import (
     Case,
@@ -38,7 +40,11 @@ from angee.messaging.managers import MESSAGE_ORDER
 
 @dataclass(frozen=True)
 class InboxNavigatorRow:
-    """One readable navigator identity with activity measured inside its current scope."""
+    """One readable navigator identity with activity measured inside its current scope.
+
+    A tree lens row stands for a membership ``bucket``; the circles lens's rows
+    also carry it as their ``circle``.
+    """
 
     id: str
     label: str
@@ -52,6 +58,28 @@ class InboxNavigatorRow:
     circle: Any | None = None
     parent_id: str | None = None
     has_children: bool = False
+    bucket: Any | None = None
+
+
+@dataclass(frozen=True)
+class InboxMembershipSource:
+    """Readable buckets and the readable membership rows that place parties in them.
+
+    Each ``memberships`` row carries ``party_id`` and the foreign key ``bucket`` to
+    a row of ``buckets``; both querysets are already scoped to the reader. A
+    bucket's public ID comes from ``buckets`` and its ``label`` column names and
+    orders it. Identities in no membership form the final ``unassigned`` bucket.
+    A ``tree`` source's buckets compose
+    :class:`~angee.base.models.hierarchy.HierarchyMixin`: a bucket holds the
+    members of its whole subtree, and a tree lens pages buckets by ``parent``.
+    """
+
+    buckets: Any
+    memberships: Any
+    bucket: str
+    label: str
+    unassigned: str
+    tree: bool = False
 
 
 class InboxNavigatorOptions(BaseModel):
@@ -72,12 +100,54 @@ class InboxNavigatorOptions(BaseModel):
 
 
 class InboxNavigator(MessageInbox):
-    """Project canonical people or exact handles from explicit covered activity."""
+    """Project canonical people or exact handles from explicit covered activity.
+
+    A subclass groups identities by its own memberships by declaring a source:
+    it names, in :attr:`membership_axes`, a method returning the axis's
+    :class:`InboxMembershipSource`, and maps a tree lens over such an axis in
+    :attr:`tree_lenses`. Header pages, scoped identity pages and the tree's rows
+    follow from the source.
+    """
+
+    membership_axes: ClassVar[Mapping[str, str]] = {
+        "circle": "circle_membership_source",
+        "organization": "organization_membership_source",
+    }
+    """Axes grouping identities by party membership: the axis, then the method returning its source."""
+
+    tree_lenses: ClassVar[Mapping[str, str]] = {"circles": "circle"}
+    """Lenses paging a tree source's buckets as rows: the lens, then its axis in :attr:`membership_axes`.
+
+    A tree lens counts its members' sent and received activity, and its text
+    search matches bucket labels; its rows' IDs are ``<axis>:<public ID>``.
+    """
 
     def __init__(self, queryset: Any, coverage: InboxCoverage, options: InboxNavigatorOptions) -> None:
         super().__init__(queryset)
         self.coverage_input = coverage
         self.options = options
+
+    def circle_membership_source(self) -> InboxMembershipSource:
+        """Readable circles; a circle holds the confirmed members of its subtree."""
+
+        circles = self.collection("parties", "Circle")
+        return InboxMembershipSource(
+            circles, circles.memberships(confirmed_only=True),
+            bucket="circle", label="name", unassigned="No circle", tree=True,
+        )
+
+    def organization_membership_source(self) -> InboxMembershipSource:
+        """Readable organisations and the current readable relationships to them."""
+
+        return InboxMembershipSource(
+            self.collection("parties", "Organization"), self.parties.organization_memberships(),
+            bucket="other_party", label="display_name", unassigned="No organisation",
+        )
+
+    def membership_groups(self, axis: str) -> InboxMembershipGroups:
+        """Bind a declared membership axis to the source its method returns (:attr:`membership_axes`)."""
+
+        return InboxMembershipGroups(self, axis, getattr(self, self.membership_axes[axis])())
 
     @staticmethod
     def _resolved_handle(name: str, through: str) -> dict[str, Any]:
@@ -109,10 +179,11 @@ class InboxNavigator(MessageInbox):
                     _party=Value(None, output_field=models.BigIntegerField()),
                 )
             )
+        tree = self.options.lens in self.tree_lenses
         handles = self.handles.excluding_identity_of(self.user_id)
         party_ids = Subquery(self.parties.order_by().values("pk"))
         activity = self.coverage(self.coverage_input)
-        if self.options.recipient_activity:
+        if self.options.recipient_activity or tree:
             activity = activity.annotate(
                 _recipient=FilteredRelation("recipients", condition=Q(direction="outbound")),
             ).annotate(
@@ -158,7 +229,7 @@ class InboxNavigator(MessageInbox):
             activity = activity.filter(direction="outbound")
         if self.options.lens == "handles":
             activity = activity.annotate(_identity=-F("_candidate"))
-        text, link = ("", "") if self.options.lens == "circles" else (self.options.text, self.options.link)
+        text, link = ("", "") if tree else (self.options.text, self.options.link)
         if text.strip():
             found = handles.filter(
                 Q(_sender_name__icontains=text.strip())
@@ -187,9 +258,9 @@ class InboxNavigator(MessageInbox):
 
         if self.options.lens == "groups" and axis not in ("platform", "account", "recency"):
             raise ValueError("This grouping does not apply to group chats.")
+        if axis in self.membership_axes:
+            return self.membership_groups(axis)
         activity = self.activity()
-        if axis in ("circle", "organization"):
-            return InboxMembershipGroups(self, axis)
         if axis == "platform":
             return InboxGroups(
                 activity.annotate(_bucket=F("platform")), identity="_identity", empty_label="Unknown platform"
@@ -291,8 +362,8 @@ class InboxNavigator(MessageInbox):
     def group_page(self, axis: str, *, page: int = 1, size: int = 25, leaf_size: int = 0) -> InboxGroupPage:
         """Page headers; with ``leaf_size`` each carries its first identity page.
 
-        Identity rows aggregate inside their bucket and circle/organisation buckets
-        overlap, so each header pages through :meth:`page` within the one request.
+        Identity rows aggregate inside their bucket and membership buckets overlap,
+        so each header pages through :meth:`page` within the one request.
         """
 
         header = self.groups(axis).page(page=page, size=size)
@@ -306,8 +377,8 @@ class InboxNavigator(MessageInbox):
     ) -> InboxPage:
         """Select identities in SQL before fetching their bounded previews."""
 
-        if self.options.lens == "circles":
-            return InboxMembershipGroups(self, "circle").circles(parent=parent, page=page, size=size)
+        if self.options.lens in self.tree_lenses:
+            return self.membership_groups(self.tree_lenses[self.options.lens]).tree(parent=parent, page=page, size=size)
         if self.options.lens not in ("senders", "recipients", "handles", "groups"):
             raise ValueError("Unknown navigator lens.")
         is_group = self.options.lens == "groups"
@@ -403,36 +474,39 @@ class InboxNavigator(MessageInbox):
 
 
 class InboxMembershipGroups:
-    """Overlapping readable circle/organisation buckets, counted before pagination."""
+    """Overlapping readable buckets of one membership axis, counted before pagination."""
 
-    def __init__(self, navigator: InboxNavigator, axis: str) -> None:
+    def __init__(self, navigator: InboxNavigator, axis: str, source: InboxMembershipSource) -> None:
         self.navigator = navigator
         self.axis = axis
+        self.source = source
         self.activity = navigator.activity()
-        self.objects = navigator.collection("parties", "Circle" if axis == "circle" else "Organization")
-        self.label_field = "name" if axis == "circle" else "display_name"
-        self.memberships = (
-            self.objects.memberships(confirmed_only=True)
-            if axis == "circle"
-            else navigator.parties.organization_memberships()
-        )
 
     def members(self, record: Any | None = None) -> Any:
-        """Correlate a header's subtree or organisation to authorized membership edges."""
+        """Membership rows of one bucket, or of the bucket an enclosing header query correlates.
 
-        if self.axis == "circle":
-            return self.memberships.filter(
-                circle__path__startswith=record.path if record is not None else OuterRef(OuterRef("path")),
-                circle__owner_id=record.owner_id if record is not None else OuterRef(OuterRef("owner_id")),
-            )
-        return self.memberships.filter(other_party_id=record.pk if record is not None else OuterRef(OuterRef("pk")))
+        A tree bucket holds its subtree's rows: their buckets' paths start with its
+        path, and they share its ``hierarchy_scope_fields``, which narrow the scan.
+        """
+
+        def value(field: str) -> Any:
+            return getattr(record, field) if record is not None else OuterRef(OuterRef(field))
+
+        bucket, memberships = self.source.bucket, self.source.memberships
+        if not self.source.tree:
+            return memberships.filter(**{bucket: value("pk")})
+        model = self.source.buckets.model
+        scope = [model._meta.get_field(name).attname for name in model.hierarchy_scope_fields]
+        return memberships.filter(
+            **{f"{bucket}__path__startswith": value("path")}, **{f"{bucket}__{field}": value(field) for field in scope}
+        )
 
     def scope(self, value: str | None) -> Any:
-        """Select all activity of confirmed members, preserving each identity once."""
+        """Select all activity of a bucket's members, preserving each identity once."""
 
         if value is None:
-            return self.activity.exclude(_party__in=Subquery(self.memberships.order_by().values("party_id")))
-        record = self.objects.from_public_id(value)
+            return self.activity.exclude(_party__in=Subquery(self.source.memberships.order_by().values("party_id")))
+        record = self.source.buckets.from_public_id(value)
         if record is None:
             raise ValueError("Group unavailable.")
         return self.activity.filter(_party__in=Subquery(self.members(record).order_by().values("party_id")))
@@ -448,7 +522,7 @@ class InboxMembershipGroups:
             .values("_all")
             .annotate(records=Count("_identity", distinct=True), messages=Count("pk", distinct=True))
         )
-        return self.objects.annotate(
+        return self.source.buckets.annotate(
             _records=Coalesce(Subquery(aggregate.values("records")[:1]), Value(0)),
             _messages=Coalesce(Subquery(aggregate.values("messages")[:1]), Value(0)),
             _latest=Subquery(activity.order_by(*MESSAGE_ORDER.ordering()).values("_order_at")[:1]),
@@ -460,7 +534,8 @@ class InboxMembershipGroups:
         """Page nonempty membership headers and one final unassigned bucket."""
 
         window = InboxPage.window(page, size)
-        objects = self.annotated().filter(_records__gt=0).order_by(self.label_field, "pk")
+        label = self.source.label
+        objects = self.annotated().filter(_records__gt=0).order_by(label, "pk")
         unassigned = (
             self.scope(None)
             .scoped_for_aggregate()
@@ -469,18 +544,11 @@ class InboxMembershipGroups:
         )
         object_count = objects.count()
         rows = [
-            InboxGroup(str(record.sqid), getattr(record, self.label_field), record._records, record._messages)
+            InboxGroup(str(record.sqid), getattr(record, label), record._records, record._messages)
             for record in objects[window]
         ]
         if unassigned["records"] and window.start <= object_count < window.stop:
-            rows.append(
-                InboxGroup(
-                    None,
-                    "No circle" if self.axis == "circle" else "No organisation",
-                    unassigned["records"],
-                    unassigned["messages"],
-                )
-            )
+            rows.append(InboxGroup(None, self.source.unassigned, unassigned["records"], unassigned["messages"]))
         totals = (
             self.activity.scoped_for_aggregate()
             .order_by()
@@ -488,47 +556,49 @@ class InboxMembershipGroups:
         )
         return InboxGroupPage(rows, object_count + bool(unassigned["records"]), totals["records"], totals["messages"])
 
-    def circles(self, *, parent: str | None, page: int, size: int) -> InboxPage:
-        """Page readable siblings; empty circles remain selectable and expandable."""
+    def tree(self, *, parent: str | None, page: int, size: int) -> InboxPage:
+        """Page a tree source's readable sibling buckets; empty buckets remain selectable and expandable."""
 
+        if not self.source.tree:
+            raise ImproperlyConfigured(f"The {self.axis!r} membership source has no tree to page.")
+        buckets, label, text = self.source.buckets, self.source.label, self.navigator.options.text.strip()
         objects = self.annotated()
-        if self.navigator.options.text.strip():
-            objects = objects.filter(name__icontains=self.navigator.options.text.strip())
+        if text:
+            objects = objects.filter(**{f"{label}__icontains": text})
         elif parent:
-            selected = self.objects.from_public_id(parent)
+            selected = buckets.from_public_id(parent)
             if selected is None:
-                raise ValueError("Circle unavailable.")
+                raise ValueError("Group unavailable.")
             objects = objects.filter(parent=selected)
         else:
-            objects = objects.exclude(parent_id__in=Subquery(self.objects.order_by().values("pk")))
-        order = {"name": "name", "recent": "-_latest", "count": "-_messages", "first": "_first"}.get(
+            objects = objects.exclude(parent_id__in=Subquery(buckets.order_by().values("pk")))
+        order = {"name": label, "recent": "-_latest", "count": "-_messages", "first": "_first"}.get(
             self.navigator.options.sort
         )
         if order is None:
-            raise ValueError("Unknown circle order.")
-        objects = objects.annotate(_children=Exists(self.objects.filter(parent_id=OuterRef("pk"))))
+            raise ValueError("Unknown group order.")
+        objects = objects.annotate(_children=Exists(buckets.filter(parent_id=OuterRef("pk"))))
         rows = list(
             objects.order_by(
                 F(order.lstrip("-")).desc(nulls_last=True) if order.startswith("-") else F(order).asc(nulls_last=True),
-                "name",
+                label,
                 "pk",
             )[InboxPage.window(page, size)]
         )
-        parents = {
-            record.pk: str(record.sqid) for record in self.objects.filter(pk__in=[row.parent_id for row in rows])
-        }
+        parents = {record.pk: str(record.sqid) for record in buckets.filter(pk__in=[row.parent_id for row in rows])}
         return InboxPage(
             [
                 InboxNavigatorRow(
-                    id=f"circle:{record.sqid}",
-                    label=record.name,
-                    circle=record,
+                    id=f"{self.axis}:{record.sqid}",
+                    label=getattr(record, label),
+                    bucket=record,
+                    circle=record if self.axis == "circle" else None,
                     count=record._messages,
                     latest=record._latest,
                     first=record._first,
                     preview=record._preview or "",
-                    parent_id=f"circle:{parents[record.parent_id]}" if record.parent_id in parents else None,
-                    has_children=record._children and not self.navigator.options.text.strip(),
+                    parent_id=f"{self.axis}:{parents[record.parent_id]}" if record.parent_id in parents else None,
+                    has_children=record._children and not text,
                 )
                 for record in rows
             ],
