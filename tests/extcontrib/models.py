@@ -87,7 +87,8 @@ class Claimed(ClaimedBilling, ClaimedSource):
 class Disposable(StatementsMixin, AngeeDataModel):
     """A subject whose owner lets its statements leave with it once it is ``spent``.
 
-    Another disposable's statements may name it as their ``partner``.
+    Another disposable's statements may name it as their ``partner``. A spent
+    disposable lets people's citations of it follow its own ``partner``.
     """
 
     sqid_prefix = "xdp_"
@@ -106,6 +107,11 @@ class Disposable(StatementsMixin, AngeeDataModel):
 
     def statement_purge_blocker(self) -> str | None:
         return None if self.spent else super().statement_purge_blocker()
+
+    def statement_recite_blocker(self, to: models.Model) -> str | None:
+        if self.spent and to.pk == self.partner_id and isinstance(to, Disposable):
+            return None
+        return super().statement_recite_blocker(to)
 
 
 class Stated(StatementsMixin, HistoryMixin, AngeeDataModel):

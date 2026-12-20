@@ -56,7 +56,7 @@ from angee.base.prefetch import ReaderMemo
 from angee.base.querysets import by_key, query_batch_size
 from angee.base.validators import validate_value
 from angee.provenance.bases import ChangesetHistory
-from angee.provenance.context import current_changeset
+from angee.provenance.context import changeset, current_changeset
 from angee.provenance.contrib.angee.history import HistoryDocumentMixin, HistoryMixin, ModelHistory
 from angee.provenance.contrib.angee.managers import AngeeHistoryUnscopedManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet, AngeeHistoryUnscopedQuerySet
@@ -70,6 +70,9 @@ from angee.provenance.evidence import (
 
 RETAINED_STATEMENTS = "Statements are retained; withdraw them instead."
 """The refusal of every statement delete outside ``StatementsMixin.purge_statements``."""
+
+RETAINED_CITATIONS = "Evidence stays with the record it cites."
+"""The refusal of ``StatementsMixin.recite_citations`` unless the cited subject's owner admits it."""
 
 _PURGING: ContextVar[Mapping[type[models.Model], frozenset[Any]]] = ContextVar(
     "angee_statement_purge", default={},
@@ -1054,13 +1057,15 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
 
         return any(rows.exclude(self.withdrawn_claims(model)).exists() for model, rows in self.asserted_claims())
 
-    def cited_by_statements(self) -> bool:
+    def cited_by_statements(self, *, besides_recitable: bool = False) -> bool:
         """Whether another source's statement names this row in a column, pairs it, or cites it as evidence.
 
         Read outside any actor scope across the row's MTI lineage. The row's own
         statements do not count: they name it as their subject. Nor do its own
         claims on other records (:meth:`asserted_claims`): its purge removes the
-        withdrawn ones and refuses while it holds a live one.
+        withdrawn ones and refuses while it holds a live one. With
+        ``besides_recitable``, the citations :meth:`recite_citations` would point
+        elsewhere do not count either.
         """
 
         own = set(self.statement_models())
@@ -1074,16 +1079,99 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
                     rows = rows.exclude(asserted_by=source)
                 if rows.exists():
                     return True
+        return any(
+            (rows.exclude(source_kind=SourceKind.PERSON) if besides_recitable else rows).exists()
+            for _model, rows in self.evidence_citations()
+        )
+
+    def evidence_citations(self) -> Iterator[tuple[type[Statement], models.QuerySet[Any]]]:
+        """Another source's statements that cite this row as evidence, table by table, outside any actor scope.
+
+        The row's own statements and its own claims on other records do not count,
+        as in :meth:`cited_by_statements`.
+        """
+
+        own = set(self.statement_models())
+        source = str(to_subject_ref(self))
         cited = EvidenceReference.of(self)
         for model in _statement_tables():
             rows = model._base_manager.filter(evidence__icontains=cited.id).exclude(asserted_by=source)
             if model in own:
                 rows = rows.exclude(subject_id=self.pk)
-            for evidence in rows.values_list("evidence", flat=True).iterator():
+            ids = [
+                pk for pk, evidence in rows.values_list("pk", "evidence").iterator()
                 if any(EvidenceReference.model_validate(value).named_record == cited.named_record
-                       for value in evidence):
-                    return True
-        return False
+                       for value in evidence)
+            ]
+            if ids:
+                yield model, model._base_manager.filter(pk__in=ids)
+
+    def recitable_citations(self) -> Iterator[tuple[type[Statement], models.QuerySet[Any]]]:
+        """The citations :meth:`recite_citations` points elsewhere: those a person stated, table by table."""
+
+        for model, rows in self.evidence_citations():
+            rows = rows.filter(source_kind=SourceKind.PERSON)
+            if rows.exists():
+                yield model, rows
+
+    def statement_recite_blocker(self, to: models.Model) -> str | None:
+        """Why people's citations of this subject stay; ``None`` lets :meth:`recite_citations` point them at ``to``.
+
+        A person's statement cites the record they looked at, so its evidence stays.
+        A subject owner that retires this row in favour of ``to``, the same thing
+        recorded again, overrides this to let the citations follow it. The verb
+        asks under the subject's lock, in its caller's context.
+        """
+
+        return RETAINED_CITATIONS
+
+    def recite_citations(self, to: models.Model, *, actor: Any, reason: str) -> dict[str, int]:
+        """Point people's evidence citations of this subject at ``to``; return how many statements changed, by table.
+
+        The explicit ``actor`` needs ``delete`` on the subject and ``read`` on
+        ``to``, and the subject's owner must admit it
+        (:meth:`statement_recite_blocker`). Each person's statement citing the
+        subject (:meth:`recitable_citations`) then cites ``to`` in its place, with
+        the same pointer, or drops the reference when it already cites ``to``. Only
+        the evidence changes: the stance's values, source, status and time stay. Each
+        change is recorded in the statement history under its own changeset, with
+        ``reason``. Another source's citations stay, and keep the subject cited
+        (:meth:`cited_by_statements`).
+        """
+        if actor is None:
+            raise PermissionDenied("Reciting a subject's citations requires an explicit actor.")
+        if not reason:
+            raise ValidationError("Reciting a subject's citations requires a reason.")
+        with transaction.atomic():
+            with system_context(reason="statements.recite_citations"):
+                subject = most_derived_concrete(self).lock_subject()
+            cast(AngeeModel, subject).require_access("delete", actor)
+            cast(AngeeModel, to).require_access("read", actor)
+            if EvidenceReference.of(to).named_record == EvidenceReference.of(subject).named_record:
+                raise ValidationError("A subject's citations cannot be pointed at the subject itself.")
+            if (blocked := subject.statement_recite_blocker(to)) is not None:
+                raise ValidationError(blocked)
+            cited, target = EvidenceReference.of(subject), EvidenceReference.of(to)
+            counts: dict[str, int] = {}
+            with (
+                actor_context(actor), system_context(reason="statements.recite_citations"),
+                changeset(change_reason=reason, fresh=True),
+            ):
+                for model, rows in subject.recitable_citations():
+                    for row in rows.select_for_update().order_by("pk"):
+                        evidence = [EvidenceReference.model_validate(value) for value in row.evidence]
+                        holds_target = any(ref.named_record == target.named_record for ref in evidence)
+                        moved: list[EvidenceReference] = []
+                        for ref in evidence:
+                            if ref.named_record != cited.named_record:
+                                moved.append(ref)
+                            elif not holds_target:
+                                moved.append(EvidenceReference.of(to, pointer=ref.pointer))
+                                holds_target = True
+                        row.evidence = [ref.model_dump(mode="json") for ref in moved]
+                        row.save(update_fields=("evidence",))
+                        counts[model._meta.label] = counts.get(model._meta.label, 0) + 1
+            return counts
 
     def purge_statements(self, *, actor: Any) -> int:
         """Delete this subject's own statements and withdrawn claims ahead of its deletion; return how many left.

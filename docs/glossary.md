@@ -201,6 +201,8 @@ application is a **SyncFailure**, not a statement status. Statements are retaine
 by default; only a subject whose owner admits its own hard deletion may **purge**
 them (`purge_statements`), with its own withdrawn claims on other records, and only
 while it holds no live claim and no other source's statement names or cites it.
+The same owner may first let people's evidence citations of it **recite** the
+record that replaces it (`recite_citations`); only the evidence pointer moves.
 
 **SyncFailure** — one failed inbound application or refused write-back, retained
 on its `RecordLink` (or on the `SyncStream` when no link exists) with kind, code,

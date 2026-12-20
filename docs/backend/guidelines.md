@@ -1360,7 +1360,8 @@ field later is an edit and is stated. Retained statements protect their subject 
 every row they name from deletion. A subject owner whose own hard deletion is admitted
 overrides `StatementsMixin.statement_purge_blocker()` and purges the subject's own rows and withdrawn claims
 first ([`purge_statements`](../../src/angee/provenance/statements.py)); everything else
-keeps the retained default. A subject whose local rows stay deletable sets
+keeps the retained default. Before it, the same owner may override `statement_recite_blocker(to)` to let
+people's evidence citations follow the record replacing the subject (`recite_citations`), never their values. A subject whose local rows stay deletable sets
 `StatementsMixin.person_stances_once_stated`: a person's save states nothing until
 the row carries a statement (`carries_statements()`). Known debt: the first source
 assertion on such a row applies over its local values even from a plain stream,
