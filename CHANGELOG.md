@@ -10,6 +10,19 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[An automated reader states what it read as an extraction](src/angee/provenance/README.md).**
+  Provenance adds `Extractor`, a statement principal beside `Rule` and `Seed`
+  (`xtr_`, `provenance/extractor`): one row per automated reader and what it reads
+  for, keyed by a unique `key`. A model or parser that files or fills records need
+  not sign as a rule: its statements carry `SourceKind.EXTRACTION`, read
+  "Read automatically, not confirmed", are unverified (`FactAuthority.UNVERIFIED`)
+  and rank where an aspect's precedence places extraction. A source obtains its
+  extractor with `Extractor.objects.get_or_create(key=...)` inside its named system
+  work; a rerun's `withdraw_unsupported(extractor, ...)` withdraws only that key's
+  statements. **Upgrade:** hosts that review their own migration history author
+  the new table (`manage.py makemigrations provenance`) before provisioning, and
+  the provision's permission sync takes the new definition. No data step.
+
 - **[An Outlook.com or Hotmail mailbox connects with a Microsoft account](docs/howto/microsoft-oauth-client.md).**
   The new `angee.integrate_microsoft` addon owns the `microsoft` provider preset
   (`MicrosoftType`: the Microsoft identity platform's endpoints for personal

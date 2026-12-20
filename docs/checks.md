@@ -422,8 +422,8 @@ order so pytest-django cannot shadow the shared `django_db_setup` override.
 Hosts installing provenance also register
 [`angee.provenance.testing.fixtures`](../src/angee/provenance/testing/fixtures.py),
 after the base plugin: it adds test attribution and loads every installed addon's
-install-tier statement principals (`provenance.Rule` and `Seed` rows and their
-grants) into the session baseline.
+install-tier statement principals (`provenance.Rule`, `Seed` and `Extractor` rows
+and their grants) into the session baseline.
 
 A test that runs under both REBAC relationship storages switches with
 [`relationship_storage(mode)`](../src/angee/base/testing/fixtures.py), never by
