@@ -136,3 +136,30 @@ def test_the_purge_takes_the_subjects_own_withdrawn_claims_and_refuses_a_live_on
     with pytest.raises(ValidationError, match="still asserts"):
         live_source.purge_statements(actor=admin)
     assert table._base_manager.filter(pk=live.pk).exists()
+
+
+def test_an_uncitable_subject_refuses_citations_and_purges_without_scanning_evidence(db, monkeypatch):
+    monkeypatch.setattr(Disposable, "statement_citable", False)
+    admin = create_platform_admin("statement-purge-admin")
+    spent = _disposable("Spent")
+    source = _disposable("Source")
+    with system_context(reason="tests.statement.purge"):
+        citing = Claimed.objects.create(name="Citing")
+    with actor_context(admin):
+        spent.with_actor(admin).statements.set(aspect="identity", values={"name": "Spent"})
+        with pytest.raises(ValidationError, match="never cited"):
+            citing.with_actor(admin).statements.set(
+                aspect="tax", values={"vat": "PL1234567890"}, evidence=[EvidenceReference.of(spent)],
+            )
+    with pytest.raises(ValidationError, match="never cited"):
+        source.recite_citations(spent, actor=admin, reason="tests.statement.recite")
+
+    # A citation written around the verb is not looked for: the declaration is the owner's promise.
+    with system_context(reason="tests.statement.purge"):
+        Claimed.statements.model._base_manager.create(
+            subject=citing, aspect="tax", asserted_by=str(to_subject_ref(admin)), source_kind=SourceKind.PERSON,
+            vat="PL1234567890", status="asserted", evidence=[EvidenceReference.of(spent).model_dump()],
+        )
+    assert list(spent.evidence_citations()) == []
+    assert not spent.cited_by_statements()
+    assert spent.purge_statements(actor=admin) == 1

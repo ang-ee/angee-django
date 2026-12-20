@@ -87,6 +87,16 @@ def _statement_tables() -> Iterator[type[Statement]]:
     return (model for model in apps.get_models() if issubclass(model, Statement))
 
 
+def _citable(ref: EvidenceReference) -> bool:
+    """Whether the model a reference names lets statements cite its rows (``statement_citable``)."""
+
+    try:
+        model = apps.get_model(ref.model)
+    except (LookupError, ValueError):
+        return True
+    return bool(getattr(model, "statement_citable", True))
+
+
 def _statement_column(model: type[models.Model], name: str) -> models.Field:
     """Resolve declared values through Django's forward field metadata."""
 
@@ -436,6 +446,8 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
         if set(values) - set(declaration.fields) or (snak != self.model.StatementSnak.VALUE and values):
             raise ValidationError("Only value snaks carry the declared aspect's values.")
         refs = validate_value(list[EvidenceReference], list(evidence), field="evidence")
+        if uncitable := sorted({ref.model for ref in refs if not _citable(ref)}):
+            raise ValidationError(f"{', '.join(uncitable)} rows are never cited as evidence.")
         if kind == SourceKind.PERSON:
             readable_records(refs, (source,))
         members = declaration.coerce_members(self.model, source, member_key, kind=SourceKind(kind))
@@ -1027,6 +1039,16 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
                     )
             return count
 
+    statement_citable: ClassVar[bool] = True
+    """Whether another source's statement may cite this row as evidence.
+
+    An owner whose rows are never anyone's evidence (an edge that carries only
+    its own statements, say) sets ``False`` on the model its references name,
+    before any row is cited. Stating evidence that names such a row is then
+    refused, and so is reciting citations onto one, which lets its purge skip
+    the scan of every statement table's evidence (:meth:`evidence_citations`).
+    """
+
     def statement_purge_blocker(self) -> str | None:
         """Why this subject's statements stay; ``None`` lets :meth:`purge_statements` delete them.
 
@@ -1089,9 +1111,12 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
         """Another source's statements that cite this row as evidence, table by table, outside any actor scope.
 
         The row's own statements and its own claims on other records do not count,
-        as in :meth:`cited_by_statements`.
+        as in :meth:`cited_by_statements`. A row whose model is not ``statement_citable``
+        has none, and no table is scanned.
         """
 
+        if not _citable(EvidenceReference.of(self)):
+            return
         own = set(self.statement_models())
         source = str(to_subject_ref(self))
         cited = EvidenceReference.of(self)
@@ -1150,6 +1175,8 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
             cast(AngeeModel, to).require_access("read", actor)
             if EvidenceReference.of(to).named_record == EvidenceReference.of(subject).named_record:
                 raise ValidationError("A subject's citations cannot be pointed at the subject itself.")
+            if not _citable(EvidenceReference.of(to)):
+                raise ValidationError(f"{to._meta.label} rows are never cited as evidence.")
             if (blocked := subject.statement_recite_blocker(to)) is not None:
                 raise ValidationError(blocked)
             cited, target = EvidenceReference.of(subject), EvidenceReference.of(to)

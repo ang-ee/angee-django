@@ -50,7 +50,10 @@ its statement-bearing rows that way, since a target's deletion carries no actor 
 never waits on its edges. A claim the subject still
 holds on another record (`holds_live_claims()`), or a statement of another source
 that names the subject in a column, pairs it or cites it as evidence
-(`cited_by_statements()`), refuses the purge, so the subject stays.
+(`cited_by_statements()`), refuses the purge, so the subject stays. An owner
+whose rows are never anyone's evidence sets `statement_citable = False`: stating or
+reciting evidence that names such a row is refused, so its purge skips the scan of
+every statement table's evidence.
 
 A person's statement citing such a subject may follow the record that replaces
 it, the same thing recorded again. The subject's owner admits it by overriding
