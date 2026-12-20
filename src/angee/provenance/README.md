@@ -28,6 +28,18 @@ APIs; the independently usable native capture boundary is `context`, `history`
 and `querysets`. IAM principal participation comes from the optional
 [`UserSource` donor](contrib/iam/models.py), keeping IAM independent of provenance.
 
+Statements no person and no integration makes are signed by provenance's own
+principals, each a [`StatementPrincipal`](models.py) keyed by a unique `key`: a
+`Rule` per registered rule or matcher, a `Seed` per seed load, and an `Extractor`
+per automated reader and what it reads for, such as a model or parser that files
+or fills records. An extractor's statements are extractions: unverified until a
+person or a rule states them, read "Read automatically, not confirmed", and ranked
+where each aspect's precedence places extraction, apart from rules. A source keeps
+one stable key per thing it reads for and obtains its extractor with
+`Extractor.objects.get_or_create(key=...)` inside its named system work; a rerun's
+`withdraw_unsupported(extractor, supported, aspect=...)` then withdraws only that
+key's earlier statements.
+
 `subject.withdraw_statements(actor=actor)` requires `manage` on the subject.
 It withdraws each current source through the native
 transition and survivorship owner, including sources whose write access was

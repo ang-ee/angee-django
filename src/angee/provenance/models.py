@@ -96,6 +96,27 @@ class Seed(StatementPrincipal, concrete=True):
         rebac_display_fields = ('id',)
 
 
+class Extractor(StatementPrincipal, concrete=True):
+    """Persisted principal for one automated reader, keyed by the identity of what it reads for.
+
+    A model or a parser that files or fills records states what it read as an
+    extraction: unverified until a person or a rule states it, and ranked by
+    each aspect's precedence for that kind, apart from deterministic rules. One
+    key is one stable principal, so a rerun withdraws only its own earlier
+    statements (``withdraw_unsupported``). A caller obtains it inside its named
+    system work with ``Extractor.objects.get_or_create(key=...)``; an addon may
+    also declare fixed ones in its install resources, as it does rules.
+    """
+
+    sqid_prefix = "xtr_"
+    statement_source_kind = cast(SourceKind, SourceKind.EXTRACTION)
+
+    class Meta(StatementPrincipal.Meta):
+        abstract = True
+        rebac_resource_type = "provenance/extractor"
+        rebac_display_fields = ('id',)
+
+
 class Changeset(Composable, RecordRefMixin, SqidMixin, RebacMixin, concrete=True):
     """One logical write's attribution and touched-model index; never historized.
 

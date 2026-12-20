@@ -217,10 +217,11 @@ one pauses its child, and one that stops observing retires it (a terminal
 `RETIRED` generation). Distinct from a composition container (a contributed UI
 slot).
 
-**Rule / Seed** — provenance's persisted non-user principals: `Rule` (one row per
-registered rule or matcher, kind RULE, created by the owning resource
-declaration) and `Seed` (one row per seed load, kind SEED). They assert the
-statements no person or integration made.
+**Rule / Seed / Extractor** — provenance's persisted non-user principals: `Rule`
+(one row per registered rule or matcher, kind RULE, created by the owning resource
+declaration), `Seed` (one row per seed load, kind SEED) and `Extractor` (one row
+per automated reader and what it reads for, kind EXTRACTION, its statements
+unverified). They assert the statements no person or integration made.
 
 **User (row)** — the database-layer principal record. Not synonymous with "a
 human" or "a login": `kind` distinguishes `person` from `service`, and only
