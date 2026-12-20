@@ -42,6 +42,7 @@ members = [
     "angee-integrate-github",
     "angee-integrate-google",
     "angee-integrate-iphone",
+    "angee-integrate-microsoft",
     "angee-integrate-vcs",
     "angee-jobs",
     "angee-knowledge",
@@ -186,6 +187,7 @@ dependencies = [
     { name = "angee-integrate-github" },
     { name = "angee-integrate-google" },
     { name = "angee-integrate-iphone" },
+    { name = "angee-integrate-microsoft" },
     { name = "angee-integrate-vcs" },
     { name = "angee-jobs" },
     { name = "angee-knowledge" },
@@ -332,6 +334,7 @@ requires-dist = [
     { name = "angee-integrate-github", editable = "src/angee/integrate_github" },
     { name = "angee-integrate-google", editable = "src/angee/integrate_google" },
     { name = "angee-integrate-iphone", editable = "src/angee/integrate_iphone" },
+    { name = "angee-integrate-microsoft", editable = "src/angee/integrate_microsoft" },
     { name = "angee-integrate-vcs", editable = "src/angee/integrate_vcs" },
     { name = "angee-jobs", editable = "src/angee/jobs" },
     { name = "angee-knowledge", editable = "src/angee/knowledge" },
@@ -1222,6 +1225,17 @@ requires-dist = [{ name = "angee-integrate", editable = "src/angee/integrate" }]
 name = "angee-integrate-iphone"
 version = "3.0.0"
 source = { editable = "src/angee/integrate_iphone" }
+
+[[package]]
+name = "angee-integrate-microsoft"
+version = "3.0.0"
+source = { editable = "src/angee/integrate_microsoft" }
+dependencies = [
+    { name = "angee-integrate" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "angee-integrate", editable = "src/angee/integrate" }]
 
 [[package]]
 name = "angee-integrate-vcs"

@@ -7,10 +7,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from angee.base.implementations import ImplBase
+from angee.integrate.oauth.state import StateFlow
 
 if TYPE_CHECKING:
     from angee.integrate.oauth.client import OAuthClientProtocol
-    from angee.integrate.oauth.state import StateFlow
 
 
 @dataclass(frozen=True)
@@ -38,18 +38,33 @@ class OAuthProviderType(ImplBase):
     """A compatibility key kept so existing rows load; never offered for a new client."""
     imap_access: ClassVar[ImapAccess | None] = None
     """How this provider's mailboxes are read over IMAP with its token; none when it offers no OAuth IMAP."""
+    connect_prompt: ClassVar[str] = ""
+    """The OIDC ``prompt`` value a mailbox or account connect adds, such as ``select_account``; none by default."""
+    consent_prompt: ClassVar[str] = ""
+    """The ``prompt`` value that asks again for consent, for a provider that issues a refresh token only then."""
 
     @classmethod
     def authorize_params(cls, flow: StateFlow, configured: Mapping[str, str], *, consent: bool) -> dict[str, str]:
         """Return this provider's authorize parameters for one browser flow.
 
-        The provider owns its prompt policy. ``consent`` is set when a connect
-        restarts to obtain a refresh token the first grant lacked; a provider that
-        can ask for consent again adds its own parameter.
+        A connect adds :attr:`connect_prompt`; ``consent`` is set when a connect
+        restarts to obtain a refresh token the first grant lacked, and adds
+        :attr:`consent_prompt`. Sign-in keeps the provider's own prompt, and an
+        operator's configured ``prompt=none`` admits no other value (OIDC Core
+        §3.1.2.1).
         """
 
-        del flow, consent
-        return dict(configured)
+        params = dict(configured)
+        prompts = params.get("prompt", "").split()
+        if "none" in prompts:
+            return params
+        if flow == StateFlow.CONNECT and cls.connect_prompt:
+            prompts.append(cls.connect_prompt)
+        if consent and cls.consent_prompt:
+            prompts.append(cls.consent_prompt)
+        if prompts:
+            params["prompt"] = " ".join(dict.fromkeys(prompts))
+        return params
 
     @classmethod
     def issuers(cls, issuer: str) -> tuple[str, ...]:
