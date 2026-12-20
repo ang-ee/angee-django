@@ -25,11 +25,11 @@ for statements. `angee.provenance` owns capture, attribution and serving; an add
 | `src/angee/provenance/contrib/angee/history.py` | `HistoryMixin`, `ModelHistory`, `HistoryDocumentMixin`, `record_history` | docstrings |
 | `src/angee/provenance/contrib/angee/managers.py`, `querysets.py` | `AngeeHistoryManager`, `AngeeHistoryUnscopedManager`, `AngeeHistoryMergeableUnscopedManager`; `AngeeHistoryQuerySet` | docstrings |
 | `src/angee/provenance/history.py`, `querysets.py`, `context.py` | native capture without Angee policy: `ModelHistory`, `HistoryMixin`; `changeset()`, `current_changeset`, `ChangesetRequired` | [README](../../README.md) |
-| `src/angee/provenance/models.py`, `managers.py` | `Changeset` with `ambient_attribution`, `revert`, `document`; `Rule`, `Seed`; `ChangesetQuerySet.touching`, `ChangesetManager.claim` | docstrings |
+| `src/angee/provenance/models.py`, `managers.py` | `Changeset` with `ambient_attribution`, `revert`, `document`; `Rule`, `Seed`, `Extractor`; `ChangesetQuerySet.touching`, `ChangesetManager.claim` | docstrings |
 | `src/angee/provenance/statements.py` | `StatementRecords`, `Aspect`, `PairAspect`, `StatementsMixin`, `StatementSourceMixin`, `StatementLinkMixin`, `SourceKind` | module docstring |
 | `src/angee/provenance/tasks.py`, `middleware.py`, `contrib/angee/context.py` | the entrypoint boundaries: `Task`, `ChangesetMiddleware`, `management_context`, `merge_context` | [README: Boundaries](../../README.md#boundaries) |
 | `src/angee/provenance/evidence.py`, `src/angee/base/models/derived.py` | `EvidenceReference`, `EvidenceFact`, `FactAuthority`, `readable_records`; `DerivedFrom` | docstrings |
-| `src/angee/provenance/testing/` | `captured_changeset` autouse fixture (`fixtures.py`), concrete `Changeset`/`Rule`/`Seed` (`models.py`) | [source-addon test models](../../../../../docs/checks.md#source-addon-test-models) |
+| `src/angee/provenance/testing/` | `captured_changeset` autouse fixture (`fixtures.py`), concrete `Changeset`/`Rule`/`Seed`/`Extractor` (`models.py`) | [source-addon test models](../../../../../docs/checks.md#source-addon-test-models) |
 
 ## Reuse first
 

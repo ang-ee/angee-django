@@ -29,3 +29,12 @@ class Seed(sources.Seed):
         abstract = False
         app_label = "provenance"
         db_table = "test_provenance_seed"
+
+
+class Extractor(sources.Extractor):
+    """Canonical persisted statement source for the native test host."""
+
+    class Meta(sources.Extractor.Meta):
+        abstract = False
+        app_label = "provenance"
+        db_table = "test_provenance_extractor"
