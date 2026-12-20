@@ -5,7 +5,7 @@ from __future__ import annotations
 from django.db import models
 from rebac import RebacManager
 
-from angee.base.querysets import AngeeQuerySet, TrashQuerySet
+from angee.base.querysets import AngeeQuerySet, ParentAccessQuerySet, TrashQuerySet
 
 
 class AngeeManager[T: models.Model](RebacManager.from_queryset(AngeeQuerySet)[T]):
@@ -27,3 +27,7 @@ class TrashManager[T: models.Model](RebacManager.from_queryset(TrashQuerySet)[T]
         """Return only the rows in the trash."""
 
         return self.including_trashed().trashed()
+
+
+class ParentAccessManager[T: models.Model](RebacManager.from_queryset(ParentAccessQuerySet)[T]):
+    """Expose parent selections on models that opt into generic parent access."""

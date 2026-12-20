@@ -2,7 +2,28 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
+from pydantic import ValidationError as PydanticValidationError
+
+
+@contextmanager
+def django_validation_errors(field: str) -> Iterator[None]:
+    """Expose Pydantic failures under a Django field, preserving aliases and list indexes."""
+    try:
+        yield
+    except PydanticValidationError as error:
+        messages: dict[str, list[str]] = {}
+        for issue in error.errors(include_url=False, include_context=False, include_input=False):
+            path = ".".join((field, *map(str, issue["loc"])))
+            messages.setdefault(path, []).append(issue["msg"])
+        raise ValidationError(messages) from None
+
+
+class TransitionNotAllowed(Exception):
+    """A declared transition or direct state assignment was refused."""
 
 
 class DomainError(Exception):
@@ -33,7 +54,7 @@ class StaleRevisionError(DomainError):
 
     code = "STALE_REVISION"
 
-    def __init__(self, expected: int, current: int | None) -> None:
+    def __init__(self, expected: int | None, current: int | None) -> None:
         self.expected = expected
         self.current = current
         Exception.__init__(self, f"Expected revision {expected}; current revision is {current}.")
