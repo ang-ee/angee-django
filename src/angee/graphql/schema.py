@@ -62,6 +62,17 @@ def schema_parts() -> dict[str, dict[str, list[Any]]]:
             parts["mutation"].append(resource.mutation)
             parts["types"].extend((resource.node_type, *resource.types))
 
+    # Extend only the endpoints declared by this host's addons.
+    from angee.graphql.actions import ActionQuery
+    from angee.graphql.impl import ConsoleImplChoicesQuery
+    from angee.graphql.related_counts import RelatedCountQuery
+    from angee.graphql.trash import TrashMutation
+
+    for name in ("public", "console"):
+        if name in result:
+            result[name]["mutation"].append(TrashMutation)
+    if "console" in result:
+        result["console"]["query"].extend((ActionQuery, RelatedCountQuery, ConsoleImplChoicesQuery))
     return result
 
 

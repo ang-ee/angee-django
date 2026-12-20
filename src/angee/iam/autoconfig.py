@@ -1,6 +1,7 @@
 """Settings IAM adds to every host."""
 
 SETTINGS = {
+    "ANGEE_IMPL_CHOICES_ADMISSION": "angee.iam.permissions.is_platform_admin",
     "AUTH_USER_MODEL": "iam.User",
     "AUTH_PASSWORD_VALIDATORS": [
         {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
