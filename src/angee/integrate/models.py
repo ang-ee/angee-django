@@ -5147,7 +5147,13 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
             )
 
     def record_sync_error(self, error: Exception, *, now: datetime) -> None:
-        """Persist one failed scheduler sync result and error status report."""
+        """Persist one failed sync result and, unless a live session owns the outcome, an error status report.
+
+        A live-desired bridge's runtime health is its live session's
+        (:meth:`record_live_session_failure`): a transient failure of a sync it
+        runs leaves health as it is, so the session's runner can still defer
+        the restart instead of finding the account latched broken.
+        """
 
         failure = self._mark_sync_failed(error)
         with transaction.atomic():
@@ -5158,12 +5164,14 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
                     "discovery_generation",
                     "discovery_completed_at",
                     "lifecycle",
+                    "subscription_state",
                 ]
             )
             self.next_sync_at = self._next_sync_at(now=now)
             if self.next_sync_at is not None and isinstance(error, IntegrationError) and error.retry_after is not None:
                 self.next_sync_at = max(self.next_sync_at, max(now, timezone.now()) + error.retry_after)
-            if self.discovery_ready:
+            live = self.subscription_state.get("desired") == self.LiveState.LIVE
+            if self.discovery_ready and not (live and is_transient_failure(error)):
                 self.report_status(status=IntegrationRuntimeStatus.ERROR, error=failure)
             self.save(
                 update_fields=[

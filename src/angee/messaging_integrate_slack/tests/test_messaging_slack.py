@@ -33,7 +33,12 @@ from angee.integrate.testing.streams import AdapterPages
 from angee.messaging.backends import ChannelBackend, ParsedMessage, body_part
 from angee.messaging.session import LiveChannelSession
 from angee.messaging_integrate_imap.backend import ImapChannelBackend
-from angee.messaging_integrate_slack.backend import SlackChannelBackend, SlackRateLimitError
+from angee.messaging_integrate_slack.backend import (
+    SlackChannelBackend,
+    SlackRateLimitError,
+    SlackTokenRefused,
+    SlackUnavailableError,
+)
 from angee.messaging_integrate_slack.identity import parsed_message
 
 Channel = apps.get_model("messaging", "Channel")
@@ -635,8 +640,9 @@ def test_rate_limit_and_connection_retries_share_the_sdk_budget(
     monkeypatch.setattr("slack_sdk.http_retry.handler.time.sleep", connection_delays.append)
     backend = _backend(monkeypatch, WebClient)
 
-    with pytest.raises(SlackRateLimitError if connection_first else ConnectionResetError):
+    with pytest.raises(SlackRateLimitError if connection_first else SlackUnavailableError) as raised:
         backend.streams()
+    assert raised.value.transient
     assert len(requests) == (6 if connection_first else 2)
     assert delays == [60.0] * (4 if connection_first else 1)
     assert len(connection_delays) == (1 if connection_first else 0)
@@ -922,11 +928,21 @@ def test_late_reply_below_history_watermark_lands_on_the_next_poll(
     assert IncrementalWebClient.reply_calls[-1]["oldest"] == "1784700001.000001"
 
 
-def test_non_rate_limit_api_error_uses_generic_sync_telemetry(
+@pytest.mark.parametrize(
+    ("code", "raised", "message"),
+    [
+        ("invalid_auth", SlackTokenRefused, "Slack refused the channel's sync; check its User OAuth token and scopes."),
+        ("method_deprecated", SlackApiError, "Integration operation failed."),
+    ],
+)
+def test_a_refused_sync_reports_a_token_refusal_and_keeps_others_generic(
     db: None,
     monkeypatch: pytest.MonkeyPatch,
+    code: str,
+    raised: type[Exception],
+    message: str,
 ) -> None:
-    """Slack API failures mark runtime telemetry without changing poll lifecycle."""
+    """Slack API failures mark runtime telemetry without changing poll lifecycle; only a token refusal names it."""
 
     del db
 
@@ -935,18 +951,19 @@ def test_non_rate_limit_api_error_uses_generic_sync_telemetry(
             assert token == "xoxp-user-token"
 
         def users_conversations(self, **_kwargs: Any) -> dict[str, Any]:
-            raise _slack_error(403)
+            response = SimpleNamespace(status_code=403, headers={}, data={"ok": False, "error": code})
+            raise SlackApiError("Slack API failed", response)
 
     monkeypatch.setattr(SlackChannelBackend, "client_class", FailingWebClient)
-    channel = _slack_channel("slack-failure")
+    channel = _slack_channel(f"slack-failure-{code}")
 
-    with system_context(reason="test slack api failure"), pytest.raises(SlackApiError):
+    with system_context(reason="test slack api failure"), pytest.raises(raised):
         channel.run_sync(now=datetime(2026, 7, 22, 11, 0, tzinfo=UTC))
 
     channel.refresh_from_db()
     assert channel.lifecycle == "connected"
     assert channel.sync_stage == channel.SyncStage.FAILED
-    assert channel.sync_error == "Integration operation failed."
+    assert channel.sync_error == message
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1077,11 +1094,11 @@ def test_unreadable_conversation_is_skipped_while_the_others_land(
     "code", ["invalid_auth", "token_revoked", "account_inactive", "missing_scope", "access_denied"]
 )
 def test_token_wide_refusal_still_fails_the_poll(monkeypatch: pytest.MonkeyPatch, code: str) -> None:
-    """Only conversation-scoped refusals are skipped; authentication and scope refusals stay failures."""
+    """Only conversation-scoped refusals are skipped; authentication and scope refusals stay permanent failures."""
 
     monkeypatch.setattr(UnreadableDirectClient, "refusal", code)
     backend = _backend(monkeypatch, UnreadableDirectClient)
-    with pytest.raises(SlackApiError):
+    with pytest.raises(SlackTokenRefused):
         while backend.test_pages.next_batch():
             pass
 
@@ -1318,21 +1335,10 @@ def _live_slack_channel(slug: str, *, app_token: str = "xapp-app-token") -> Any:
 def slack_live(
     settings: Any, tmp_path: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[type[FakeSocketModeClient]]:
-    """Run Slack sessions against in-memory Web API and Socket Mode clients.
-
-    A test that pairs a session by hand releases the account lock ``run()`` would.
-    """
+    """Run Slack sessions against in-memory Web API and Socket Mode clients."""
 
     from angee.messaging_integrate_slack.session import SlackSession
 
-    sessions: list[Any] = []
-    pair = SlackSession._mark_paired
-
-    def tracked(self: Any, external_id: str) -> bool:
-        sessions.append(self)
-        return pair(self, external_id)
-
-    monkeypatch.setattr(SlackSession, "_mark_paired", tracked)
     settings.ANGEE_DATA_DIR = str(tmp_path / "data")
     FakeSocketModeClient.instances = []
     FakeSocketModeClient.envelopes = []
@@ -1341,8 +1347,6 @@ def slack_live(
     monkeypatch.setattr(SlackChannelBackend, "client_class", IncrementalWebClient)
     monkeypatch.setattr(SlackSession, "socket_client_class", FakeSocketModeClient)
     yield FakeSocketModeClient
-    for session in sessions:
-        session._account_locks.close()
 
 
 def _message_event(ts: str, text: str, **extra: Any) -> dict[str, Any]:
@@ -1398,7 +1402,7 @@ def test_the_timed_sync_runs_inside_the_session_and_keeps_its_pairing(
     with system_context(reason="test slack live poll"), channel.sync_lock() as acquired:
         assert acquired
         assert session._build_client(Any) is None
-        assert session._mark_paired("U0") is True
+        session.pairing = PairingState.PAIRED  # as the vendor connection reports it
         assert session._handle("poll", None) is True
 
     assert set(Message._base_manager.values_list("external_id", flat=True)) == {
@@ -1410,37 +1414,69 @@ def test_the_timed_sync_runs_inside_the_session_and_keeps_its_pairing(
     assert channel.sync_progress["details"]["pairing"]["state"] == PairingState.PAIRED
 
 
+_TOKEN_REFUSED = "Slack refused the channel's sync; check its User OAuth token and scopes."
+_UNAVAILABLE = "Slack did not answer in time or failed to answer; a later sync retries."
+
+
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(("code", "ends"), [("invalid_auth", True), ("ratelimited", False)])
-def test_a_refused_timed_sync_ends_the_session_only_when_permanent(
-    slack_live: type[FakeSocketModeClient], monkeypatch: pytest.MonkeyPatch, code: str, ends: bool,
+@pytest.mark.parametrize(
+    ("method", "failure", "transient", "message"),
+    [
+        ("conversations_history", TimeoutError("The read operation timed out"), True, f"messages (C1): {_UNAVAILABLE}"),
+        ("users_conversations", _slack_error(503), True, _UNAVAILABLE),
+        (
+            "users_conversations",
+            SlackRateLimitError("Slack rate-limit retry budget exhausted; resume on the next poll."),
+            True,
+            "Slack rate-limit retry budget exhausted; resume on the next poll.",
+        ),
+        ("users_conversations", _slack_refusal("invalid_auth"), False, _TOKEN_REFUSED),
+        ("conversations_history", _slack_refusal("missing_scope"), False, f"messages (C1): {_TOKEN_REFUSED}"),
+    ],
+    ids=["history-timeout", "server-error", "rate-limited", "auth-refused", "scope-refused"],
+)
+def test_a_failed_timed_sync_ends_the_session_and_only_a_token_refusal_waits_for_the_operator(
+    slack_live: type[FakeSocketModeClient],
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    failure: Exception,
+    transient: bool,
+    message: str,
 ) -> None:
-    """A token refusal ends the session with an operator error; a rate limit waits for the next interval."""
+    """The live-session runner owns the outcome of a failed timed sync.
+
+    A timeout, a Slack server error or an exhausted rate limit is transient: the
+    channel stays healthy and the reconciler restarts the session after
+    ``live_retry_at``. A token or scope refusal latches the channel's runtime
+    health with the message that names the token.
+    """
 
     import threading
 
-    from angee.integrate.errors import IntegrationError
-    from angee.messaging_integrate_slack.session import SlackSession, SlackSyncFailed
+    from angee.integrate.models import IntegrationRuntimeStatus
+    from angee.integrate.session_runner import run_bridge_session_job
 
-    def refuse(_self: Any, **_kwargs: Any) -> dict[str, Any]:
-        if code == "ratelimited":
-            raise SlackRateLimitError("Slack rate-limit retry budget exhausted; resume on the next poll.")
-        raise _slack_refusal(code)
+    def fail(_self: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise failure
 
-    monkeypatch.setattr(IncrementalWebClient, "users_conversations", refuse)
-    channel = _live_slack_channel(f"slack-live-refused-{code}", app_token="")
-    session = SlackSession(channel, stop_event=threading.Event())
-    with system_context(reason="test slack live refused"), channel.sync_lock() as acquired:
-        assert acquired
-        assert session._mark_paired("U0") is True
-        if ends:
-            with pytest.raises(SlackSyncFailed) as raised:
-                session._handle("poll", None)
-            assert isinstance(raised.value, IntegrationError) and not raised.value.transient
-        else:
-            assert session._handle("poll", None) is True
+    monkeypatch.setattr(IncrementalWebClient, method, fail)
+    channel = _live_slack_channel(f"slack-live-failed-{method}-{type(failure).__name__}", app_token="")
+
+    outcome = run_bridge_session_job(channel._meta.label_lower, channel.pk, stop_event=threading.Event())
+
+    assert outcome["ok"] is False and outcome["session_error"] is True
     channel.refresh_from_db()
-    assert channel.sync_progress["details"]["pairing"]["state"] == PairingState.PAIRED
+    assert channel.sync_stage == channel.SyncStage.FAILED
+    assert channel.sync_error == message
+    if transient:
+        assert channel.runtime_status == IntegrationRuntimeStatus.OK
+        assert channel.live_retry_at is not None and channel.live_retry_attempts == 1
+        with system_context(reason="test slack live retry"):
+            candidates = type(channel).objects.live_session_candidates(now=channel.live_retry_at)
+            assert candidates.filter(pk=channel.pk).exists()
+    else:
+        assert channel.runtime_status == IntegrationRuntimeStatus.ERROR
+        assert channel.live_retry_at is None
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1458,7 +1494,7 @@ def test_an_unreadable_pushed_event_is_left_to_the_timed_sync(
     event = {"type": "message", "channel": "C404", "user": "U1", "ts": "1784700009.000001", "text": "Elsewhere"}
     with system_context(reason="test slack live unknown"), channel.sync_lock() as acquired:
         assert acquired
-        assert session._mark_paired("U0") is True
+        session.pairing = PairingState.PAIRED  # as the vendor connection reports it
         assert session._handle("slack_message", event) is True
         def unreachable(_self: Any, **_kwargs: Any) -> dict[str, Any]:
             raise OSError("Slack is unreachable.")

@@ -604,8 +604,8 @@ the type.
 Failures after sending retain an uncertain transport outcome. A hint implies transience unless explicitly declared
 otherwise. Aggregate failures retain a partition's horizon even when another
 partition has a permanent refusal. `BridgeSyncError` retains stream
-and partition identity and is transient when all failed partitions are transient,
-using their longest hint. Bridge schedules at the later of its normal interval
+and partition identity and is transient when `is_transient_failure` holds for
+every failed partition's cause, using their longest hint. Bridge schedules at the later of its normal interval
 and that hint, while paused rows stay unscheduled.
 
 Concrete types compose `IntegrationOAuthMixin` (included in `BridgeTypeMixin`)

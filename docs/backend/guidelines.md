@@ -2778,7 +2778,9 @@ bridge advisory lock as polling and delivery settlement.
   `Bridge.record_live_session_failure` owns every live-session failure: it shows
   a transient one on the sync axis and defers the reconciler's restart
   (`live_retry_at`) by the shared doubling backoff. Pairing, the generic repair
-  verbs and an explicit start end the streak.
+  verbs and an explicit start end the streak. A sync a live session runs
+  (`Bridge.run_sync`) leaves a live-desired bridge's runtime health alone on a
+  transient failure, so the session's runner can still defer its restart.
 - **Periodic tasks accept an optional `timestamp`.** Static Celery beat ticks
   call without it; tests and scheduler backends may inject a Unix timestamp.
 - **TLS trust is an environment concern, not a per-call one.** Which CA roots we

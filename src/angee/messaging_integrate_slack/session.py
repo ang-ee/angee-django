@@ -7,6 +7,8 @@ the channel's credential (``app_token``), it also opens a Socket Mode
 connection; Slack then pushes each ``message`` event, which lands within
 seconds. An event is acknowledged on receipt: one that fails to land is read
 again by the next timed sync, which also fills whatever a disconnect missed.
+A failed sync ends the session; the live-session runner's policy owner
+(``Bridge.record_live_session_failure``) decides whether it restarts.
 
 Database work stays on the session's task thread. The connection thread and the
 Socket Mode listener threads only queue events (``poll`` and ``slack_message``).
@@ -27,16 +29,15 @@ from slack_sdk.socket_mode.builtin import SocketModeClient
 from slack_sdk.socket_mode.request import SocketModeRequest
 from slack_sdk.socket_mode.response import SocketModeResponse
 
-from angee.integrate.errors import IntegrationError, is_transient_failure
+from angee.integrate.errors import IntegrationError
 from angee.integrate.live import STOP_JOIN_SECONDS, WAKE_SECONDS
 from angee.messaging.session import LiveChannelSession
+from angee.messaging_integrate_slack.backend import REFUSED_TOKEN_ERRORS, slack_error_code, slack_failure
 
 logger = logging.getLogger(__name__)
 
 _MIN_POLL_SECONDS = 60
 """Floor on the timed sync's interval, whatever the channel's ``poll_interval`` says."""
-_REFUSED_AUTH_ERRORS = frozenset({"invalid_auth", "not_authed", "token_revoked", "account_inactive"})
-"""Slack refusals of the app-level token that only the operator can repair."""
 
 
 class SlackAppTokenRefused(IntegrationError):
@@ -46,13 +47,6 @@ class SlackAppTokenRefused(IntegrationError):
         super().__init__(
             "Slack refused the app-level token; generate a new one with connections:write and set it again.",
         )
-
-
-class SlackSyncFailed(IntegrationError):
-    """The session's timed sync failed in a way a retry will not repair."""
-
-    def __init__(self) -> None:
-        super().__init__("Slack refused the channel's sync; check its User OAuth token and scopes.")
 
 
 class SlackSession(LiveChannelSession):
@@ -88,13 +82,15 @@ class SlackSession(LiveChannelSession):
                     self.events.put(("poll", None))
                 self._sleep(self._poll_seconds())
         except SlackApiError as error:
-            code = str((error.response.data or {}).get("error") or "") if error.response is not None else ""
-            refused = SlackAppTokenRefused() if code in _REFUSED_AUTH_ERRORS else error
-            self.events.put(("error", refused))
-            if refused is not error:
+            code = slack_error_code(error)
+            if code in REFUSED_TOKEN_ERRORS:
+                self.events.put(("error", SlackAppTokenRefused()))
                 logger.warning("Slack refused channel %s's app-level token (%s).", self.bridge.sqid, code)
+            else:
+                self.events.put(("error", slack_failure(error)))
+                logger.warning("Slack refused channel %s's Socket Mode connection (%s).", self.bridge.sqid, code)
         except Exception as error:  # noqa: BLE001 — the runner classifies the queued failure.
-            self.events.put(("error", error))
+            self.events.put(("error", slack_failure(error)))
             logger.exception("Slack connection for channel %s crashed.", self.bridge.sqid)
         finally:
             self.events.put(("disconnected", None))
@@ -132,21 +128,18 @@ class SlackSession(LiveChannelSession):
     def _poll(self) -> None:
         """Run the stream sync this session holds the lock for, then restore the pairing report.
 
-        ``run_sync`` records its own outcome on the channel. A transient failure
-        (a rate limit, a dropped connection) waits for the next interval; any
-        other ends the session with a permanent error the operator repairs.
+        ``run_sync`` records its own outcome on the channel, and its failure
+        ends the session as the backend classified it: a transient one (a
+        timeout, a Slack server error, an exhausted rate limit) restarts on the
+        runner's backoff; a token or scope refusal waits for the operator.
         """
 
         try:
             self.bridge.run_sync(now=timezone.now())
-        except Exception as error:
-            if not is_transient_failure(error):
-                raise SlackSyncFailed() from error
-            logger.warning("Slack sync for channel %s failed; retrying next interval.", self.bridge.sqid, exc_info=True)
         finally:
             self.live_impl.forget_directory()
             self._poll_pending.clear()
-            self._report(self.pairing)
+        self._report(self.pairing)
 
     def _land_event(self, event: Mapping[str, Any]) -> bool:
         """Land one pushed message; one that cannot be read is left to the next timed sync."""

@@ -27,8 +27,11 @@ A conversation discovery lists but Slack refuses to read
 longer read) is skipped for the poll and its refusal kept as
 ``conversation.unreadable``; its watermarks stay, so reading resumes where it
 stopped once access returns. A thread whose parent was deleted leaves the reply
-rescan. Token-wide refusals (``invalid_auth``, ``token_revoked``,
-``missing_scope``) and rate limits still fail the poll.
+rescan. Token-wide refusals (``REFUSED_TOKEN_ERRORS``) still fail the poll as
+:class:`SlackTokenRefused`, which only the operator repairs. A rate limit the
+SDK's retries did not outlast, a Slack server error and a failed transport (a
+read timeout, a reset connection) fail it transiently
+(:func:`slack_failure`), so a later sync retries.
 """
 
 from __future__ import annotations
@@ -42,6 +45,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from time import monotonic, sleep
 from typing import Any, ClassVar
+from urllib.error import URLError
 from urllib.parse import urlsplit
 
 from slack_sdk import WebClient
@@ -54,6 +58,7 @@ from slack_sdk.http_retry import (
     default_retry_handlers,
 )
 
+from angee.integrate.errors import IntegrationError, is_transient_failure, is_transient_status
 from angee.integrate.states import StreamDefinition
 from angee.integrate.streams import CursorInvalid, StreamPage
 from angee.messaging.backends import LiveChannelBackend, MediaItem, ParsedMessage
@@ -73,6 +78,22 @@ _UNREADABLE_CONVERSATION_ERRORS = frozenset(
 """Slack refusals of one conversation's history or replies that leave the token's other conversations readable."""
 _UNKNOWN_USER_ERRORS = frozenset({"user_not_found", "user_not_visible"})
 """``users.info`` refusals that leave the user unnamed (the raw id stays) without failing the poll."""
+REFUSED_TOKEN_ERRORS = frozenset(
+    {
+        "access_denied",
+        "account_inactive",
+        "invalid_auth",
+        "missing_scope",
+        "no_permission",
+        "not_allowed_token_type",
+        "not_authed",
+        "token_expired",
+        "token_revoked",
+    }
+)
+"""Slack refusals of a token itself or its scopes, which only the operator can repair."""
+_UNAVAILABLE_ERRORS = frozenset({"fatal_error", "internal_error", "request_timeout", "service_unavailable"})
+"""Slack's own failures to serve a call, which it may answer with a 200 status; a later call can succeed."""
 SESSION_QUEUE = "slack"
 """Dedicated queue whose threads-pool worker hosts the Slack live sessions."""
 APP_TOKEN_KEY = "app_token"
@@ -83,8 +104,26 @@ _SLACK_FILE_HOSTS = ("slack.com", "slack-gov.com")
 logger = logging.getLogger(__name__)
 
 
-class SlackRateLimitError(TimeoutError):
+class SlackRateLimitError(IntegrationError):
     """Slack kept this poll rate-limited beyond its bounded retry/time budget."""
+
+    transient = True
+
+
+class SlackUnavailableError(IntegrationError):
+    """Slack failed to answer one Web API call: a server error, a timeout or a dropped connection."""
+
+    transient = True
+
+    def __init__(self) -> None:
+        super().__init__("Slack did not answer in time or failed to answer; a later sync retries.")
+
+
+class SlackTokenRefused(IntegrationError):
+    """Slack refused the channel's User OAuth token or one of its scopes (``REFUSED_TOKEN_ERRORS``)."""
+
+    def __init__(self) -> None:
+        super().__init__("Slack refused the channel's sync; check its User OAuth token and scopes.")
 
 
 class _ConversationUnreadable(Exception):
@@ -95,8 +134,33 @@ class _ConversationUnreadable(Exception):
         self.code = code
 
 
-def _slack_error_code(error: SlackApiError) -> str:
+def slack_error_code(error: SlackApiError) -> str:
+    """Return the ``error`` code of Slack's refusal, or ``""``."""
+
     return str(response_data(error.response).get("error") or "")
+
+
+def slack_failure(error: Exception) -> Exception:
+    """Return the integration failure one Slack Web API call's ``error`` means, else ``error`` itself.
+
+    A rate limit the retries did not outlast, a Slack server error and a failed
+    transport (a read timeout, a refused or reset connection, also when urllib
+    wraps it in ``URLError``) are transient; a token or scope refusal is
+    :class:`SlackTokenRefused`. Any other refusal is its caller's to decide.
+    """
+
+    if isinstance(error, SlackApiError):
+        status = error.response.status_code
+        if status == 429:
+            return SlackRateLimitError("Slack rate-limit retry budget exhausted; resume on the next poll.")
+        code = slack_error_code(error)
+        if is_transient_status(status) or code in _UNAVAILABLE_ERRORS:
+            return SlackUnavailableError()
+        return SlackTokenRefused() if code in REFUSED_TOKEN_ERRORS else error
+    if isinstance(error, IntegrationError):
+        return error
+    cause = error.reason if isinstance(error, URLError) and isinstance(error.reason, BaseException) else error
+    return SlackUnavailableError() if is_transient_failure(cause) else error
 
 
 @contextmanager
@@ -106,7 +170,7 @@ def _conversation_scope() -> Iterator[None]:
     try:
         yield
     except SlackApiError as error:
-        code = _slack_error_code(error)
+        code = slack_error_code(error)
         if code in _UNREADABLE_CONVERSATION_ERRORS:
             raise _ConversationUnreadable(code) from error
         raise
@@ -125,18 +189,17 @@ class _RateLimitRetryHandler(RateLimitErrorRetryHandler):
 
     @contextmanager
     def deadline(self, deadline: float | None) -> Iterator[None]:
-        """Scope one SDK request's deadline and translate exhausted rate limits."""
+        """Scope one SDK request's deadline and translate its failure (:func:`slack_failure`)."""
 
         previous = self._deadline
         self._deadline = deadline
         try:
             yield
-        except SlackApiError as error:
-            if error.response.status_code == 429:
-                raise SlackRateLimitError(
-                    "Slack rate-limit retry budget exhausted; resume on the next poll."
-                ) from error
-            raise
+        except Exception as error:
+            failure = slack_failure(error)
+            if failure is error:
+                raise
+            raise failure from error
         finally:
             self._deadline = previous
 
@@ -262,7 +325,6 @@ class SlackChannelBackend(LiveChannelBackend):
 
         self._conversations = self._discover_conversations(deadline=deadline)
         return tuple(StreamDefinition(key="messages", partition=key) for key in sorted(self._conversations))
-
 
     def extract(self, stream: Any, page_bound: int, *, deadline: float | None = None) -> StreamPage:
         """Read one conversation page; its cursor commits with the ingested messages."""
@@ -444,7 +506,7 @@ class SlackChannelBackend(LiveChannelBackend):
                 channel_id, oldest=oldest, cursor=cursor, latest=last_ts if after_ts else "", deadline=deadline
             )
         except SlackApiError as error:
-            if not cursor or _slack_error_code(error) != "invalid_cursor":
+            if not cursor or slack_error_code(error) != "invalid_cursor":
                 raise
             # Only the history pagination state expired; conversation and
             # thread watermarks remain valid in the successor generation.
@@ -517,7 +579,7 @@ class SlackChannelBackend(LiveChannelBackend):
                             cursor=work.cursor or None,
                         )
                 except SlackApiError as error:
-                    if _slack_error_code(error) != "thread_not_found":
+                    if slack_error_code(error) != "thread_not_found":
                         raise
                     # The parent was deleted: its replies are gone with it, so the rescan forgets it.
                     self._cursor_threads().pop(work.parent_ts, None)
@@ -661,7 +723,7 @@ class SlackChannelBackend(LiveChannelBackend):
                 with self._rate_limit_retry.deadline(deadline):
                     response = self._client_or_create().users_info(user=user_id)
             except SlackApiError as error:
-                if _slack_error_code(error) not in _UNKNOWN_USER_ERRORS:
+                if slack_error_code(error) not in _UNKNOWN_USER_ERRORS:
                     raise
                 users[user_id] = {}
                 continue

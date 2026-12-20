@@ -28,7 +28,7 @@ from pydantic import ValidationError as PydanticValidationError
 from rebac import system_context
 
 from angee.base.serialization import canonical_json_sha256, json_equal
-from angee.integrate.errors import IntegrationError, safe_integration_failure
+from angee.integrate.errors import IntegrationError, is_transient_failure, safe_integration_failure
 from angee.integrate.impl import AdapterContractError, BridgeImpl
 from angee.integrate.states import (
     EXTERNAL_KEY_LENGTH,
@@ -111,7 +111,11 @@ class PartitionFailure:
 
 
 class BridgeSyncError(IntegrationError):
-    """Bounded, deterministic partition refusals retaining their original causes."""
+    """Bounded, deterministic partition refusals retaining their original causes.
+
+    It is transient when every partition's cause is (:func:`is_transient_failure`):
+    a later cycle can outlive a timed-out read as well as a declared transient refusal.
+    """
 
     def __init__(self, failures: Sequence[PartitionFailure]) -> None:
         self.failures = tuple(sorted(failures, key=lambda item: (item.definition.key, item.definition.partition)))
@@ -123,9 +127,7 @@ class BridgeSyncError(IntegrationError):
                 identity += f" ({details['partition']})"
             messages.append(f"{identity}: {details['message']}")
         message = "; ".join(messages)
-        transient = bool(self.failures) and all(
-            isinstance(failure.error, IntegrationError) and failure.error.transient for failure in self.failures
-        )
+        transient = bool(self.failures) and all(is_transient_failure(failure.error) for failure in self.failures)
         hints = [
             failure.error.retry_after
             for failure in self.failures
