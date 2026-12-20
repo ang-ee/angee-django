@@ -56,6 +56,34 @@ def test_an_admitted_purge_deletes_the_subjects_statements_and_keeps_their_histo
     assert not Disposable._base_manager.filter(pk=spent.pk).exists()
 
 
+def test_a_purge_without_an_actor_needs_a_system_scope_its_model_trusts(db):
+    admin = create_platform_admin("statement-purge-admin")
+    spent = _disposable("Spent")
+    kept = _disposable("Kept", spent=False)
+    with actor_context(admin):
+        statement = spent.with_actor(admin).statements.set(aspect="identity", values={"name": "Spent"})
+        kept.with_actor(admin).statements.set(aspect="identity", values={"name": "Kept"})
+    table = type(statement)
+    with system_context(reason="tests.statement.teardown"), pytest.raises(PermissionDenied, match="system scope"):
+        spent.purge_statements()  # an instance bound to a person keeps that person's scope
+    spent, kept = (Disposable._base_manager.get(pk=row.pk) for row in (spent, kept))  # as a teardown loads them
+
+    with pytest.raises(PermissionDenied, match="system scope"):
+        spent.purge_statements()
+    with system_context(reason="tests.statement.purge"), pytest.raises(PermissionDenied, match="system scope"):
+        spent.purge_statements()
+    assert spent.carries_statements()
+
+    with system_context(reason="tests.statement.teardown"):
+        with pytest.raises(ValidationError, match="retained"):
+            kept.purge_statements()
+        assert spent.purge_statements() == 1
+        spent.delete()
+    assert kept.carries_statements()
+    assert not Disposable._base_manager.filter(pk=spent.pk).exists()
+    assert table.history.filter(id=statement.pk).latest("history_id").history_type == "-"
+
+
 def test_another_records_statement_naming_or_citing_the_subject_refuses_its_purge(db):
     admin = create_platform_admin("statement-purge-admin")
     named = _disposable("Named")
@@ -74,6 +102,8 @@ def test_another_records_statement_naming_or_citing_the_subject_refuses_its_purg
         assert subject.cited_by_statements()
         with pytest.raises(ValidationError, match="cites"):
             subject.purge_statements(actor=admin)
+        with system_context(reason="tests.statement.teardown"), pytest.raises(ValidationError, match="cites"):
+            Disposable._base_manager.get(pk=subject.pk).purge_statements()
         assert subject.carries_statements()
     assert type(own)._base_manager.filter(pk=own.pk).exists()
 

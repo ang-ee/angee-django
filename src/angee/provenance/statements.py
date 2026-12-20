@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import nullcontext
 from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass
@@ -1173,11 +1174,15 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
                         counts[model._meta.label] = counts.get(model._meta.label, 0) + 1
             return counts
 
-    def purge_statements(self, *, actor: Any) -> int:
+    def purge_statements(self, *, actor: Any = None) -> int:
         """Delete this subject's own statements and withdrawn claims ahead of its deletion; return how many left.
 
-        The explicit ``actor`` needs ``delete`` on the subject, and the subject
-        owner must admit the purge (:meth:`statement_purge_blocker`). The purge
+        An explicit ``actor`` needs ``delete`` on the subject. Without one, the
+        caller's audited system scope must carry a reason the subject's model
+        trusts (``system_write_reasons``): a record-reference edge's
+        ``teardown_for_target`` purges its rows this way, because a target's
+        deletion carries no actor and never waits on its edges. Either way the
+        subject owner must admit the purge (:meth:`statement_purge_blocker`). The purge
         takes the subject's statements in every MTI table and its own withdrawn,
         unapplied claims on other records, so nothing is left citing it. A claim
         the subject still holds on another record (:meth:`holds_live_claims`), or a
@@ -1187,15 +1192,21 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
         is recorded in the statement history. The caller deletes the subject in the
         same transaction.
         """
-        if actor is None:
-            raise PermissionDenied("Purging a subject's statements requires an explicit actor.")
+        caller_reason = system_write_reason(self) if actor is None else None
         with transaction.atomic():
             with system_context(reason="statements.purge_subject"):
                 subject = most_derived_concrete(self).lock_subject()
-            cast(AngeeModel, subject).require_access("delete", actor)
+            if actor is not None:
+                cast(AngeeModel, subject).require_access("delete", actor)
+            elif not type(subject).accepts_system_reason(caller_reason):
+                raise PermissionDenied(
+                    "Purging a subject's statements requires an explicit actor or a system scope its model trusts.",
+                )
             if (reason := subject.statement_purge_blocker()) is not None:
                 raise ValidationError(reason)
-            with actor_context(actor), system_context(reason="statements.purge_subject"):
+            with actor_context(actor) if actor is not None else nullcontext(), system_context(
+                reason="statements.purge_subject",
+            ):
                 if subject.cited_by_statements():
                     raise ValidationError("Another record's statement cites this subject; it stays retained.")
                 if subject.holds_live_claims():
