@@ -23,6 +23,18 @@ live in code docstrings.
   the new table (`manage.py makemigrations provenance`) before provisioning, and
   the provision's permission sync takes the new definition. No data step.
 
+- **An inbox navigator subclass groups people by its own memberships.** A
+  subclass names, in `InboxNavigator.membership_axes`, the method that returns
+  an axis's `InboxMembershipSource`: the reader's buckets, the membership rows
+  that place parties in them (`party_id` and a foreign key to the bucket), the
+  label column and the unassigned bucket's label. A `tree` source's buckets
+  compose `HierarchyMixin`, and each holds its subtree's members.
+  `InboxNavigator.tree_lenses` maps a lens to such an axis; its rows are
+  `<axis>:<public ID>` and carry their bucket. Header pages, scoped pages and
+  the tree all follow from the source. The circle and organisation axes and the
+  circles lens are declared this way and behave as before. No migration or
+  schema change.
+
 - **[An Outlook.com or Hotmail mailbox connects with a Microsoft account](docs/howto/microsoft-oauth-client.md).**
   The new `angee.integrate_microsoft` addon owns the `microsoft` provider preset
   (`MicrosoftType`: the Microsoft identity platform's endpoints for personal

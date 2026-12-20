@@ -13,7 +13,7 @@ from angee.graphql.testing.documents import execute_schema, graphql_request, res
 from angee.integrate.testing.records import make_integration
 from angee.messaging.inbox import InboxCoverage, InboxSearch
 from angee.messaging.inbox_groups import InboxGroupScope
-from angee.messaging.inbox_navigator import InboxNavigator, InboxNavigatorOptions
+from angee.messaging.inbox_navigator import InboxMembershipSource, InboxNavigator, InboxNavigatorOptions
 from angee.messaging.inbox_related import InboxRelated
 from angee.messaging.inbox_results import InboxResultOptions, InboxResults
 from angee.messaging.inbox_transcript import InboxTranscript
@@ -211,6 +211,92 @@ def test_circle_groups_deduplicate_confirmed_subtrees_and_keep_empty_circles():
         }
         assert circles.page(parent=str(root.sqid)).rows[0].id == f"circle:{child.sqid}"
         assert navigator.scoped(navigator.messages, circle=str(root.sqid)).count() == 1
+
+
+class SpacesInboxNavigator(InboxNavigator):
+    """Another addon's own grouping, as an axis and a tree lens, from one declared source."""
+
+    membership_axes = {**InboxNavigator.membership_axes, "space": "space_membership_source"}
+    tree_lenses = {**InboxNavigator.tree_lenses, "spaces": "space"}
+
+    def space_membership_source(self) -> InboxMembershipSource:
+        return InboxMembershipSource(
+            self.collection("spaces", "Group"), self.collection("spaces", "Membership"),
+            bucket="group", label="name", unassigned="No space", tree=True,
+        )
+
+
+def test_a_declared_membership_source_is_a_navigator_axis_and_a_tree_lens():
+    owner = User.objects.create_user(audience="member", username="explorer-spaces")
+    stranger = User.objects.create_user(audience="member", username="explorer-spaces-hidden")
+    Group = apps.get_model("spaces", "Group")
+    Membership = apps.get_model("spaces", "Membership")
+    channel = make_integration(owner.username, model=Channel, owner=owner)
+    with system_context(reason="fixtures.load"):
+        team = Group.objects.create(created_by=owner, owner=owner, name="Team")
+        core = Group.objects.create(created_by=owner, owner=owner, name="Core", parent=team)
+        empty = Group.objects.create(created_by=owner, owner=owner, name="Empty")
+        hidden = Group.objects.create(created_by=stranger, owner=stranger, name="Hidden")
+        ada, bob = (Party._base_manager.create(created_by=owner, display_name=name) for name in ("Ada", "Bob"))
+        for party in (ada, bob):
+            handle = Handle._base_manager.create(
+                created_by=owner, platform="email", value=f"space{party.pk}@example.com",
+                party=party, party_link_confirmed=True,
+            )
+            Message._base_manager.create(
+                channel=channel, created_by=owner, sender=handle, direction="inbound", status="synced", sent_at=T0,
+            )
+            if party is ada:
+                sent = Message._base_manager.create(
+                    channel=channel, created_by=owner, direction="outbound", status="sent", sent_at=T0,
+                )
+                Recipient._base_manager.create(created_by=owner, message=sent, handle=handle, role="to")
+        Membership.objects.create(group=core, party=ada, role="member", is_confirmed=True)
+        # The reader cannot read this group, so Bob's seat in it places him nowhere.
+        Membership.objects.create(group=hidden, party=bob, role="member", is_confirmed=True)
+    with actor_context(owner):
+        navigator = SpacesInboxNavigator(Message.objects.all(), InboxCoverage(), InboxNavigatorOptions())
+        groups = navigator.groups("space").page()
+        # A group holds its subtree's members; Bob, in no readable group, is unassigned.
+        assert [(row.value, row.label, row.count) for row in groups.rows] == [
+            (str(core.sqid), "Core", 1), (str(team.sqid), "Team", 1), (None, "No space", 1),
+        ]
+        assert (groups.count, groups.record_count, groups.message_count) == (3, 2, 2)
+        members = navigator.page(scope=InboxGroupScope(axis="space", value=str(team.sqid)))
+        assert [(row.id, row.count) for row in members.rows] == [(f"party:{ada.sqid}", 1)]
+        unassigned = navigator.page(scope=InboxGroupScope(axis="space", value=None))
+        assert [row.id for row in unassigned.rows] == [f"party:{bob.sqid}"]
+        carried = navigator.group_page("space", leaf_size=1)
+        assert [[row.id for row in header.rows] for header in carried.rows] == [
+            [f"party:{ada.sqid}"], [f"party:{ada.sqid}"], [f"party:{bob.sqid}"],
+        ]
+        with pytest.raises(ValueError, match="Group unavailable"):
+            navigator.page(scope=InboxGroupScope(axis="space", value=str(hidden.sqid)))
+
+        spaces = SpacesInboxNavigator(Message.objects.all(), InboxCoverage(), InboxNavigatorOptions(lens="spaces"))
+        roots = spaces.page()
+        # The tree counts Ada's sent message as well; the empty group stays selectable.
+        assert [(row.id, row.label, row.count, row.has_children, row.parent_id) for row in roots.rows] == [
+            (f"space:{team.sqid}", "Team", 2, True, None), (f"space:{empty.sqid}", "Empty", 0, False, None),
+        ]
+        assert (roots.count, roots.message_count) == (2, 3)
+        assert [(row.bucket, row.circle) for row in roots.rows] == [(team, None), (empty, None)]
+        children = spaces.page(parent=str(team.sqid))
+        assert [(row.id, row.count, row.parent_id) for row in children.rows] == [
+            (f"space:{core.sqid}", 2, f"space:{team.sqid}"),
+        ]
+        found = SpacesInboxNavigator(
+            Message.objects.all(), InboxCoverage(), InboxNavigatorOptions(lens="spaces", text="cor")
+        ).page()
+        assert [(row.id, row.has_children) for row in found.rows] == [(f"space:{core.sqid}", False)]
+        with pytest.raises(ValueError, match="Group unavailable"):
+            spaces.page(parent=str(hidden.sqid))
+
+        # The declaration belongs to the subclass; Messaging's own navigator is unchanged.
+        with pytest.raises(ValueError, match="Unknown navigator grouping"):
+            InboxNavigator(Message.objects.all(), InboxCoverage(), InboxNavigatorOptions()).groups("space")
+        with pytest.raises(ValueError, match="Unknown navigator lens"):
+            InboxNavigator(Message.objects.all(), InboxCoverage(), InboxNavigatorOptions(lens="spaces")).page()
 
 
 @pytest.mark.parametrize("day,hours", [(date(2026, 3, 29), 23), (date(2026, 10, 25), 25)])
