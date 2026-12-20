@@ -38,13 +38,4 @@ _NOTE_RESOURCE = hasura_model_resource(
 )
 
 
-_NOTE_SCHEMA_BUCKET = {
-    "query": [_NOTE_RESOURCE.query],
-    "mutation": [_NOTE_RESOURCE.mutation],
-    "types": [NoteType, *_NOTE_RESOURCE.types],
-}
-
-schemas = {
-    "public": _NOTE_SCHEMA_BUCKET,
-    "console": _NOTE_SCHEMA_BUCKET,
-}
+schemas = {name: {"resources": [_NOTE_RESOURCE]} for name in ("public", "console")}

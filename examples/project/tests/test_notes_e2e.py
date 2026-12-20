@@ -16,8 +16,10 @@ def signed_in(username: str) -> Any:
 
     from django.contrib.auth import get_user_model
     from django.test import Client
+    from rebac import system_context
 
-    get_user_model().objects.create_user(username, password=f"pw-{username}")
+    with system_context(reason="notes.test.create_user"):
+        get_user_model().objects.create_user(username, password=f"pw-{username}")
     client = Client()
     login = graphql(
         client,
@@ -48,10 +50,44 @@ def test_owner_creates_and_reads_a_note_nobody_else_sees(project: Path) -> None:
 
     created = graphql(
         alice,
-        'mutation { insert_notes_one(object: {title: "Hello", body: "two words"}) { id title wordCount status } }',
+        'mutation { insert_notes_one(object: {title: "Hello", body: "two words"}) { id title word_count status } }',
     )["insert_notes_one"]
 
     assert created["id"].startswith("nte_")
-    assert created | {"id": ""} == {"id": "", "title": "Hello", "wordCount": 2, "status": "DRAFT"}
+    assert created | {"id": ""} == {"id": "", "title": "Hello", "word_count": 2, "status": "DRAFT"}
     assert graphql(alice, "{ notes { id title } }") == {"notes": [{"id": created["id"], "title": "Hello"}]}
     assert graphql(bob, "{ notes { id title } }") == {"notes": []}
+
+
+def test_schema_snapshot(project: Path, tmp_path: Path) -> None:
+    """Check generated resource metadata and verify that --check only reads the snapshot."""
+    import pytest
+    from django.core.management import call_command
+    from django.core.management.base import CommandError
+    from django.test import override_settings
+    from graphql import build_schema
+
+    directory = project / "runtime" / "schemas"
+    resources = json.loads((directory / "console.metadata.json").read_text())["angee"]["resources"]
+    by_model = {resource["modelLabel"]: resource for resource in resources}
+    note = by_model["notes.Note"]
+    assert note["roots"]["list"] == "notes"
+    assert note["requiredCreateFields"] == ["title"]
+    assert "word_count" not in note["updateFields"]
+    assert "exact" in note["query"]["fields"]["title"]["filter"]["operators"]
+    assert by_model["iam.Group"]["query"]["axes"]["name"]["server"]["input"] == "NAME"
+    assert "delete" not in by_model["iam.User"]["capabilities"]
+    console = build_schema((directory / "console.graphql").read_text())
+    public = build_schema((directory / "public.graphql").read_text())
+    assert console.query_type and public.query_type and public.mutation_type
+    assert "notes" in console.query_type.fields and "notes" in public.query_type.fields
+
+    call_command("schema", check=True)
+    with override_settings(COMPOSE_OUTPUT_DIR=tmp_path):
+        stale = tmp_path / "schemas/console.graphql"
+        stale.parent.mkdir()
+        stale.write_text("outdated")
+        with pytest.raises(CommandError, match="console.graphql.*public.graphql"):
+            call_command("schema", check=True)
+        assert stale.read_text() == "outdated"
+        assert not (tmp_path / "schemas/public.graphql").exists()
