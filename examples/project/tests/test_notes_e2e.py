@@ -7,6 +7,7 @@ load permissions) and then drives it through HTTP.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +45,16 @@ def graphql(client: Any, query: str, **variables: Any) -> dict[str, Any]:
     return payload["data"]
 
 
+def related_notes() -> list[Any]:
+    """Test a related group which only counts notes the current reader can see."""
+    from angee.graphql.related_counts import RelatedCount
+
+    return [RelatedCount("same_title", lambda note: type(note).objects.filter(title=note.title))]
+
+
 def test_owner_creates_and_reads_a_note_nobody_else_sees(project: Path) -> None:
+    from django.test import override_settings
+
     alice = signed_in("alice")
     bob = signed_in("bob")
 
@@ -58,14 +68,45 @@ def test_owner_creates_and_reads_a_note_nobody_else_sees(project: Path) -> None:
     assert graphql(alice, "{ notes { id title } }") == {"notes": [{"id": created["id"], "title": "Hello"}]}
     assert graphql(bob, "{ notes { id title } }") == {"notes": []}
 
+    with override_settings(ANGEE_GRAPHQL_RELATED_COUNTS=[f"{__name__}.related_notes"]):
+        counts = """
+            query Counts($id: ID!) {
+                action_selection_limit
+                related_counts(model: "notes.Note", id: $id, groups: ["same_title"]) { group count }
+            }
+        """
+        result = graphql(alice, counts, id=created["id"])
+        assert result == {"action_selection_limit": 100, "related_counts": [{"group": "same_title", "count": 1}]}
+        assert graphql(bob, counts, id=created["id"])["related_counts"] == []
 
-def test_schema_snapshot(project: Path, tmp_path: Path) -> None:
-    """Check generated resource metadata and verify that --check only reads the snapshot."""
+    trash = """
+        mutation Trash($id: ID!, $confirmed: Boolean!) {
+            trash_record(target_type: "notes/note", target_id: $id, confirm: $confirmed, reason: "old") {
+                ok validation_errors
+            }
+        }
+    """
+    assert not graphql(bob, trash, id=created["id"], confirmed=True)["trash_record"]["ok"]
+    assert not graphql(alice, trash, id=created["id"], confirmed=False)["trash_record"]["ok"]
+    assert graphql(alice, trash, id=created["id"], confirmed=True)["trash_record"]["ok"]
+    assert graphql(alice, "{ notes { id } }") == {"notes": []}
+    restore = """
+        mutation Restore($id: ID!) {
+            restore_record(target_type: "notes/note", target_id: $id, confirm: true) { ok }
+        }
+    """
+    assert not graphql(bob, restore, id=created["id"])["restore_record"]["ok"]
+    assert graphql(alice, restore, id=created["id"])["restore_record"]["ok"]
+    assert graphql(alice, "{ notes { id } }") == {"notes": [{"id": created["id"]}]}
+
+
+def test_shared_record_operations_and_schema_snapshot(project: Path, tmp_path: Path) -> None:
+    """Validate the actual UI documents and ensure --check only reads the snapshot."""
     import pytest
     from django.core.management import call_command
     from django.core.management.base import CommandError
     from django.test import override_settings
-    from graphql import build_schema
+    from graphql import build_schema, parse, validate
 
     directory = project / "runtime" / "schemas"
     resources = json.loads((directory / "console.metadata.json").read_text())["angee"]["resources"]
@@ -80,7 +121,16 @@ def test_schema_snapshot(project: Path, tmp_path: Path) -> None:
     console = build_schema((directory / "console.graphql").read_text())
     public = build_schema((directory / "public.graphql").read_text())
     assert console.query_type and public.query_type and public.mutation_type
-    assert "notes" in console.query_type.fields and "notes" in public.query_type.fields
+    assert {"trash_record", "restore_record"} <= public.mutation_type.fields.keys()
+    assert {"action_selection_limit", "related_counts", "impl_choices"}.isdisjoint(public.query_type.fields)
+    ui = Path(__file__).resolve().parents[3] / "packages/ui/src"
+    operations = set()
+    for source in ("communication/documents.ts", "views/resource/documents.ts"):
+        for text in re.findall(r"gql`([^`]+)`", (ui / source).read_text()):
+            document = parse(text)
+            assert not validate(console, document)
+            operations.update(definition.name.value for definition in document.definitions if definition.name)
+    assert {"RelatedCounts", "ActionSelectionLimit", "BaseImplChoices", "TrashRecord", "RestoreRecord"} <= operations
 
     call_command("schema", check=True)
     with override_settings(COMPOSE_OUTPUT_DIR=tmp_path):

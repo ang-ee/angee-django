@@ -123,6 +123,11 @@ class TrashQuerySet[T: models.Model](AngeeQuerySet[T]):
     def untrashed(self) -> Self:
         return self.filter(is_trashed=False)
 
+    def trash_targets(self) -> Self:
+        """Override to exclude rows that only a domain-specific verb may trash or restore."""
+
+        return self
+
     def trash(self, *, reason: str = "", at: datetime | None = None) -> int:
         """Trash rows already authorized for removal by the owning verb."""
 
@@ -180,7 +185,9 @@ class ParentAccessQuerySet[T: models.Model](AngeeQuerySet[T]):
         """Select one canonical parent without inheriting its actor or bypass."""
 
         target = generic_target(parent, using=self.db)
-        return self.for_parents(target.content_type.model_class(), [target.object_id], actor=actor, permission=permission)
+        return self.for_parents(
+            target.content_type.model_class(), [target.object_id], actor=actor, permission=permission,
+        )
 
     def for_parents(
         self,
