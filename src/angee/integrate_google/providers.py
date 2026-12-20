@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-
 from angee.integrate.oauth.providers import ImapAccess, OAuthProviderType
-from angee.integrate.oauth.state import StateFlow
 
 GMAIL = "https://mail.google.com/"
 """Gmail over IMAP and SMTP: the one scope Gmail's servers take a token with (a restricted scope)."""
@@ -26,6 +23,8 @@ class GoogleType(OAuthProviderType):
     label = "Google"
     category = "oidc"
     icon = "google"
+    connect_prompt = "select_account"
+    consent_prompt = "consent"
     imap_access = ImapAccess(host="imap.gmail.com", scopes=(GMAIL,))
 
     @classmethod
@@ -34,27 +33,6 @@ class GoogleType(OAuthProviderType):
 
         return tuple(dict.fromkeys((issuer, issuer.removeprefix("https://"))))
 
-    @classmethod
-    def authorize_params(cls, flow: StateFlow, configured: Mapping[str, str], *, consent: bool) -> dict[str, str]:
-        """Let a connect choose among the user's Google accounts, and ask for consent on request.
-
-        Google issues a refresh token on the consent screen only, so a connect
-        that received none restarts with ``prompt=consent``. Sign-in keeps
-        Google's own prompt.
-        """
-
-        params = super().authorize_params(flow, configured, consent=consent)
-        prompts = params.get("prompt", "").split()
-        if "none" in prompts:
-            # An operator's prompt=none admits no other value (OIDC Core §3.1.2.1).
-            return params
-        if flow == StateFlow.CONNECT:
-            prompts.append("select_account")
-        if consent:
-            prompts.append("consent")
-        if prompts:
-            params["prompt"] = " ".join(dict.fromkeys(prompts))
-        return params
     defaults = {
         "discovery_url": "https://accounts.google.com/.well-known/openid-configuration",
         "issuer": "https://accounts.google.com",

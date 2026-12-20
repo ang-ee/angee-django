@@ -31,10 +31,10 @@ refresh token only for `offline_access`, and replaces it on every refresh.
 5. Under **Certificates & secrets**, create a client secret and copy its
    **Value** when Microsoft shows it: it is displayed only once. Note its expiry
    date (at most 24 months); see [Keep the client alive](#keep-the-client-alive).
-6. Under **API permissions**, add the delegated permissions
-   `IMAP.AccessAsUser.All` (**APIs my organization uses > Office 365 Exchange
-   Online**) and `offline_access`, `openid`, `email` and `profile` (**Microsoft
-   Graph**). Personal accounts consent when they connect; no admin consent is
+6. Optionally, under **API permissions > Microsoft Graph > Delegated
+   permissions**, add `IMAP.AccessAsUser.All`, `offline_access`, `openid`,
+   `email` and `profile`. Personal accounts grant these when they connect, so
+   listing them only shows them on the registration; no admin consent is
    needed.
 
 ## Configure the deployment
@@ -52,6 +52,10 @@ declares the client in `ANGEE_INTEGRATE_OAUTH_CLIENTS` instead and syncs it with
 - A client secret expires on the date chosen when it was created. Create a new
   secret before then and paste it into the row; until a new secret is set, every
   token refresh fails and each connection asks to reconnect.
+- Rotate the secret on the existing registration; never replace the
+  registration. Microsoft identifies a personal account (`sub`) per
+  registration, so a new registration gives every connected account a new id,
+  and reconnecting it adds a second account instead of renewing the first.
 - A refresh token stops working when the user revokes the application's access
   at [account.live.com/consent/Manage](https://account.live.com/consent/Manage),
   or has not used it for 90 days. The connection then asks the user to reconnect.
