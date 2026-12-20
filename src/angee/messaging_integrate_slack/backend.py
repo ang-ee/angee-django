@@ -158,6 +158,8 @@ def _retry_after_seconds(headers: Mapping[str, Any]) -> float | None:
     value = next((value for key, value in headers.items() if key.lower() == "retry-after"), None)
     if isinstance(value, list | tuple):
         value = value[0] if value else None
+    if value is None:
+        return None
     try:
         seconds = float(value)
     except (TypeError, ValueError):
