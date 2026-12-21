@@ -3182,8 +3182,7 @@ class Recipient(ThreadParentMixin, AuditMixin, AngeeDataModel, concrete=True):
             return True
         if owner is not None and owner.merged_into_id == handle.pk and owner.is_spelling_of(address):
             return True
-        survivor = handle if handle.merged_into_id is None else handle.canonical()
-        return bool(survivor.is_spelling_of(address, merged=True))
+        return bool(handle.canonical().is_spelling_of(address, merged=True))
 
     def _require_its_address(self) -> None:
         if self.address and not self._names_its_handle():

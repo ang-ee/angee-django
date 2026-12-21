@@ -6,10 +6,13 @@ from typing import Any
 
 import pytest
 from django.apps import apps
+from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from rebac import actor_context
 
+from angee.iam.testing import create_platform_admin, create_user
 from angee.provenance.context import changeset, changeset_model_label, current_changeset
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.provenance.contrib.angee.serialization import creation_fingerprint
@@ -92,3 +95,44 @@ def test_fingerprints_use_canonical_values_and_model_identity() -> None:
     first = creation_fingerprint({"when": "2026-01-01", "target": target, "values": [1, 2]})
     assert creation_fingerprint({"values": [1, 2], "target": target, "when": "2026-01-01"}) == first
     assert creation_fingerprint({"values": [2, 1], "target": target, "when": "2026-01-01"}) != first
+
+
+@pytest.mark.parametrize("one_identity", [pytest.param(True, id="identity"), pytest.param(False, id="own-copy")])
+def test_a_created_record_merges_and_replays_as_its_successor(
+    monkeypatch: pytest.MonkeyPatch, one_identity: bool,
+) -> None:
+    """``created_row`` is history a merge keeps; the key replays the record that now stands for it.
+
+    A merge that moves references makes one identity, so the survivor answers;
+    one that leaves them (a source copy) keeps the created record itself.
+    """
+
+    User = get_user_model()
+    monkeypatch.setattr(User, "merge_moves_references", one_identity)
+    admin = create_platform_admin("claim-merge-admin")
+    kept = create_user("claim-merge-kept")
+    values = {"username": "claim-merge-created"}
+    unavailable = ValidationError("unavailable")
+
+    def claim() -> Any:
+        with changeset(fresh=True), transaction.atomic():
+            replay = _model().objects.claim_created(
+                "tests.create", "account", values=values, model=User, unavailable=unavailable,
+            )
+            if replay is None:
+                current_changeset(required=True).record_created(create_user(values["username"]))
+            return replay
+
+    assert claim() is None
+    created = User._base_manager.get(username=values["username"])
+    with actor_context(admin):
+        kept.with_actor(admin).merge(records=[created.public_id])
+
+    receipt = _model()._base_manager.get(scope="tests.create", key="account")
+    assert receipt.created_row == created
+    expected = kept if one_identity else created
+    assert claim() == expected
+    replayed = _model().objects.replay_created(
+        "tests.create", "account", values=values, model=User, unavailable=unavailable,
+    )
+    assert replayed == expected

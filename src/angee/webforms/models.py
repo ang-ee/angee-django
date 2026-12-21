@@ -53,7 +53,7 @@ from angee.base.models.append_only import AppendOnlyModel, AppendOnlyQuerySet
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.locks import ImmutableFieldsMixin
-from angee.base.models.merge import canonical_record
+from angee.base.models.merge import MergeableMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.refs import RecordRefMixin
@@ -908,7 +908,7 @@ class Response(AppendOnlyModel, AngeeDataModel, concrete=True):
 
         link = _model("ResponseRecord")._base_manager.filter(response_id=self.pk).first()
         made = link.record if link is not None else None
-        return canonical_record(made) if made is not None else None
+        return made.canonical() if isinstance(made, MergeableMixin) else made
 
     def deliver(self) -> Any:
         """Hand this response to its form's target once; return the record it became, if any.

@@ -9,13 +9,13 @@ from typing import TYPE_CHECKING, Any, Self, cast
 
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, models, transaction
 from django.db.models import Q
 from simple_history.utils import get_history_manager_for_model
 
 from angee.base.managers import AngeeManager
-from angee.base.models.merge import canonical_record
+from angee.base.models.merge import MergeableMixin
 from angee.base.querysets import AngeeQuerySet
 from angee.provenance.context import current_changeset, discard_changeset_claim, require_changeset
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
@@ -195,18 +195,15 @@ def _created_row[CreatedT: models.Model](
 ) -> CreatedT:
     """Return the row a completed claim created, refusing one of another model.
 
-    A created row merged into another since is returned as its survivor: the
-    claim keeps naming what was made, and the redirect is identity. A survivor
-    that no longer exists is unavailable.
+    The claim keeps naming what was made; a mergeable row answers as its
+    :meth:`~angee.base.models.merge.MergeableMixin.successor`. A generic
+    pointer may name any model, so one that never merges answers as itself.
     """
 
     created = cast(Any, claimed).created_row
     if not isinstance(created, model):
         raise unavailable
-    try:
-        return canonical_record(created)
-    except ObjectDoesNotExist:
-        raise unavailable from None
+    return cast(CreatedT, created.successor()) if isinstance(created, MergeableMixin) else created
 
 
 class ChangesetManager[ChangesetT: Changeset](_ChangesetManagerBase[ChangesetT]):
@@ -259,7 +256,9 @@ class ChangesetManager[ChangesetT: Changeset](_ChangesetManagerBase[ChangesetT])
 
         The caller still owns its transaction, authorization and every refusal
         specific to the returned row. The storage owner alone fingerprints the
-        creation values and validates the receipt's result identity.
+        creation values and validates the receipt's result identity. A created
+        record merged since replays as its ``successor()``: the survivor when the
+        merge made one identity, which the caller may not be able to read.
         """
         replay = self.claim(scope, key, fingerprint=creation_fingerprint(values))
         return None if replay is None else _created_row(replay, model, unavailable)
@@ -278,7 +277,7 @@ class ChangesetManager[ChangesetT: Changeset](_ChangesetManagerBase[ChangesetT])
         ``None`` when the key is unclaimed, including a key no claim could hold.
         ``values`` is fingerprinted only when a claim exists; content other
         than the claim's is a conflict. The caller owns every refusal specific
-        to the returned row.
+        to the returned row, which replays as :meth:`claim_created` describes.
         """
 
         existing = self.model._base_manager.filter(scope=scope, key=key).first()

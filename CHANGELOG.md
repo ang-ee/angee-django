@@ -12,14 +12,16 @@ live in code docstrings.
 
 - **A record whose creation a keyed changeset recorded can be merged.**
   `Changeset.created_row` is history, like the changeset's `origin`: its
-  `merge_policies` now declare it `KEEP`, so the receipt keeps naming the merged
-  record where until now it refused the merge (`changesets (created_row) still
-  refer to it.`), which refused every account merge of an account created
-  through an idempotency key. Replaying that key (`claim_created`,
-  `replay_created`, GraphQL `idempotency_key`) returns the merged record's
-  survivor, read through the new `canonical_record(row)` in
-  `angee.base.models.merge`, which webforms' made-record read now composes too.
-  No migration.
+  `merge_policies` now declare it `KEEP`. Until now the pointer refused the
+  merge of any mergeable record created under an idempotency key
+  (`changesets (created_row) still refer to it.`): an account, an intake task,
+  any GraphQL `insert_*_one` given an `idempotency_key`. Replaying the key
+  (`claim_created`, `replay_created`) returns the created record's new
+  `MergeableMixin.successor()`: the survivor when the merge made one identity
+  (it moved the references), the record itself for a source copy, which keeps
+  its own. Callers gate that row's read as before; intake's task replay now
+  refuses an unreadable survivor with `PermissionDenied` instead of failing
+  with `DoesNotExist`. No migration.
 
 - **A create-only implementation selector holds on every model.**
   `ImplClassField(create_only=True)` owns its rule

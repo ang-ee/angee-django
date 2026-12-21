@@ -1115,9 +1115,8 @@ data through REBAC, never a queryset bypass.
     (`merged_into`, plus trash on a trash owner) where `MergeableMixin.retains`
     says so: the model retains every merged record, it composes `TrashMixin`, or
     live or historical references name it. Only an unretained record is the
-    actor's own delete. Readers resolve a redirect through `canonical()` (or
-    `canonical_record(row)` for a pointer of any model); a `merged_from` row
-    stays visible as such.
+    actor's own delete. Readers resolve a redirect through `canonical()`; a
+    `merged_from` row stays visible as such.
   - A model's own system verb folding a duplicate (no actor to authorize) calls
     the system entry [`MergeableMixin.fold`](../../src/angee/base/models/merge.py),
     which joins the open changeset and runs the same hooks under a system
@@ -1533,7 +1532,11 @@ those models ([shared test graph](../../tests/models.py)).
 - **Idempotent creation:** the concrete changeset manager owns
   `Changeset.objects.claim(scope, key, *, fingerprint)`. A new claim returns
   `None`; a matching replay returns its changeset and `created_row`; reusing the
-  key for different content raises `CreationKeyConflict`. Product rows carry no
+  key for different content raises `CreationKeyConflict`. `created_row` is
+  history a record merge keeps; `claim_created` and `replay_created` return a
+  created record merged since as its `MergeableMixin.successor()` (the survivor
+  when the merge made one identity, a source copy itself), so their callers
+  gate that row's read like any other. Product rows carry no
   client-key or fingerprint columns. A keyed operation opens a fresh changeset
   inside its transaction and claims before writing; nested keyed operations
   therefore receive distinct claim rows without leaving the enclosing boundary.
@@ -2051,8 +2054,8 @@ open fresh evaluator scopes for authorization and change-feed reads.
   `expected_revision: Int`; a stale value fails with `STALE_REVISION`.
   With the [provenance write adapter](../../src/angee/provenance/graphql.py) installed,
   `insert_<resource>_one` also accepts `idempotency_key: String`; replaying the same
-  actor/resource-scoped key and content returns the readable original (its merge
-  survivor when it has been merged since), looked up
+  actor/resource-scoped key and content returns the readable original (its
+  successor once merged; see idempotent creation), looked up
   before the create is decided again, and changed content fails with
   `CREATION_KEY_CONFLICT`. Content is the request's input as sent, whatever the
   backend fills in before inserting; an anonymous caller's key is refused, since
