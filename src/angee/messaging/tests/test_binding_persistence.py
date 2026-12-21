@@ -238,10 +238,10 @@ def test_graphql_file_updates_cannot_relocate(drive):
 
 
 @pytest.mark.parametrize("queryset", [False, True])
-def test_system_user_delete_clears_milestone_receipt_and_circle_scope(queryset):
+def test_system_user_delete_clears_milestone_receipt_and_folder_owner(queryset):
     Project = apps.get_model("projects", "Project")
     Milestone = apps.get_model("projects", "Milestone")
-    Circle = apps.get_model("parties", "Circle")
+    Folder = apps.get_model("parties", "Folder")
     owner = get_user_model().objects.create_user(username="retained-project-owner", audience="member")
     user = get_user_model().objects.create_user(audience="member", username="retained-reacher")
     with actor_context(owner):
@@ -251,18 +251,18 @@ def test_system_user_delete_clears_milestone_receipt_and_circle_scope(queryset):
         milestone.reached_by = user
         milestone.allow_immutable_save("reached_by_id")
         milestone.save(update_fields=["reached_by"])
-        circle = Circle._base_manager.create(name="Circle", created_by=user)
+        folder = Folder._base_manager.create(name="Folder", created_by=user)
     with actor_context(owner):
         with pytest.raises(ValidationError):
             Milestone._base_manager.filter(pk=milestone.pk).update(reached_by=None)
-        with pytest.raises(ValidationError):
-            Circle._base_manager.filter(pk=circle.pk).update(owner=None)
+        with pytest.raises(PermissionDenied):
+            Folder._base_manager.filter(pk=folder.pk).update(owner=None)
     with system_context(reason="iam.users.delete"):
         target = get_user_model().objects.filter(pk=user.pk) if queryset else user
         target.delete()
     milestone.refresh_from_db()
-    circle.refresh_from_db()
-    assert milestone.reached_by_id is None and circle.owner_id is None
+    folder.refresh_from_db()
+    assert milestone.reached_by_id is None and folder.owner_id is None
     assert not get_user_model()._base_manager.filter(pk=user.pk).exists()
 
 
@@ -289,7 +289,7 @@ def test_trusted_membership_provisioning_uses_its_declared_writer(drive):
         membership = Membership.objects.provision_confirmed(
             group=group, party=person, role=Membership.MembershipRole.MEMBER, provisioned_by=drive.alice,
         )
-    assert membership.is_confirmed
+    assert membership.status == Membership.MembershipStatus.CONFIRMED
 
 
 def test_history_replay_uses_its_declared_writer_without_rebinding(drive, django_capture_on_commit_callbacks):
@@ -307,4 +307,4 @@ def test_history_replay_uses_its_declared_writer_without_rebinding(drive, django
         boundary = Membership.history.filter(id=membership.pk).order_by("-history_id").first().changeset
         boundary.with_actor(drive.alice).revert()
     membership.refresh_from_db()
-    assert not membership.is_confirmed and membership.group_id == group.pk and membership.party_id == person.pk
+    assert membership.status == "suggested" and membership.group_id == group.pk and membership.party_id == person.pk

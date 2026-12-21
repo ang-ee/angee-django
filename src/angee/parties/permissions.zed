@@ -2,40 +2,10 @@ use typechecking
 
 // @rebac_package: parties
 // @rebac_package_version: 0.1.0
-// @rebac_schema_revision: 44
+// @rebac_schema_revision: 45
 
 definition parties/address {
     relation parent: parties/party // rebac:field=party
-
-    permission comment = parent->comment
-    permission create = parent->write
-    permission delete = parent->write
-    permission manage = parent->manage
-    permission read = parent->read
-    permission write = parent->write
-}
-
-definition parties/circle {
-    relation admin: angee/role // rebac:const=admin
-    relation commenter: auth/group#member | auth/user
-    relation editor: auth/group#member | auth/user
-    relation manager: auth/group#member | auth/user
-    relation owner: auth/user // rebac:field=owner
-    relation viewer: auth/group#member | auth/user
-    relation workspace: iam/audience // rebac:const=member
-
-    permission comment = (commenter + write)
-    permission create = workspace->member
-    permission delete = manage
-    permission manage = ((owner + manager) + admin->member)
-    permission read = (viewer + comment)
-    permission share = manage
-    permission write = (editor + manage)
-    permission write__owner = manage
-}
-
-definition parties/circle_member {
-    relation parent: parties/circle // rebac:field=circle
 
     permission comment = parent->comment
     permission create = parent->write

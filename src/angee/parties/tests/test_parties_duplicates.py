@@ -18,8 +18,6 @@ from rebac import RelationshipTuple, actor_context, system_context, to_object_re
 from angee.iam.testing import create_user
 from angee.parties.tests.test_parties_same_as import _address, _kept_separate, _pairs, _reconcile
 
-Circle = apps.get_model("parties", "Circle")
-CircleMember = apps.get_model("parties", "CircleMember")
 Handle = apps.get_model("parties", "Handle")
 Organization = apps.get_model("parties", "Organization")
 Party = apps.get_model("parties", "Party")
@@ -938,7 +936,7 @@ def test_a_grouping_text_field_has_a_row_whether_or_not_its_members_differ(db: N
     ids = [[member.public_id for member in members]]
 
     (grouped,) = Party.objects.preview_duplicates(
-        actor=owner, sets=ids, groupings=[["family_name", "birthday", "domain", "circle"]],
+        actor=owner, sets=ids, groupings=[["family_name", "birthday", "domain"]],
     )
     (plain,) = Party.objects.preview_duplicates(actor=owner, sets=ids)
 
@@ -985,15 +983,13 @@ def test_a_batch_publishes_each_merged_record_once_after_its_sets(
 
 
 def _loser_with_many_rows(owner: Any, count: int) -> list[Any]:
-    """A pair whose newer record holds ``count`` handles, circle memberships and relationships of its own."""
+    """A pair whose newer record holds ``count`` handles and relationships of its own."""
 
     pair = _people(owner, "Zoe Many", "Zoe Many", value="many@example.com")
     with system_context(reason="duplicates many rows"):
         kind = RelationshipKind._base_manager.create(slug="duplicates-sibling", name="Sibling")
         for index in range(count):
             Party.objects.assert_handle(pair[1], _address(owner, f"many-{index}@example.com"), asserted_by=owner)
-            circle = Circle._base_manager.create(name=f"Many {index}", created_by=owner)
-            CircleMember._base_manager.create(circle=circle, party=pair[1], created_by=owner)
             other = Party._base_manager.create(display_name=f"Other {index}", created_by=owner)
             Relationship._base_manager.create(party=pair[1], other_party=other, kind=kind, created_by=owner)
     return pair
@@ -1004,13 +1000,13 @@ def test_a_batch_publishes_each_row_its_merge_wrote_once_through_its_own_gate(
 ) -> None:
     """The re-pointed handles reach a handles viewer once each, after the request's sets, each through its read gate.
 
-    Measured on SQLite with a newer record holding N handles, circle memberships and
-    relationships: the batch broadcasts each row once (N handles and the 2 parties),
-    where the same merge by hand broadcasts 92 changes at N=30, one party up to 32
-    times. The publish after the sets costs 117, 197 and 317 statements, about 0.05,
-    0.15 and 0.24 s, at N = 10, 30 and 60: about 4 statements a handle. The circle
-    memberships and relationships are re-pointed by the base merge's bulk update
-    (``Reference.move``), which no observer sees, by hand or in a batch.
+    Measured on SQLite with a newer record holding N handles and relationships: the
+    batch broadcasts each row once (N handles and the 2 parties), where the same merge
+    by hand broadcasts 92 changes at N=30, one party up to 32 times. The publish after
+    the sets costs 117, 197 and 317 statements, about 0.05, 0.15 and 0.24 s, at N = 10,
+    30 and 60: about 4 statements a handle. The relationships are re-pointed by the
+    base merge's bulk update (``Reference.move``), which no observer sees, by hand or
+    in a batch.
     """
 
     del db

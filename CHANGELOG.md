@@ -81,6 +81,84 @@ live in code docstrings.
   `decisions_verdict_consistent` constraint (`manage.py makemigrations decisions`)
   before provisioning. No data step.
 
+- `angee.nexus`, `angee.parties`, `angee.messaging`, `angee.spaces`: **Removed:
+  the nexus addon and parties' circles.** Classifying people and conversations
+  (who belongs to which group, how strong a tie is, the inbox's explorer over
+  them) is product logic, so it leaves the framework; a consumer addon may
+  provide the replacement. Stacks that still use these features lose them.
+  - `angee.nexus` is deleted with its distribution `angee-nexus` and web package
+    `@angee/nexus`: `Tie`, `Cadence`, the inbox explorer page and its GraphQL
+    fields (`inbox_*`, `set_inbox_message_starred`), the party graph
+    (`party_graph`) and its network pane, the parties overview contribution, the
+    `nexus.correspondence` timeline kind, its Celery tasks and the `nexus/*`
+    permissions. The `angee` meta-distribution no longer requires it and the
+    `full` project profile no longer selects it.
+  - Parties: `Circle` and `CircleMember` (`parties/circle`,
+    `parties/circle_member`) are deleted with their GraphQL resources
+    (`circles`, `circle_members`) and change subscriptions, the Circles page, a
+    person's Circles tab, the merge page's circle panel and the MCP tools
+    `create_circle`, `add_to_circle` and `remove_from_circle`; `read_party` no
+    longer lists circle memberships. `PartyQuerySet.in_circle`, `unassigned`,
+    `with_circle_names` and `circle_members_prefetch`, `Party.circle_names`,
+    `PersonType.circle_names` and `PartyType.circle_members` are removed. The
+    People page keeps its All people and To review views:
+    `people_workbench(scope:)` takes `ALL` or `TO_REVIEW`, and its `circle`
+    argument and `circles` and `unassigned_count` fields are gone.
+  - Messaging: `InboxSelection.circle`, the `circle=` argument of
+    `MessageInbox.selection`, `scoped` and `results`, the navigator's `circle`
+    axis and `circles` lens (`circle_membership_source`) and
+    `InboxNavigatorRow.circle` are removed. The membership-source seam stays:
+    `InboxNavigator.tree_lenses` is empty and `membership_axes` holds the
+    `organization` axis, and a subclass declares its own as before.
+  - `angee.parties.mixins.MembershipDecisionMixin` is deleted. Its last user,
+    `spaces.Membership`, keeps its review in one
+    [`status`](src/angee/spaces/models.py) (`Membership.MembershipStatus`:
+    `suggested`, `confirmed`, `dismissed`) in place of `is_confirmed` and
+    `is_dismissed`; `confidence` stays. Only a confirmed row grants its role,
+    as before: the group's role relations filter `memberships__status` and the
+    field gates `write__is_confirmed` and `write__is_dismissed` become
+    `write__status`. GraphQL's `SpaceMembershipType.status` (filterable)
+    replaces the two flags, and `confirm_membership` and `dismiss_membership`
+    return it. The pm demo seats load with `status: confirmed`.
+  **Upgrade:**
+  - A stack that lists `angee.nexus` in `settings.yaml` removes it, or installs a
+    consumer addon that provides the replacement, then removes `angee-nexus`
+    from its Python requirements and sources and `@angee/nexus` from its web
+    package where it names them, locks both and restarts the application.
+  - Without the addon the `nexus` label is history-only: its tables and its
+    migration history stay as they are, and `makemigrations` writes nothing
+    for them. A consumer addon that keeps the `nexus` app label takes over that
+    history and those tables. To drop them, `manage.py retire_history nexus
+    --purge` writes and applies the label's deletions; export the cadences
+    first, which people wrote (ties are recomputed from messaging).
+  - Host `makemigrations` writes `DeleteModel` for `parties.Circle`,
+    `CircleMember` and `HistoricalCircleMember`. **Circle data is dropped:**
+    export it, or import it into the replacement, first. While those tables
+    hold rows, the drop guard refuses the deletion (`unsafe autodetected
+    drop`): copy the [`retire_circles.py`](src/angee/parties/compose_migrations/parties/retire_circles.py)
+    template into `runtime/parties/migrations/`, pin its placeholder dependency
+    to the host's parties leaf, and run `makemigrations` afterwards.
+  - The spaces membership change keeps every seat's review: copy the
+    [`membership_status.py`](src/angee/spaces/compose_migrations/spaces/membership_status.py)
+    template into `runtime/spaces/migrations/` before `makemigrations` and pin
+    its placeholder dependency to the host's spaces leaf. It adds `status` to
+    the membership and its history, writes `dismissed` where `is_dismissed` was
+    set, `confirmed` where only `is_confirmed` was, and `suggested` elsewhere,
+    then removes both flags, declared to the drop guard. Without it,
+    `makemigrations` refuses the change while any membership exists (`unsafe
+    autodetected drop`); a removal written by hand instead loses every
+    confirmation, so each seat becomes a suggestion and no one keeps roster
+    access.
+  - Provision's permission sync prunes the `nexus/*`, `parties/circle` and
+    `parties/circle_member` definitions (parties' schema is at revision 45,
+    spaces' at 10). `manage.py remove_stale_contenttypes` removes the stale
+    content types and their `auth.Permission` rows; it lists what it deletes
+    and asks first.
+  - A consumer that wrote `is_confirmed` or `is_dismissed` on a membership, or
+    filtered on them, writes and filters `status`; one that imported
+    `MembershipDecisionMixin`, the circle models or `angee.messaging.testing.models.Circle`
+    composes its own.
+
 - **[A merge keeps the stance a source still holds over one it withdrew](src/angee/provenance/README.md).**
   When a record merge folds two subjects' statements and one source holds a stance
   under the same key on both, `StatementManager.merge` keeps the stance the source
@@ -153,9 +231,8 @@ live in code docstrings.
   compose `HierarchyMixin`, and each holds its subtree's members.
   `InboxNavigator.tree_lenses` maps a lens to such an axis; its rows are
   `<axis>:<public ID>` and carry their bucket. Header pages, scoped pages and
-  the tree all follow from the source. The circle and organisation axes and the
-  circles lens are declared this way and behave as before. No migration or
-  schema change.
+  the tree all follow from the source. The organisation axis is declared this
+  way and behaves as before. No migration or schema change.
 
 - **[An Outlook.com or Hotmail mailbox connects with a Microsoft account](docs/howto/microsoft-oauth-client.md).**
   The new `angee.integrate_microsoft` addon owns the `microsoft` provider preset

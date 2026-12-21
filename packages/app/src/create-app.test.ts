@@ -2675,7 +2675,7 @@ test("the login page takes one contributed hero: two fail at boot until a layer 
 });
 
 test("a preset opening on a contributed view kind needs a resource#views child offering it", () => {
-  const preset = { id: "desk.graph", label: "Graph", resource: "notes.Note", view: "nexus.graph" as const };
+  const preset = { id: "desk.graph", label: "Graph", resource: "notes.Note", view: "insights.graph" as const };
   const graph = { label: "Graph", icon: "network", capabilities: { grouping: false, pagination: false, columns: false, filter: true } };
   const input = (containers: BaseAddon["containers"]): CreateAppInput => ({
     ...testAppInput([{
@@ -2684,13 +2684,13 @@ test("a preset opening on a contributed view kind needs a resource#views child o
       menus: {
         "desk": { route: "desk.all" },
       },
-    }, { id: "nexus", containers }]),
+    }, { id: "insights", containers }]),
     schemas: testSchemasWithConsoleResources([testDataResource("notes.Note"), testDataResource("tasks.Task")]),
   });
-  expect(() => createApp(input({ "notes.Note#views": { "nexus.graph": { content: graph } } }))).not.toThrow();
-  expect(() => createApp(input({ "resource#views": { "nexus.graph": { content: graph } } }))).not.toThrow();
-  expect(() => createApp(input({ "tasks.Task#views": { "nexus.graph": { content: graph } } })))
-    .toThrow(/Resource view "desk.graph" opens on view kind "nexus.graph", which no addon contributes to "notes.Note#views"/);
+  expect(() => createApp(input({ "notes.Note#views": { "insights.graph": { content: graph } } }))).not.toThrow();
+  expect(() => createApp(input({ "resource#views": { "insights.graph": { content: graph } } }))).not.toThrow();
+  expect(() => createApp(input({ "tasks.Task#views": { "insights.graph": { content: graph } } })))
+    .toThrow(/Resource view "desk.graph" opens on view kind "insights.graph", which no addon contributes to "notes.Note#views"/);
 });
 
 describe("the app's retry rule for a failed read", () => {

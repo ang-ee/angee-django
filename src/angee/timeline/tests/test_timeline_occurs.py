@@ -1,6 +1,5 @@
 """Structural occurrence probes prune absent record branches before authorization."""
 
-import re
 
 import pytest
 from django.apps import apps
@@ -16,13 +15,11 @@ from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.decisions.timeline import DecisionKind
 from angee.iam.testing import create_platform_admin, create_user
 from angee.knowledge.testing import vault_for
-from angee.nexus.timeline import CorrespondenceKind
 from angee.projects.timeline import ActivityKind
 from angee.provenance.context import changeset
 from angee.provenance.timeline import ChangeKind
 from angee.timeline.reading import Timeline
 from angee.timeline.testing import assert_branch_omitted, assert_occurs
-from angee.timeline.tests.test_timeline_nexus import correspondence as correspondence  # noqa: F401 -- shared corpus
 from angee.workflows.states import RunStatus
 from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows.testing.review import review as review  # noqa: F401 -- real decision/run fixture
@@ -185,72 +182,3 @@ def test_history_probe_requires_closed_membership_on_this_record(settings, monke
         timeline = Timeline(absent, owner)
         assert timeline.source is None
         assert timeline.page().entries == [] and timeline.attention() == 0
-
-
-@pytest.mark.django_db(transaction=True)
-def test_correspondence_probe_matches_parties_and_confirmed_subtrees(correspondence):
-    data = correspondence
-    kind = CorrespondenceKind()
-    for record in (data.party, data.circle, data.parent):
-        assert_occurs(kind, record, True, None)
-    assert_occurs(kind, data.other, False, None)
-    assert_branch_omitted(kind, data.other, data.actor, type(data.message))
-    type(data.member)._base_manager.filter(pk=data.member.pk).update(is_dismissed=True)
-    for record in (data.circle, data.parent):
-        assert_occurs(kind, record, False, None)
-    type(data.message)._base_manager.filter(pk=data.message.pk).update(is_trashed=True)
-    assert_occurs(kind, data.party, False, None)
-
-
-@pytest.mark.parametrize("mail", ["sent", "received", "none", "trashed", "chatter"])
-@pytest.mark.parametrize("target", ["party", "circle"])
-def test_correspondence_probe_finds_only_eligible_mail(correspondence, target, mail):
-    """A party or circle occurs with mail it sent or received, and not with none, only trashed or only chatter.
-
-    Trashed and chatter mail reaches the party through both arms, sender and recipient.
-    """
-    data = correspondence
-    message = type(data.message)._base_manager.filter(pk=data.message.pk)
-    if mail in ("received", "trashed", "chatter"):
-        apps.get_model("messaging", "Recipient")._base_manager.create(
-            message=data.message, thread=data.thread, handle=data.handle, role="to",
-        )
-    if mail in ("received", "none"):
-        message.update(sender=None)
-    elif mail == "trashed":
-        message.update(is_trashed=True)
-    elif mail == "chatter":
-        apps.get_model("messaging", "Thread")._base_manager.create(
-            parent=data.party, kind="chatter", merged_into=data.thread,
-        )
-    record = data.party if target == "party" else data.circle
-    assert_occurs(CorrespondenceKind(), record, mail in ("sent", "received"), None)
-
-
-def test_correspondence_probe_applies_the_eligibility_inside_each_arm(correspondence):
-    """The probe tests the existence of the membership union, each arm already eligible.
-
-    With the eligibility outside a ``pk IN`` over every message, PostgreSQL answers
-    ``LIMIT 1`` by scanning messages in order against the whole membership.
-    """
-    kind = CorrespondenceKind()
-    kind.occurs(correspondence.circle)  # Warm native content-type identities.
-    with CaptureQueriesContext(connection) as queries:
-        assert kind.occurs(correspondence.circle)
-    (sql,) = [query["sql"] for query in queries]
-    trashed = f'{connection.ops.quote_name(type(correspondence.message)._meta.db_table)}."is_trashed"'
-    members = _outer_union_members(sql)
-    assert len(members) == 2
-    assert all(trashed in member and "'chatter'" in member for member in members)
-
-
-def _outer_union_members(sql: str) -> list[str]:
-    """Split a statement at its outermost ``UNION ALL``; a union nested in a subquery stays in its member."""
-    members, depth, start = [], 0, 0
-    for match in re.finditer(r"[()]|UNION ALL", sql):
-        if match.group() in "()":
-            depth += 1 if match.group() == "(" else -1
-        elif depth == 0:
-            members.append(sql[start:match.start()])
-            start = match.end()
-    return [*members, sql[start:]]

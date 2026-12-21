@@ -1808,9 +1808,6 @@ those models ([shared test graph](../../tests/models.py)).
   outside its scope. Compose `HierarchyQuerySet` before every other queryset
   guard, including on secondary managers; the base `angee.E021` check rejects
   ordering or `update` overrides that path maintenance would bypass.
-- **`MembershipDecisionMixin` owns plain roster decisions, not provenance.**
-  A subclass that needs REBAC side effects overrides the transition; never add
-  REBAC writes to the shared mixin.
 - **`EncryptedField` keys are bound to `model._meta.label_lower` plus field
   name.** Renaming a model/app/field changes the derived key. Plan
   `ANGEE_FERNET_KEYS`/`MultiFernet` rotation before such a rename, and treat one
@@ -2162,8 +2159,7 @@ open fresh evaluator scopes for authorization and change-feed reads.
   through `manager.create(**kwargs)`, so the instance it validated is not the
   saved instance. Model and input defaults must agree: required fields and defaults
   come from the final input contract, never a second list in a consumer form;
-  model-owned defaults belong in `clean()` and `save()`
-  ([`Cadence`](../../src/angee/nexus/models.py)); a required field that
+  model-owned defaults belong in `clean()` and `save()`; a required field that
   `clean()` defaults declares `blank=True` so field validation defers to that
   owner while the column stays non-null; and an optional create-input field
   over a non-null column defaults to `strawberry.UNSET`, never `None`. Factory

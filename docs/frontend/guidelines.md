@@ -2039,7 +2039,7 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
 - **Message projections have one owner.** A peer addon that lists messages spreads
   the fragments messaging exports (sender, parts + file + mime, reaction groups,
   feed window) instead of re-authoring the selection; three copies of the same
-  sub-selection already existed across messaging, nexus and posts.
+  sub-selection already existed across three addons.
 - **One keyset feed hook.** Compose `useAuthoredKeysetFeed` from `@angee/refine`;
   domain adapters supply documents, scopes, live interests and presentation order.
   Native Query pages own loaded history; do not introduce a second row cache.

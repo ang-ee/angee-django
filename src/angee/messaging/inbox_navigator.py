@@ -42,8 +42,7 @@ from angee.messaging.managers import MESSAGE_ORDER
 class InboxNavigatorRow:
     """One readable navigator identity with activity measured inside its current scope.
 
-    A tree lens row stands for a membership ``bucket``; the circles lens's rows
-    also carry it as their ``circle``.
+    A tree lens row stands for a membership ``bucket``.
     """
 
     id: str
@@ -55,7 +54,6 @@ class InboxNavigatorRow:
     handle: Any | None = None
     party: Any | None = None
     thread: Any | None = None
-    circle: Any | None = None
     parent_id: str | None = None
     has_children: bool = False
     bucket: Any | None = None
@@ -96,7 +94,7 @@ class InboxNavigatorOptions(BaseModel):
     def recipient_activity(self) -> bool:
         """Whether one message can contribute multiple recipient identities."""
 
-        return self.lens != "groups" and (self.include_sent or self.lens in ("recipients", "circles"))
+        return self.lens != "groups" and (self.include_sent or self.lens == "recipients")
 
 
 class InboxNavigator(MessageInbox):
@@ -109,13 +107,10 @@ class InboxNavigator(MessageInbox):
     follow from the source.
     """
 
-    membership_axes: ClassVar[Mapping[str, str]] = {
-        "circle": "circle_membership_source",
-        "organization": "organization_membership_source",
-    }
+    membership_axes: ClassVar[Mapping[str, str]] = {"organization": "organization_membership_source"}
     """Axes grouping identities by party membership: the axis, then the method returning its source."""
 
-    tree_lenses: ClassVar[Mapping[str, str]] = {"circles": "circle"}
+    tree_lenses: ClassVar[Mapping[str, str]] = {}
     """Lenses paging a tree source's buckets as rows: the lens, then its axis in :attr:`membership_axes`.
 
     A tree lens counts its members' sent and received activity, and its text
@@ -126,15 +121,6 @@ class InboxNavigator(MessageInbox):
         super().__init__(queryset)
         self.coverage_input = coverage
         self.options = options
-
-    def circle_membership_source(self) -> InboxMembershipSource:
-        """Readable circles; a circle holds the confirmed members of its subtree."""
-
-        circles = self.collection("parties", "Circle")
-        return InboxMembershipSource(
-            circles, circles.memberships(confirmed_only=True),
-            bucket="circle", label="name", unassigned="No circle", tree=True,
-        )
 
     def organization_membership_source(self) -> InboxMembershipSource:
         """Readable organisations and the current readable relationships to them."""
@@ -592,7 +578,6 @@ class InboxMembershipGroups:
                     id=f"{self.axis}:{record.sqid}",
                     label=getattr(record, label),
                     bucket=record,
-                    circle=record if self.axis == "circle" else None,
                     count=record._messages,
                     latest=record._latest,
                     first=record._first,

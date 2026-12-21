@@ -65,7 +65,7 @@ const mountedRouteHref = aliasRouteHref(
 /** The selection bar's Merge for `ids` on the mounted people list, which a scope search narrows. */
 function renderMountedSelection(
   ids: readonly string[],
-  search = "peopleScope=UNASSIGNED",
+  search = "peopleScope=TO_REVIEW",
   selectedGroups?: readonly SelectedGroup[] | null,
   allMatching?: Parameters<typeof MergeSelectionAction>[0]["allMatching"],
   groups = PEOPLE_MERGE_GROUPS,
@@ -127,7 +127,7 @@ describe("Merge in a parties list's selection bar", () => {
     expect(router.state.location.pathname).toBe(createRouteHref(parties.routes ?? [])("parties.merge", { left: "ada", right: "grace" }));
     router.history.back();
     await waitFor(() => expect(router.state.location.pathname).toBe(MOUNTED_PEOPLE));
-    expect(router.state.location.search).toEqual({ peopleScope: "UNASSIGNED" });
+    expect(router.state.location.search).toEqual({ peopleScope: "TO_REVIEW" });
   });
 
   test("the comparison opens in the app the list was opened in", async () => {
@@ -267,7 +267,7 @@ describe("Merge in a parties list's selection bar", () => {
     };
 
     test("a list grouped by a name opens the dialog on every group, its read forwarded unchanged", async () => {
-      renderMountedSelection(["ada"], "peopleScope=UNASSIGNED", [], byName);
+      renderMountedSelection(["ada"], "peopleScope=TO_REVIEW", [], byName);
 
       fireEvent.click(await screen.findByRole("button", { name: MERGE }));
 
@@ -289,7 +289,7 @@ describe("Merge in a parties list's selection bar", () => {
       const turned: AllMatchingGroups = {
         ...byName, read: { ...byName.read, orderBy: [{ field: "display_name", direction: "DESC", nulls: "LAST" }] },
       };
-      renderMountedSelection(["ada"], "peopleScope=UNASSIGNED", [], turned);
+      renderMountedSelection(["ada"], "peopleScope=TO_REVIEW", [], turned);
 
       fireEvent.click(await screen.findByRole("button", { name: MERGE }));
 
@@ -301,7 +301,7 @@ describe("Merge in a parties list's selection bar", () => {
     });
 
     test("a flat list says to group it first", async () => {
-      renderMountedSelection(["ada", "grace", "joan"], "peopleScope=UNASSIGNED", undefined, {
+      renderMountedSelection(["ada", "grace", "joan"], "peopleScope=TO_REVIEW", undefined, {
         unit: "records", total: 300, read: { where: {} },
       });
 
@@ -311,7 +311,7 @@ describe("Merge in a parties list's selection bar", () => {
     });
 
     test("a date bucket, or a field the dialog cannot show and mark, says to group by a name", async () => {
-      renderMountedSelection(["ada"], "peopleScope=UNASSIGNED", [], {
+      renderMountedSelection(["ada"], "peopleScope=TO_REVIEW", [], {
         ...byName, read: {
           ...byName.read, dimensions: [{ input: "CREATED_AT", key: "created_at_month", granularity: "MONTH" }],
         },
@@ -321,7 +321,7 @@ describe("Merge in a parties list's selection bar", () => {
       expect(description(verb)).toBe(enPartiesMessages["merge.selection.allGrouping"]);
       cleanup();
 
-      renderMountedSelection(["acme"], "peopleScope=UNASSIGNED", [], {
+      renderMountedSelection(["acme"], "peopleScope=TO_REVIEW", [], {
         ...byName, read: { ...byName.read, dimensions: [{ input: "LEGAL_NAME", key: "legal_name" }] },
       }, ORGANIZATION_MERGE_GROUPS);
       const organizations = await screen.findByRole("button", { name: MERGE });
@@ -329,7 +329,7 @@ describe("Merge in a parties list's selection bar", () => {
     });
 
     test("a grouping without repeated values only says to turn it on", async () => {
-      renderMountedSelection(["ada"], "peopleScope=UNASSIGNED", [], {
+      renderMountedSelection(["ada"], "peopleScope=TO_REVIEW", [], {
         ...byName, read: { where: {}, dimensions: byName.read.dimensions },
       });
 
@@ -339,7 +339,7 @@ describe("Merge in a parties list's selection bar", () => {
     });
 
     test("an order of more than the grouped field is refused: the dialog pages by one field", async () => {
-      renderMountedSelection(["ada"], "peopleScope=UNASSIGNED", [], {
+      renderMountedSelection(["ada"], "peopleScope=TO_REVIEW", [], {
         ...byName,
         read: {
           ...byName.read,
@@ -356,7 +356,7 @@ describe("Merge in a parties list's selection bar", () => {
     });
 
     test.each(["ASC", "DESC"] as const)("a nulls-first order is refused (%s): its null key would come first and no cursor steps past it", async (direction) => {
-      renderMountedSelection(["ada"], "peopleScope=UNASSIGNED", [], {
+      renderMountedSelection(["ada"], "peopleScope=TO_REVIEW", [], {
         ...byName,
         read: { ...byName.read, orderBy: [{ field: "display_name", direction, nulls: "FIRST" }] },
       });

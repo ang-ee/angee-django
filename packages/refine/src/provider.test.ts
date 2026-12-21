@@ -1312,7 +1312,7 @@ test("the shared GraphQL transport resolves its configured endpoint on each requ
 test("a dedicated timeline stream coalesces only its rail reads, leaving inbox model reads alone", async () => {
   vi.useFakeTimers();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  const names = ["NexusInboxNavigator", "NexusInboxMessage", "NexusInboxRelatedTarget", "NexusInboxConnections", "timeline", "other-timeline"];
+  const names = ["InboxNavigator", "InboxMessage", "InboxRelatedTarget", "InboxConnections", "timeline", "other-timeline"];
   const reads = names.map(() => vi.fn(async () => ({})));
   const keys = names.map(name => [name]);
   const observers = keys.map((queryKey, index) => new QueryObserver(client, {

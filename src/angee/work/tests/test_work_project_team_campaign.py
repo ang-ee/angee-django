@@ -40,7 +40,7 @@ def team_case(db):
                 Membership.objects.create(
                     group=replacement if role == "replacement" else team,
                     party=person, role="member" if role == "replacement" else role,
-                    is_confirmed=True,
+                    status="confirmed",
                 )
         author = get_user_model().objects.create_user(username="project-author", password=None, audience="member")
     with actor_context(author):
@@ -147,7 +147,7 @@ def test_the_policy_decides_every_work_permission(db):
         queue = Queue.objects.create(name="Policy", key="POLICY", slug="policy", owner=seats["column-owner"])
         for role in ("owner", "moderator", "member", "viewer"):
             Membership.objects.create(
-                group=queue, party=Person.objects.for_user(seats[role]), role=role, is_confirmed=True,
+                group=queue, party=Person.objects.for_user(seats[role]), role=role, status="confirmed",
             )
         stage = Stage._base_manager.get(pk=queue.default_stage_id)
         cycle = Cycle.objects.create(queue=queue, number=1, starts_on=date(2026, 1, 1), ends_on=date(2026, 1, 7))

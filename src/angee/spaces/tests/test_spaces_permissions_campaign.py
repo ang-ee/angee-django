@@ -23,6 +23,9 @@ Message = apps.get_model("messaging", "Message")
 Thread = apps.get_model("messaging", "Thread")
 Vault = apps.get_model("knowledge", "Vault")
 
+DECIDED = {"confirm": "confirmed", "dismiss": "dismissed"}
+"""The status each roster review verb writes."""
+
 
 def test_the_policy_decides_every_spaces_permission(roster):
     """One roster world, every declared spaces permission and extension arm with an allow and a deny."""
@@ -33,7 +36,7 @@ def test_the_policy_decides_every_spaces_permission(roster):
         public = Group.objects.create(name="Public", visibility="public")
         ownerless = Group.objects.create(name="Ownerless")
         ownerless_membership = Membership.objects.create(
-            group=ownerless, party=roster.people["moderator"], role="moderator", is_confirmed=True,
+            group=ownerless, party=roster.people["moderator"], role="moderator", status="confirmed",
         )
         channel_thread = Thread.objects.create(channel=channel)
         message = Message.objects.create(channel=channel, thread=channel_thread)
@@ -64,7 +67,7 @@ def test_the_policy_decides_every_spaces_permission(roster):
         (member_row, "read", readers, "pending outsider"),
         (member_row, "comment", commenters, "viewer outsider"),
         *((member_row, action, managers, "moderator member viewer") for action in (
-            "write__role", "write__confidence", "write__is_confirmed", "write__is_dismissed",
+            "write__role", "write__confidence", "write__status",
             "write__notification_policy", "write__subtype_keys",
         )),
         (integration, "read", "member", "viewer"),
@@ -118,8 +121,8 @@ def test_roster_graphql_returns_role_choices_and_row_permissions(roster, spaces_
             assert rows[membership.sqid] == expected, (seat, target)
 
 
-def test_review_flags_require_manage(roster):
-    """Confirm and dismiss require the managed flag permission on every roster role."""
+def test_review_status_requires_manage(roster):
+    """Confirm and dismiss require the managed status permission on every roster role."""
 
     for seat, role, allowed in (
         ("column_owner", "owner", True), ("moderator", "member", False),
@@ -138,8 +141,7 @@ def test_review_flags_require_manage(roster):
                     with pytest.raises(PermissionDenied), transaction.atomic():
                         getattr(row.with_actor(actor), verb)()
             stored = Membership._base_manager.get(pk=row.pk)
-            assert stored.is_confirmed == (allowed and verb == "confirm"), (seat, role, verb)
-            assert stored.is_dismissed == (allowed and verb == "dismiss"), (seat, role, verb)
+            assert stored.status == (DECIDED[verb] if allowed else "suggested"), (seat, role, verb)
 
 
 def test_moderator_cannot_reconfirm_or_change_roster_roles(roster):
@@ -152,7 +154,7 @@ def test_moderator_cannot_reconfirm_or_change_roster_roles(roster):
             with pytest.raises(PermissionDenied), transaction.atomic():
                 Membership.objects.add_confirmed(group=roster.group, party=roster.people["member"], role=role)
     stored = Membership._base_manager.get(pk=row.pk)
-    assert stored.role == "member" and stored.is_dismissed
+    assert stored.role == "member" and stored.status == "dismissed"
     assert Membership._base_manager.filter(group=roster.group, party=roster.people["member"]).count() == 1
 
 
@@ -213,14 +215,13 @@ def test_graphql_roster_mutations_enforce_the_seat_and_target_role(roster, space
         if operation in {"add", "insert"}:
             assert (stored is not None) == allowed
             if stored:
-                assert (stored.role, stored.is_confirmed) == (role, operation == "add")
+                assert (stored.role, stored.status) == (role, "confirmed" if operation == "add" else "suggested")
         elif operation == "delete":
             assert (stored is None) == allowed
         elif operation == "update":
             assert stored.role == (next_role if allowed else role)
         else:
-            assert stored.is_confirmed == (allowed and operation == "confirm")
-            assert stored.is_dismissed == (allowed and operation == "dismiss")
+            assert stored.status == (DECIDED[operation] if allowed else "suggested")
 
 
 def test_clearing_column_ownership_preserves_attribution_and_roster_owner(roster):

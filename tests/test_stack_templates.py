@@ -1241,7 +1241,6 @@ def test_project_template_addon_profiles_and_workspace_dirs() -> None:
 
     full = _render_project_settings(addons_profile="full", framework_workspace=True)
     for app in (
-        "angee.nexus",
         "angee.spaces",
         "angee.tags",
         "angee.brandkit",

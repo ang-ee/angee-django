@@ -42,15 +42,15 @@ const strip = (items: Tree): Tree => items.filter((item) => !item.hidden)
   .map((item) => ({ ...item, ...(item.children ? { children: strip(item.children) } : {}) }));
 
 describe("compileMenus", () => {
-  test("Nexus includes emit app identity in both trees; explicit parent children do not", () => {
+  test("An app's includes emit app identity in both trees; explicit parent children do not", () => {
     const result = compileMenus([
       { id: "messaging", menus: { messaging: { route: "messaging.messages" } } },
       { id: "parties", menus: { parties: { route: "parties.people" } } },
-      { id: "nexus", dependsOn: ["messaging", "parties"], menus: {
-        nexus: { route: "nexus.inbox", include: ["messaging", "parties"] },
+      { id: "hub", dependsOn: ["messaging", "parties"], menus: {
+        hub: { route: "hub.inbox", include: ["messaging", "parties"] },
       } },
       { id: "legacy", menus: {
-        "legacy.page": { route: "legacy.page", parent: "nexus" },
+        "legacy.page": { route: "legacy.page", parent: "hub" },
       } },
     ]);
     for (const items of [result.navigation, result.logical]) {
@@ -62,10 +62,10 @@ describe("compileMenus", () => {
     const removedApp = compileMenus([
       { id: "messaging", menus: { messaging: { route: "messaging.messages" } } },
       { id: "parties", menus: { parties: { route: "parties.people" } } },
-      { id: "nexus", dependsOn: ["messaging", "parties"], menus: { nexus: { route: "nexus.inbox", include: ["messaging", "parties"] } } },
-      { id: "product", dependsOn: ["nexus"], menus: { parties: { remove: true } } },
+      { id: "hub", dependsOn: ["messaging", "parties"], menus: { hub: { route: "hub.inbox", include: ["messaging", "parties"] } } },
+      { id: "product", dependsOn: ["hub"], menus: { parties: { remove: true } } },
     ]);
-    expect(removedApp.removed).toEqual([{ id: "parties", route: "parties.people", by: "product", parent: "nexus", app: true }]);
+    expect(removedApp.removed).toEqual([{ id: "parties", route: "parties.people", by: "product", parent: "hub", app: true }]);
     expect(() => compileMenus([{ id: "desk", menus: { desk: { app: true } } } as unknown as MenuLayer]))
       .toThrow(/unknown key "app"/);
     // Only a Settings root may be personal: one every selected app keeps.
