@@ -3015,14 +3015,19 @@ class MessageQuerySet[MessageT: Message](
     def ids_involving_parties(
         parties: Any, *, handles: models.QuerySet, messages: models.QuerySet, recipients: models.QuerySet,
     ) -> models.QuerySet:
-        """The ids of the ``messages`` ``parties``' resolved handles sent or received (:meth:`ids_involving_handles`).
+        """The ids of the ``messages`` ``parties``' confirmed handles sent or received (:meth:`ids_involving_handles`).
 
         ``parties`` is a lazy Party queryset (a circle subtree) or a concrete iterable;
-        ``Handle.party`` is the resolution-materialised owner. A handle merge keeps
-        senders and recipients on the retired handle, so each matching handle
-        selects its redirect group.
+        ``Handle.party`` is the resolution-materialised owner, and a handle counts
+        only while that link is confirmed (``Handle.party_link_confirmed``): a
+        suggested link does not consolidate identity, so the inbox's party and
+        circle selection (``MessageInbox.scoped``) and a party's correspondence read
+        one population. A handle merge keeps senders and recipients on the retired
+        handle, so each matching handle selects its redirect group.
         """
-        survivors = handles.filter(party__in=parties, merged_into__isnull=True).order_by().values("pk")
+        survivors = handles.filter(
+            party__in=parties, party_link_confirmed=True, merged_into__isnull=True,
+        ).order_by().values("pk")
         handle_ids = handles.model._base_manager.redirect_groups(models.Subquery(survivors)).values("pk")
         return MessageQuerySet.ids_involving_handles(handle_ids, messages=messages, recipients=recipients)
 

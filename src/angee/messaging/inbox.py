@@ -273,19 +273,26 @@ class MessageInbox:
         raise ValueError("Sender unavailable.")
 
     def scoped(self, rows: Any, *, sender: str = "", circle: str = "") -> Any:
-        """Restrict messages to an independently readable navigator selection."""
+        """Restrict messages to an independently readable navigator selection.
+
+        A handle selects its own messages; a party, or a circle's confirmed
+        members, select those of their readable confirmed handles
+        (``MessageQuerySet.ids_involving_parties``).
+        """
 
         selected = self.selection(sender=sender, circle=circle)
         if selected is None:
             return rows
-        if selected.party is not None:
-            handles = self.handles.filter(party=selected.party, party_link_confirmed=True)
-        elif selected.handle is not None:
-            handles = self.handles.filter(pk=selected.handle.pk)
-        else:
-            members = self.parties.in_circle(selected.circle, confirmed_only=True)
-            handles = self.handles.filter(party_id__in=Subquery(members.values("pk")), party_link_confirmed=True)
-        return self.involving_handles(rows, handles)
+        if selected.handle is not None:
+            return self.involving_handles(rows, self.handles.filter(pk=selected.handle.pk))
+        parties = (
+            [selected.party] if selected.party is not None
+            else self.parties.in_circle(selected.circle, confirmed_only=True)
+        )
+        # Membership is read in the authorized corpus, as ``involving_handles`` reads it.
+        return rows.filter(pk__in=MessageQuerySet.ids_involving_parties(
+            parties, handles=self.handles, messages=self.messages, recipients=self.recipients,
+        ))
 
     def matching(self, rows: Any, search: InboxSearch) -> Any:
         """Search readable part uses with native Postgres full text and filename matching."""
