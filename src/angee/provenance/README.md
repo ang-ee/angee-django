@@ -47,6 +47,15 @@ revoked. Values, authorship, evidence and historical versions remain retained
 and their references still protect deletion. MTI statement tables participate
 once. A pair has no independent management permission and refuses a reset.
 
+A record merge moves the merged record's statements to its survivor through
+the statement tables' merge contract (`StatementManager.merge`). Where one source
+holds a stance under the same key on both records, one stays current and
+supersedes the other, which keeps its values and history. A stance the source
+has not withdrawn stays current over one it withdrew, whichever record survives:
+a person's deny on one record outlasts their withdrawn confirmation on the
+other. Between two stances of one standing the trust ordering keeps the better.
+Each subject the statements moved to is then resolved over every aspect.
+
 Statements are retained: no delete removes a statement row, and a subject that
 carries statements cannot be deleted. The one exception is a subject whose own
 owner admits its hard deletion by overriding `statement_purge_blocker()`, which
