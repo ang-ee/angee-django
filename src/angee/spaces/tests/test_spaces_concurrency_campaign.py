@@ -81,19 +81,19 @@ def test_pending_preference_writer_observes_dismissal_after_waiting_for_row_lock
         with transaction.atomic():
             Membership._base_manager.select_for_update().get(pk=pk)
             with system_context(reason="fixtures.load"):
-                Membership._base_manager.filter(pk=pk).update(is_dismissed=True)
+                Membership._base_manager.filter(pk=pk).update(status="dismissed")
             future = pool.submit(in_connection, write)
             assert attempted_lock.wait(timeout=5)
         future.result(timeout=15)
     row = Membership._base_manager.get(pk=pk)
-    assert row.is_dismissed
+    assert row.status == "dismissed"
     assert row.notification_policy == "inbox" and row.subtype_keys == []
 
 
 def test_two_managers_reconfirm_the_same_existing_roster_pair(roster):
     row = roster.rows["member"]
     with system_context(reason="fixtures.load"):
-        Membership._base_manager.filter(pk=row.pk).update(is_confirmed=False, is_dismissed=True)
+        Membership._base_manager.filter(pk=row.pk).update(status="dismissed")
     actor = roster.actors["owner"]
     ready = Barrier(2)
 
@@ -108,5 +108,5 @@ def test_two_managers_reconfirm_the_same_existing_roster_pair(roster):
         futures = [pool.submit(in_connection, reconfirm) for _ in range(2)]
         assert [future.result(timeout=15) for future in futures] == [row.pk, row.pk]
     row.refresh_from_db()
-    assert row.is_confirmed and not row.is_dismissed and row.role == "member"
+    assert row.status == "confirmed" and row.role == "member"
     assert Membership._base_manager.filter(group=roster.group, party=roster.people["member"]).count() == 1

@@ -652,12 +652,11 @@ gives (`Handle.normalize_email_domain`), stored as `Organization.domain_key`
 beside the domain as typed; `Organization.domain_filter` finds an organization
 by any spelling of its domain through it. Several organizations may share one.
 
-**Circle** — one user's private, Dunbar-sized organizing tree. It never gates
-visibility.
-
 **Space** — a shared, governed roster (`spaces.Group`, `spaces/group`). Its
-roster roles participate in access control. It is distinct from an IAM group,
-which is a set of authorization principals.
+roster roles participate in access control: a roster row is suggested,
+confirmed or dismissed (`Membership.status`), and only a confirmed row grants
+its role. It is distinct from an IAM group, which is a set of authorization
+principals.
 
 **Relationship** — the single typed Party-to-Party factual edge, including
 employment as one relationship kind rather than a separate identity model.
@@ -678,10 +677,6 @@ supersession through the existing reference dispatcher.
 survivorship after refusing later touches. Created subjects use trash where
 available; their statements withdraw rather than disappear. A **document** is
 the deterministic changeset/history export consumed by a future archive sink.
-
-**Tie** — a derived Party-to-Party interaction edge. **Cadence** is the human,
-per-user stay-in-touch intent; recomputable interaction evidence and personal
-intent remain separate facts.
 
 **posts** — the public-post and engagement overlay on `messaging`. A Feed is a
 Channel child, so posts use the same channel-scoped message identity and access.

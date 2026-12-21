@@ -38,7 +38,6 @@ from angee.iam.audit import AuthoredRefMixin
 from angee.iam.identity import user_public_id
 from angee.integrate.schema import BridgeTypeMixin
 from angee.parties.managers import DisplayAvatarPrefetches, DuplicateMergeOutcome
-from angee.parties.models import Circle as CircleModel
 from angee.parties.models import Party as PartyModel
 from angee.parties.models import RelationshipKind as RelationshipKindModel
 from angee.storage.schema import FileType
@@ -52,8 +51,6 @@ PartyStatement = apps.get_model("parties", "PartyStatement")
 Address = apps.get_model("parties", "Address")
 Directory = apps.get_model("parties", "Directory")
 Folder = apps.get_model("parties", "Folder")
-Circle = apps.get_model("parties", "Circle")
-CircleMember = apps.get_model("parties", "CircleMember")
 SameAsStatement = Party.same_as.model.statements.model
 RelationshipKind = apps.get_model("parties", "RelationshipKind")
 strawberry.enum(cast(Any, RelationshipKind.PartyKind))
@@ -155,7 +152,6 @@ class PartyType(AuthoredRefMixin, AngeeNode):
         return cast(Any, self)._readable_handle_statements
 
     addresses: list["AddressType"] = actor_scoped_to_many("addresses")
-    circle_members: list["CircleMemberType"]
     relationships: list["PartyRelationshipType"]
     inbound_relationships: list["PartyRelationshipType"]
 
@@ -181,12 +177,6 @@ class PersonType(PartyType):
     languages: auto
     occupation: auto
     permissions = permissions_field(_PARTY_PERMISSIONS)
-
-    @strawberry_django.field(only=["id"])
-    def circle_names(self) -> list[str]:
-        """Return the person's actor-visible circle names as chip values."""
-
-        return cast("list[str]", cast(Any, self).circle_names())
 
     @strawberry_django.field(only=["user_id"])
     def user(self) -> strawberry.ID | None:
@@ -342,38 +332,6 @@ class DirectoryType(BridgeTypeMixin, AngeeNode):
     poll_interval: auto
 
 
-@strawberry_django.type(Circle)
-class CircleType(AngeeNode):
-    """GraphQL projection of a circle (a private, overlapping grouping of parties)."""
-
-    name: auto
-    description: auto
-    color: auto
-    icon: auto
-    position: auto
-    parent: "CircleType | None"
-    created_at: auto
-    updated_at: auto
-
-    @strawberry_django.field(only=["id"])
-    def member_count(self) -> int:
-        """Return the manager-annotated distinct subtree member count."""
-
-        return cast(CircleModel, self).member_count()
-
-
-@strawberry_django.type(CircleMember)
-class CircleMemberType(AngeeNode):
-    """GraphQL projection of a party's circle membership."""
-
-    circle: CircleType | None
-    party: PartyType | None
-    confidence: auto
-    is_confirmed: auto
-    is_dismissed: auto
-    created_at: auto
-
-
 @strawberry_django.type(SameAsStatement)
 class SameAsStatementType(AngeeNode):
     """A symmetric identity statement, admitted and read through its endpoints."""
@@ -521,18 +479,14 @@ class PeopleWorkbenchScope(StrEnum):
     """The bounded smart-view vocabulary for the People workbench."""
 
     ALL = "all"
-    UNASSIGNED = "unassigned"
     TO_REVIEW = "to_review"
-    CIRCLE = "circle"
 
 
 @strawberry.type
 class PeopleWorkbenchType:
-    """Circle navigation, smart counts, and the selected people row scope."""
+    """Smart counts and the selected people row scope."""
 
-    circles: list[CircleType]
     all_count: int
-    unassigned_count: int
     to_review_count: int
     filtered_ids: list[strawberry.ID] | None
     truncated: bool
@@ -627,37 +581,19 @@ class PartiesReviewQuery:
     def people_workbench(
         self,
         scope: PeopleWorkbenchScope = PeopleWorkbenchScope.ALL,
-        circle: strawberry.ID | None = None,
         limit: int = 1000,
     ) -> PeopleWorkbenchType:
-        """Return actor-scoped People navigation and the selected scope's ids."""
+        """Return actor-scoped People smart counts and the selected scope's ids."""
 
         people = Person.objects.all().scoped_for_aggregate().canonical()
-        filtered = None
-        if scope is PeopleWorkbenchScope.UNASSIGNED:
-            filtered = people.unassigned()
-        elif scope is PeopleWorkbenchScope.TO_REVIEW:
-            filtered = people.to_review()
-        elif scope is PeopleWorkbenchScope.CIRCLE:
-            selected = require_instance_for_id(
-                Circle,
-                circle or "",
-                queryset=Circle.objects.all(),
-                not_found="circle not found",
-            )
-            filtered = people.in_circle(selected)
+        filtered = people.to_review() if scope is PeopleWorkbenchScope.TO_REVIEW else None
 
         bounded_limit = max(1, min(int(limit), 1000))
         filtered_values = (
             list(filtered.values_list("sqid", flat=True)[: bounded_limit + 1]) if filtered is not None else []
         )
         return PeopleWorkbenchType(
-            circles=cast(
-                "list[CircleType]",
-                list(Circle.objects.all().with_member_counts().select_related("parent")),
-            ),
             all_count=people.count(),
-            unassigned_count=people.unassigned().count(),
             to_review_count=people.to_review().count(),
             filtered_ids=(
                 [strawberry.ID(str(value)) for value in filtered_values[:bounded_limit]]
@@ -888,7 +824,7 @@ _PERSON_RESOURCE = hasura_model_resource(
         Person,
         public_id_fields=_PERSON_EXTENSION_PUBLIC_ID_FIELDS,
     ),
-    get_queryset=lambda info: Person.objects.canonical().with_circle_names(),
+    get_queryset=lambda info: Person.objects.canonical(),
 )
 _ORGANIZATION_RESOURCE = hasura_model_resource(
     OrganizationType,
@@ -1046,38 +982,6 @@ _PARTY_STATEMENT_RESOURCE = hasura_model_resource(
         .members()
     ),
 )
-_CIRCLE_RESOURCE = hasura_model_resource(
-    CircleType,
-    model=Circle,
-    name="circles",
-    filterable=["id", "name", "parent", "created_at", "updated_at"],
-    sortable=["position", "name", "created_at", "updated_at"],
-    aggregatable=["id"],
-    groupable=["parent", "parent__name"],
-    insertable=["name", "description", "color", "icon", "position", "parent"],
-    updatable=["name", "description", "color", "icon", "position", "parent"],
-    field_id_decode={"parent": public_pk_decoder(Circle)},
-    write_backend=AngeeHasuraWriteBackend(Circle, public_id_fields=("parent",)),
-    get_queryset=lambda info: Circle.objects.all().with_member_counts(),
-)
-_CIRCLE_MEMBER_RESOURCE = hasura_model_resource(
-    CircleMemberType,
-    model=CircleMember,
-    name="circle_members",
-    filterable=["id", "circle", "party", "confidence", "created_at"],
-    sortable=["circle", "confidence", "created_at"],
-    aggregatable=["id"],
-    groupable=["circle", "circle__name", "party", "party__display_name"],
-    # A human names the membership pair; its score and decision flags are
-    # server-owned.
-    insertable=["circle", "party"],
-    update=False,
-    field_id_decode={
-        "circle": public_pk_decoder(Circle),
-        "party": public_pk_decoder(Party),
-    },
-    write_backend=AngeeHasuraWriteBackend(CircleMember, public_id_fields=("circle", "party")),
-)
 _RELATIONSHIP_KIND_RESOURCE = hasura_model_resource(
     RelationshipKindType,
     model=RelationshipKind,
@@ -1170,8 +1074,6 @@ _RESOURCE_TYPES = [
     *_HANDLE_RESOURCE.types,
     *_PARTY_STATEMENT_RESOURCE.types,
     *_ADDRESS_RESOURCE.types,
-    *_CIRCLE_RESOURCE.types,
-    *_CIRCLE_MEMBER_RESOURCE.types,
     *_RELATIONSHIP_KIND_RESOURCE.types,
     *_RELATIONSHIP_RESOURCE.types,
     *_CONTACT_FOLDER_RESOURCE.types,
@@ -1188,8 +1090,6 @@ _PARTIES_SCHEMA_BUCKET = {
         _HANDLE_RESOURCE.query,
         _PARTY_STATEMENT_RESOURCE.query,
         _ADDRESS_RESOURCE.query,
-        _CIRCLE_RESOURCE.query,
-        _CIRCLE_MEMBER_RESOURCE.query,
         _RELATIONSHIP_KIND_RESOURCE.query,
         _RELATIONSHIP_RESOURCE.query,
         _CONTACT_FOLDER_RESOURCE.query,
@@ -1203,8 +1103,6 @@ _PARTIES_SCHEMA_BUCKET = {
         _HANDLE_RESOURCE.mutation,
         _PARTY_STATEMENT_RESOURCE.mutation,
         _ADDRESS_RESOURCE.mutation,
-        _CIRCLE_RESOURCE.mutation,
-        _CIRCLE_MEMBER_RESOURCE.mutation,
         _RELATIONSHIP_KIND_RESOURCE.mutation,
         _RELATIONSHIP_RESOURCE.mutation,
         _CONTACT_FOLDER_RESOURCE.mutation,
@@ -1217,8 +1115,6 @@ _PARTIES_SCHEMA_BUCKET = {
         HandleType,
         PartyStatementType,
         AddressType,
-        CircleType,
-        CircleMemberType,
         SameAsStatementType,
         SameAsPairType,
         CertainSameAsPairType,
@@ -1246,8 +1142,6 @@ schemas = {
             changes(Party, field="partyChanged"),
             changes(Handle, field="handleChanged"),
             changes(Directory, field="directoryChanged"),
-            changes(Circle, field="circleChanged"),
-            changes(CircleMember, field="circleMemberChanged"),
             changes(Relationship, field="relationshipChanged"),
         ],
         "type_extensions": [PartyTags, PersonTags, OrganizationTags, HandleTags],

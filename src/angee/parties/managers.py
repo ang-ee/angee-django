@@ -38,7 +38,6 @@ from django.db.models import (
     Count,
     Exists,
     F,
-    IntegerField,
     OuterRef,
     Prefetch,
     Q,
@@ -71,7 +70,6 @@ from angee.base.fields.identity import SqidField
 from angee.base.hooks import resolve_hooks
 from angee.base.identity import public_data_id_field
 from angee.base.lineage import concrete_child, most_derived_concrete
-from angee.base.models.hierarchy import HierarchyQuerySet
 from angee.base.models.identity import instances_from_public_ids, public_id_for, public_id_of
 from angee.base.models.timestamps import auto_now_stamps
 from angee.base.models.trash import ArchiveQuerySet
@@ -114,7 +112,7 @@ if TYPE_CHECKING:
     from angee.integrate.models import RecordLink
     from angee.parties.connections import ParsedConnection
     from angee.parties.mixins import PartyStatementMixin
-    from angee.parties.models import Circle, Directory, Folder, Handle, Organization, Party, Person, Relationship
+    from angee.parties.models import Directory, Folder, Handle, Organization, Party, Person, Relationship
 
 logger = logging.getLogger(__name__)
 
@@ -122,8 +120,6 @@ _DISPLAY_OWN_AVATAR = "_display_own_avatar"
 """Where a page's prefetch parks each party's own avatar the actor can read."""
 _DISPLAY_AVATAR_HANDLES = "_display_avatar_handles"
 """Where a page's prefetch parks each party's ranked handles with an avatar the actor can read."""
-VISIBLE_CIRCLE_MEMBERS = "_angee_visible_circle_members"
-"""Where a read parks each party's actor-visible circle memberships (:meth:`PartyQuerySet.circle_members_prefetch`)."""
 
 class Signing(NamedTuple):
     """One sender's signature fragment: the evidence signature mining reads.
@@ -186,62 +182,6 @@ class IdentityBasis:
         """Keyed digest of the complete basis; it cannot confirm guesses of hidden rows."""
 
         return keyed_facts_digest(IDENTITY_BASIS_DIGEST, self.complete)
-
-
-class CircleQuerySet[CircleT: Circle](HierarchyQuerySet[CircleT], AngeeHistoryQuerySet[CircleT]):
-    """Circle read scopes: the hierarchy subtree vocabulary over the Angee base."""
-
-    def memberships(self, *, confirmed_only: bool = False) -> Any:
-        """Readable memberships in these readable circles, optionally confirmed only."""
-
-        member_model = apps.get_model("parties", "CircleMember")
-        members = reader_queryset(member_model, self.actor())
-        return members.scoped_for_aggregate().filter(self.memberships_filter(
-            self.scoped_for_aggregate(), confirmed_only=confirmed_only,
-        ))
-
-    @staticmethod
-    def memberships_filter(circles: models.QuerySet, *, confirmed_only: bool = False) -> Q:
-        """Membership edges within the caller's readable or structural circles."""
-        predicate = Q(circle_id__in=Subquery(circles.order_by().values("pk")))
-        if confirmed_only:
-            predicate &= Q(is_confirmed=True, is_dismissed=False)
-        return predicate
-
-    def containing_parties(self, parties: Any, *, confirmed_only: bool = False) -> Self:
-        """Readable circles containing these parties through readable memberships."""
-
-        members = self.memberships(confirmed_only=confirmed_only).filter(party__in=parties)
-        return self.filter(pk__in=Subquery(members.order_by().values("circle_id")))
-
-    def with_member_counts(self) -> Self:
-        """Annotate each circle with its distinct readable-person count across its readable subtree."""
-
-        circles = reader_queryset(apps.get_model("parties", "Circle").objects.all(), self.actor())
-        people = reader_queryset(apps.get_model("parties", "Person").objects.all(), self.actor())
-        visible_person_ids = people.scoped_for_aggregate().canonical().values("pk")
-        subtree = circles.filter(owner_id=OuterRef(OuterRef("owner_id")), path__startswith=OuterRef(OuterRef("path")))
-        subtree_count = (
-            subtree.memberships()
-            .filter(party_id__in=Subquery(visible_person_ids))
-            .order_by()
-            .values("circle__owner_id")
-            .annotate(total=Count("party_id", distinct=True))
-            .values("total")[:1]
-        )
-        return self.annotate(
-            _member_count=Coalesce(
-                Subquery(subtree_count, output_field=IntegerField()),
-                Value(0),
-            ),
-        )
-
-
-_CircleManagerBase = AngeeHistoryManager.from_queryset(CircleQuerySet)
-
-
-class CircleManager[CircleT: Circle](_CircleManagerBase[CircleT]):
-    """Keep a stable import identity for circle subtree managers."""
 
 
 class _HandleSenderName(TypedDict):
@@ -1642,41 +1582,6 @@ class PartyQuerySet[PartyT: Party](MergeableQuerySet[PartyT], StatementSubjectQu
             Q(display_name__iregex=pattern) | Q(pk__in=Subquery(legal_name_ids)),
         )
 
-    def _readable_circles(self) -> Any:
-        """Circles read as this queryset's actor, else the ambient one."""
-
-        return reader_queryset(apps.get_model("parties", "Circle"), self.actor())
-
-    def circle_members_prefetch(self) -> Prefetch:
-        """Hint the circle memberships this read's actor may see, by circle name.
-
-        A scoped prefetch is portable across the supported database floor and,
-        unlike a reverse-join aggregate, independently applies both the membership
-        and circle row policies before projecting names.
-        """
-
-        visible_memberships = (
-            self._readable_circles().memberships().select_related("circle").order_by("circle__name", "sqid")
-        )
-        return Prefetch("circle_members", queryset=visible_memberships, to_attr=VISIBLE_CIRCLE_MEMBERS)
-
-    def with_circle_names(self) -> Self:
-        """Prefetch actor-visible circle names for generic chip rendering."""
-
-        return self.prefetch_related(self.circle_members_prefetch())
-
-    def unassigned(self) -> Self:
-        """Return canonical parties with no actor-visible circle membership."""
-
-        visible_membership = self._readable_circles().memberships().filter(party_id=OuterRef("pk"))
-        return (
-            self.canonical()
-            .annotate(
-                _has_visible_circle=Exists(visible_membership),
-            )
-            .filter(_has_visible_circle=False)
-        )
-
     def to_review(self) -> Self:
         """Return canonical parties with an undecided low-confidence handle statement."""
 
@@ -1693,22 +1598,6 @@ class PartyQuerySet[PartyT: Party](MergeableQuerySet[PartyT], StatementSubjectQu
                 _has_visible_review_link=Exists(visible_review_link),
             )
             .filter(_has_visible_review_link=True)
-        )
-
-    def in_circle(self, circle: Any, *, confirmed_only: bool = False) -> Self:
-        """Return canonical parties in ``circle`` or any of its descendants."""
-
-        visible_subtree_membership = (
-            self._readable_circles().subtree_of(circle)
-            .memberships(confirmed_only=confirmed_only)
-            .filter(party_id=OuterRef("pk"))
-        )
-        return (
-            self.canonical()
-            .annotate(
-                _in_visible_circle_subtree=Exists(visible_subtree_membership),
-            )
-            .filter(_in_visible_circle_subtree=True)
         )
 
     def organization_memberships(self) -> Any:
@@ -3892,7 +3781,6 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         bounded = clamp_page_size(limit)
         return list(
             self.canonical()
-            .with_circle_names()
             .filter(display_name__icontains=query.strip())
             .order_by("display_name", "sqid")[:bounded]
         )

@@ -47,7 +47,7 @@ def add_member(case, *, policy="inbox", **values):
     """Use the live spaces roster; no follower mirror is created."""
     Membership = apps.get_model("spaces", "Membership")
     with system_context(reason="fixtures.load"):
-        return Membership.objects.create(group=case.team, party=case.party, is_confirmed=True,
+        return Membership.objects.create(group=case.team, party=case.party, status="confirmed",
                                          notification_policy=policy, **values)
 
 

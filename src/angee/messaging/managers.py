@@ -2979,7 +2979,7 @@ class MessageQuerySet[MessageT: Message](
     ) -> models.QuerySet:
         """The ids of the ``messages`` ``parties``' resolved handles sent or received (:meth:`ids_involving_handles`).
 
-        ``parties`` is a lazy Party queryset (a circle subtree) or a concrete iterable;
+        ``parties`` is a lazy Party queryset or a concrete iterable;
         ``Handle.party`` is the resolution-materialised owner. A handle merge keeps
         senders and recipients on the retired handle, so each matching handle
         selects its redirect group.

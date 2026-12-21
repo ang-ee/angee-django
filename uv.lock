@@ -55,7 +55,6 @@ members = [
     "angee-messaging-integrate-slack",
     "angee-messaging-templates",
     "angee-money",
-    "angee-nexus",
     "angee-operator",
     "angee-operator-jobs",
     "angee-parties",
@@ -200,7 +199,6 @@ dependencies = [
     { name = "angee-messaging-integrate-slack" },
     { name = "angee-messaging-templates" },
     { name = "angee-money" },
-    { name = "angee-nexus" },
     { name = "angee-operator" },
     { name = "angee-operator-jobs" },
     { name = "angee-parties" },
@@ -347,7 +345,6 @@ requires-dist = [
     { name = "angee-messaging-integrate-slack", editable = "src/angee/messaging_integrate_slack" },
     { name = "angee-messaging-templates", editable = "src/angee/messaging_templates" },
     { name = "angee-money", editable = "src/angee/money" },
-    { name = "angee-nexus", editable = "src/angee/nexus" },
     { name = "angee-operator", editable = "src/angee/operator" },
     { name = "angee-operator-jobs", editable = "src/angee/operator_jobs" },
     { name = "angee-parties", editable = "src/angee/parties" },
@@ -1555,35 +1552,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/9f/63/038c8faab70bf8db1081be943be3724b39fc38756a5d66916b8301a86607/angee_mypy-2.1.0.tar.gz", hash = "sha256:8f667f6fefe3ade098a99bd3e1508dff0ee02ab4c6556564e9a8974d78961943", size = 3903078, upload-time = "2026-10-30T00:59:46.402Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/8a/20/94475338f70992da331ae37f074c7c41b86fff84d09e572466bffba44338/angee_mypy-2.1.0-py3-none-any.whl", hash = "sha256:c197e6a379b1e9cf14cce5414ecd2857d85771f5c060ec8061b7b098ca0be5a2", size = 2694029, upload-time = "2026-10-30T00:59:42.659Z" },
-]
-
-[[package]]
-name = "angee-nexus"
-version = "3.0.0"
-source = { editable = "src/angee/nexus" }
-dependencies = [
-    { name = "angee-base" },
-    { name = "angee-jobs" },
-    { name = "angee-messaging" },
-    { name = "angee-parties" },
-    { name = "angee-posts" },
-    { name = "angee-provenance" },
-    { name = "angee-spaces" },
-    { name = "angee-timeline" },
-    { name = "angee-web" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "angee-base", editable = "src/angee/base" },
-    { name = "angee-jobs", editable = "src/angee/jobs" },
-    { name = "angee-messaging", editable = "src/angee/messaging" },
-    { name = "angee-parties", editable = "src/angee/parties" },
-    { name = "angee-posts", editable = "src/angee/posts" },
-    { name = "angee-provenance", editable = "src/angee/provenance" },
-    { name = "angee-spaces", editable = "src/angee/spaces" },
-    { name = "angee-timeline", editable = "src/angee/timeline" },
-    { name = "angee-web", editable = "src/angee/web" },
 ]
 
 [[package]]

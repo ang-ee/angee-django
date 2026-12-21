@@ -182,7 +182,6 @@
     "src/angee/messaging/models.py rebac.audit.audit_denials",
     "src/angee/messaging/models.py rebac.audit.naming_denial",
     "src/angee/messaging/schema.py rebac.resources.model_resource_type",
-    "src/angee/nexus/inbox_schema.py rebac.graphql.strawberry_django.optimize",
     "src/angee/operator/schema.py rebac.field_visibility.check_field_access",
     "src/angee/parties/managers.py rebac.field_visibility.redacted_fields",
     "src/angee/parties/managers.py rebac.resources.model_resource_type",

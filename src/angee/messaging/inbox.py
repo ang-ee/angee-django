@@ -141,7 +141,6 @@ class InboxSelection:
     label: str
     party: Any | None = None
     handle: Any | None = None
-    circle: Any | None = None
 
 
 class MessageInbox:
@@ -250,21 +249,14 @@ class MessageInbox:
         ids = handles.model._base_manager.redirect_groups(Subquery(handles.survivor_ids())).values("pk")
         # Membership is built from the authorized corpus, then intersects the
         # caller's scope once: reusing rows inside each arm recursively duplicates
-        # its earlier sender/circle predicates when an exact-handle filter is added.
+        # its earlier sender predicates when an exact-handle filter is added.
         return rows.filter(pk__in=MessageQuerySet.ids_involving_handles(
             ids, messages=self.messages, recipients=self.recipients,
         ))
 
-    def selection(self, *, sender: str = "", circle: str = "") -> InboxSelection | None:
+    def selection(self, *, sender: str = "") -> InboxSelection | None:
         """Resolve selection labels and commands through the authorized record owner."""
 
-        if sender and circle:
-            raise ValueError("Choose one sender or one circle.")
-        if circle:
-            selected = self.collection("parties", "Circle").from_public_id(circle)
-            if selected is None:
-                raise ValueError("Circle unavailable.")
-            return InboxSelection(id=f"circle:{selected.public_id}", label=selected.name, circle=selected)
         if not sender:
             return None
         kind, _, public_id = sender.partition(":")
@@ -280,19 +272,17 @@ class MessageInbox:
             raise ValueError("Unknown sender selection.")
         raise ValueError("Sender unavailable.")
 
-    def scoped(self, rows: Any, *, sender: str = "", circle: str = "") -> Any:
+    def scoped(self, rows: Any, *, sender: str = "") -> Any:
         """Restrict messages to an independently readable navigator selection."""
 
-        selected = self.selection(sender=sender, circle=circle)
+        selected = self.selection(sender=sender)
         if selected is None:
             return rows
         if selected.party is not None:
             handles = self.handles.filter(party=selected.party, party_link_confirmed=True)
-        elif selected.handle is not None:
-            handles = self.handles.filter(pk=selected.handle.pk)
         else:
-            members = self.parties.in_circle(selected.circle, confirmed_only=True)
-            handles = self.handles.filter(party_id__in=Subquery(members.values("pk")), party_link_confirmed=True)
+            assert selected.handle is not None  # A selection names its party or its handle.
+            handles = self.handles.filter(pk=selected.handle.pk)
         return self.involving_handles(rows, handles)
 
     def matching(self, rows: Any, search: InboxSearch) -> Any:
@@ -373,10 +363,10 @@ class MessageInbox:
             kinds.add("reply")
         return sorted(kinds)
 
-    def results(self, coverage: InboxCoverage, search: InboxSearch, *, sender: str = "", circle: str = "") -> Any:
+    def results(self, coverage: InboxCoverage, search: InboxSearch, *, sender: str = "") -> Any:
         """The one intersection used by conversation rows, counts and selection status."""
 
-        scoped = self.scoped(self.coverage(coverage), sender=sender, circle=circle)
+        scoped = self.scoped(self.coverage(coverage), sender=sender)
         return self.matching(scoped, search).canonical()
 
     def page_messages(self, ids: Any) -> Any:

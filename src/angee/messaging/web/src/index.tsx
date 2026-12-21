@@ -66,7 +66,7 @@ export {
 // A new email from the channels the viewer may send on; a host renders it in its header.
 export { NewMessageAction, type NewMessageActionProps } from "./NewMessageAction";
 // A message read like an email: the summary row every message list renders and
-// the reader a message's record composes (Messages, Nexus).
+// the reader a message's record composes.
 export {
   MESSAGE_SUMMARY_FIELDS,
   MessageSummary,
@@ -80,7 +80,7 @@ export type { MessageReaderData } from "./documents";
 
 /**
  * The tones of a message's delivery status, scoped to the message's `status` field: an app that
- * shows messages declares them in its `vocabulary` (messaging's own below; Nexus for its inbox).
+ * shows messages declares them in its `vocabulary` (messaging's own below).
  * A draft is waiting, not a problem, so it is neutral (the shared word reads amber, as Uncertain
  * does); Failed keeps the shared danger.
  */
@@ -101,7 +101,7 @@ export const defineMessagingAddon = ({ submitKey = "enter" }: MessagingAddonOpti
   ],
   menus: {
     messaging: { label: "Messaging", icon: "inbox" },
-    // A plain message list. "Inbox" names Nexus's explorer.
+    // A plain message list; an inbox explorer is a consumer addon's page.
     "messaging.messages": { parent: "messaging", label: "Messages", route: "messaging.messages", icon: "inbox", sequence: 10 },
     "messaging.threads": { parent: "messaging", label: "Threads", route: "messaging.threads", icon: "threads", sequence: 20 },
     "messaging.channels": { parent: "messaging", label: "Channels", route: "messaging.channels", icon: "channel", group: "platform" },

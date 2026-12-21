@@ -22,7 +22,7 @@ from angee.messaging.inbox_transcript import InboxTranscript
 from angee.messaging.source_copies import SOURCE_IDENTITY_RULE, observe_email_identity
 from angee.messaging.testing.campaign import grant, make_user
 from angee.messaging.testing.chatter.models import ChatterDoc
-from angee.messaging.testing.schemas import nexus_console_schema as _schema
+from angee.messaging.testing.schemas import console_schema as _schema
 from angee.messaging.tests.test_messaging import ThreadedTicket, _ingest, _parsed
 from angee.messaging.tests.test_messaging import channel as channel
 from angee.messaging.tests.test_messaging_system_mail import LOCMEM, SENDER, SYSTEM, _install, _recorded

@@ -216,7 +216,7 @@ recovery to the following owners.
 | Decision notices and digests | Autoretry transient failures. Channel refusals wait 5, 15 and 40 minutes. |
 | Source and page embeddings | Three retries at the row's retry time, doubling up to one day. |
 | Checklist sweep and refresh | Sweep retries every 5 s without limit while busy. Refresh waits up to 180 s. |
-| Integration (including sync), calendar, nexus and parties | Up to three autoretries with backoff capped at 600 s. |
+| Integration (including sync), calendar and parties | Up to three autoretries with backoff capped at 600 s. |
 
 Redis visibility is 3,600 s. ETA work stays unacknowledged until pool acceptance.
 Several 900 s jobs can delay even a 40-minute retry past visibility. One-day

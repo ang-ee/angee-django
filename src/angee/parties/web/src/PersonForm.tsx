@@ -4,7 +4,6 @@ import {
   type ListColumn, type RecordPanelContext, type RecordTabDescriptor, type RegisteredFormProps, type StringIdRow,
 } from "@angee/ui";
 
-import { PersonCirclesList } from "./CircleMembershipList";
 import { partyIdentityTab } from "./IdentityTab";
 import { PartyAddresses } from "./PartyAddresses";
 import { PersonRelationshipsTab } from "./PersonRelationships";
@@ -44,7 +43,6 @@ function personTabs(t: ReturnType<typeof usePartiesT>): readonly RecordTabDescri
   return [
     { id: "handles", label: t("person.tabs.handles"), render: (context) => <PersonHandlesTab {...context} /> },
     partyIdentityTab(t),
-    { id: "circles", label: t("person.tabs.circles"), render: ({ recordId }) => <PersonCirclesList personId={recordId} /> },
     { id: "relationships", label: t("person.tabs.relationships"), render: (context) => <PersonRelationshipsTab {...context} /> },
     { id: "addresses", label: t("person.tabs.addresses"), render: (context) => <PartyAddresses {...context} /> },
   ];
@@ -77,7 +75,7 @@ export function personFields(t: ReturnType<typeof usePartiesT>, extraFields: Rea
 
 /**
  * The one Person form: fields, contact verbs, the record tabs (handles, identity,
- * circles, relationships, addresses) and the "Merge into…" verb that opens the
+ * relationships, addresses) and the "Merge into…" verb that opens the
  * comparison. Routed and polymorphic relation flows all render it.
  */
 export function PersonForm({ resource: _resource, recordTabs, ...props }: RegisteredFormProps): React.ReactElement {

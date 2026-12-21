@@ -96,7 +96,7 @@ def test_project_ladders_keep_native_owners_and_navigation_independent(db: Any) 
         team = Group.objects.create(name="Project team", slug="projects-policy-team")
         for seat, role in (("team-member", "member"), ("team-moderator", "moderator")):
             Membership.objects.create(
-                group=team, party=Person.objects.for_user(seats[seat]), role=role, is_confirmed=True,
+                group=team, party=Person.objects.for_user(seats[seat]), role=role, status="confirmed",
             )
         backend_row = Backend.objects.create(slug="projects-policy", label="Policy", backend_class="local")
         drive = Drive.objects.create(backend=backend_row, slug="projects-policy", name="Bound", owner=owner)

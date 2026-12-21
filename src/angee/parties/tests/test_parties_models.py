@@ -1,4 +1,4 @@
-"""Tests for parties circles, relationships, and identity confirm/dismiss."""
+"""Tests for parties relationships, merges, and identity confirm/dismiss."""
 
 from __future__ import annotations
 
@@ -33,11 +33,11 @@ from angee.provenance.statements import (
 
 Address = apps.get_model("parties", "Address")
 Channel = apps.get_model("messaging", "Channel")
-Circle = apps.get_model("parties", "Circle")
-CircleMember = apps.get_model("parties", "CircleMember")
 Directory = apps.get_model("parties", "Directory")
 Folder = apps.get_model("parties", "Folder")
+Group = apps.get_model("spaces", "Group")
 Handle = apps.get_model("parties", "Handle")
+Membership = apps.get_model("spaces", "Membership")
 Message = apps.get_model("messaging", "Message")
 Organization = apps.get_model("parties", "Organization")
 Party = apps.get_model("parties", "Party")
@@ -254,125 +254,6 @@ def test_manual_contact_reuse_preserves_confirmed_owner_and_hides_foreign_handle
     assert reader_proposed.subject_id == reader_target.pk
     assert not reader_proposed.is_confirmed
     assert not reader_proposed.is_dismissed
-
-
-def test_circle_subtree_and_ancestor_scopes(db: None) -> None:
-    """Circle composes HierarchyMixin: subtree/ancestors read off the path index."""
-
-    del db
-    with system_context(reason="test circles"):
-        owner = _user("olivia")
-        root = Circle._base_manager.create(name="Friends", created_by=owner)
-        child = Circle._base_manager.create(name="Climbing", parent=root, created_by=owner)
-        grand = Circle._base_manager.create(name="Bleau crew", parent=child, created_by=owner)
-        other = Circle._base_manager.create(name="Work", created_by=owner)
-
-        subtree = set(Circle.objects.subtree_of(root).values_list("pk", flat=True))
-        assert subtree == {root.pk, child.pk, grand.pk}
-        ancestors = set(Circle.objects.ancestors_of(grand).values_list("pk", flat=True))
-        assert ancestors == {root.pk, child.pk}
-        assert other.pk not in subtree
-
-
-def test_circle_reads_follow_the_queryset_actor_not_the_ambient_one(db: None) -> None:
-    """Circle names, member counts and unassigned people read through one actor's memberships."""
-
-    del db
-    with system_context(reason="test per-actor circles"):
-        owner, reader = _user("circle-actor-owner"), _user("circle-actor-reader")
-        shared = Person._base_manager.create(display_name="Shared", created_by=owner)
-        loose = Person._base_manager.create(display_name="Loose", created_by=owner)
-        friends = Circle._base_manager.create(name="Friends", created_by=owner)
-        climbing = Circle._base_manager.create(name="Climbing", created_by=reader)
-        CircleMember._base_manager.create(circle=friends, party=shared, created_by=owner)
-        for member in (shared, loose):
-            CircleMember._base_manager.create(circle=climbing, party=member, created_by=reader)
-        for member in (shared, loose):
-            _grant(Party._base_manager.get(pk=member.pk), "viewer", reader)
-
-    with actor_context(owner):
-        prefetched = Party.objects.with_actor(reader).filter(pk=shared.pk).with_circle_names().get()
-        assert prefetched.circle_names() == ["Climbing"]
-        assert Party.objects.with_actor(reader).get(pk=shared.pk).circle_names() == ["Climbing"]
-        assert Party.objects.get(pk=shared.pk).circle_names() == ["Friends"]
-        counts = Circle.objects.with_actor(reader).with_member_counts().values_list("name", "_member_count")
-        assert dict(counts) == {"Climbing": 2}
-        assert not Party.objects.with_actor(reader).filter(pk=loose.pk).unassigned().exists()
-        assert Party.objects.filter(pk=loose.pk).unassigned().exists()
-
-
-def test_circle_tree_never_straddles_owners(db: None) -> None:
-    """hierarchy_scope_fields=("owner",): a parent from another owner is rejected."""
-
-    del db
-    with system_context(reason="test circles"):
-        mine = Circle._base_manager.create(name="Mine", created_by=_user("me"))
-        theirs = Circle._base_manager.create(name="Theirs", created_by=_user("them"))
-        assert (mine.owner_id, theirs.owner_id) == (mine.created_by_id, theirs.created_by_id)
-        with pytest.raises(ValidationError):
-            Circle._base_manager.create(name="Nested", parent=theirs, created_by=mine.created_by)
-
-
-def test_circle_transfer_moves_a_lone_circle_and_never_splits_a_tree(db: None) -> None:
-    """The owner scopes the tree: a transfer refuses a circle with a parent or children."""
-
-    del db
-    with system_context(reason="test circles"):
-        owner, recipient = _user("circle-owner"), _user("circle-recipient")
-    with actor_context(owner):
-        root = Circle.objects.create(name="Friends")
-        child = Circle.objects.create(name="Climbing", parent=root)
-        loose = Circle.objects.create(name="Loose")
-        for circle in (root, child):
-            with pytest.raises(ValidationError):
-                Circle.objects.get(pk=circle.pk).transfer_ownership(recipient)
-        Circle.objects.get(pk=loose.pk).transfer_ownership(recipient)
-        assert not Circle.objects.filter(pk=loose.pk).exists()
-    with actor_context(recipient):
-        nested = Circle.objects.create(name="Nested", parent=Circle.objects.get(pk=loose.pk))
-    with system_context(reason="test circles"):
-        rows = Circle._base_manager.in_bulk([root.pk, child.pk, loose.pk, nested.pk])
-    assert (rows[root.pk].owner_id, rows[child.pk].owner_id) == (owner.pk, owner.pk)
-    assert (rows[loose.pk].owner_id, rows[loose.pk].created_by_id) == (recipient.pk, owner.pk)
-    assert rows[nested.pk].owner_id == recipient.pk
-
-
-def test_circle_membership_is_unique_per_pair(db: None) -> None:
-    """One row per (circle, party): a re-suggestion updates, never duplicates."""
-
-    del db
-    with system_context(reason="test circles"):
-        owner = _user("uma")
-        circle = Circle._base_manager.create(name="Family", created_by=owner)
-        party = Party._base_manager.create(display_name="Maya", created_by=owner)
-        CircleMember._base_manager.create(circle=circle, party=party, created_by=owner)
-        with pytest.raises(IntegrityError), transaction.atomic():
-            CircleMember._base_manager.create(circle=circle, party=party, created_by=owner)
-
-
-@pytest.mark.parametrize("decision", ("confirm", "dismiss"))
-def test_circle_membership_decisions_preserve_confidence_and_update_timestamp(
-    db: None, decision: str,
-) -> None:
-    """Review flags and their native timestamp belong to the membership owner."""
-
-    del db
-    with system_context(reason="test membership decision timestamp"):
-        owner = _user("membership-reviewer")
-        circle = Circle._base_manager.create(name="Team", created_by=owner)
-        party = Party._base_manager.create(display_name="Maya", created_by=owner)
-        row = CircleMember._base_manager.create(circle=circle, party=party, confidence=0.3, created_by=owner)
-        previous = timezone.now() - timedelta(days=1)
-        CircleMember._base_manager.filter(pk=row.pk).update(updated_at=previous)
-        row.refresh_from_db()
-
-        getattr(row, decision)()
-        row.refresh_from_db()
-
-    assert row.confidence == 0.3
-    assert row.is_confirmed is (decision == "confirm")
-    assert row.is_dismissed is (decision == "dismiss")
-    assert row.updated_at > previous
 
 
 def test_relationship_kind_renders_both_directions(db: None) -> None:
@@ -1502,9 +1383,7 @@ def _party_references(merged: Any, actor: Any) -> list[tuple[Any, str]]:
     )
     group = model("spaces", "Group")._base_manager.create(name="Crew", slug="crew")
     rows = (
-        (CircleMember, {"circle": Circle._base_manager.create(name="Friends")}),
         (model("spaces", "Membership"), {"group": group}),
-        (model("nexus", "Cadence"), {"user": actor, "cadence_days": 30}),
     )
     model("proposals", "Proposal")._base_manager.create(
         party=merged, round=round, responder=_user("merge-responder"),
@@ -1594,12 +1473,13 @@ def test_a_person_merge_reverts_across_its_mti_lineage(
     admin = create_platform_admin(f"mti-merge-{'pre' if pre_history else 'recorded'}")
     with actor_context(admin):
         gamma, delta = (Person.objects.create(display_name=name) for name in ("Gamma", "Delta"))
-    with system_context(reason="test mti merge"):
-        member = CircleMember._base_manager.create(circle=Circle._base_manager.create(name="Friends"), party=delta)
+    with system_context(reason="fixtures.load"):
+        group = Group._base_manager.create(name="Friends", slug="friends")
+        member = Membership._base_manager.create(group=group, party=delta)
         follow = ThreadFollower._base_manager.create(thread=Thread._base_manager.create(), party=delta)
         if pre_history:
             for model, pks in ((Party, (gamma.pk, delta.pk)), (Person, (gamma.pk, delta.pk)),
-                               (CircleMember, (member.pk,)), (ThreadFollower, (follow.pk,))):
+                               (Membership, (member.pk,)), (ThreadFollower, (follow.pk,))):
                 model.history.filter(id__in=pks).delete()
 
     def parties() -> set[Any]:

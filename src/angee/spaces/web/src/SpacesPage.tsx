@@ -44,11 +44,11 @@ import { useSpacesT } from "./i18n";
 const MODEL = "spaces.Group";
 
 type MembershipNotifications = DocumentType<typeof SetMembershipNotifications>["set_membership_notifications"];
+type MembershipStatus = DocumentType<typeof ConfirmSpaceMembership>["confirm_membership"]["status"];
 interface MembershipRow extends StringIdRow {
   permissions?: readonly string[];
   viewer_is_holder?: boolean;
-  is_confirmed?: boolean;
-  is_dismissed?: boolean;
+  status?: MembershipStatus;
   notification_policy?: MembershipNotifications["notification_policy"];
   subtype_keys?: MembershipNotifications["subtype_keys"];
 }
@@ -163,7 +163,7 @@ export function GroupRosterTab({ recordId, form }: RecordPanelContext): React.Re
     () => [
       { field: "party.display_name", header: t("group.roster.party") },
       { field: "role", header: t("group.roster.role") },
-      { field: "is_confirmed" },
+      { field: "status" },
       { field: "created_at" },
     ],
     [t],
@@ -179,7 +179,7 @@ export function GroupRosterTab({ recordId, form }: RecordPanelContext): React.Re
         invalidateModels: SPACE_MEMBERSHIP_INVALIDATES,
         primary: true,
         variant: "ghost",
-        visible: (row: MembershipRow) => row.is_confirmed === false && holdsPermission(row, "write"),
+        visible: (row: MembershipRow) => row.status !== undefined && row.status !== "CONFIRMED" && holdsPermission(row, "write"),
         disabled: () => busy,
         pendingPolicy: "disable-actions",
         toast: { successTitle: () => t("group.roster.confirmed"), failureTitle: () => t("group.roster.confirmError"), description: () => t("group.roster.confirmError") },
@@ -193,7 +193,7 @@ export function GroupRosterTab({ recordId, form }: RecordPanelContext): React.Re
         invalidateModels: SPACE_MEMBERSHIP_INVALIDATES,
         variant: "ghost",
         placement: "menu",
-        visible: (row: MembershipRow) => row.is_confirmed === false && row.is_dismissed === false && holdsPermission(row, "write"),
+        visible: (row: MembershipRow) => row.status === "SUGGESTED" && holdsPermission(row, "write"),
         disabled: () => busy,
         pendingPolicy: "disable-actions",
         toast: { successTitle: () => t("group.roster.dismissed"), failureTitle: () => t("group.roster.dismissError"), description: () => t("group.roster.dismissError") },
@@ -251,7 +251,7 @@ export function GroupRosterTab({ recordId, form }: RecordPanelContext): React.Re
         resource="spaces.Membership"
         presentation="embedded"
         fields={[
-          "id", "party.display_name", "role", "is_confirmed", "is_dismissed", "created_at",
+          "id", "party.display_name", "role", "status", "created_at",
           "permissions", "viewer_is_holder", "notification_policy", "subtype_keys",
         ]}
         baseFilter={{ group: { exact: recordId } }}

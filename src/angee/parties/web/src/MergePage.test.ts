@@ -17,7 +17,6 @@ function party(id: string, values: Partial<MergePartyRecord> = {}): MergePartyRe
     first_met_note: null,
     merge_scalar_fields: COMMON,
     handles: [],
-    circle_members: [],
     relationships: [],
     inbound_relationships: [],
     ...values,

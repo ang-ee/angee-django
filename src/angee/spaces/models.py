@@ -1,8 +1,8 @@
 """Group ownership, live roster audiences, and members' notification preferences.
 
 ``Group`` composes transferable ownership and messaging's audience contract.
-``Membership`` owns each party's role, confirmation and notification preference;
-only confirmed, non-dismissed rows grant roster access. ``ThreadSpace`` binds
+``Membership`` owns each party's role, review status and notification preference;
+only confirmed rows grant roster access. ``ThreadSpace`` binds
 threads to groups; ``ChannelSpace`` and ``VaultSpace`` bind channels and
 knowledge vaults to a team on their own rows. REBAC reads these facts live,
 including public visibility from the group column.
@@ -15,6 +15,7 @@ from typing import Any, ClassVar, Self
 
 from django.apps import apps
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models, router, transaction
 from django.utils.text import slugify
 from django_compose.models import Composable
@@ -27,7 +28,6 @@ from angee.base.models.hierarchy import HierarchyMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.permissions import instance_actor
 from angee.messaging.models import AudienceMember, NotificationPolicy, ThreadAudienceMixin
-from angee.parties.mixins import MembershipDecisionMixin
 from angee.provenance.contrib.angee.history import HistoryMixin
 from angee.spaces.managers import GroupManager, MembershipManager, ThreadSpaceManager
 
@@ -122,12 +122,14 @@ class Group(ThreadAudienceMixin, HierarchyMixin, OwnerMixin, AngeeDataModel, con
         return candidate
 
 
-class Membership(MembershipDecisionMixin, AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
+class Membership(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """One party's role-bearing roster row in a shared group.
 
-    Confirmation resolves live through the canonical ``Person.user`` identity
-    link. External parties without platform users remain roster rows but grant no
-    REBAC access.
+    A row is a suggestion until someone who manages the group confirms or
+    dismisses it (``status``); a source's ``confidence`` in a suggestion stays as
+    it asserted it. Only a confirmed row grants its role, resolved live through
+    the canonical ``Person.user`` identity link. External parties without
+    platform users remain roster rows but grant no REBAC access.
     """
 
     system_written = ('create', 'update', 'delete')
@@ -154,6 +156,13 @@ class Membership(MembershipDecisionMixin, AuditMixin, HistoryMixin, AngeeDataMod
         MEMBER = "member", "Member"
         VIEWER = "viewer", "Viewer"
 
+    class MembershipStatus(models.TextChoices):
+        """Where a roster row stands in review: suggested, confirmed or dismissed."""
+
+        SUGGESTED = "suggested", "Suggested"
+        CONFIRMED = "confirmed", "Confirmed"
+        DISMISSED = "dismissed", "Dismissed"
+
     group = models.ForeignKey(
         "spaces.Group",
         on_delete=models.CASCADE,
@@ -165,6 +174,8 @@ class Membership(MembershipDecisionMixin, AuditMixin, HistoryMixin, AngeeDataMod
         related_name="space_memberships",
     )
     role = StateField(choices_enum=MembershipRole, default=MembershipRole.MEMBER)
+    status = StateField(choices_enum=MembershipStatus, default=MembershipStatus.SUGGESTED)
+    confidence = models.FloatField(default=1.0, validators=(MinValueValidator(0), MaxValueValidator(1)))
     notification_policy = StateField(
         choices_enum=NotificationPolicy,
         default=NotificationPolicy.INBOX,
@@ -174,28 +185,31 @@ class Membership(MembershipDecisionMixin, AuditMixin, HistoryMixin, AngeeDataMod
     objects = MembershipManager()
 
     def confirm(self) -> None:
-        """Record an authorized roster decision under its audited writer."""
+        """Confirm this seat: an authorized roster decision, recorded under its audited writer.
 
-        self.require_access("write__is_confirmed")
-        with system_context(reason="spaces.membership.confirm"):
-            try:
-                self.sudo(reason="spaces.membership.confirm")
-                super().confirm()
-            finally:
-                self.unsudo()
+        The decision writes only ``status``; the source's ``confidence`` stays as asserted.
+        """
+
+        self._decide(self.MembershipStatus.CONFIRMED, reason="spaces.membership.confirm")
 
     @transaction.atomic
     def dismiss(self) -> None:
-        """End follows whose team read disappears with this roster seat."""
+        """Dismiss this seat, then end follows whose team read disappears with it."""
 
-        self.require_access("write__is_dismissed")
-        with system_context(reason="spaces.membership.dismiss"):
+        self._decide(self.MembershipStatus.DISMISSED, reason="spaces.membership.dismiss")
+        apps.get_model("messaging", "ThreadFollower").objects.end_unreadable_for_party(self.party)
+
+    def _decide(self, status: Membership.MembershipStatus, *, reason: str) -> None:
+        """Write ``status`` as the actor's roster decision, which needs ``write__status``."""
+
+        self.require_access("write__status")
+        with system_context(reason=reason), transaction.atomic():
             try:
-                self.sudo(reason="spaces.membership.dismiss")
-                super().dismiss()
+                self.sudo(reason=reason)
+                self.status = status
+                self.save(update_fields=("status", "updated_at"))
             finally:
                 self.unsudo()
-        apps.get_model("messaging", "ThreadFollower").objects.end_unreadable_for_party(self.party)
 
     def set_role(self, role: Any) -> Self:
         """Change a roster role with today's row and field permissions."""

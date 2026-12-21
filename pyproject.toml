@@ -54,7 +54,6 @@ dependencies = [
     "angee-messaging-integrate-slack==3.0.0",
     "angee-messaging-templates==3.0.0",
     "angee-money==3.0.0",
-    "angee-nexus==3.0.0",
     "angee-operator==3.0.0",
     "angee-operator-jobs==3.0.0",
     "angee-parties==3.0.0",
@@ -201,7 +200,6 @@ angee-messaging-integrate-imap = {workspace = true}
 angee-messaging-integrate-slack = {workspace = true}
 angee-messaging-templates = {workspace = true}
 angee-money = {workspace = true}
-angee-nexus = {workspace = true}
 angee-operator = {workspace = true}
 angee-operator-jobs = {workspace = true}
 angee-parties = {workspace = true}
