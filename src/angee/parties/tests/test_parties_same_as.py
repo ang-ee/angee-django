@@ -367,19 +367,30 @@ def test_pairs_are_withdrawn_once_their_address_becomes_shared(db: None) -> None
     assert _pairs() == []
 
 
-def test_two_parties_one_source_links_to_an_address_are_not_paired(db: None) -> None:
-    """A source knows its own records are distinct: two cards of one address book sharing a number."""
+def test_two_parties_one_source_links_to_an_address_are_left_to_the_same_number_rule(db: None) -> None:
+    """A source knows its own records are distinct: the address-pair rule leaves two cards of one book alone.
+
+    A phone number they share is evidence of its own, which only the ``same_number``
+    rule proposes, below review confidence (``test_parties_same_numbers``).
+    """
 
     del db
     owner = create_user("same-as-one-source")
     with system_context(reason="same_as one source"):
+        cards = []
         for name, value in (("Ada Example", "+44 20 7946 0958"), ("Bob Example", "+442079460958")):
             card = Party._base_manager.create(display_name=name, created_by=owner)
             phone = Handle._base_manager.create(platform="phone", value=value, created_by=owner)
             Party.objects.assert_handle(card, phone, asserted_by=owner)
+            cards.append(card)
 
     assert _reconcile() == 0
-    assert _pairs() == []
+    with system_context(reason="same_as one source"):
+        assert Party.objects.reconcile_same_numbers() == 1
+    statements = Party.same_as.model.statements.model._base_manager
+    same_number = str(to_subject_ref(Party.objects.rule_source("same_number")))
+    assert {row.asserted_by for row in statements.all()} == {same_number}
+    assert [pair for pair, _handles in _pairs()] == [{card.pk for card in cards}]
 
 
 def test_a_holding_is_the_source_of_the_statement_that_decides_it(db: None) -> None:

@@ -2020,24 +2020,37 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             organizations.update(rows.values_list("pk", flat=True))
         return people, frozenset(organizations)
 
+    def pairable(self, party_ids: Iterable[Any]) -> Callable[[Any, Any], bool]:
+        """Whether two of these parties may be proposed as one person: the kind rule every same-person pair keeps.
+
+        Two parties pair when they are of one kind (a person is never paired with
+        an organization, whose merge ``Party.kind_merge_blocker`` refuses; two
+        parties of no kind pair) and are not both an account's own person.
+        """
+
+        people, organizations = self.party_kinds(party_ids)
+
+        def kind(party_id: Any) -> str:
+            return "person" if party_id in people else "organization" if party_id in organizations else ""
+
+        def pairable(left_id: Any, right_id: Any) -> bool:
+            return kind(left_id) == kind(right_id) and not (people.get(left_id) and people.get(right_id))
+
+        return pairable
+
     def same_person_pairs(
         self, links: Mapping[tuple[str, str], Sequence[SamePersonLink]]
     ) -> dict[tuple[Any, Any], tuple[Any, ...]]:
         """Every two parties these links (:meth:`same_person_links`) make a same-person pair, with their handle ids.
 
-        Two parties linked to one address are a pair when they are of one kind (a
-        person is never paired with an organization), are not both an account's own
-        person, and are linked by two sources between them: two parties whose only
+        Two parties linked to one address are a pair when they are :meth:`pairable`
+        and are linked by two sources between them: two parties whose only
         links to the address one source states are that source's distinct records
         (two cards of one address book sharing a number). Pairs come ordered, each
         citing the handles that link the two at every address that pairs them.
         """
 
-        people, organizations = self.party_kinds(link.party for address in links.values() for link in address)
-
-        def kind(party_id: Any) -> str:
-            return "person" if party_id in people else "organization" if party_id in organizations else ""
-
+        pairable = self.pairable(link.party for address in links.values() for link in address)
         pairs: dict[tuple[Any, Any], dict[Any, None]] = {}
         for address in links.values():
             handles: defaultdict[Any, dict[Any, None]] = defaultdict(dict)
@@ -2046,11 +2059,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                 handles[link.party][link.handle] = None
                 sources[link.party].add(link.source)
             for left_id, right_id in combinations(sorted(handles), 2):
-                if (
-                    kind(left_id) != kind(right_id)
-                    or (people.get(left_id) and people.get(right_id))
-                    or len(sources[left_id] | sources[right_id]) < 2
-                ):
+                if not pairable(left_id, right_id) or len(sources[left_id] | sources[right_id]) < 2:
                     continue
                 pairs.setdefault((left_id, right_id), {}).update(dict.fromkeys((*handles[left_id], *handles[right_id])))
         return {pair: tuple(handle_ids) for pair, handle_ids in sorted(pairs.items())}
@@ -2503,7 +2512,10 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         (deleted, merged away) is stated again with the handles that do, so the
         review list can show it. Each run withdraws, restates and proposes at most
         ``limit`` pairs between them, looks the rule up once, and holds only the
-        candidate addresses' links and the rule's own statements in memory.
+        candidate addresses' links and the rule's own statements in memory. A pair
+        the ``same_number`` rule proposed (:meth:`reconcile_same_numbers`) yields to
+        this rule: its statement is withdrawn and this rule's stated in its place,
+        and counts as one change.
         """
 
         limit = max(0, min(int(limit), 1000))
@@ -2511,9 +2523,8 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             return 0
         started = timezone.now()
         source = self.rule_source("same_as")
-        supported = self.same_person_pairs(
-            self.same_person_links(shared=self.shared_sender_ids() if shared is None else shared)
-        )
+        shared = self.shared_sender_ids() if shared is None else shared
+        supported = self.same_person_pairs(self.same_person_links(shared=shared))
         statements = self.model.same_as.model.statements
         current = statements.current().filter(status=statements.model.StatementStatus.ASSERTED)
         own = list(
@@ -2522,13 +2533,20 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             .values_list("subject_id", "subject__left_id", "subject__right_id", "updated_at", "evidence")
         )
         source_ref = str(to_subject_ref(source))
+        yielding_source = self.rule_source("same_number")
+        yielding_ref = str(to_subject_ref(yielding_source))
         decided = {(left_id, right_id) for _subject, left_id, right_id, _at, _cited in own}
         others: set[tuple[Any, Any]] = set()
+        # The same-number rule's proposal of a pair this rule supports yields to it: the pair is not decided.
+        yielding: dict[tuple[Any, Any], Any] = {}
         lefts = sorted({left_id for left_id, _right in supported})
         for batch in batched(lefts, query_batch_size(current)):
-            for left_id, right_id, asserted_by in current.filter(subject__left_id__in=batch).values_list(
-                "subject__left_id", "subject__right_id", "asserted_by"
+            for subject_id, left_id, right_id, asserted_by in current.filter(subject__left_id__in=batch).values_list(
+                "subject_id", "subject__left_id", "subject__right_id", "asserted_by"
             ):
+                if asserted_by == yielding_ref:
+                    yielding[left_id, right_id] = subject_id
+                    continue
                 decided.add((left_id, right_id))
                 if asserted_by != source_ref:
                     others.add((left_id, right_id))
@@ -2552,8 +2570,11 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         handles = handle_model._base_manager.in_bulk(sorted({pk for pair, _restate in work for pk in supported[pair]}))
         for (left_id, right_id), restate in work:
             evidence = [handles[pk] for pk in supported[left_id, right_id]]
-            if self._state_same_person(left_id, right_id, evidence, source=source, restate=restate) is not None:
-                changed += 1
+            with transaction.atomic():
+                if (yielded := yielding.get((left_id, right_id))) is not None:
+                    statements.withdraw(yielding_source, [yielded])
+                if self._state_same_person(left_id, right_id, evidence, source=source, restate=restate) is not None:
+                    changed += 1
         return changed
 
     def propose_same_person_as_system(self, left: Any, right: Any, *, evidence: Iterable[Any], reason: str) -> None:
@@ -2608,9 +2629,16 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             return self._state_same_person(*pair, [rows[pk] for pk in cited], source=self.rule_source("same_as"))
 
     def _state_same_person(
-        self, left_id: Any, right_id: Any, handles: Sequence[Any], *, source: Any, restate: bool = False
+        self,
+        left_id: Any,
+        right_id: Any,
+        handles: Sequence[Any],
+        *,
+        source: Any,
+        restate: bool = False,
+        confidence: float = 1.0,
     ) -> Any | None:
-        """State ``source``'s same_as value statement on the live, undecided pair, citing ``handles``.
+        """State ``source``'s same_as value statement at ``confidence`` on the live, undecided pair, citing ``handles``.
 
         The pair's endpoints lock in one pass first (``Party.lock_subjects``), then
         their state and the pair's decisions are read again under the lock; ``None``
@@ -2647,6 +2675,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                 values={},
                 asserted_by=source,
                 evidence=[EvidenceReference.of(row) for row in handles],
+                confidence=confidence,
             )
 
     def propose_directory_match(self, person: Any, other: Any, *, evidence: Sequence[Any]) -> Any | None:
@@ -3066,8 +3095,8 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         ``national_number`` rule citing the side that carries the party. It stays
         below ``Party.REVIEW_CONFIDENCE``, so a person accepts or dismisses every
         one; nothing is linked silently. As for twins, a handle already resolved
-        is left as it is: two parties holding the two sides are no same-person
-        pair (the same-person links compare one platform's addresses). A pair any
+        is left as it is: two parties holding the two sides are proposed as one
+        person by the ``same_number`` rule (:meth:`reconcile_same_numbers`). A pair any
         statement already asserts, a dismissal included, is never stated again;
         a suggestion its readings no longer support is withdrawn, so every run
         reads every creator's numbers. Returns the suggestions created plus those
@@ -3087,14 +3116,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         # Clear the default ordering: its columns would join the DISTINCT (see the display-name pass).
         for owner_id in national.values_list("created_by_id", flat=True).order_by().distinct():
             # The owner's numbers and partition are read once: a steady-state run writes nothing and probes no card.
-            international: defaultdict[str, list[Any]] = defaultdict(list)
-            for row in (
-                numbers.filter(created_by_id=owner_id, _address_family="phone_number")
-                .select_related("party")
-                .order_by("sqid")
-            ):
-                international[row.normalized_value].append(row)
-            regions = {region for key in international if (region := handle_model.phone_region(key))}
+            international, regions = self._international_numbers(owner_id)
             cards = list(national.filter(created_by_id=owner_id).select_related("party").order_by("sqid"))
             held = set(
                 handle_model.objects.held_in_partition(owner_id)
@@ -3103,10 +3125,10 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             )
             existing_pairs = self._asserted_pairs(owner_id)
             for card in cards:
-                matched = handle_model.national_readings(card.platform, card.value, regions) & international.keys()
-                if len(matched) != 1:
+                number, _exact = self.carried_number(card, international.keys(), regions)
+                if not number:
                     continue
-                twins = international[next(iter(matched))]
+                twins = international[number]
                 # Each side a live party holds suggests that party for the other side's handles.
                 sides = [(card, twins)] + [(twin, [card]) for twin in twins]
                 for holder, handles in sides:
@@ -3121,6 +3143,171 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                             holder.party, handle, confidence=0.3, kind="national_number", evidence=[holder]
                         )
         return created + self._withdraw_unsupported("national_number", supported, ("subject_id", "handle_id"))
+
+    def _international_numbers(self, owner_id: Any) -> tuple[dict[str, list[Any]], frozenset[str]]:
+        """The handles ``owner_id`` created that carry an international number, by number, and those numbers' regions.
+
+        The regions (``Handle.phone_region``) are the only ones in which a
+        national-format number of that owner can read as a number they have a
+        handle of (``Handle.national_readings``). Each number's handles come in
+        ``sqid`` order, their parties read with them.
+        """
+
+        handle_model = apps.get_model("parties", "Handle")
+        international: defaultdict[str, list[Any]] = defaultdict(list)
+        for row in (
+            handle_model.objects.canonical()
+            .filter(created_by_id=owner_id)
+            .alias(_address_family=handle_model.address_family_expression())
+            .filter(_address_family="phone_number")
+            .select_related("party")
+            .order_by("sqid")
+        ):
+            international[row.normalized_value].append(row)
+        regions = frozenset(region for key in international if (region := handle_model.phone_region(key)))
+        return dict(international), regions
+
+    def carried_number(self, handle: Any, international: Collection[str], regions: Iterable[str]) -> tuple[str, bool]:
+        """The international number ``handle`` carries among an owner's ``international`` numbers, and whether exactly.
+
+        ``(key, True)`` when its key is a number (``Handle.address_family``);
+        ``(number, False)`` when its national-format value reads, in ``regions``, as
+        exactly one of ``international`` (``Handle.national_readings``); ``("", False)``
+        otherwise, several readings included, which say nothing about which number
+        it is. ``international`` and ``regions`` are :meth:`_international_numbers`'.
+        """
+
+        handle_model = apps.get_model("parties", "Handle")
+        if handle_model.address_family(handle.platform, handle.normalized_value) == "phone_number":
+            return handle.normalized_value, True
+        readings = handle_model.national_readings(handle.platform, handle.value, regions) & set(international)
+        return (next(iter(readings)), False) if len(readings) == 1 else ("", False)
+
+    SAME_NUMBER_HOLDER_LIMIT: ClassVar[int] = 2
+    """The most parties one phone number pairs (:meth:`reconcile_same_numbers`): any more hold a shared line.
+
+    Stricter than :attr:`SHARED_ADDRESS_LIMIT`: there, each party is linked by a
+    source that states its own record; here, a number is only held, and a third
+    holder of one number is a household line or a switchboard far more often than a
+    third record of one person.
+    """
+
+    def reconcile_same_numbers(self, *, shared: Collection[Any] | None = None) -> int:
+        """Propose, for review only, two live parties of one owner that hold one phone number as one person.
+
+        A number's handles resolved to two parties in their creator's partition
+        (``HandleQuerySet.held_in_partition``) say the two may be one person: a
+        card's number on one contact and the WhatsApp account on it resolved to
+        another, or two cards of one address book carrying one number. The
+        address-pair rule (:meth:`reconcile_same_as`) proposes neither: it compares
+        one platform's addresses, and a pair only one source links it leaves as
+        that source's distinct records. A handle carries a number exactly or
+        through its one national reading (:meth:`carried_number`).
+
+        The ``same_number`` rule states each such pair once
+        (:meth:`_state_same_person`), citing a handle of each party, at ``0.4``
+        when both carry the number exactly and ``0.3`` when a side only reads as
+        it. A pair statement applies whatever its confidence, so the pair joins the
+        same-as review either way; the confidence ranks this evidence below a
+        source's own, and nothing merges by itself. A number held by more than
+        :attr:`SAME_NUMBER_HOLDER_LIMIT` parties pairs nobody, nor does a number one
+        of the owner's ``shared`` handles carries (by default the shared-sender
+        providers', :meth:`shared_sender_ids`). Two parties pair only when
+        :meth:`pairable` (a person and an organization holding one number are a
+        person and where they work) and when their merge would not set two contacts
+        of one pull-only directory on one person (:meth:`directory_merge_blocker`,
+        read for every holder at once by :meth:`pull_directories`), so the review
+        offers no pair it must refuse.
+
+        A pair holding any other current assertion, a person's keep-separate
+        decision included, is never stated again; a pair the address-pair rule
+        supports is that rule's, which withdraws this one's statement as it states
+        its own. This rule's statement is stated again when its citations or
+        confidence change, and withdrawn when no number supports the pair any more,
+        so every run reads every owner's held numbers. Named system work; returns
+        the statements stated plus those withdrawn.
+        """
+
+        handle_model = apps.get_model("parties", "Handle")
+        with system_context(reason="parties.reconcile_same_numbers"):
+            source = self.rule_source("same_number")
+            source_ref = str(to_subject_ref(source))
+            shared_ids = set(self.shared_sender_ids() if shared is None else shared)
+            candidates: list[tuple[Any, Any, float, list[Any]]] = []
+            owners = (
+                handle_model.objects.canonical()
+                .filter(
+                    party__isnull=False, created_by__isnull=False, platform__in=handle_model.PHONE_ADDRESS_PLATFORMS
+                )
+                .values_list("created_by_id", flat=True)
+                .order_by()
+                .distinct()
+            )
+            for owner_id in sorted(owners):
+                international, regions = self._international_numbers(owner_id)
+                excluded = {key for key, rows in international.items() if any(row.pk in shared_ids for row in rows)}
+                holders: defaultdict[str, dict[Any, tuple[Any, bool]]] = defaultdict(dict)
+                for row in (
+                    handle_model.objects.held_in_partition(owner_id)
+                    .filter(platform__in=handle_model.PHONE_ADDRESS_PLATFORMS)
+                    .exclude(normalized_value="")
+                    .order_by("sqid")
+                ):
+                    number, exact = self.carried_number(row, international.keys(), regions)
+                    if not number:
+                        continue
+                    if row.pk in shared_ids:
+                        excluded.add(number)
+                    held = holders[number].get(row.party_id)
+                    if held is None or (exact and not held[1]):
+                        holders[number][row.party_id] = (row, exact)
+                kinds_pair = self.pairable(party for parties in holders.values() for party in parties)
+                for number, parties in sorted(holders.items()):
+                    if number in excluded or not 2 <= len(parties) <= self.SAME_NUMBER_HOLDER_LIMIT:
+                        continue
+                    left_id, right_id = sorted(parties)
+                    if kinds_pair(left_id, right_id):
+                        (left, left_exact), (right, right_exact) = parties[left_id], parties[right_id]
+                        confidence = 0.4 if left_exact and right_exact else 0.3
+                        candidates.append((left_id, right_id, confidence, [left, right]))
+            directories = self.pull_directories({party for pair in candidates for party in pair[:2]})
+            proposals: dict[tuple[Any, Any], tuple[float, list[Any]]] = {}
+            for left_id, right_id, confidence, evidence in candidates:
+                if directories.get(str(left_id), set()) & directories.get(str(right_id), set()):
+                    continue
+                if confidence > proposals.get((left_id, right_id), (0.0, []))[0]:
+                    proposals[left_id, right_id] = (confidence, evidence)
+            statements = self.model.same_as.model.statements
+            current = statements.current().filter(status=statements.model.StatementStatus.ASSERTED)
+            columns = ("subject_id", "subject__left_id", "subject__right_id", "confidence", "evidence")
+            own = {
+                (left_id, right_id): (subject_id, stated, [EvidenceReference.model_validate(ref).id for ref in cited])
+                for subject_id, left_id, right_id, stated, cited in current.filter(asserted_by=source_ref).values_list(
+                    *columns
+                )
+            }
+            decided: set[tuple[Any, Any]] = set()
+            lefts = sorted({left_id for left_id, _right in proposals})
+            for batch in batched(lefts, query_batch_size(current)):
+                decided.update(
+                    current.filter(subject__left_id__in=batch)
+                    .exclude(asserted_by=source_ref)
+                    .values_list("subject__left_id", "subject__right_id")
+                )
+            unsupported = [subject_id for pair, (subject_id, _c, _e) in own.items() if pair not in proposals]
+            changed = statements.withdraw(source, unsupported) if unsupported else 0
+            for (left_id, right_id), (confidence, evidence) in sorted(proposals.items()):
+                stated = own.get((left_id, right_id))
+                if (left_id, right_id) in decided or (
+                    stated is not None
+                    and (stated[1], stated[2]) == (confidence, [EvidenceReference.of(row).id for row in evidence])
+                ):
+                    continue
+                if self._state_same_person(
+                    left_id, right_id, evidence, source=source, restate=stated is not None, confidence=confidence
+                ) is not None:
+                    changed += 1
+        return changed
 
     def _asserted_pairs(self, owner_id: Any) -> set[tuple[Any, Any]]:
         """The (party, handle) pairs an asserted statement names on the handles ``owner_id`` created.
@@ -4476,6 +4663,23 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             ]
         return len(times), len(earliest) - len(times), unstated, min(times, default=None), max(times, default=None)
 
+    def pull_directories(self, party_ids: Iterable[Any]) -> dict[str, set[Any]]:
+        """The pull-only directories each of these parties is a contact of: their integration ids, by party id.
+
+        Read from each party's bound, live links (neither tombstoned nor
+        withdrawn), in one query for any number of parties; what
+        :meth:`directory_merge_blocker` judges a merge by. Keyed by the party id as
+        its links name it (``target_object_id``).
+        """
+
+        directory = apps.get_model("parties", "Directory")
+        found: defaultdict[str, set[Any]] = defaultdict(set)
+        for row in self._naming_links(party_ids).observing().select_related("stream__integration"):
+            kind = row.stream.integration.declared_concrete_model()
+            if row.stream.direction == StreamDirection.PULL and kind is not None and issubclass(kind, directory):
+                found[row.target_object_id].add(row.stream.integration_id)
+        return dict(found)
+
     def directory_merge_blocker(self, survivor: Party, merged: Sequence[Party]) -> str | None:
         """Return why merging ``merged`` into ``survivor`` would set two contacts of one directory on one person.
 
@@ -4490,13 +4694,10 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         when nothing refuses.
         """
 
-        ids = [survivor.pk, *(row.pk for row in merged)]
-        directory = apps.get_model("parties", "Directory")
         contacts: defaultdict[Any, set[str]] = defaultdict(set)
-        for row in self._naming_links(ids).observing().select_related("stream__integration"):
-            kind = row.stream.integration.declared_concrete_model()
-            if row.stream.direction == StreamDirection.PULL and kind is not None and issubclass(kind, directory):
-                contacts[row.stream.integration_id].add(row.target_object_id)
+        for party_id, integrations in self.pull_directories([survivor.pk, *(row.pk for row in merged)]).items():
+            for integration_id in integrations:
+                contacts[integration_id].add(party_id)
         if any(len(records) > 1 for records in contacts.values()):
             return (
                 "These are two contacts of one directory, kept separate at its source: merged here, each sync would "
