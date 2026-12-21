@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.core.exceptions import BadRequest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import actor_context, system_context
@@ -1086,8 +1087,39 @@ def test_navigator_selection_label_is_independent_of_finder_and_read_gated():
         selected = inbox.selection(sender=f"handle:{handle.public_id}")
         assert selected.label == "Ada"
         assert selected.handle == handle
-        with pytest.raises(ValueError, match="unavailable"):
+        with pytest.raises(BadRequest, match="unavailable"):
             inbox.selection(sender=f"handle:{hidden.public_id}")
+
+
+@pytest.mark.parametrize(
+    ("field", "arguments", "message"),
+    [
+        ("inbox_selection", {"sender": "handle:any", "circle": "any"}, "Choose one sender or one circle."),
+        ("inbox_results", {"sender": "handle:any", "circle": "any"}, "Choose one sender or one circle."),
+        ("inbox_selection", {"sender": "thread:any"}, "Unknown sender selection."),
+        ("inbox_selection", {"sender": "hidden handle"}, "Sender unavailable."),
+        ("inbox_selection", {"circle": "hidden circle"}, "Circle unavailable."),
+    ],
+)
+def test_a_refused_selection_reaches_the_client_as_its_message(field, arguments, message):
+    """A selection the client must change answers its own words, never the masked unexpected error."""
+
+    owner = User.objects.create_user(audience="member", username="explorer-refused-selection")
+    outsider = User.objects.create_user(audience="member", username="explorer-refused-selection-hidden")
+    with system_context(reason="seed unreadable selections"):
+        handle = Handle._base_manager.create(created_by=outsider, platform="email", value="hidden@example.com")
+        circle = apps.get_model("parties", "Circle").objects.create(created_by=outsider, name="Hidden")
+    hidden = {"hidden handle": f"handle:{handle.public_id}", "hidden circle": circle.public_id}
+    selection = "count" if field == "inbox_results" else "id"
+    result = execute_schema(
+        _schema(),
+        f"query($sender: String!, $circle: String!) {{ {field}(sender: $sender, circle: $circle) {{ {selection} }} }}",
+        {"sender": "", "circle": "", **{key: hidden.get(value, value) for key, value in arguments.items()}},
+        request=graphql_request(owner),
+    )
+    assert [(error.message, error.extensions) for error in result.errors or []] == [
+        (message, {"code": "BAD_USER_INPUT"}),
+    ]
 
 
 def test_fading_is_a_persisted_viewer_relative_fact_not_message_age():

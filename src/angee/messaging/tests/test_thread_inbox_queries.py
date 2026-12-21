@@ -126,6 +126,57 @@ def test_inbox_excludes_the_whole_redirect_group_of_record_chatter(chatter_on: s
         assert set(through.values_list("pk", flat=True)) == {parts[message.pk] for message in kept}
 
 
+@pytest.mark.parametrize(
+    ("kinds", "selected"),
+    [
+        ((), {"mail", "direct", "group", "public", "threadless"}),
+        (("mail",), {"mail"}),
+        (("direct", "group"), {"direct", "group"}),
+        (("updates",), {"updates"}),
+        (("group", "updates"), {"group", "updates"}),
+        (("other",), {"public", "threadless"}),
+        (("mail", "other"), {"mail", "public", "threadless"}),
+    ],
+)
+def test_conversation_kinds_select_threads_and_their_messages(kinds: tuple[str, ...], selected: set[str]) -> None:
+    """Kinds name modalities and unite; ``other`` is every other shape and no thread; no kinds leaves out status."""
+
+    channel = make_integration("conversation-kinds", model=apps.get_model("messaging", "Channel"))
+    with system_context(reason="test.thread.conversation_kinds"):
+        threads = {
+            name: Thread._base_manager.create(modality=modality)
+            for name, modality in (
+                ("mail", "email_thread"),
+                ("direct", "direct"),
+                ("group", "group"),
+                ("updates", "status"),
+                ("public", "public_thread"),
+            )
+        }
+        messages = {
+            name: Message._base_manager.create(
+                thread=threads.get(name), channel=channel, platform="email", external_id=f"kind-{name}",
+            )
+            for name in (*threads, "threadless")
+        }
+        thread_names = {thread.pk: name for name, thread in threads.items()}
+        message_names = {message.pk: name for name, message in messages.items()}
+        found_threads = Thread.objects.filter(pk__in=thread_names).of_conversation_kinds(kinds)
+        found_messages = Message.objects.filter(pk__in=message_names).of_conversation_kinds(kinds)
+
+        assert {thread_names[pk] for pk in found_threads.values_list("pk", flat=True)} == selected - {"threadless"}
+        assert {message_names[pk] for pk in found_messages.values_list("pk", flat=True)} == selected
+
+
+def test_an_unknown_conversation_kind_is_refused_rather_than_widening() -> None:
+    """A thread's ``kind`` (chatter or conversation) is no conversation kind."""
+
+    with pytest.raises(ValueError, match="Unknown conversation kind"):
+        Thread.objects.of_conversation_kinds(["mail", "chatter"])
+    with pytest.raises(ValueError, match="Unknown conversation kind"):
+        Message.objects.of_conversation_kinds(["mails"])
+
+
 @pytest.mark.skipif(connection.vendor != "postgresql", reason="PostgreSQL EXPLAIN ANALYZE plan contract")
 def test_message_inbox_does_not_rescan_chatter_exclusion(record_property) -> None:
     """An exclusion fitting hash memory must not rescan its subtree for every message."""
