@@ -1,0 +1,12 @@
+{
+  "extends": "../../../packages/tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["vite/client"],
+    "paths": {
+      "@angee/gql/*": ["../runtime/gql/*"],
+      "@angee/ui/theme-runtime": ["./node_modules/@angee/ui/src/theme/runtime.d.ts"],
+      "@graphql-typed-document-node/core": ["./node_modules/@graphql-typed-document-node/core"]
+    }
+  },
+  "include": ["src"]
+}

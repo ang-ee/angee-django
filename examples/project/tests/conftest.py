@@ -18,7 +18,7 @@ def project(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Build the example project in a scratch directory and load it into this process."""
 
     root = tmp_path_factory.mktemp("host") / "project"
-    shutil.copytree(PROJECT, root, ignore=shutil.ignore_patterns("runtime", "*.sqlite3", "__pycache__", "tests"))
+    shutil.copytree(PROJECT, root, ignore=shutil.ignore_patterns("runtime", "*.sqlite3", "__pycache__", "tests", "web"))
     for command in ("compose", "makemigrations", "provision"):
         subprocess.run([sys.executable, "manage.py", command], cwd=root, check=True, capture_output=True)
 

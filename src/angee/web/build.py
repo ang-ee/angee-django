@@ -493,10 +493,19 @@ class WebIntegration:
 
     def render(self, composition: ModelComposition, models: ModelsView | Apps) -> Mapping[Path, bytes]:
         del composition, models
+        addons = settings.COMPOSE_CLOSURE.app_configs
+        # A host may use an addon's API without installing its administration screens.
+        selected = settings.ANGEE_WEB_ADDONS
+        if selected is not None:
+            if not isinstance(selected, list) or not all(isinstance(name, str) for name in selected):
+                raise ImproperlyConfigured("ANGEE_WEB_ADDONS must be a list of installed addon names.")
+            addons = tuple(app for app in addons if app.name in selected)
+            if missing := set(selected) - {app.name for app in addons}:
+                raise ImproperlyConfigured(f"Unknown ANGEE_WEB_ADDONS: {sorted(missing)}")
         return {
             path: source.encode('utf-8')
             for path, source in WebRuntime(
-                settings.COMPOSE_CLOSURE.app_configs, runtime_dir=Path(settings.COMPOSE_OUTPUT_DIR),
+                addons, runtime_dir=Path(settings.COMPOSE_OUTPUT_DIR),
                 ui=settings.ANGEE_UI,
             ).render_sources().items()
         }
