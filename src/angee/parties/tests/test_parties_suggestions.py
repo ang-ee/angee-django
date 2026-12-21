@@ -31,7 +31,7 @@ def _display_names() -> Evidence:
         ada = Party._base_manager.create(display_name="Ada Lovelace", created_by=owner)
         email, phone = (
             Handle._base_manager.create(platform=platform, value=value, display_name="Ada Lovelace", created_by=owner)
-            for platform, value in (("email", "ada@example.com"), ("phone", "+442079460958"))
+            for platform, value in ((Handle.Platform.EMAIL, "ada@example.com"), (Handle.Platform.PHONE, "+442079460958"))
         )
         Party.objects.assert_handle(ada, email, asserted_by=owner)
 
@@ -75,7 +75,31 @@ def _signatures() -> Evidence:
     return channel.owner, ada, bob_signs
 
 
-@pytest.mark.parametrize(("kind", "evidence"), [("display_name", _display_names), ("signature_phone", _signatures)])
+def _national_numbers() -> Evidence:
+    """A card's number, written as dialled at home, is the owner's WhatsApp account in exactly one of its regions."""
+
+    owner = create_user("national-owner")
+    with system_context(reason="fixtures.load"):
+        ada = Party._base_manager.create(display_name="Ada", created_by=owner)
+        card = Handle._base_manager.create(platform=Handle.Platform.PHONE, value="06 12 34 56 78", created_by=owner)
+        Party.objects.assert_handle(ada, card, asserted_by=owner)
+        Handle._base_manager.create(platform=Handle.Platform.WHATSAPP, value="+33612345678", created_by=owner)
+
+    def unambiguous(supported: bool) -> None:
+        # The same digits dialled in the Netherlands are another number the owner holds: no longer one reading.
+        with system_context(reason="fixtures.load"):
+            if supported:
+                Handle._base_manager.filter(value="+31612345678").delete()
+            else:
+                Handle._base_manager.create(platform=Handle.Platform.WHATSAPP, value="+31612345678", created_by=owner)
+
+    return owner, ada, unambiguous
+
+
+@pytest.mark.parametrize(
+    ("kind", "evidence"),
+    [("display_name", _display_names), ("signature_phone", _signatures), ("national_number", _national_numbers)],
+)
 def test_a_suggestion_follows_its_evidence_and_a_dismissal_outlasts_it(
     db: None, kind: str, evidence: Callable[[], Evidence]
 ) -> None:
