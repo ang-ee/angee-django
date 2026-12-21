@@ -248,14 +248,20 @@ class MessageInbox:
         ))
 
     def selection(self, *, sender: str = "", circle: str = "") -> InboxSelection | None:
-        """Resolve selection labels and commands through the authorized record owner."""
+        """Resolve selection labels and commands through the authorized record owner.
+
+        Each refusal is Django's ``BadRequest``, a client error whose message
+        reaches the client (``classify_error``): both a sender and a circle, an
+        unknown sender kind, or a record that is missing or unreadable, which
+        read alike.
+        """
 
         if sender and circle:
-            raise ValueError("Choose one sender or one circle.")
+            raise BadRequest("Choose one sender or one circle.")
         if circle:
             selected = self.collection("parties", "Circle").from_public_id(circle)
             if selected is None:
-                raise ValueError("Circle unavailable.")
+                raise BadRequest("Circle unavailable.")
             return InboxSelection(id=f"circle:{selected.public_id}", label=selected.name, circle=selected)
         if not sender:
             return None
@@ -269,8 +275,8 @@ class MessageInbox:
             if handle is not None:
                 return InboxSelection(id=sender, label=handle._sender_name, handle=handle)
         else:
-            raise ValueError("Unknown sender selection.")
-        raise ValueError("Sender unavailable.")
+            raise BadRequest("Unknown sender selection.")
+        raise BadRequest("Sender unavailable.")
 
     def scoped(self, rows: Any, *, sender: str = "", circle: str = "") -> Any:
         """Restrict messages to an independently readable navigator selection.
