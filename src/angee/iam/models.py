@@ -42,6 +42,7 @@ from rebac import (
     app_settings,
     check_new,
     current_actor,
+    model_identities,
     resolve_subjects,
     system_context,
     to_object_ref,
@@ -59,13 +60,13 @@ from rebac.roles import ROLE_RELATION
 from angee.base.email_addresses import ADDRESS_WHITESPACE, normalize_local_part, require_unpadded_address
 from angee.base.exceptions import DomainError
 from angee.base.fields.state import StateField
-from angee.base.grants import write_grants
+from angee.base.grants import move_subject_grants, write_grants
 from angee.base.identity import canonical_subject_ref
 from angee.base.managers import AngeeManager, MergeableUnscopedManager
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.identity import PublicIdentity, instance_from_public_id
 from angee.base.models.locks import OptimisticLockMixin
-from angee.base.models.merge import MergeableMixin
+from angee.base.models.merge import MERGE_REASON, MergeableMixin
 from angee.base.models.roles import role_anchor
 from angee.base.querysets import AngeeQuerySet, MergeableUnscopedQuerySet, by_key
 from angee.base.signals import publish_change
@@ -1429,18 +1430,39 @@ class User(
             self.audience = UserAudience.MEMBER
             self.save(update_fields=["audience", "updated_at"])
 
+    def move_merged_grants(self, merged: Self) -> None:
+        """Move the merged account's memberships, roles and direct grants here, each with its lifecycle claims.
+
+        Grants on the merged account itself (who may manage it) stay with it.
+        """
+
+        try:
+            move_subject_grants(
+                to_subject_ref(merged), to_subject_ref(self),
+                origin=MERGE_REASON, keep=model_identities(type(merged), merged),
+            )
+        except ValueError as error:
+            raise ValidationError(
+                "Both accounts hold the same grant on different terms; resolve that before merging."
+            ) from error
+
     def retire_merged(self, merged: Self) -> None:
         """Keep the merged account as an inactive redirect that signs nobody in and frees its sign-in names.
 
         It is deactivated (its sessions stop loading and its sign-in links are
         retired) and its password becomes unusable. Its username becomes
         ``merged-<public id>`` and its email is cleared, so the kept account can
-        take either over afterwards through :meth:`update_account`.
+        take either over afterwards through :meth:`update_account`. This is the
+        one deactivation outside the account actions: the merge has admitted it
+        under deactivation's refusals (:meth:`validate_merge`) and its own locks.
         """
 
+        username = f"merged-{merged.public_id}"
+        if type(self)._base_manager.filter(username=username).exists():
+            raise ValidationError(f"Another account is already named {username}; rename it before merging.")
         super().retire_merged(merged)
         merged.is_active = False
-        merged.username = f"merged-{merged.public_id}"
+        merged.username = username
         merged.email = ""
         merged.set_unusable_password()
         merged.sudo(reason="iam.account.merge").save(

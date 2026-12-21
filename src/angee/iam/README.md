@@ -183,6 +183,8 @@ The merged account stays as an inactive redirect (`merged_into`) with an
 unusable password, so it signs nobody in and its sessions stop loading. Its
 username becomes `merged-<public id>` and its email is cleared, so the kept
 account can take either over afterwards through an ordinary account update.
+Accounts keep no history, so an account merge cannot be reverted: the merge's
+changeset offers no revert and `Changeset.revert` refuses it.
 Adding the merge redirect gives the user table a `merged_into` column: a project
 runs `makemigrations iam` and migrates once.
 

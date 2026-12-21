@@ -30,14 +30,12 @@ auto-created many-to-many link's pair), the merged record's copy is dropped; any
 other unique collision refuses the merge, including one under a rule no field set
 describes (an expression constraint). The merged record's own many-to-many
 rows are its data, not references: they leave with it unless
-:meth:`MergeableMixin.merge_fields` carries them over. A merged principal's
-stored REBAC relationships naming it as their subject (a membership, a role, a
-direct grant) move to the survivor with their lifecycle claims
-(:func:`~angee.base.grants.move_subject_grants`); grants on the merged record
-itself stay with it. Other
-stored relationships naming a merged record (a share of it) refuse the merge of
-a record that is not retained: retiring it would drop them, and no merge moves
-them.
+:meth:`MergeableMixin.merge_fields` carries them over. Stored REBAC
+relationships naming a merged record (a share, a membership) refuse the merge of
+a record that is not retained: retiring it would drop them. A model whose records
+hold grants as subjects moves them in :meth:`MergeableMixin.move_merged_grants`
+(an account's memberships and roles, through
+:func:`~angee.base.grants.move_subject_grants`); no other merge moves them.
 
 Every merge shares one system fold, :meth:`MergeableMixin._fold`: its refusals, the
 moves (and the identity copies they drop) as named system work, and the merge
@@ -61,21 +59,14 @@ from typing import Any, ClassVar, Self, cast
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models import ProtectedError, Q, RestrictedError
-from rebac import PermissionDenied, actor_context, model_identities, system_context, to_subject_ref
+from rebac import PermissionDenied, actor_context, system_context
 from rebac.actors import is_sudo
 
-from angee.base.grants import move_subject_grants
 from angee.base.hooks import resolve_hooks
 from angee.base.managers import MergeableUnscopedManager
 from angee.base.models.base import AngeeModel
 from angee.base.models.identity import instances_from_public_ids, public_id_of
-from angee.base.models.merge_references import (
-    MergePolicy,
-    Reference,
-    is_principal,
-    named_in_relationships,
-    references,
-)
+from angee.base.models.merge_references import MergePolicy, Reference, named_in_relationships, references
 from angee.base.models.trash import TrashMixin
 from angee.base.permissions import instance_actor
 from angee.base.signals import pre_merge
@@ -117,8 +108,8 @@ class MergeableMixin(AngeeModel):
     actor, then folds them (:meth:`MergeableMixin._fold`): the fold refuses a record a
     :meth:`merge_blockers` condition, a stored relationship or a merge guard
     holds, :meth:`validate_merge` adds the model's own refusals,
-    :meth:`merge_fields` carries values over, references and a principal's
-    subject relationships move as named system work and :meth:`retire_merged`
+    :meth:`merge_fields` carries values over, references and
+    :meth:`move_merged_grants` move as named system work and :meth:`retire_merged`
     retires each merged record. A model adapts the
     merge by overriding those hooks and calling ``super()``.
     """
@@ -129,7 +120,7 @@ class MergeableMixin(AngeeModel):
     retains_merged: ClassVar[bool] = False
     """Keep every merged record as a redirect, even one no other row names."""
     merge_moves_references: ClassVar[bool] = True
-    """Whether a fold re-points ``MOVE`` references and a principal's subject relationships.
+    """Whether a fold re-points ``MOVE`` references and calls :meth:`move_merged_grants`.
 
     ``False`` keeps them on the retired record, which readers resolve through
     :meth:`canonical`.
@@ -325,11 +316,8 @@ class MergeableMixin(AngeeModel):
                             )
                         if pointing.exists():
                             reference.move(pointing, survivor=survivor)
-                    if model.merge_moves_references and is_principal(model):
-                        move_subject_grants(
-                            to_subject_ref(record), to_subject_ref(survivor),
-                            origin=MERGE_REASON, keep=model_identities(model, record),
-                        )
+                    if model.merge_moves_references:
+                        survivor.move_merged_grants(record)
             for record in merged:
                 self.retire_merged(record)
 
@@ -391,6 +379,15 @@ class MergeableMixin(AngeeModel):
         del merged
         if options:
             raise ValidationError(f"Unsupported merge options: {', '.join(sorted(options))}.")
+
+    def move_merged_grants(self, merged: Self) -> None:
+        """Re-point the stored grants ``merged`` holds as a subject to this record; the default holds none.
+
+        Runs as the fold's system work after the references move. A model whose
+        records act as principals (an account) overrides it.
+        """
+
+        del merged
 
     def retire_merged(self, merged: Self) -> None:
         """Retain a redirect where :meth:`retains` says so; otherwise delete through its lock."""

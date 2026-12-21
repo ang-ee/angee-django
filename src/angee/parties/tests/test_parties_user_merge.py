@@ -42,3 +42,21 @@ def test_the_merged_account_s_card_ends_linked_to_the_kept_account(db: None, kep
         assert (card.merged_into_id, card.user_id) == (own.pk, merged.pk)
     else:
         assert linked == card
+
+
+def test_a_kept_card_merged_away_folds_the_merged_card_into_its_survivor(db: None) -> None:
+    """The kept account's card was itself merged into another person: the merged card follows it there."""
+
+    admin = create_platform_admin("card-merge-admin", password=None)
+    kept = _account(admin, "kept", card=True)
+    merged = _account(admin, "merged", card=True)
+    own = Person._base_manager.get(user=kept)
+    with actor_context(admin):
+        survivor = Person.objects.create(display_name="Survivor")
+        survivor.with_actor(admin).merge(records=[own.public_id])
+        card = Person._base_manager.get(user=merged)
+
+        kept.with_actor(admin).merge(records=[merged.public_id])
+
+    card.refresh_from_db()
+    assert card.merged_into_id == survivor.pk

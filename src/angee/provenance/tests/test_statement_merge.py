@@ -181,3 +181,12 @@ def test_a_merged_principal_s_stances_become_the_kept_principal_s() -> None:
     current = [row for row in both if row.superseded_id is None]
     assert len(current) == 1 and {row.superseded_id for row in both} == {None, current[0].pk}
     assert not Statement._base_manager.filter(asserted_by=str(to_subject_ref(merged))).exists()
+
+
+def test_a_subject_field_must_name_a_text_column(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``merge_subject_fields`` fails ``angee.E060`` on a name that is no text column."""
+
+    assert "asserted_by" in Statement.declared_merge_subject_fields()
+    assert not [error for error in Statement.check() if error.id == "angee.E060"]
+    monkeypatch.setattr(Statement, "merge_subject_fields", ("subject",))
+    assert [error.id for error in Statement.check() if error.id == "angee.E060"] == ["angee.E060"]

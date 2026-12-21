@@ -154,3 +154,21 @@ def test_only_a_platform_administrator_merges_accounts(db: None) -> None:
     assert (refused["ok"], refused["message"]) == (False, "Merging the records failed.")
     assert _stored(merged).merged_into_id is None
     assert _merge(create_platform_admin("merge-admin"), kept, merged)["ok"] is True
+
+
+def test_an_account_merge_cannot_be_reverted(db: None, django_capture_on_commit_callbacks: Any) -> None:
+    """Accounts keep no history, so replaying the merge would leave the merged account retired: revert refuses."""
+
+    admin = create_platform_admin("merge-revert-admin")
+    kept, merged = create_user("merge-revert-kept"), create_user("merge-revert-merged")
+    with system_context(reason="tests.iam.merge"):
+        project = apps.get_model("projects", "Project")._base_manager.create(title="Engine", created_by=merged)
+    # The merge's changeset closes on commit; only a closed changeset reverts.
+    with actor_context(admin), django_capture_on_commit_callbacks(execute=True):
+        kept.with_actor(admin).merge(records=[merged.public_id])
+    boundary = project.history.order_by("-history_id").first().changeset
+
+    with actor_context(admin), pytest.raises(ValidationError, match="cannot be reverted"):
+        boundary.with_actor(admin).revert()
+    assert apps.get_model("projects", "Project")._base_manager.get(pk=project.pk).owner_id == kept.pk
+    assert boundary.pk not in project.revertable_changesets([boundary], actor=admin)

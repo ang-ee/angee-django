@@ -25,6 +25,7 @@ import unicodedata
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, replace
 from datetime import datetime
+from types import NotImplementedType
 from typing import Any, ClassVar, cast
 
 from django.apps import apps
@@ -847,20 +848,22 @@ class Person(Composable, metaclass=RebacModelBase, inherits="parties.Party"):
         rebac_resource_type = "parties/person"
 
     @classmethod
-    def merge_contract(cls, reference: Any, rows: Any, *, survivor: Any) -> Any:
+    def merge_contract(cls, reference: Any, rows: Any, *, survivor: Any) -> NotImplementedType | None:
         """Fold a merged account's person into the kept account's: two accounts merged are one person.
 
         A kept account with no person takes the merged account's by the default
-        move. A person already merged away stays linked to the retired account.
+        move; one whose person was merged away folds into that person's survivor.
+        A person already merged away stays linked to the retired account.
         The fold is the parties merge's own, with its refusals, as system work
         inside the account merge.
         """
 
         if reference.name != "user":
             return NotImplemented
-        kept = cls._base_manager.filter(user=survivor, merged_into__isnull=True).first()
-        if kept is None:
+        linked = cls._base_manager.filter(user=survivor).first()
+        if linked is None:
             return NotImplemented
+        kept = linked.canonical()
         canonical = list(rows.filter(merged_into__isnull=True).order_by("pk"))
         if canonical:
             kept.fold(canonical)

@@ -9,7 +9,6 @@ from threading import Event
 from unittest.mock import patch
 
 import pytest
-from django.core.exceptions import ValidationError
 from django.db import DatabaseError, OperationalError, connection, transaction
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -351,6 +350,18 @@ def test_moving_a_subject_s_grants_carries_every_claim(grants, claims):
     assert str(moved(marked)) not in claims()
 
 
+def test_moving_leaves_grants_on_kept_resources(grants, claims):
+    """A grant on a ``keep`` resource stays with the source; the others move."""
+
+    kept, held, moved = grants
+    source, target = kept.subject, held.subject
+    write_grants(grants=[kept, moved], origin="tests.seed")
+
+    move_subject_grants(source, target, origin=ORIGIN, keep=[kept.resource])
+
+    assert claims() == {str(kept): set(), str(replace(moved, subject=target)): set()}
+
+
 def test_moving_refuses_a_grant_both_subjects_hold_on_different_terms(grants, claims):
     """The same tuple with another expiry is not the same grant; nothing moves."""
 
@@ -366,7 +377,7 @@ def test_moving_refuses_a_grant_both_subjects_hold_on_different_terms(grants, cl
                  origin="tests.seed")
     before = claims()
 
-    with pytest.raises(ValidationError, match="different terms"):
+    with pytest.raises(ValueError, match="different terms"):
         move_subject_grants(marked.subject, held.subject, origin=ORIGIN)
 
     assert claims() == before

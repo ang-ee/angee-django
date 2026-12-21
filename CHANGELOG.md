@@ -205,20 +205,22 @@ live in code docstrings.
   second account into the one kept through the shared `merge_records` verb
   (target type `auth/user`). What the merged account owns or wrote moves; an
   integration moves with its credential and external account, so a bridge stays
-  connected, unlike `transfer_ownership`. A merged principal's stored grants
+  connected, unlike `transfer_ownership`. The merged account's stored grants
   (memberships, roles, direct shares) move with their lifecycle claims through
-  the new `move_subject_grants` grant writer, and any principal's merge now
-  re-points them; before, a stored relationship refused the merge of a record
-  that was not retained and stayed on one that was. A text column holding a
-  principal's subject reference is a merge reference when its model declares it
-  in `MergeContractMixin.merge_subject_fields` (`SubjectReference`); provenance
+  `User.move_merged_grants`, a new `MergeableMixin` hook, and the new
+  `move_subject_grants` grant writer. A text column holding the account's
+  subject reference is a merge reference when its model declares it in
+  `MergeContractMixin.merge_subject_fields` (`SubjectReference`, checked by
+  `angee.E060`); provenance
   declares a statement's `asserted_by`, so the merged account's stances become
   the kept one's. Parties folds the merged account's person into the kept
   account's (`Person.merge_contract`), storage drops the duplicate Trash smart
   folder (`Folder.merge_identity`) and a sign-in link stays with its account
   (`SignInLink.merge_policies`). The merged account stays as an inactive
   redirect with an unusable password, and frees its username and email for the
-  kept account. Protected accounts are never merged away. Migration: the user
+  kept account. Protected accounts are never merged away, and an account merge
+  cannot be reverted (`Changeset.revert` refuses a merge of records that keep no
+  history; such a merge no longer lists their table as touched). Migration: the user
   table gains `merged_into`; a project runs `makemigrations iam` and migrates.
 
 - **[A merge keeps the stance a source still holds over one it withdrew](src/angee/provenance/README.md).**
