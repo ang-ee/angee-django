@@ -40,7 +40,7 @@ def correspondence(db):  # noqa: ANN001, ANN201 - fixture namespace
         party = party_model._base_manager.create(display_name="Ada")
         other = party_model._base_manager.create(display_name="Grace")
         handle = handle_model._base_manager.create(
-            party=party, platform="email", value="ada@example.com", display_name="Ada",
+            party=party, party_link_confirmed=True, platform="email", value="ada@example.com", display_name="Ada",
         )
         thread = apps.get_model("messaging", "Thread")._base_manager.create(platform="email")
         message = message_model._base_manager.create(
@@ -68,7 +68,7 @@ def test_nexus_message_appears_once_per_party_and_circle(correspondence) -> None
     assert not kind.eligible(type(data.message))
     # A second address for the same party does not duplicate a line on any record.
     handle = apps.get_model("parties", "Handle")._base_manager.create(
-        party=data.party, platform="email", value="other@example.com",
+        party=data.party, party_link_confirmed=True, platform="email", value="other@example.com",
     )
     apps.get_model("messaging", "Recipient")._base_manager.create(message=data.message, handle=handle, role="to")
     for record in (data.party, data.circle, data.parent):
@@ -112,8 +112,11 @@ def test_nexus_reads_sent_messages_from_their_sender(correspondence) -> None:  #
         sent = type(data.message)._base_manager.create(
             sender=alias, thread=data.thread, platform="email", direction="outbound", sent_at=AT, preview="Sent",
         )
-        # The fold re-resolves the survivor's party, so the link is a statement.
-        apps.get_model("parties", "Party").objects.assert_handle(data.party, data.handle, asserted_by=data.actor)
+        # The fold re-resolves the survivor's party, so the link is a confirmed statement.
+        statement = apps.get_model("parties", "Party").objects.assert_handle(
+            data.party, data.handle, asserted_by=data.actor,
+        )
+        statement.with_actor(data.actor).confirm()
         data.handle.fold([alias])
         alias.refresh_from_db()
         concerned = {(type(record), record.pk) for record in (data.party, data.circle, data.parent)}
@@ -131,7 +134,9 @@ def test_nexus_correspondence_keeps_the_message_read_gate(db) -> None:  # noqa: 
         owner = get_user_model().objects.create_user(username="message-owner")
         reader = get_user_model().objects.create_user(username="party-reader")
         party = apps.get_model("parties", "Party")._base_manager.create(display_name="Shared", created_by=reader)
-        handle = apps.get_model("parties", "Handle")._base_manager.create(party=party, value="shared@example.com")
+        handle = apps.get_model("parties", "Handle")._base_manager.create(
+            party=party, party_link_confirmed=True, value="shared@example.com",
+        )
         thread = apps.get_model("messaging", "Thread")._base_manager.create(owner=owner)
         apps.get_model("messaging", "Message")._base_manager.create(sender=handle, thread=thread, preview="Private")
         assert len(timeline_entries(party, owner)) == 1
@@ -162,7 +167,7 @@ def test_nexus_dependency_removals_are_immediately_visible(correspondence) -> No
     assert all(timeline_entries(record, data.actor) == []
                for record in (data.party, data.other, data.circle, data.parent))
     grace = apps.get_model("parties", "Handle")._base_manager.create(
-        party=data.other, platform="email", value="grace@example.com",
+        party=data.other, party_link_confirmed=True, platform="email", value="grace@example.com",
     )
     recipient = apps.get_model("messaging", "Recipient")._base_manager.create(
         message=data.message, thread=data.thread, handle=grace, role="to",
@@ -258,6 +263,23 @@ def test_reassignment_invalidates_old_and_new_records_after_commit(correspondenc
     assert {public_id_of(data.party), public_id_of(data.other)} <= set(observed)
     assert timeline_entries(data.party, data.actor) == []
     assert len(timeline_entries(data.other, data.actor)) == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_only_a_confirmed_link_files_correspondence_and_confirming_it_invalidates(correspondence):
+    """A suggested link files nothing, as the inbox's party selection reads none of its mail."""
+    data = correspondence
+    records = (data.party, data.circle, data.parent)
+    data.handle.party_link_confirmed = False
+    data.handle.save(update_fields=["party_link_confirmed"])
+    assert all(timeline_entries(record, data.actor) == [] for record in records)
+    assert not CorrespondenceKind().occurs(data.party)
+    with patch("angee.timeline.events.broadcast_group") as timelines:
+        data.handle.party_link_confirmed = True
+        data.handle.save(update_fields=["party_link_confirmed"])
+    assert any(call.args[1] == {"model": "parties.Party", "id": public_id_of(data.party)}
+               for call in timelines.call_args_list)
+    assert all(len(timeline_entries(record, data.actor)) == 1 for record in records)
 
 
 def test_thread_invalidation_does_not_walk_every_message(correspondence):

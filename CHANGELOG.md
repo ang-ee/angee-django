@@ -25,6 +25,17 @@ live in code docstrings.
   it into `watermark` in its own data migration, or its next pass reads from the
   start.
 
+- **[A merge keeps the stance a source still holds over one it withdrew](src/angee/provenance/README.md).**
+  When a record merge folds two subjects' statements and one source holds a stance
+  under the same key on both, `StatementManager.merge` keeps the stance the source
+  has not withdrawn current, whichever record survives, and supersedes the
+  withdrawn one beneath it with its values and history. Before, the trust
+  ordering alone decided, so a newer withdrawn confirmation could displace the
+  same person's live deny and let another source's value through. Between two
+  stances of one standing the trust ordering still decides. A consumer that
+  supersedes the withdrawn stance itself before calling the merge can drop that
+  step. No migration.
+
 - **[A decision kind can be mailed to nobody](src/angee/decisions_messaging/README.md#who-is-mailed).**
   `ANGEE_DECISIONS_MESSAGING_AUDIENCES` accepts a third audience, `none`
   (`MailAudience.NONE`), for a kind whose questions never leave the application by

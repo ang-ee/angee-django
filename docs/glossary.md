@@ -408,6 +408,14 @@ messages, outside every record's chatter, read under `read`
 search, groups and pages. Distinct from the decisions **Inbox**. See
 [the inbox owner](../src/angee/messaging/inbox.py).
 
+**Conversation kind** — the inbox's name for a thread's shape: `mail`,
+`direct`, `group` and `updates` each name a `Thread.modality`
+(`Thread.CONVERSATION_KINDS`), and `other` is every other shape and a message
+without a thread. No kinds reads every conversation but status feeds
+(`ThreadQuerySet.of_conversation_kinds`, `MessageQuerySet.of_conversation_kinds`).
+Distinct from `Thread.kind`, which tells **Chatter** from a conversation. See
+[the thread queryset](../src/angee/messaging/managers.py).
+
 **Parent (access)** — the one record whose access a row follows. Generic links
 use `parent`; typed policy links use `parent` or, on tree types, the container's
 type name. Tree ancestry and lineage remain distinct. The interface label is
