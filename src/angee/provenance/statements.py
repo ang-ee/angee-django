@@ -646,13 +646,23 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
                 )
 
     def merge(self, reference: Any, rows: models.QuerySet[Any], *, survivor: Any) -> None:
-        """Retain both assertions on key collisions, then resolve the moved subject.
+        """Retain both stances on a key collision, then resolve every subject the rows moved to.
 
-        A move re-keys a stance without changing it, so each row keeps its
-        recency (``updated_at``) and the trust ordering ranks it as before.
+        A moved row collides with the current row its source holds under the
+        same key at the destination. One stays current; the other is superseded
+        by it and keeps its values and history. A stance the source has not
+        withdrawn stays current over one it withdrew, whichever record survives:
+        withdrawing its stance on one record takes no stance against what the
+        source still holds on the other, so a person's deny outlasts their
+        withdrawn confirmation. Between two stances of one standing the trust
+        ordering (:meth:`Statement.sort_key`) keeps the better. A move re-keys a
+        stance without changing it, so each row keeps its recency
+        (``updated_at``) and the trust ordering ranks it as before. Each subject
+        a row moved to is then resolved over every aspect.
         """
         target = reference.lookup(survivor) if reference is not None else {"subject_id": survivor.pk}
         columns = reference.columns if reference is not None else ("subject",)
+        withdrawn = self.model.StatementStatus.WITHDRAWN
         subjects = set()
         if self.model.statement_link:
             rows = rows.select_related("link")
@@ -662,7 +672,7 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
                 key.update(target)
                 kept = self.model._base_manager.filter(**key).exclude(pk=row.pk).first()
                 if kept is not None:
-                    winner = min((kept, row), key=lambda item: item.sort_key())
+                    winner = min((kept, row), key=lambda item: (item.status == withdrawn, item.sort_key()))
                     loser = row if winner is kept else kept
                     loser.superseded = winner
                     loser.applied = False
@@ -1802,7 +1812,8 @@ class Statement(MergeContractMixin, HistoryMixin, ChangesetHistory, SqidMixin, T
         """The one trust ordering: preferred rank, source precedence, confidence, ties, recency, identity.
 
         Survivorship, cross-subject member resolution and merge collapse all sort
-        by this key.
+        by this key; merge collapse first keeps a stance its source still holds
+        over one it withdrew (:meth:`StatementManager.merge`).
         Recency is ``updated_at``, when the source last changed its stance
         (:meth:`save`).
         """
