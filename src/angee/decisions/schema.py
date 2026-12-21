@@ -54,6 +54,12 @@ def _contexts(info: strawberry.Info) -> models.Prefetch:
     return Decision.contexts_prefetch(get_current_user(info))
 
 
+def _proposals(info: strawberry.Info) -> models.Prefetch:
+    """The reader's batch of the listed questions' proposals (``Decision.proposals_prefetch``)."""
+
+    return Decision.proposals_prefetch(get_current_user(info))
+
+
 def _assigned_people(field: str, info: strawberry.Info) -> models.Prefetch:
     users = get_user_model().objects.with_actor(get_current_user(info))
     return models.Prefetch(field, queryset=optimize(users, info))
@@ -89,10 +95,10 @@ class DecisionType(AngeeNode):
     kind: auto
     kind_label: str = strawberry_django.field(only=["kind"])
     requester: UserType | None = actor_scoped_to_one("requester")
-    proposal: JSON
     records: list[DecisionRecordType] = actor_scoped_to_many("records")
     verdict: JSON | None
     verdict_values: JSON | None
+    verdict_items: JSON | None
     verdict_label: str = strawberry_django.field(only=["verdict", "proposal", "superseded_by"])
     answered_by: UserType | None = actor_scoped_to_one("answered_by")
     answered_at: auto
@@ -122,6 +128,11 @@ class DecisionType(AngeeNode):
     def context(self, info: strawberry.Info) -> JSON:
         """The question's context as this reader is shown it (``Decision.context_for``), never the stored one whole."""
         return cast(Any, self).context_for(get_current_user(info)).model_dump(mode="json")
+
+    @strawberry_django.field(only=["proposal"], prefetch_related=[_proposals])
+    def proposal(self, info: strawberry.Info) -> JSON:
+        """The question's proposal as this reader is shown it (``Decision.proposal_for``), not the stored one whole."""
+        return cast(Any, self).proposal_for(get_current_user(info))
 
     @strawberry_django.field(only=["answered_for"])
     def answered_for(self, info: strawberry.Info) -> JSON | None:
@@ -183,12 +194,12 @@ class DecisionMutation:
     @action_guard("Could not decide.", camel_case_keys=False, result_type=DecideResult)
     def decide(
         self, info: strawberry.Info, id: PublicID, chosen: list[str], revision: int, values: JSON | None = None,
-        on_behalf_of: JSON | None = None, evidence: JSON | None = None, note: str = "",
+        items: JSON | None = None, on_behalf_of: JSON | None = None, evidence: JSON | None = None, note: str = "",
     ) -> DecideResult:
         decision = authorized_permission_target(info, Decision, id, "write")
         actor = get_current_user(info)
         answered = decision.decide(
-            actor=actor, revision=revision, chosen=chosen, values=values,
+            actor=actor, revision=revision, chosen=chosen, values=values, items=items,
             on_behalf_of=on_behalf_of, evidence=evidence or (), note=note,
         )
         return DecideResult(ok=True, message="Decision recorded.", id=answered.sqid, decision_row=answered)

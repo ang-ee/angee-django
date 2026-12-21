@@ -6,6 +6,7 @@ import sqlite3
 from typing import Any
 
 import pytest
+from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
@@ -22,6 +23,7 @@ from rebac.resources import model_resource_type
 from angee.base.fields.relations import RetainedGenericRelation
 from angee.base.lineage import concrete_child, concrete_child_accessor, concrete_child_models
 from angee.base.models import refs as record_refs
+from angee.base.models.base import record_display_label, record_display_label_relations
 from angee.base.models.refs import RecordRefMixin, delete_record_refs, record_edges_by_target, record_refs_for_delete
 from angee.base.refs import RecordRef, ancestor_object_refs, generic_pointer_model, generic_pointer_target
 from angee.integrate.models import RecordLink
@@ -646,6 +648,49 @@ def test_record_targets_without_an_actor_read_through_the_ambient_scope(record_r
     assert edge.system_target == target
     with pytest.raises(MissingActorError):
         prefetch_related_objects([edge], RecordBinding.record_targets_prefetch(None, to_attr="actorless_target"))
+
+
+def test_record_target_labels_read_the_relations_their_label_reads_with_the_targets(db: None) -> None:
+    """A titled thread's label reads its title with the thread: a list of labels costs the same reads at any length."""
+
+    del db
+    thread_model = apps.get_model("messaging", "Thread")
+    fragment_model = apps.get_model("messaging", "Fragment")
+    thread_type = ContentType.objects.get_for_model(thread_model)
+
+    def read_labels(count: int) -> tuple[list[str], int]:
+        with system_context(reason="test.record_targets.labels"):
+            titles = [fragment_model.objects.upsert(text=f"Title {count}.{index}") for index in range(count)]
+            edges = [
+                RecordBinding(content_type=thread_type, object_id=thread_model.objects.create(title=title).pk)
+                for title in titles
+            ]
+            with CaptureQueriesContext(connection) as queries:
+                prefetch_related_objects(edges, RecordBinding.record_targets_prefetch(None, to_attr="label_target"))
+                labels = [record_display_label(edge.label_target) for edge in edges]
+        return labels, len(queries)
+
+    assert record_display_label_relations(thread_model) == ("title",)
+    two, two_reads = read_labels(2)
+    five, five_reads = read_labels(5)
+    assert (two, five) == (
+        ["Title 2.0", "Title 2.1"], [f"Title 5.{index}" for index in range(5)],
+    )
+    assert two_reads == five_reads
+
+
+def test_record_display_label_relations_walk_to_one_paths_and_stop_where_a_join_cannot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A path selects each to-one relation it walks once, and stops at a column, a to-many or a generic pointer."""
+
+    thread_model = apps.get_model("messaging", "Thread")
+    paths = ("title__text", "channel__display_name", "messages__sent_at", "parent", "modality", "title")
+    monkeypatch.setattr(thread_model, "record_display_label_fields", classmethod(lambda cls: paths))
+
+    assert record_display_label_relations(thread_model) == ("title", "channel")
+    assert record_display_label_relations(MtiParent) == ()
+    assert record_display_label_relations(get_user_model()) == ()
 
 
 def test_record_targets_read_pointer_ids_in_the_target_key_type() -> None:

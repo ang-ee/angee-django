@@ -122,6 +122,31 @@ a method with required parameters (a strict `cancel(reason)`) is a valid call
 when the proposal names them and refused when it does not. `delete` is
 never permitted. JSON null values are retained.
 
+An alternative may offer `items` and ask its answerer which of them to select, any
+subset, none or all included. Each is an [`OfferedItem`](contracts.py): a record
+(`record`, a `DecisionRecordReference`), or a typed item the asker names (`type`, in
+the asker's own vocabulary, which decisions never reads, and `label`), with `evidence`
+naming the records a typed item is drawn from or relates:
+
+```json
+{"key": "apply", "label": "Apply the selected parts", "outcome": "applied", "items": [
+  {"key": "part", "record": {"model": "knowledge.Vault", "id": "<public id>"}},
+  {"key": "new", "type": "tag", "label": "A new tag: Quarterly review",
+   "evidence": [{"model": "messaging.Thread", "id": "<public id>"}]}
+]}
+```
+
+A record item without a `label` reads as its record. Item keys are unique within
+their alternative, and a key is an identity, never a description: every reader of the
+question may see it. Asking admits every record an item names as it admits the
+context's references, so the asker and every participant must read it. A reader is
+shown an item only when they read every record it names: `decision.proposal_for(reader)`,
+which the GraphQL `proposal` field returns, shows any other item as `{"key": <key>}`
+alone, and one naming a model the deployment no longer has so to every reader. A list
+reads every row's proposal in one batch (`Decision.proposals_prefetch`). An
+alternative without items stores no `items` key, so a proposal asked before items
+existed compares unchanged.
+
 A declared method says what its caller needs through a guard beside it:
 
 ```python
@@ -154,6 +179,16 @@ verdict in authored order, increments the optimistic revision and emits
 Non-workflow askers apply there, so refusal rolls the verdict back. Workflow
 subscribers schedule their wake after commit and apply when the step resumes. The Python revision is optional; the card's
 GraphQL mutation requires its observed revision. Invalid choices write nothing.
+`decide(..., items={"<alternative key>": ["<item key>", ...]})` answers each chosen
+alternative that offers items with the keys selected from it, none included, and no
+other alternative; a malformed selection is refused under `chosen`. The answerer must
+read every record a selected item names, or the answer is refused with
+`ReferenceAdmissionDenied`: an item they may not read cannot be selected. The verdict
+keeps the selection in authored order as `verdict_items`, null when no chosen
+alternative offers items, while the question is open and once it is withdrawn.
+`DecisionProposal.choose(verdict, values=verdict_values, items=verdict_items)` returns
+each chosen alternative offering only the items selected from it, so whoever applies
+the answer reads the selected records as their items' `record` references.
 An answer may be given for a represented record of any model, such as a party who
 answered by phone: `decide(..., on_behalf_of=EvidenceReference.of(record),
 evidence=(EvidenceReference.of(file),), note="...")`. The references name a model, a
