@@ -912,7 +912,7 @@ def test_ollama_backend_lists_tagged_models_without_a_credential(monkeypatch: An
     endpoint = base_url or OllamaInferenceBackend.default_base_url
     native = endpoint.removesuffix("/v1")
     assert [str(request.url) for request in requests] == (
-        [f"{native}/api/tags", f"{endpoint}/models"] + [f"{native}/api/show"] * 3
+        [f"{endpoint}/models", f"{native}/api/tags"] + [f"{native}/api/show"] * 3
     )
     by_handle = {spec.handle: spec for spec in specs}
     assert by_handle["ollama/llama3.2:latest"].config["remote_host"] == ""

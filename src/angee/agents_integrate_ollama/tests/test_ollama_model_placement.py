@@ -77,8 +77,8 @@ def test_ollama_records_each_documented_placement_on_both_handles(monkeypatch: A
     }
     assert [spec.handle for spec in specs if "remote_host" not in spec.config] == ["qwen3:8b", "ollama/qwen3:8b"]
     assert [str(request.url) for request in requests[:2]] == [
-        "http://localhost:11434/api/tags",
         "http://localhost:11434/v1/models",
+        "http://localhost:11434/api/tags",
     ]
     assert len(requests) == 2 + len(LISTED)
 

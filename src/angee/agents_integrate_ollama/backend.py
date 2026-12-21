@@ -171,13 +171,16 @@ class OllamaInferenceBackend(OpenAIInferenceBackend):
         The host is the upstream Ollama URL a forwarded (cloud) model runs on, or
         ``""`` for a model this endpoint serves itself. A model the read omits, or
         reports in another shape, gets no key, so its placement stays unknown.
+        Tags are read after the compatible listing, so the listing stays the
+        connection's first request and its failure surfaces first.
         """
 
+        listed = list(super()._listed_models(client))
         remote_hosts = self._remote_hosts(client)
-        for model_id, listed in super()._listed_models(client):
+        for model_id, facts in listed:
             if model_id in remote_hosts:
-                listed = {**listed, "remote_host": remote_hosts[model_id]}
-            yield model_id, listed
+                facts = {**facts, "remote_host": remote_hosts[model_id]}
+            yield model_id, facts
 
     @staticmethod
     def _remote_hosts(client: Any) -> dict[str, str]:
