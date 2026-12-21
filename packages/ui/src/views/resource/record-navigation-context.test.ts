@@ -68,12 +68,12 @@ test("client row models cannot be made server-pageable by a portable descriptor"
 });
 
 test("flat route search updates preserve foreign keys and expose strings only", () => {
-  const updated = updateRouteSearch({ peopleScope: "CIRCLE", peopleCircle: undefined })({
+  const updated = updateRouteSearch({ peopleScope: "TO_REVIEW", peopleTag: undefined })({
     group: "status",
-    peopleCircle: "old",
+    peopleTag: "old",
   });
-  expect(updated).toEqual({ group: "status", peopleScope: "CIRCLE", peopleCircle: undefined });
-  expect(routeSearchParam(updated, "peopleScope")).toBe("CIRCLE");
+  expect(updated).toEqual({ group: "status", peopleScope: "TO_REVIEW", peopleTag: undefined });
+  expect(routeSearchParam(updated, "peopleScope")).toBe("TO_REVIEW");
   expect(routeSearchParam({ page: 2 }, "page")).toBeUndefined();
 });
 
