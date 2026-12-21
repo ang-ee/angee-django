@@ -791,6 +791,18 @@ class Thread(
         STATUS = "status", "Status updates"
         PUBLIC_THREAD = "public_thread", "Public thread"
 
+    CONVERSATION_KINDS: ClassVar[Mapping[str, str]] = {
+        "mail": Modality.EMAIL_THREAD,
+        "direct": Modality.DIRECT,
+        "group": Modality.GROUP,
+        "updates": Modality.STATUS,
+    }
+    """The inbox's conversation kinds, each the ``modality`` it names; the kind ``other`` is every other shape.
+
+    ``ThreadQuerySet.of_conversation_kinds`` selects by them. A conversation kind
+    is not ``kind``, which tells a record's chatter from a conversation.
+    """
+
     class Visibility(models.TextChoices):
         """Who can see a thread."""
 
@@ -898,8 +910,8 @@ class Thread(
         return self.display_title or f"thread:{self.public_id}"
 
     @classmethod
-    def display_title_fields(cls) -> tuple[str, ...]:
-        """Fields :attr:`display_title`, and so ``__str__``, reads from a projected row (``title`` selected)."""
+    def record_display_label_fields(cls) -> tuple[str, ...]:
+        """Fields :attr:`display_title`, and so ``__str__`` and the record label, reads: the title's text."""
 
         return ("title__text", "modality")
 

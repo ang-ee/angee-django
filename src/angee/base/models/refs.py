@@ -34,6 +34,7 @@ from rebac.schema import Definition, FieldBinding, Schema
 from rebac.schema.cache import schema_operation
 
 from angee.base.identity import public_data_id_field
+from angee.base.models.base import record_display_label_relations
 from angee.base.models.identity import public_id_for
 from angee.base.models.merge import MergeableMixin
 from angee.base.models.merge_references import MergePolicy, RecordRefMergeContract
@@ -59,6 +60,9 @@ class _RecordTargets(InstancePrefetch):
     (``relation_read_queryset``), so a hidden, missing or stale-typed target
     answers ``None``. Pointer ids are coerced to the target's primary key type,
     so the read is a plain key lookup; an id the key cannot hold names no row.
+    Each type's read selects the relations its record label reads
+    (:func:`~angee.base.models.base.record_display_label_relations`), so a list
+    of labels costs the same reads however many rows it holds.
     """
 
     def related(
@@ -76,7 +80,10 @@ class _RecordTargets(InstancePrefetch):
             pks = _target_pks(model, wanted[model_label])
             if not pks:
                 continue
-            for target in relation_read_queryset(model, queryset).filter(pk__in=pks):
+            rows = relation_read_queryset(model, queryset).filter(pk__in=pks)
+            if labelled := record_display_label_relations(model):
+                rows = rows.select_related(*labelled)
+            for target in rows:
                 targets.append(target)
                 sources[id(target)] = (model_label, str(target.pk))
         return (

@@ -1329,7 +1329,10 @@ live links currently assert, and nothing another source asserts
 ([parties permissions](../../src/angee/parties/permissions.zed), `stating_directory`).
 Writes use the asserting source's native REBAC write scope on the
 subject. Merge collisions remain retained as superseded rows outside the current
-per-aspect key. `Statement.sort_key(aspect)` is the one trust ordering — preferred
+per-aspect key; a source's stance it has not withdrawn stays current over one it
+withdrew, whichever record survives (`StatementManager.merge`), and the trust
+ordering decides between stances of one standing. `Statement.sort_key(aspect)`
+is the one trust ordering — preferred
 rank, the aspect's source precedence (`Aspect.priority`), confidence, the row
 class's `tie_break()`, the stance's update time (bookkeeping — `applied`,
 supersession, a merge move — keeps it), primary key — shared by survivorship,

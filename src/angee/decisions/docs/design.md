@@ -13,11 +13,13 @@ What exists and how it relates, independent of any code.
   decisions about a record are easy to find.
 - **Proposal:** the alternatives a decision offers. Each alternative says what happens if it is chosen: the
   actions on the concerned records (set this field to this value, do this to the whole record) and how the asker
-  continues. An alternative may leave a field's value to the answerer.
+  continues. An alternative may leave a field's value to the answerer, and may offer a set of items (records, or
+  typed items the asker names) for the answerer to select from.
 - **Attention:** a record needs attention when at least one open decision concerns it, whoever may answer it. A field is unconfirmed when
   an open decision about its record proposes an action on that field. Attention is derived; it is never stored.
-- **Verdict:** the answer. It chooses one or several of the proposal's alternatives, with who answered, and
-  closes the decision. The asker then applies the chosen alternatives' actions and continues as they say.
+- **Verdict:** the answer. It chooses one or several of the proposal's alternatives, and the items it selects of
+  those a chosen alternative offers, with who answered, and closes the decision. The asker then applies the chosen
+  alternatives' actions and continues as they say.
 
 Rules:
 
@@ -42,12 +44,14 @@ How the ontology maps to this addon.
 - **One model, `Decision`:** `kind`, `requester`, `assignees` (users or agents who may answer), `records`,
   `proposal`, `context` (evidence shown on the card), the asker's `due_at` and `remind_after`, and the verdict:
   `verdict` (the chosen alternative keys), `verdict_values` (supplied values by record public id and field),
+  `verdict_items` (the selected offered item keys by alternative key),
   `answered_by`, `answered_at`, `answered_for` (the record an answer was given for), `answer_evidence` and
   `answer_note` (how the answer was obtained), `withdrawal_reason` and `superseded_by` (a withdrawn question's
   reason and replacement). `reminded_at` records the one reminder.
   A decision is open while it has no verdict. There is no group, no policy, no
   round, no separate list of answer options and no answer form: a value the answerer supplies is a `choose`
-  action on a field, rendered by that field's own widget.
+  action on a field, rendered by that field's own widget, and a subset the answerer selects is an alternative's
+  offered `items`, rendered as the card's multi-select.
 - **`Decision.records`** (new): a many-to-many to the records the decision applies to (a through row of
   decision, content type and id). It exists to find decisions by record; it carries nothing else.
 - **`Decision.proposal`** (new, JSON): the alternatives, each with its actions per record and per field and the
@@ -91,6 +95,10 @@ How the ontology maps to this addon.
   alongside the verdict; it applies nothing itself. The asker applies `choose` from the stored value exactly
   as `set`, through `RecordActions.resolve(..., values=decision.verdict_values[record_id])`, and applies the
   chosen alternatives' actions through the records' own owners and continues along their outcome.
+  A chosen alternative that offers items is answered with `items={alternative_key: [item_key, ...]}`, kept in
+  authored order in `verdict_items`; the answerer must read every record a selected item names. The asker reads
+  the selection through `DecisionProposal.choose(..., items=decision.verdict_items)`, whose chosen alternatives
+  offer only their selected items. A reader is shown an item they may not read as its key alone.
   Non-workflow askers apply inside the answer transaction and propagate refusal;
   workflow steps apply on resume and expose failure as an error hold.
   Someone may answer for a represented record (a party who answered elsewhere) with
@@ -122,6 +130,8 @@ UI, all in this addon's web fragment:
   the inbox, in the record timeline and next to a record set.
   Links in the pane follow the record route in the main window and carry the breadcrumb trail.
   The alternative's label describes a record-method action; the card does not display its internal method name.
+  A chosen alternative's offered items are a multi-select; an item the reader may not read is shown as hidden and
+  cannot be selected.
 - **Field mark:** a form marks the fields named in the proposals of its record's open decisions; choosing the
   mark opens the card.
 - **List:** any list can show an attention badge and filter by it.

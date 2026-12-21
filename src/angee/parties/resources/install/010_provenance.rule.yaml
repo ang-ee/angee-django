@@ -8,6 +8,8 @@
   key: parties.display_name
 - xref: signature_phone
   key: parties.signature_phone
+- xref: national_number
+  key: parties.national_number
 - xref: source_sender
   key: parties.source_sender
 - xref: same_as

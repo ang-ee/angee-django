@@ -34,7 +34,7 @@ def apply_proposals(decision: Any, *, actor: Any, ctx: Any = None) -> str:
         if decision.verdict == []:
             raise ValidationError("A withdrawn decision cannot be applied.")
         selected = DecisionProposal.model_validate(decision.proposal).choose(
-            decision.verdict, values=decision.verdict_values,
+            decision.verdict, values=decision.verdict_values, items=decision.verdict_items,
         )
         links = {link.record_public_id: link for link in decision.records.with_actor(actor).all()}
         for alternative in selected:

@@ -407,6 +407,14 @@ messages, outside every record's chatter, read under `read`
 search, groups and pages. Distinct from the decisions **Inbox**. See
 [the inbox owner](../src/angee/messaging/inbox.py).
 
+**Conversation kind** — the inbox's name for a thread's shape: `mail`,
+`direct`, `group` and `updates` each name a `Thread.modality`
+(`Thread.CONVERSATION_KINDS`), and `other` is every other shape and a message
+without a thread. No kinds reads every conversation but status feeds
+(`ThreadQuerySet.of_conversation_kinds`, `MessageQuerySet.of_conversation_kinds`).
+Distinct from `Thread.kind`, which tells **Chatter** from a conversation. See
+[the thread queryset](../src/angee/messaging/managers.py).
+
 **Parent (access)** — the one record whose access a row follows. Generic links
 use `parent`; typed policy links use `parent` or, on tree types, the container's
 type name. Tree ancestry and lineage remain distinct. The interface label is
@@ -519,11 +527,13 @@ alternatives and a nullable verdict. The asker consumes the answer.
 
 **Kind** — the question content key used for its presentation.
 
-**Proposal** — alternatives with labels, per-record actions and continuation
-outcomes; `multiple` permits several choices.
+**Proposal** — alternatives with labels, per-record actions, offered items and
+continuation outcomes; `multiple` permits several choices. An alternative's offered
+items are records or typed items its answerer selects a subset of.
 
-**Verdict** — chosen alternative keys, answerer and answer time. No verdict means
-open; an empty verdict means the asking owner withdrew the question.
+**Verdict** — chosen alternative keys, the selected offered item keys, answerer
+and answer time. No verdict means open; an empty verdict means the asking owner
+withdrew the question.
 
 **Attention** — a readable record has at least one open decision, whoever may
 answer. It is derived and pays no query cost when a list does not request it.
