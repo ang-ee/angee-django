@@ -2474,7 +2474,7 @@ class Relationship(TrashMixin, PartyAspectMixin, HistoryMixin, AuditMixin, Angee
                 precedence=cast(tuple[SourceKind, ...], (SourceKind.PERSON, SourceKind.DIRECTORY, SourceKind.IMPORT)),
             )
         },
-        sqid_prefix="rls_",
+        sqid_prefix="rst_",
     )
 
     party = models.ForeignKey(

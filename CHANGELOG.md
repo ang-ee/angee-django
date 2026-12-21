@@ -41,6 +41,16 @@ live in code docstrings.
   only the models a schema exposed. **Upgrade:** a host whose installed models
   share a prefix, unexposed ones included, fails `check` and `migrate` until one
   of them declares its own.
+  **Breaking:** the framework declared `rls_` twice, so a relationship
+  statement (`parties.RelationshipStatement`) now takes `rst_`, and
+  `portfolio.Release` keeps `rls_`. Every relationship statement's public id
+  changes from `rls_…` to `rst_…`, and an old id or a link holding one no
+  longer resolves to it. No data migration: a public id is derived from the
+  prefix and the primary key, and nothing the framework stores holds a
+  relationship statement's id. The public ids it does store (the resource
+  ledger's `target_id`, statement `evidence`, workflow references, decision
+  proposals) name records, decisions and handle statements; a relationship
+  statement's id is only read out, as a field's provenance `statement_id`.
 
 - **An inbox navigator subclass groups people by its own memberships.** A
   subclass names, in `InboxNavigator.membership_axes`, the method that returns
