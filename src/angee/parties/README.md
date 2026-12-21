@@ -75,6 +75,10 @@ becomes a secondary address when it has one, and an address it already holds
 (`AddressManager.identity_key`) folds into its row with every statement
 (`Address.merge_collapse`), the copy left in the trash on the merged party. A
 later landing restates the row the merge left and displaces no live primary.
+An account merge ([IAM](../iam/README.md#merging-accounts)) keeps one person per
+account (`Person.merge_contract`): the merged account's person links to the kept
+account, or folds into the kept account's own person through the party merge,
+with its refusals.
 
 A party's `created_at` is the earliest time its provenance states. A contact
 carries the time its source says the record was created (`ParsedContact.created_at`,

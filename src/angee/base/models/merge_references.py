@@ -10,16 +10,17 @@ from itertools import chain
 from typing import Any, ClassVar
 
 from django.apps import apps
+from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core import checks
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, models, transaction
-from django.db.models import DO_NOTHING, Exists, OuterRef, Q
+from django.db.models import DO_NOTHING, Exists, OuterRef, Q, Value
 from django.db.models.deletion import get_candidate_relations_to_delete
-from django.db.models.functions import Cast
+from django.db.models.functions import Cast, Concat
 from django.utils import timezone
-from rebac import SubjectRef, model_identities
+from rebac import SubjectRef, model_identities, subject_id_attr, to_subject_ref, user_subject_type
 from rebac.actors import model_can_resolve_subject
 from rebac.models import active_relationship_model
 from rebac.resources import model_resource_type
@@ -72,6 +73,15 @@ class MergeContractMixin(models.Model):
 
     merge_identity: ClassVar[tuple[tuple[str, ...], ...]] = ()
     """Unique field sets whose equal rows state one fact."""
+
+    merge_subject_fields: ClassVar[tuple[str, ...]] = ()
+    """Text columns storing a principal's REBAC subject reference (``auth/user:42``).
+
+    Each is a :class:`SubjectReference` of the principal model (:func:`is_principal`):
+    merging a principal re-points it like a foreign key, under the field's
+    ``merge_policies`` entry (``MOVE`` when undeclared). An undeclared column
+    is history a merge leaves on the retired principal (a changeset's actor).
+    """
 
     merge_policies: ClassVar[Mapping[str, Any]] = {}
     """Foreign and generic keys with an explicit merge policy, by field name.
@@ -417,6 +427,40 @@ class EdgeReference(Reference):
         )
 
 
+@dataclass(frozen=True, slots=True)
+class SubjectReference(Reference):
+    """Rows whose declared text column stores the record's REBAC subject reference.
+
+    The pointing model names the column in ``merge_subject_fields``; only a
+    principal (:func:`is_principal`) is pointed at this way.
+    """
+
+    field: models.Field[Any, Any]
+
+    @property
+    def name(self) -> str:
+        """Return the column's name."""
+
+        return self.field.name
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        """Return the column, the one field a move rewrites."""
+
+        return (self.field.name,)
+
+    def lookup(self, record: models.Model) -> dict[str, Any]:
+        """Return the record's subject reference in its stored wire form."""
+
+        return {self.field.attname: str(to_subject_ref(record))}
+
+    def pointing_rows(self, target: type[models.Model]) -> models.QuerySet[Any]:
+        """Return the rows whose column spells the outer target row's subject reference."""
+
+        wire = Concat(Value(f"{user_subject_type()}:"), Cast(OuterRef(subject_id_attr(target)), models.TextField()))
+        return self.model._base_manager.filter(**{self.field.attname: wire})
+
+
 def _references(model: type[models.Model]) -> Iterator[Reference]:
     """Yield every way rows can point at records of ``model``, in a stable order.
 
@@ -428,7 +472,9 @@ def _references(model: type[models.Model]) -> Iterator[Reference]:
     unless the relation is symmetrical, whose rows mirror the record's own.
     Polymorphic edges are
     every installed :class:`RecordRefMixin` model: some accept targets their
-    schema does not declare, so declarations cannot narrow the scan.
+    schema does not declare, so declarations cannot narrow the scan. A
+    principal (:func:`is_principal`) is also pointed at by every declared
+    ``merge_subject_fields`` column.
     """
 
     tree = concrete_lineage(model)
@@ -474,6 +520,26 @@ def _references(model: type[models.Model]) -> Iterator[Reference]:
                     if issubclass(edge, MergeContractMixin) else MergePolicy.BLOCK
                 )
                 yield EdgeReference(edge, MergePolicy(policy), pointer)
+    if not is_principal(model):
+        return
+    for pointing in sorted(apps.get_models(), key=lambda candidate: candidate._meta.label):
+        if not issubclass(pointing, MergeContractMixin):
+            continue
+        policies = pointing.declared_merge_policies()
+        for name in pointing.merge_subject_fields:
+            column = pointing._meta.get_field(name)
+            assert isinstance(column, models.Field)
+            yield SubjectReference(pointing, MergePolicy(policies.get(name, MergePolicy.MOVE)), column)
+
+
+def is_principal(model: type[models.Model]) -> bool:
+    """Whether records of ``model`` act: the installed user model, whose subject references name its rows.
+
+    Any resource-typed model also resolves as a REBAC subject, but only a
+    principal's rows assert statements and hold grants as themselves.
+    """
+
+    return issubclass(model, get_user_model())
 
 
 @cache

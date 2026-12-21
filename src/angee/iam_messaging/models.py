@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import logging
 import secrets
+from collections.abc import Mapping
 from contextlib import nullcontext
 from datetime import timedelta
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 from urllib.parse import urlencode
 
 from django.apps import apps
@@ -31,6 +32,7 @@ from angee.base.managers import AngeeManager
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeModel
 from angee.base.models.identity import instance_from_public_id
+from angee.base.models.merge_references import MergePolicy
 from angee.base.models.timestamps import auto_now_stamps
 from angee.base.origins import PublicOriginUnavailable, configured_public_origin
 from angee.messaging_templates.engine import NO_BRAND_KIT, VALUE_NOT_PRINTED
@@ -351,6 +353,9 @@ class SignInLink(AuditMixin, AngeeModel, concrete=True):
     need a row. ``SECRET_KEY`` keys both digests and ``salted_hmac`` ignores
     ``SECRET_KEY_FALLBACKS``, so rotating the key voids every outstanding link.
     """
+
+    merge_policies: ClassVar[Mapping[str, Any]] = {"user": MergePolicy.KEEP}
+    """A link stays with the account it was issued to: merging that account away retires it with the account."""
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="sign_in_links")
     token_hash = models.CharField(max_length=64)

@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import re
 import secrets
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import copy
 from functools import partial
 from typing import Any, ClassVar, Self, cast
@@ -61,12 +61,13 @@ from angee.base.exceptions import DomainError
 from angee.base.fields.state import StateField
 from angee.base.grants import write_grants
 from angee.base.identity import canonical_subject_ref
-from angee.base.managers import AngeeManager, AngeeUnscopedManager
+from angee.base.managers import AngeeManager, MergeableUnscopedManager
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.identity import PublicIdentity, instance_from_public_id
 from angee.base.models.locks import OptimisticLockMixin
+from angee.base.models.merge import MergeableMixin
 from angee.base.models.roles import role_anchor
-from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, by_key
+from angee.base.querysets import AngeeQuerySet, MergeableUnscopedQuerySet, by_key
 from angee.base.signals import publish_change
 from angee.iam.events import person_created
 from angee.iam.identity import user_label
@@ -276,11 +277,11 @@ class _AudienceWritesQuerySet[UserT: User](models.QuerySet[UserT]):
             )
 
 
-class UserUnscopedQuerySet[UserT: User](_AudienceWritesQuerySet[UserT], AngeeUnscopedQuerySet[UserT]):
-    """Unfiltered account reads with the same audience write guard."""
+class UserUnscopedQuerySet[UserT: User](_AudienceWritesQuerySet[UserT], MergeableUnscopedQuerySet[UserT]):
+    """Unfiltered account reads and merge redirects with the same audience write guard."""
 
 
-_UserUnscopedManagerBase = AngeeUnscopedManager.from_queryset(UserUnscopedQuerySet)
+_UserUnscopedManagerBase = MergeableUnscopedManager.from_queryset(UserUnscopedQuerySet)
 
 
 class UserUnscopedManager[UserT: User](_UserUnscopedManagerBase[UserT]):
@@ -883,7 +884,9 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
         return copy(candidate) if candidate is not None else None
 
 
-class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDataModel, concrete=True):
+class User(
+    AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, MergeableMixin, AngeeDataModel, concrete=True,
+):
     """Abstract swappable user model composed into Angee runtimes.
 
     ``kind=service`` rows are non-login principals for agents and automation:
@@ -891,8 +894,18 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
     without widening password/OIDC login surfaces. Every instance save counts
     a revision, so account actions and administrative updates refuse a stale
     expected revision.
+
+    One person's second account merges into the account they keep through the
+    shared merge (:meth:`~angee.base.models.merge.MergeableMixin.merge`, the
+    ``merge_records`` verb): what the merged account owns, its credentials,
+    its stances and its roles move to the kept one, and the merged account
+    stays as an inactive redirect (:meth:`retire_merged`). Only platform
+    administrators merge accounts (``write`` on the kept one, ``delete`` on
+    each merged one).
     """
 
+    retains_merged = True
+    """A merged account stays as the redirect its history and append-only rows still name."""
 
     sqid_prefix = "usr_"
 
@@ -1386,6 +1399,53 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         if self.is_active:
             self.is_active = False
             self.save(update_fields={"is_active"})
+
+    def validate_merge(self, merged: Sequence[Self]) -> None:
+        """Keep a person account and merge away only accounts the actor could deactivate.
+
+        A merged account ends inactive, so each meets deactivation's refusals
+        (:meth:`account_action_error`): a service principal, a protected account
+        (staff, a superuser, an elevated role holder) and the actor's own account
+        are never merged away. A protected account may be the one kept.
+        """
+
+        super().validate_merge(merged)
+        if not self.is_person:
+            raise ValidationError("Only person accounts can be merged.")
+        actor, _bypass = self.effective_actor()
+        for row in merged:
+            if error := row.account_action_error(UserAccountAction.SET_ACTIVE, actor):
+                raise ValidationError(error)
+
+    def merge_fields(self, merged: Sequence[Self], **options: Any) -> None:
+        """Keep this account's identity; it becomes a member when a merged account was one.
+
+        A member's roles move with its relationships, and a guest never holds a
+        member-only role. Name, username and email stay the kept account's own.
+        """
+
+        super().merge_fields(merged, **options)
+        if self.audience != UserAudience.MEMBER and any(row.audience == UserAudience.MEMBER for row in merged):
+            self.audience = UserAudience.MEMBER
+            self.save(update_fields=["audience", "updated_at"])
+
+    def retire_merged(self, merged: Self) -> None:
+        """Keep the merged account as an inactive redirect that signs nobody in and frees its sign-in names.
+
+        It is deactivated (its sessions stop loading and its sign-in links are
+        retired) and its password becomes unusable. Its username becomes
+        ``merged-<public id>`` and its email is cleared, so the kept account can
+        take either over afterwards through :meth:`update_account`.
+        """
+
+        super().retire_merged(merged)
+        merged.is_active = False
+        merged.username = f"merged-{merged.public_id}"
+        merged.email = ""
+        merged.set_unusable_password()
+        merged.sudo(reason="iam.account.merge").save(
+            update_fields=["is_active", "username", "email", "password", "updated_at"],
+        )
 
     def update_preferences(self, preferences: Mapping[str, Any]) -> None:
         """Replace this user's private UI preference object."""

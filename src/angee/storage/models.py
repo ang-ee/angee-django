@@ -605,6 +605,14 @@ class Folder(HierarchyMixin, OwnerMixin, HistoryMixin, AngeeDataModel, concrete=
 
     objects = FolderManager()
 
+    merge_identity = (("owner", "smart_kind"),)
+    """An owner's smart folder of one kind is one folder: merging its owner drops the merged owner's."""
+
+    def merge_collapse(self, duplicate: Any) -> bool:
+        """A smart folder stores nothing (its backing query surfaces the files), so its twin has nothing to keep."""
+
+        return bool(self.is_virtual and duplicate.is_virtual)
+
     def insert_owner_default(self) -> Any:
         """A folder in a drive belongs to the drive; only a smart folder is a user's own."""
 

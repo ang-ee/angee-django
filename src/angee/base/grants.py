@@ -85,10 +85,12 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from contextlib import ExitStack
 from contextvars import ContextVar
+from dataclasses import replace
 from functools import partial
 from typing import Any, Protocol
 
 from django.apps import apps
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connections, router, transaction
 from django.db.models import Case, Exists, OuterRef, Q, QuerySet, When
 from django.db.models.signals import post_save
@@ -485,3 +487,43 @@ def release_grants(mark: str, *, origin: str) -> int:
     write = _GrantWrite(origin)
     with transaction.atomic(using=write.using), write.contexts:
         return write.release(mark, write.lock(write.marked(mark)))
+
+
+def move_subject_grants(
+    source: SubjectRef, target: SubjectRef, *, origin: str, keep: Iterable[ObjectRef] = (),
+) -> None:
+    """Re-grant every stored tuple naming ``source`` as its subject to ``target``, then revoke the source's.
+
+    Each tuple keeps its caveat, expiry and lifecycle claims, so a later release
+    of a claim revokes the moved grant too; a claimless tuple moves as a standing
+    share. A tuple ``target`` already holds on the same terms only gains the
+    claims; one it holds on different terms refuses with ``ValidationError``.
+    Tuples on a ``keep`` resource stay with ``source``. Callers retain their
+    admission, as for :func:`write_grants`; ``pre_grant_write`` guards the
+    additions.
+    """
+
+    rows = active_relationship_model().objects.for_subject(source.subject_type, source.subject_id)
+    claims = apps.get_model("base", "GrantOrigin").objects
+    field = apps.get_model("base", "GrantOrigin").relationship_field()
+    kept = {(ref.resource_type, ref.resource_id) for ref in keep}
+    marked: dict[str, list[RelationshipTuple]] = {}
+    revoked = []
+    for row in rows.order_by(*WIRE_VALUE_FIELDS):
+        old = _tuple(row)
+        if (old.resource.resource_type, old.resource.resource_id) in kept:
+            continue
+        new = replace(old, subject=SubjectRef.of(target.subject_type, target.subject_id, old.subject.optional_relation))
+        held = rows.model.objects.filter(**dict(zip(_IDENTITY_FIELDS, _key(new), strict=True))).first()
+        if held is not None and _terms(_tuple(held)) != _terms(old):
+            raise ValidationError(f"Both principals hold {new.relation} on {new.resource} on different terms.")
+        for mark in claims.filter(**{field: row.pk}).values_list("origin", flat=True).order_by("origin") or ("",):
+            marked.setdefault(mark, []).append(new)
+        revoked.append(old)
+    for mark, grants in sorted(marked.items()):
+        write_grants(grants=grants, origin=origin, mark=mark or None)
+    write_grants(revocations=revoked, origin=origin)
+
+
+def _terms(grant: RelationshipTuple) -> tuple[Any, ...]:
+    return grant.caveat_name, grant.caveat_context, grant.expires_at

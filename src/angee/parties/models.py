@@ -847,6 +847,26 @@ class Person(Composable, metaclass=RebacModelBase, inherits="parties.Party"):
         rebac_resource_type = "parties/person"
 
     @classmethod
+    def merge_contract(cls, reference: Any, rows: Any, *, survivor: Any) -> Any:
+        """Fold a merged account's person into the kept account's: two accounts merged are one person.
+
+        A kept account with no person takes the merged account's by the default
+        move. A person already merged away stays linked to the retired account.
+        The fold is the parties merge's own, with its refusals, as system work
+        inside the account merge.
+        """
+
+        if reference.name != "user":
+            return NotImplemented
+        kept = cls._base_manager.filter(user=survivor, merged_into__isnull=True).first()
+        if kept is None:
+            return NotImplemented
+        canonical = list(rows.filter(merged_into__isnull=True).order_by("pk"))
+        if canonical:
+            kept.fold(canonical)
+        return None
+
+    @classmethod
     def contact_aspects(cls) -> frozenset[str]:
         """Return the statement groups ``PartyManager.ingest_contact`` states through a contact's link.
 

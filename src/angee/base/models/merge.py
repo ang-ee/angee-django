@@ -11,7 +11,10 @@ much as Django's ``on_delete`` decides what a delete does to such rows:
   the pointing model's ``merge_policies`` names a key whose policy differs;
 - a polymorphic edge (:class:`~angee.base.models.refs.RecordRefMixin`) follows its
   model's ``merge_policy``, which blocks unless the edge declares another;
-- any other generic foreign key has no declared policy and blocks.
+- any other generic foreign key has no declared policy and blocks;
+- a text column a model declares in ``merge_subject_fields`` (a statement's
+  ``asserted_by``) points at a principal by its REBAC subject reference and
+  moves like a foreign key unless its ``merge_policies`` entry differs.
 
 A row that names a record in a form no reference reads (a resource ledger's
 public id), or work that retiring the record would cancel (an unfinished workflow
@@ -27,9 +30,14 @@ auto-created many-to-many link's pair), the merged record's copy is dropped; any
 other unique collision refuses the merge, including one under a rule no field set
 describes (an expression constraint). The merged record's own many-to-many
 rows are its data, not references: they leave with it unless
-:meth:`MergeableMixin.merge_fields` carries them over. Stored REBAC
-relationships naming a merged record (a share, a membership) refuse the merge:
-retiring the record would drop them, and no merge moves them yet.
+:meth:`MergeableMixin.merge_fields` carries them over. A merged principal's
+stored REBAC relationships naming it as their subject (a membership, a role, a
+direct grant) move to the survivor with their lifecycle claims
+(:func:`~angee.base.grants.move_subject_grants`); grants on the merged record
+itself stay with it. Other
+stored relationships naming a merged record (a share of it) refuse the merge of
+a record that is not retained: retiring it would drop them, and no merge moves
+them.
 
 Every merge shares one system fold, :meth:`MergeableMixin._fold`: its refusals, the
 moves (and the identity copies they drop) as named system work, and the merge
@@ -53,14 +61,21 @@ from typing import Any, ClassVar, Self, cast
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models import ProtectedError, Q, RestrictedError
-from rebac import PermissionDenied, actor_context, system_context
+from rebac import PermissionDenied, actor_context, model_identities, system_context, to_subject_ref
 from rebac.actors import is_sudo
 
+from angee.base.grants import move_subject_grants
 from angee.base.hooks import resolve_hooks
 from angee.base.managers import MergeableUnscopedManager
 from angee.base.models.base import AngeeModel
 from angee.base.models.identity import instances_from_public_ids, public_id_of
-from angee.base.models.merge_references import MergePolicy, Reference, named_in_relationships, references
+from angee.base.models.merge_references import (
+    MergePolicy,
+    Reference,
+    is_principal,
+    named_in_relationships,
+    references,
+)
 from angee.base.models.trash import TrashMixin
 from angee.base.permissions import instance_actor
 from angee.base.signals import pre_merge
@@ -102,8 +117,9 @@ class MergeableMixin(AngeeModel):
     actor, then folds them (:meth:`MergeableMixin._fold`): the fold refuses a record a
     :meth:`merge_blockers` condition, a stored relationship or a merge guard
     holds, :meth:`validate_merge` adds the model's own refusals,
-    :meth:`merge_fields` carries values over, references move as named system
-    work and :meth:`retire_merged` retires each merged record. A model adapts the
+    :meth:`merge_fields` carries values over, references and a principal's
+    subject relationships move as named system work and :meth:`retire_merged`
+    retires each merged record. A model adapts the
     merge by overriding those hooks and calling ``super()``.
     """
 
@@ -113,7 +129,7 @@ class MergeableMixin(AngeeModel):
     retains_merged: ClassVar[bool] = False
     """Keep every merged record as a redirect, even one no other row names."""
     merge_moves_references: ClassVar[bool] = True
-    """Whether a fold re-points ``MOVE`` references.
+    """Whether a fold re-points ``MOVE`` references and a principal's subject relationships.
 
     ``False`` keeps them on the retired record, which readers resolve through
     :meth:`canonical`.
@@ -309,6 +325,11 @@ class MergeableMixin(AngeeModel):
                             )
                         if pointing.exists():
                             reference.move(pointing, survivor=survivor)
+                    if model.merge_moves_references and is_principal(model):
+                        move_subject_grants(
+                            to_subject_ref(record), to_subject_ref(survivor),
+                            origin=MERGE_REASON, keep=model_identities(model, record),
+                        )
             for record in merged:
                 self.retire_merged(record)
 

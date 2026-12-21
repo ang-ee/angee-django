@@ -9,9 +9,10 @@ from typing import Any
 import pytest
 from django.apps import apps
 from django.utils import timezone
-from rebac import actor_context, system_context
+from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref
 
-from angee.iam.testing import create_platform_admin
+from angee.base.grants import write_grants
+from angee.iam.testing import create_platform_admin, create_user
 from tests.extcontrib.models import Claimed
 
 pytestmark = pytest.mark.django_db
@@ -152,3 +153,31 @@ def test_between_two_held_stances_of_one_source_the_trust_ordering_keeps_the_new
     assert (stances["newer"].superseded_id, stances["newer"].applied) == (None, True)
     assert (stances["older"].superseded_id, stances["older"].applied) == (stances["newer"].pk, False)
     assert kept.vat == "NEWER"
+
+
+def test_a_merged_principal_s_stances_become_the_kept_principal_s() -> None:
+    """Merging a person's second account re-keys its stances; where both accounts stated one fact, one stays current."""
+
+    admin = create_platform_admin("merge-principals-admin")
+    kept, merged = (create_user(name, audience="member") for name in ("principal-kept", "principal-merged"))
+    with system_context(reason=REASON):
+        shared, own = (Claimed.objects.create(name=name) for name in ("Acme", "Globex"))
+        write_grants(origin=REASON, grants=[
+            RelationshipTuple(resource=to_object_ref(record), relation="writer", subject=to_subject_ref(user))
+            for record in (shared, own) for user in (kept, merged)
+        ])
+        both = [shared.statements.set(aspect="tax", values={"vat": vat}, asserted_by=user)
+                for user, vat in ((kept, "KEPT"), (merged, "MERGED"))]
+        moved = own.statements.set(aspect="tax", values={"vat": "OWN"}, asserted_by=merged)
+
+    with actor_context(admin):
+        kept.with_actor(admin).merge(records=[merged.public_id])
+
+    principal = str(to_subject_ref(kept))
+    for row in (*both, moved):
+        row.refresh_from_db()
+    assert {row.asserted_by for row in (*both, moved)} == {principal}
+    assert (moved.subject_id, moved.superseded_id) == (own.pk, None)
+    current = [row for row in both if row.superseded_id is None]
+    assert len(current) == 1 and {row.superseded_id for row in both} == {None, current[0].pk}
+    assert not Statement._base_manager.filter(asserted_by=str(to_subject_ref(merged))).exists()

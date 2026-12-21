@@ -200,6 +200,27 @@ live in code docstrings.
     `MembershipDecisionMixin`, the circle models or `angee.messaging.testing.models.Circle`
     composes its own.
 
+- **[One person's two accounts merge into one](src/angee/iam/README.md#merging-accounts).**
+  `iam.User` composes `MergeableMixin`, so a platform administrator merges a
+  second account into the one kept through the shared `merge_records` verb
+  (target type `auth/user`). What the merged account owns or wrote moves; an
+  integration moves with its credential and external account, so a bridge stays
+  connected, unlike `transfer_ownership`. A merged principal's stored grants
+  (memberships, roles, direct shares) move with their lifecycle claims through
+  the new `move_subject_grants` grant writer, and any principal's merge now
+  re-points them; before, a stored relationship refused the merge of a record
+  that was not retained and stayed on one that was. A text column holding a
+  principal's subject reference is a merge reference when its model declares it
+  in `MergeContractMixin.merge_subject_fields` (`SubjectReference`); provenance
+  declares a statement's `asserted_by`, so the merged account's stances become
+  the kept one's. Parties folds the merged account's person into the kept
+  account's (`Person.merge_contract`), storage drops the duplicate Trash smart
+  folder (`Folder.merge_identity`) and a sign-in link stays with its account
+  (`SignInLink.merge_policies`). The merged account stays as an inactive
+  redirect with an unusable password, and frees its username and email for the
+  kept account. Protected accounts are never merged away. Migration: the user
+  table gains `merged_into`; a project runs `makemigrations iam` and migrates.
+
 - **[A merge keeps the stance a source still holds over one it withdrew](src/angee/provenance/README.md).**
   When a record merge folds two subjects' statements and one source holds a stance
   under the same key on both, `StatementManager.merge` keeps the stance the source

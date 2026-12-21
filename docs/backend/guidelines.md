@@ -1436,7 +1436,12 @@ it supports. The checklist type's addon declares its parent relation
 admission and the system fold. Models declare domain refusals and carry/retire
 hooks; pointing rows declare `MergePolicy` (an edge's `merge_policy`, a key's
 entry in `merge_policies` where its `on_delete` implies the wrong one) and their
-collision contract. `Changeset.revert` undoes a merge by replaying history, so
+collision contract. A text column storing a principal's REBAC subject reference
+(a statement's `asserted_by`) is a reference when its model names it in
+`merge_subject_fields`; an undeclared one (a changeset's actor) is history left
+on the retired principal. A merged principal's stored grants naming it as their
+subject move to the survivor with their lifecycle claims
+([`move_subject_grants`](../../src/angee/base/grants.py)). `Changeset.revert` undoes a merge by replaying history, so
 every model a revertible merge moves (`moved_references()`) keeps history,
 which `angee.E053` checks; a derived or high-volume row is `KEEP` instead, and
 its readers resolve the redirect through `MergeableQuerySet.survivor_id`,
