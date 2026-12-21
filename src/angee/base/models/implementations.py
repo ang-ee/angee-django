@@ -182,7 +182,7 @@ class ImplDefaultsMixin(models.Model):
                         pk=self.pk, **{repaired.attname: held},
                     ).update(**{repaired.attname: getattr(self, repaired.attname)})
                 if not moved:
-                    raise ValidationError({repaired.name: "Implementation selection is create-only."})
+                    raise ValidationError({repaired.name: repaired.create_only_refusal()})
             super().save(*args, **kwargs)
         loaded = dict(self._loaded_values)
         updated = None if update_fields is None else set(update_fields)
@@ -246,8 +246,10 @@ class ImplDefaultsMixin(models.Model):
         super().clean_fields(exclude)
 
     def validate_impl_keys(self, *, update_fields: Any = None) -> list[tuple[ImplClassField[Any], Any]]:
-        """Reject persisted implementation switches at the shared model boundary; return the repairs it allows.
+        """Refuse a create-only change its field refuses before anything is written; return the repairs it allows.
 
+        The rule is the field's (``ImplClassField.refuses_change``), which its own write enforces on
+        every model; checking it here first refuses the change before a config or a repair is read.
         A create-only selector whose loaded key its choices no longer name may move, once, to another
         key: the write's own check keeps that key registered, and :meth:`save` applies it only while
         the row still holds the loaded key. Once saved, the loaded key is registered again, so the
@@ -278,11 +280,11 @@ class ImplDefaultsMixin(models.Model):
                 loaded[field.attname] = stored
             if updated is not None and field.name not in updated and field.attname not in updated:
                 continue
-            if getattr(self, field.attname) != loaded[field.attname]:
-                if not field.has_key(loaded[field.attname]):
-                    repairs.append((field, loaded[field.attname]))
-                    continue
-                raise ValidationError({field.name: "Implementation selection is create-only."})
+            value, held = getattr(self, field.attname), loaded[field.attname]
+            if field.refuses_change(value, held):
+                raise ValidationError({field.name: field.create_only_refusal()})
+            if value != held:
+                repairs.append((field, held))
         return repairs
 
     @classmethod
@@ -428,7 +430,7 @@ class ImplDefaultsMixin(models.Model):
         attnames = (field.attname,) if config_field is None else (field.attname, config_field.attname)
         stored = self._stored_values(*attnames)
         if stored is None or field.has_key(stored[0]):
-            raise ValidationError({field.name: "Implementation selection is create-only."})
+            raise ValidationError({field.name: field.create_only_refusal()})
         repairs: dict[str, dict[str, Any]] = {}
         for key in field.registered_keys():
             if config_field is None:

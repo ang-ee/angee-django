@@ -10,6 +10,15 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A create-only implementation selector holds on every model.**
+  `ImplClassField(create_only=True)` owns its rule
+  (`ImplClassField.refuses_change`, enforced by its `pre_save`): a save writing
+  another key over the one its stored row holds is refused on any model that
+  declares the field, where until now only a model composing `ImplDefaultsMixin`
+  refused it and any other saved the change. The selector still moves once off a
+  key its choices no longer name. A model that does not remember its loaded keys
+  reads the held key once for each save that writes the selector. No migration.
+
 - **[A decision kind can be mailed to nobody](src/angee/decisions_messaging/README.md#who-is-mailed).**
   `ANGEE_DECISIONS_MESSAGING_AUDIENCES` accepts a third audience, `none`
   (`MailAudience.NONE`), for a kind whose questions never leave the application by

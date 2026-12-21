@@ -520,9 +520,15 @@ Use these owners instead of maintaining another contract in an addon:
   public refusal naming the column
   ([`AngeeSchema`](../../src/angee/graphql/schema.py)); the same holds for any
   choices column holding a value its choices no longer name. No "Not
-  registered" group exists yet. A
-  `create_only` selector holding such a key may move, once, to a registered
-  key: the config its implementations own is carried over
+  registered" group exists yet. A `create_only` selector is the field's own
+  rule, whichever model declares it: a save writing another key over the one
+  its stored row holds is refused
+  ([`ImplClassField.refuses_change`](../../src/angee/base/fields/implementation.py),
+  enforced by its `pre_save`, which reads the held key from the loaded row
+  where the model remembers it, else from the stored column), so a model
+  without `ImplDefaultsMixin` refuses the change too. Such a selector holding
+  a key the choices no longer name may move, once, to a registered
+  key; on an `ImplDefaultsMixin` model the config its implementations own is carried over
   ([`ImplBase.carried_config`](../../src/angee/base/implementations.py), since
   choosing a class chooses its config's shape: kept, a stored value the new
   class reads and accepts; reset to its default, a value it refuses, and every
@@ -538,8 +544,8 @@ Use these owners instead of maintaining another contract in an addon:
   update surface once: every update input carries its model's create-only
   selectors ([`create_only_selectors`](../../src/angee/base/fields/implementation.py),
   read by `hasura_model_resource`) and the resource metadata publishes them
-  (`createOnly`), so no resource or page restates one; the model's save
-  decides. Create-only therefore means: chosen on create, and once more only
+  (`createOnly`), so no resource or page restates one; the field decides on
+  the save. Create-only therefore means: chosen on create, and once more only
   while its stored key is not registered: through the API, by a person the
   create flow admits to choose it whose update of the record is allowed (the
   repair read and the update ask the same gate, below); in code, by any save,
