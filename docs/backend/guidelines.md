@@ -1664,7 +1664,12 @@ those models ([shared test graph](../../tests/models.py)).
   `angee.base.fields.SqidField` reads that prefix in `contribute_to_class`; don't
   re-declare the column. The field is NULL-safe by design, because a sqid can be
   selected through a nullable join where `django_sqids.SqidsField` crashes on a
-  NULL (REBAC `// rebac:field=` arrows run over nullable FKs).
+  NULL (REBAC `// rebac:field=` arrows run over nullable FKs). A prefix names one
+  model: base's system check `angee.E060`
+  ([`check_sqid_prefixes`](../../src/angee/base/checks.py)) refuses two installed
+  models declaring the same prefix, or one prefix beginning another, while an
+  MTI child or a proxy declaring none reads its parent's column and shares its
+  prefix.
 - **`AngeeModel` managers/querysets must keep the canon.** If a model customizes
   `objects`, its queryset class must derive from `AngeeQuerySet`; otherwise
   shared methods such as public-id lookup, actor scoping, and elevated reads drift

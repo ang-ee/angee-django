@@ -33,6 +33,15 @@ live in code docstrings.
   the new table (`manage.py makemigrations provenance`) before provisioning, and
   the provision's permission sync takes the new definition. No data step.
 
+- **A public-id prefix names one model across the installed composition.** Base's
+  system check `angee.E060` (`check_sqid_prefixes`) refuses two installed models
+  declaring the same `sqid_prefix`, or one prefix beginning another; an MTI
+  child or a proxy declaring none shares its parent's by construction. It
+  replaces the GraphQL schema build's `assert_unique_sqid_prefixes`, which judged
+  only the models a schema exposed. **Upgrade:** a host whose installed models
+  share a prefix, unexposed ones included, fails `check` and `migrate` until one
+  of them declares its own.
+
 - **An inbox navigator subclass groups people by its own memberships.** A
   subclass names, in `InboxNavigator.membership_axes`, the method that returns
   an axis's `InboxMembershipSource`: the reader's buckets, the membership rows

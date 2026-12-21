@@ -30,6 +30,7 @@ from rebac.schema.rendering import render_zed
 from rebac.schema.walker import find_permission
 
 from angee.base.fields.implementation import ImplClassField
+from angee.base.identity import public_data_id_field
 from angee.base.models.base import AngeeModel
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.parent_access import ParentAccessMixin
@@ -442,6 +443,59 @@ def check_public_origin(
             id="angee.E051",
         )
     ]
+
+
+def check_sqid_prefixes(
+    app_configs: Sequence[AppConfig] | None = None,
+    **kwargs: object,
+) -> list[checks.CheckMessage]:
+    """E060: every model's public-id prefix names that model alone.
+
+    A public id is its model's ``sqid_prefix`` and its encoded primary key
+    (``SqidMixin``), so two models sharing a prefix mint the same id for rows of
+    either, and a prefix that begins another reads the other's ids as its own.
+    Each prefix belongs to the model that owns its ``sqid`` column: an MTI child
+    or a proxy declaring none reads its concrete parent's, the same row's id,
+    and shares the prefix by construction. The models judged together are every
+    installed one, or the selected apps' with ``app_configs``, as Django's own
+    ``db_table`` check (``models.E028``) judges them.
+    """
+
+    del kwargs
+    selected = (
+        apps.get_models() if app_configs is None
+        else [model for config in app_configs for model in config.get_models()]
+    )
+    owners: dict[str, dict[str, type[models.Model]]] = {}
+    for model in selected:
+        field = public_data_id_field(model)
+        if field is not None and field.prefix:
+            owners.setdefault(field.prefix, {})[field.model._meta.label] = field.model
+    declared = {prefix: [named[label] for label in sorted(named)] for prefix, named in sorted(owners.items())}
+
+    def labels(prefix: str) -> str:
+        return ", ".join(model._meta.label for model in declared[prefix])
+
+    errors: list[checks.CheckMessage] = []
+    for prefix, models_ in declared.items():
+        if len(models_) > 1:
+            errors.append(checks.Error(
+                f"Sqid prefix {prefix!r} is declared by {labels(prefix)}.",
+                hint="Give each model its own sqid_prefix: a public id names one model.",
+                obj=models_[-1],
+                id="angee.E060",
+            ))
+        errors.extend(
+            checks.Error(
+                f"Sqid prefix {prefix!r} ({labels(prefix)}) begins {longer!r} ({labels(longer)}).",
+                hint="Give each model a sqid_prefix no other prefix begins: a public id names one model.",
+                obj=declared[longer][-1],
+                id="angee.E060",
+            )
+            for longer in declared
+            if longer != prefix and longer.startswith(prefix)
+        )
+    return errors
 
 
 def stored_rows_current(alias: str, *read: type[models.Model]) -> bool:
