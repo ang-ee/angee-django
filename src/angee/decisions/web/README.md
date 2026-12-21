@@ -4,8 +4,8 @@
 alternatives and their changes. One alternative uses radio buttons; a proposal
 with `multiple` uses checkboxes. The card submits chosen keys and the observed
 revision and `values={record_public_id: {field: value}}` through the decision mutation.
-A closed card names the reviewer, answer time, selected alternatives and supplied
-values from `verdict_values`.
+A closed card names the reviewer, answer time, selected alternatives, supplied
+values from `verdict_values` and selected item counts from `verdict_items`.
 On a successful Decide, a readable returned answer updates its exact query
 cache entry, so the card closes before related reads finish. An unreadable
 answer leaves Confirm locked at the submitted revision until the card receives
@@ -39,4 +39,13 @@ create. `choose.filter` optionally supplies a Hasura condition, such as
 saves immediately and selects the new public id. Many-to-many answers use lists
 of related public ids; an empty list clears the relation. Confirm requires a supplied
 value for every selected `choose` field; field metadata owns null/blank validity. Changing
-the revision clears both keys and values. Decisions supplies no separate answer form.
+the revision clears keys, values and selected items. Decisions supplies no separate answer form.
+
+An alternative that offers `items` says how many; once chosen, its items follow the
+alternatives as a group of checkboxes with a "Select all" box, and the card submits
+`items={alternative_key: [item_key, ...]}` in authored order, an empty list when none
+is selected. A record item reads as its record's link, a typed item as its label. An
+item the reader may not read arrives as its key alone (`Decision.proposal_for`): the card
+shows it as an item they cannot see, and its checkbox stays disabled with the reason.
+A closed card names how many items each chosen alternative kept, and the decision's
+page lists them with the selected ones marked.

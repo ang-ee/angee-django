@@ -89,7 +89,7 @@ def test_many_to_many_proposals_replace_or_clear_after_the_scalar_save(many_to_m
     links = Mock()
     links.with_actor.return_value.all.return_value = [SimpleNamespace(record_public_id=line.public_id, record=line)]
     decision = SimpleNamespace(is_open=False, verdict=["apply"], proposal=proposal.model_dump(mode="json"),
-                               verdict_values=values, records=links)
+                               verdict_values=values, verdict_items=None, records=links)
     ctx = Mock()
 
     def relation_changed(sender, instance, action, **kwargs):
@@ -164,7 +164,7 @@ def test_many_to_many_is_not_written_when_scalar_full_clean_fails(many_to_many):
     links = Mock()
     links.with_actor.return_value.all.return_value = [SimpleNamespace(record_public_id=line.public_id, record=line)]
     decision = SimpleNamespace(is_open=False, verdict=["apply"], proposal=proposal.model_dump(mode="json"),
-                               verdict_values={}, records=links)
+                               verdict_values={}, verdict_items=None, records=links)
     ctx = Mock()
     with pytest.raises(ValidationError, match="label"):
         apply_proposals(decision, actor=actor, ctx=ctx)

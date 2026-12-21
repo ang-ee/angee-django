@@ -8,7 +8,8 @@ import {
 
 import { useDecisionsT } from "./i18n";
 
-const ReferenceSchema = v.strictObject({
+/** `DecisionRecordReference`: a record's public identity, its stored label and its record-view navigation. */
+export const ReferenceSchema = v.strictObject({
   model: v.string(),
   id: v.string(),
   pointer: v.optional(v.string(), ""),
