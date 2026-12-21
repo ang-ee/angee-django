@@ -1,0 +1,32 @@
+{
+  "name": "@angee-example/notes-host",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@angee/app": "workspace:*",
+    "@angee/iam": "workspace:*",
+    "@angee/metadata": "workspace:*",
+    "@angee/refine": "workspace:*",
+    "@angee/ui": "workspace:*",
+    "@graphql-typed-document-node/core": "^3.2.0",
+    "@tanstack/react-router": "^1.170.41",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7",
+    "@angee-example/notes-web": "workspace:*"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^6.0.2",
+    "tailwindcss": "^4.0.0",
+    "typescript": "^6.0.3",
+    "vite": "^8.0.14"
+  }
+}

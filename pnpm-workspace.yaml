@@ -3,6 +3,8 @@ packages:
   - "src/angee/*/web"
   - "examples/src/*/*/web"
   - "examples/e2e"
+  - "examples/project/web"
+  - "!**/*.old/web"
 allowBuilds:
   esbuild: true
   "@tailwindcss/oxide": true
