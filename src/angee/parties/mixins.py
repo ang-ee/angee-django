@@ -40,7 +40,12 @@ class PartyAspectMixin(StatementsMixin):
 
 
 class MembershipDecisionMixin(TimestampMixin):
-    """Plain roster decisions, independent of assertion provenance."""
+    """Plain roster decisions, independent of assertion provenance.
+
+    A row starts undecided: a suggestion waits there for a person to confirm or
+    dismiss it. A person's own add is already their decision, so the composing
+    model's manager stores it confirmed (its ``add_confirmed``).
+    """
 
     confidence = models.FloatField(default=1.0, validators=(MinValueValidator(0), MaxValueValidator(1)))
     is_confirmed = models.BooleanField(default=False)

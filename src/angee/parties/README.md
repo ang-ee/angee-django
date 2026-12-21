@@ -675,7 +675,9 @@ handle statements below the Party's review threshold remain pending review.
 Review and Identity read through the Party, with independent Handle and evidence
 gates. Once asserted, subjects leave active use only through trash;
 retained statements protect their subjects and Handle evidence from deletion.
-Circle and spaces memberships keep plain acceptance/rejection decisions.
+Circle and spaces memberships keep plain acceptance/rejection decisions. A
+suggested membership starts undecided; a person's own add is their decision
+and is stored confirmed (`add_confirmed` on the membership's manager).
 
 The interim policy shares a canonical Party through `viewer`, `commenter`,
 `editor` and `manager`, gated by `share`. Person and Organization rows follow

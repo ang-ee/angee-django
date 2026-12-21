@@ -23,6 +23,7 @@ from angee.iam.testing import create_platform_admin as _platform_admin
 
 Address = apps.get_model("parties", "Address")
 Circle = apps.get_model("parties", "Circle")
+CircleMember = apps.get_model("parties", "CircleMember")
 Directory = apps.get_model("parties", "Directory")
 Handle = apps.get_model("parties", "Handle")
 Organization = apps.get_model("parties", "Organization")
@@ -819,6 +820,55 @@ def test_circle_console_insert_establishes_private_creator_access(
     assert created["name"] == "Friends"
     assert readable == {"id": created["id"], "name": "Friends", "description": ""}
     assert updated == {"id": created["id"], "description": "Creator write"}
+
+
+def test_a_persons_circle_add_is_their_decision_and_a_suggestion_waits_for_one(db: None) -> None:
+    """The insert stores a person's add confirmed, in the confirmed-only reads at once.
+
+    A suggester's row stays out of those reads until a person decides it; adding
+    the same pair is that decision, and it keeps the suggester's confidence.
+    """
+
+    del db
+    owner = User.objects.create_user(audience="member", username="circle-decider")
+    with system_context(reason="test circle suggestion"):
+        circle = Circle._base_manager.create(name="Friends", created_by=owner)
+        added, suggested = (
+            Person._base_manager.create(display_name=name, created_by=owner) for name in ("Ada", "Bob")
+        )
+        suggestion = CircleMember._base_manager.create(
+            circle=circle, party=suggested, confidence=0.4, created_by=owner,
+        )
+    schema = _schema("console")
+
+    def add(party: Any) -> dict[str, Any]:
+        return _data(execute_schema(
+            schema,
+            """
+            mutation AddCircleMember($circle: ID!, $party: ID!) {
+              insert_circle_members_one(object: {circle: $circle, party: $party}) {
+                id is_confirmed is_dismissed confidence
+              }
+            }
+            """,
+            {"circle": str(circle.sqid), "party": str(party.sqid)},
+            user=owner,
+        ))["insert_circle_members_one"]
+
+    def confirmed_members() -> set[Any]:
+        with actor_context(owner):
+            return set(Party.objects.in_circle(circle, confirmed_only=True).values_list("pk", flat=True))
+
+    assert add(added) | {"id": None} == {
+        "id": None, "is_confirmed": True, "is_dismissed": False, "confidence": 1.0,
+    }
+    assert confirmed_members() == {added.pk}
+
+    assert add(suggested) == {
+        "id": str(suggestion.sqid), "is_confirmed": True, "is_dismissed": False, "confidence": 0.4,
+    }
+    assert confirmed_members() == {added.pk, suggested.pk}
+    assert CircleMember._base_manager.filter(circle=circle).count() == 2
 
 
 def _schema(name: str) -> Any:

@@ -10,6 +10,18 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[A person's own circle add is stored confirmed](src/angee/parties/README.md).**
+  The `insert_circle_members_one` insert, which the console's add and the MCP
+  `add_to_circle` tool run, stored a hand-added membership undecided, so the
+  confirmed-only reads (the inbox circle filter, the Nexus circle timeline,
+  `Party.objects.in_circle(confirmed_only=True)`) left it out.
+  `CircleMemberManager.add_confirmed` now owns the person's add, as
+  `MembershipManager.add_confirmed` does for spaces: a new pair is stored
+  confirmed, and a pair a suggestion or a dismissal already holds is confirmed,
+  keeping the suggester's confidence. A suggester's row stays undecided until a
+  person confirms it. No migration: a membership added by hand before this change
+  stays undecided until it is confirmed or added again.
+
 - **[A decision kind can be mailed to nobody](src/angee/decisions_messaging/README.md#who-is-mailed).**
   `ANGEE_DECISIONS_MESSAGING_AUDIENCES` accepts a third audience, `none`
   (`MailAudience.NONE`), for a kind whose questions never leave the application by

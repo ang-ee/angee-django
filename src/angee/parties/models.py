@@ -76,6 +76,7 @@ from angee.parties.fields import CountryCodeField, LanguageCodesField
 from angee.parties.managers import (
     VISIBLE_CIRCLE_MEMBERS,
     CircleManager,
+    CircleMemberManager,
     DirectoryManager,
     FolderManager,
     HandleManager,
@@ -2234,9 +2235,12 @@ class CircleMember(MembershipDecisionMixin, AuditMixin, HistoryMixin, AngeeDataM
 
     Membership is a plain decision row so a suggester (community detection, an
     org-domain rule, an LLM) can propose a weak membership for review instead of
-    silently filing people; a human decision records acceptance at full confidence.
-    One row per ``(circle, party)`` — re-suggesting an existing membership updates
-    the row rather than duplicating it.
+    silently filing people: its row starts undecided until a person confirms or
+    dismisses it, which keeps the suggester's confidence. A person's own add is
+    already their decision and is stored confirmed
+    (:meth:`~angee.parties.managers.CircleMemberManager.add_confirmed`). One row
+    per ``(circle, party)`` — re-suggesting an existing membership updates the
+    row rather than duplicating it.
     """
 
     sqid_prefix = "cme_"
@@ -2251,6 +2255,8 @@ class CircleMember(MembershipDecisionMixin, AuditMixin, HistoryMixin, AngeeDataM
         on_delete=models.CASCADE,
         related_name="circle_members",
     )
+
+    objects = CircleMemberManager()
 
     class Meta:
         """Django model options for the circle-membership source model."""

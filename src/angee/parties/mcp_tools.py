@@ -121,8 +121,9 @@ def register(server: FastMCP) -> None:
                 name="add_to_circle",
                 fields=_CIRCLE_MEMBERSHIP,
                 flatten="object",
-                description="Add a party to a circle using circle=cir_ sqid and party=pty_ sqid. Returns "
-                "the new cme_ membership sqid.",
+                description="Add a party to a circle using circle=cir_ sqid and party=pty_ sqid. The add is "
+                "the person's decision and is stored confirmed, also over an earlier suggestion. Returns the "
+                "cme_ membership sqid.",
             ),
             GraphQLTool(
                 operation="delete_circle_members_by_pk",

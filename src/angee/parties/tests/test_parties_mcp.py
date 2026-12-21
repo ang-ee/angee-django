@@ -12,10 +12,19 @@ import importlib
 from typing import Any
 
 import pytest
+from django.apps import apps
+from django.contrib.auth import get_user_model
 from fastmcp import FastMCP
+from rebac import system_context
 
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
+from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+
+Circle = apps.get_model("parties", "Circle")
+CircleMember = apps.get_model("parties", "CircleMember")
+Person = apps.get_model("parties", "Person")
+User = get_user_model()
 
 parties_schema = importlib.import_module("angee.parties.schema")
 parties_mcp_tools = importlib.import_module("angee.parties.mcp_tools")
@@ -44,3 +53,26 @@ def test_every_parties_tool_compiles_and_no_agent_merges_certain_pairs() -> None
 
     assert "merge_parties" in tools
     assert not {"merge_certain_same_as_pairs", "merge_duplicates"} & set(tools)
+
+
+@pytest.mark.usefixtures("parties_discovery")
+def test_add_to_circle_is_the_persons_add_and_stores_it_confirmed(db: None) -> None:
+    """The agent's tool runs the console's insert: the same verb, the same confirmed membership."""
+
+    del db
+    owner = User.objects.create_user(audience="member", username="circle-tool-owner")
+    with system_context(reason="test circle tool"):
+        circle = Circle._base_manager.create(name="Friends", created_by=owner)
+        party = Person._base_manager.create(display_name="Ada", created_by=owner)
+    tool = _registered_tools()["add_to_circle"]
+
+    added = result_data(execute_schema(
+        GraphQLSchemas.from_discovery().build("public"),
+        tool.document,
+        tool._variables({"circle": str(circle.sqid), "party": str(party.sqid)}),
+        user=owner,
+    ))["insert_circle_members_one"]
+
+    member = CircleMember._base_manager.get(circle=circle, party=party)
+    assert added["id"] == str(member.sqid)
+    assert (member.is_confirmed, member.is_dismissed, member.confidence) == (True, False, 1.0)

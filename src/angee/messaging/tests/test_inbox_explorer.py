@@ -213,6 +213,36 @@ def test_circle_groups_deduplicate_confirmed_subtrees_and_keep_empty_circles():
         assert navigator.scoped(navigator.messages, circle=str(root.sqid)).count() == 1
 
 
+def test_a_persons_circle_add_filters_the_inbox_at_once_and_a_suggestion_once_confirmed():
+    owner = User.objects.create_user(audience="member", username="explorer-circle-decisions")
+    Circle = apps.get_model("parties", "Circle")
+    CircleMember = apps.get_model("parties", "CircleMember")
+    channel = make_integration(owner.username, model=Channel, owner=owner)
+    with system_context(reason="seed circle decisions"):
+        circle = Circle.objects.create(created_by=owner, name="Friends")
+        added, suggested = (Party._base_manager.create(created_by=owner, display_name=name) for name in ("Ada", "Bob"))
+        for party in (added, suggested):
+            handle = Handle._base_manager.create(
+                created_by=owner, platform="email", value=f"decision{party.pk}@example.com",
+                party=party, party_link_confirmed=True,
+            )
+            Message._base_manager.create(
+                channel=channel, created_by=owner, sender=handle, direction="inbound", status="synced", sent_at=T0,
+            )
+        suggestion = CircleMember._base_manager.create(created_by=owner, circle=circle, party=suggested, confidence=0.4)
+
+    def senders() -> set[int]:
+        navigator = InboxNavigator(Message.objects.all(), InboxCoverage(), InboxNavigatorOptions())
+        rows = navigator.scoped(navigator.messages, circle=str(circle.sqid))
+        return set(rows.values_list("sender__party_id", flat=True))
+
+    with actor_context(owner):
+        CircleMember.objects.add_confirmed(circle=circle, party=added)
+        assert senders() == {added.pk}
+        CircleMember.objects.get(pk=suggestion.pk).confirm()
+        assert senders() == {added.pk, suggested.pk}
+
+
 class SpacesInboxNavigator(InboxNavigator):
     """Another addon's own grouping, as an axis and a tree lens, from one declared source."""
 

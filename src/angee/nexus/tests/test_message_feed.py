@@ -313,6 +313,46 @@ def test_nexus_circle_membership_is_rechecked_for_every_timeline_page() -> None:
 
 
 @override_settings(ANGEE_TIMELINE_KINDS=["angee.nexus.timeline.timeline_kinds"])
+def test_a_persons_circle_add_joins_the_circle_timeline_and_a_suggestion_waits_for_confirmation() -> None:
+    owner = User.objects.create_user(audience="member", username="feed-circle-decisions")
+    _, rows = _messages(owner)
+    with system_context(reason="fixtures.load"):
+        circle = Circle._base_manager.create(name="Decided circle", created_by=owner)
+        added, suggested = (
+            Party._base_manager.create(display_name=name, created_by=owner) for name in ("Added", "Suggested")
+        )
+        for party, addressed in ((added, rows[:2]), (suggested, rows[2:])):
+            handle = Handle._base_manager.create(
+                platform="email", value=f"decided-{party.pk}@example.com", party=party, created_by=owner,
+            )
+            for row in addressed:
+                Recipient._base_manager.create(message=row, handle=handle, role="to", created_by=owner)
+        suggestion = CircleMember._base_manager.create(
+            circle=circle, party=suggested, confidence=0.4, created_by=owner,
+        )
+
+    def circle_count() -> int:
+        return _correspondence_page(owner, circle)["kinds"][0]["count"]
+
+    assert circle_count() == 0
+    result = execute_schema(
+        _schema(),
+        """
+        mutation AddCircleMember($circle: ID!, $party: ID!) {
+          insert_circle_members_one(object: {circle: $circle, party: $party}) { is_confirmed }
+        }
+        """,
+        {"circle": str(circle.sqid), "party": str(added.sqid)},
+        request=graphql_request(owner),
+    )
+    assert result_data(result)["insert_circle_members_one"] == {"is_confirmed": True}
+    assert circle_count() == 2
+    with actor_context(owner):
+        CircleMember.objects.get(pk=suggestion.pk).confirm()
+    assert circle_count() == 5
+
+
+@override_settings(ANGEE_TIMELINE_KINDS=["angee.nexus.timeline.timeline_kinds"])
 def test_nexus_timeline_preserves_message_visibility_and_current_party_links() -> None:
     owner = User.objects.create_user(audience="member", username="feed-party-edges")
     other = User.objects.create_user(audience="member", username="feed-party-edges-other")

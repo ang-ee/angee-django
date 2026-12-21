@@ -114,7 +114,17 @@ if TYPE_CHECKING:
     from angee.integrate.models import RecordLink
     from angee.parties.connections import ParsedConnection
     from angee.parties.mixins import PartyStatementMixin
-    from angee.parties.models import Circle, Directory, Folder, Handle, Organization, Party, Person, Relationship
+    from angee.parties.models import (
+        Circle,
+        CircleMember,
+        Directory,
+        Folder,
+        Handle,
+        Organization,
+        Party,
+        Person,
+        Relationship,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -242,6 +252,32 @@ _CircleManagerBase = AngeeHistoryManager.from_queryset(CircleQuerySet)
 
 class CircleManager[CircleT: Circle](_CircleManagerBase[CircleT]):
     """Keep a stable import identity for circle subtree managers."""
+
+
+class CircleMemberManager[CircleMemberT: CircleMember](AngeeHistoryManager[CircleMemberT]):
+    """Own the person's add, the one membership write that is born decided."""
+
+    def add_confirmed(self, **pair: Any) -> CircleMemberT:
+        """Add a party to a circle as the acting person's decision, stored confirmed.
+
+        ``pair`` names the circle and the party, as instances or ``_id`` values.
+        Naming the pair is the person's decision, so the row joins the
+        confirmed-only reads at once. Re-adding a pair a suggestion or a
+        dismissal already holds confirms that row instead of competing with its
+        unique key. A suggester (a rule, community detection, an LLM) creates
+        its row through the plain manager instead, undecided at its own
+        confidence, for a person to confirm or dismiss.
+        """
+
+        with transaction.atomic():
+            member = self.get_queryset().lock_if_supported().filter(**pair).first()
+            if member is None:
+                member = self.model(**pair, is_confirmed=True)
+                member.full_clean()
+                member.save()
+            elif not member.is_confirmed:
+                member.confirm()
+            return member
 
 
 class _HandleSenderName(TypedDict):

@@ -39,6 +39,7 @@ from angee.iam.identity import user_public_id
 from angee.integrate.schema import BridgeTypeMixin
 from angee.parties.managers import DisplayAvatarPrefetches, DuplicateMergeOutcome
 from angee.parties.models import Circle as CircleModel
+from angee.parties.models import CircleMember as CircleMemberModel
 from angee.parties.models import Party as PartyModel
 from angee.parties.models import RelationshipKind as RelationshipKindModel
 from angee.storage.schema import FileType
@@ -1060,6 +1061,18 @@ _CIRCLE_RESOURCE = hasura_model_resource(
     write_backend=AngeeHasuraWriteBackend(Circle, public_id_fields=("parent",)),
     get_queryset=lambda info: Circle.objects.all().with_member_counts(),
 )
+
+
+class CircleMemberWriteBackend(AngeeHasuraWriteBackend):
+    """A person's insert is their own add, which the manager stores confirmed."""
+
+    model: type[CircleMemberModel]
+
+    def _create_decided(self, info: strawberry.Info, values: dict[str, Any]) -> Any:
+        del info
+        return self.model.objects.add_confirmed(**values)
+
+
 _CIRCLE_MEMBER_RESOURCE = hasura_model_resource(
     CircleMemberType,
     model=CircleMember,
@@ -1068,15 +1081,15 @@ _CIRCLE_MEMBER_RESOURCE = hasura_model_resource(
     sortable=["circle", "confidence", "created_at"],
     aggregatable=["id"],
     groupable=["circle", "circle__name", "party", "party__display_name"],
-    # A human names the membership pair; its score and decision flags are
-    # server-owned.
+    # A person names the membership pair, which is their decision; its score
+    # and decision flags are server-owned.
     insertable=["circle", "party"],
     update=False,
     field_id_decode={
         "circle": public_pk_decoder(Circle),
         "party": public_pk_decoder(Party),
     },
-    write_backend=AngeeHasuraWriteBackend(CircleMember, public_id_fields=("circle", "party")),
+    write_backend=CircleMemberWriteBackend(CircleMember, public_id_fields=("circle", "party")),
 )
 _RELATIONSHIP_KIND_RESOURCE = hasura_model_resource(
     RelationshipKindType,
