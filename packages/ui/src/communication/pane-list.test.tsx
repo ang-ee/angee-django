@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options {"settings":{"navigation":{"disableMainFrameNavigation":true,"disableChildPageNavigation":true}}}
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { MouseEvent } from "react";
 import { expect, test, vi } from "vitest";
 
 import { InAppLinkProvider } from "../lib/in-app-link";
-import { PaneRow, PaneRowsSkeleton } from "./pane-list";
+import { PaneLabel, PaneLabelAction, PaneRow, PaneRows, PaneRowsSkeleton } from "./pane-list";
 
 test.each([false, true])("href rows compose native navigation and preload, with a leading control: %s", (leading) => {
   vi.useFakeTimers();
@@ -94,6 +94,38 @@ test("primary hints do not displace row text and secondary controls stay indepen
   expect(related).toHaveBeenCalledOnce();
   expect(open).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "3 uses" }).parentElement?.className).not.toContain("opacity-0");
+});
+
+test("a named row is a group holding its control and verb; unnamed rows add no role", () => {
+  const open = vi.fn(), details = vi.fn();
+  render(<>
+    <PaneRow aria-label="Conversation: Ada" title="Ada" onOpen={open} verb={<button onClick={details}>Details</button>} />
+    <PaneRow title="Grace" onOpen={open} />
+    <PaneRow aria-label="" title="Linus" onOpen={open} />
+  </>);
+  const row = screen.getByRole("group", { name: "Conversation: Ada" });
+  // The row's control keeps the name its content gives it.
+  fireEvent.click(within(row).getByRole("button", { name: "Ada" }));
+  expect(open).toHaveBeenCalledOnce();
+  fireEvent.click(within(row).getByRole("button", { name: "Details" }));
+  expect(details).toHaveBeenCalledOnce();
+  // Without a name, or with an empty one, a row stays a plain row.
+  expect(screen.getAllByRole("group")).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Linus" }).parentElement?.hasAttribute("aria-label")).toBe(false);
+});
+
+test("a named label is found as its list item; its text and verb are unchanged", () => {
+  render(<PaneRows>
+    <PaneLabel aria-label="Files group" count={2} action={<PaneLabelAction icon="upload">Upload</PaneLabelAction>}>Files</PaneLabel>
+    <PaneLabel aria-label="">Today</PaneLabel>
+    <PaneLabel>Yesterday</PaneLabel>
+  </PaneRows>);
+  const files = screen.getByRole("listitem", { name: "Files group" });
+  expect(files.textContent).toContain("Files");
+  within(files).getByRole("button", { name: "Upload" });
+  for (const text of ["Today", "Yesterday"]) {
+    expect(screen.getByText(text).closest("li")?.hasAttribute("aria-label")).toBe(false);
+  }
 });
 
 test("outbound rows preserve native new-tab navigation", () => {
