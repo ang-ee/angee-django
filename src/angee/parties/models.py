@@ -41,6 +41,7 @@ from phonenumbers import (
     is_possible_number,
     is_valid_number,
     parse,
+    region_code_for_number,
 )
 from rebac import (
     PermissionDenied,
@@ -1273,6 +1274,49 @@ class Handle(
         return cls.reads_as_phone(platform, key) and not key.startswith("+")
 
     @classmethod
+    def national_readings(cls, platform: str, value: str, regions: Iterable[str]) -> frozenset[str]:
+        """The E.164 numbers ``value`` names when dialled in each of ``regions``: a national-format number's candidates.
+
+        The phone rule reads a number only with its country code
+        (:meth:`normalize_value`), so a number written without its ``+``, as it is
+        dialled at home (``020 7946 0958``) or as bare international digits
+        (``442079460958``, which a region whose calling code they start with reads
+        too), keeps its fallback digits (:meth:`is_fallback_key`).
+        Each region (ISO 3166 alpha-2) reads such a value as libphonenumber parses
+        a number dialled there, and only a possible, valid number is a reading. A
+        value the phone rule reads, or one written with ``+``, has none: its country
+        is its own. Several readings mean the value alone does not say which number
+        it is.
+        """
+
+        if "+" in value or not cls.is_fallback_key(platform, cls.normalize_value(platform, value)):
+            return frozenset()
+        readings: set[str] = set()
+        for region in regions:
+            try:
+                number = parse(value, region)
+            except NumberParseException:
+                continue
+            if is_possible_number(number) and is_valid_number(number):
+                readings.add(format_number(number, PhoneNumberFormat.E164))
+        return frozenset(readings)
+
+    @staticmethod
+    def phone_region(key: str) -> str:
+        """The region (ISO 3166 alpha-2) whose numbering plan an E.164 key is a number of, or ``""``.
+
+        ``""`` for a key that is no number and for a non-geographic one (a
+        satellite or international freephone number), which no national dialling
+        reaches.
+        """
+
+        try:
+            region = region_code_for_number(parse(key, None))
+        except NumberParseException:
+            return ""
+        return region if region and len(region) == 2 else ""
+
+    @classmethod
     def reads_as_phone(cls, platform: str, value: str) -> bool:
         """Whether the phone rule reads this value: a number on a platform that carries one.
 
@@ -1306,6 +1350,18 @@ class Handle(
         if platform in cls.PHONE_ADDRESS_PLATFORMS and key.startswith("+"):
             return "phone_number"
         return platform
+
+    @classmethod
+    def fallback_key_filter(cls, prefix: str = "") -> models.Q:
+        """:meth:`is_fallback_key` as a filter over the handle at ``prefix``: the phone rule's unread digits."""
+
+        return models.Q(**{
+            f"{prefix}platform__in": [
+                platform for platform in cls.PHONE_ADDRESS_PLATFORMS if platform not in cls.NUMBER_SHAPED_PLATFORMS
+            ],
+        }) & ~models.Q(**{f"{prefix}normalized_value__contains": "@"}) & ~models.Q(
+            **{f"{prefix}normalized_value__startswith": "+"}
+        )
 
     @classmethod
     def address_family_expression(cls, prefix: str = "") -> models.Case:

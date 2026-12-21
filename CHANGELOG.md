@@ -10,6 +10,42 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[A national-format phone number is suggested for the international one it can be](src/angee/parties/README.md).**
+  A contact card's number stored without its `+` (as dialled at home, or as bare
+  international digits) never met the same person's WhatsApp, iMessage or Signal
+  account, because its key is the phone rule's fallback digits. `reconcile_suggestions`
+  (the scheduled `parties.refresh_handle_suggestions`) now reads each such number in
+  every region of its creator's international numbers (`Handle.national_readings`,
+  `Handle.phone_region`); when exactly one reading is a number the creator has a
+  handle of, the party holding either side is suggested for the unresolved handles on
+  the other side by the new `parties.national_number` rule at `0.3`, below review
+  confidence, so a person accepts or dismisses it on the Review page. No default
+  country is assumed, readings matching several of the creator's numbers suggest
+  nothing, nothing is linked silently, resolved handles are left alone, and
+  unsupported suggestions are withdrawn on the next run. `Handle.fallback_key_filter`
+  is the phone rule's fallback test in SQL. `HandleQuerySet.held_in_partition` is the
+  partition the twin, national-number and display-name suggesters read; the
+  display-name pass no longer offers a trashed or merged-away party, and withdraws
+  such suggestions on its next run. **Upgrade:** provisioning loads the new install
+  rule; no migration.
+
+- **[A decision can ask which of a set of records or typed items to keep](src/angee/decisions/README.md).**
+  An `Alternative` may offer `items`, each an `OfferedItem`: a record (`record`), or a
+  typed item its asker names (`type`, `label`), with `evidence` naming the records a
+  typed item is drawn from. Asking admits every record an item names for the asker and
+  every participant. `decision.decide(..., items={"<alternative>": ["<item>", ...]})`
+  (GraphQL `decide(items:)`) answers each chosen alternative that offers items with any
+  subset, and the verdict keeps it in authored order as `verdict_items`;
+  `DecisionProposal.choose(..., items=decision.verdict_items)` returns the chosen
+  alternatives offering only their selected items. A reader is shown an item they may
+  not read as its key alone and cannot select it: the GraphQL `proposal` field is now
+  `Decision.proposal_for(reader)`, read for a list in one batch. The decision card
+  renders a chosen alternative's items as a multi-select. Proposals without items
+  store, compare and read as before. **Upgrade:** hosts that review their own
+  migration history author the new nullable `verdict_items` column and the widened
+  `decisions_verdict_consistent` constraint (`manage.py makemigrations decisions`)
+  before provisioning. No data step.
+
 - `angee.nexus`, `angee.parties`, `angee.messaging`, `angee.spaces`: **Removed:
   the nexus addon and parties' circles.** Classifying people and conversations
   (who belongs to which group, how strong a tie is, the inbox's explorer over

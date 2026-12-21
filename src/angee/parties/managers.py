@@ -238,17 +238,26 @@ class HandleQuerySet[HandleT: Handle](MergeableQuerySet[HandleT], AngeeHistoryQu
         """
 
         return (
-            self.canonical()
+            self.held_in_partition(created_by_id)
             .alias(_address_family=self.model.address_family_expression())
-            .filter(
-                _address_family=family,
-                normalized_value=key,
-                created_by_id=created_by_id,
-                party__owner_id=created_by_id,
-                party__is_trashed=False,
-                party__merged_into__isnull=True,
-            )
+            .filter(_address_family=family, normalized_value=key)
             .exclude(pk=exclude_pk)
+        )
+
+    def held_in_partition(self, created_by_id: Any) -> Self:
+        """Return the canonical handles ``created_by_id`` created, resolved to a live party that user owns.
+
+        The suggesters' partition: a handle's party is evidence for its creator's
+        other handles only while that user owns the party and it is neither
+        trashed nor merged away (a handle keeps pointing at a trashed party until
+        it is restored).
+        """
+
+        return self.canonical().filter(
+            created_by_id=created_by_id,
+            party__owner_id=created_by_id,
+            party__is_trashed=False,
+            party__merged_into__isnull=True,
         )
 
     def at_domain(self, domain: str) -> Self:
@@ -2744,10 +2753,12 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
     def reconcile_suggestions(self, *, shared: Collection[Any] | None = None) -> int:
         """Reconcile the evidence-backed suggestions with every registered evidence provider.
 
-        Twin and display-name evidence are parties' own: the ``normalized_twin``
-        rule states the twins' parties for unresolved handles it has not yet judged
-        (:meth:`_reconcile_twins`), which reaches the addresses imported history
-        brought in without asking.
+        Twin, national-number and display-name evidence are parties' own: the
+        ``normalized_twin`` rule states the twins' parties for unresolved handles it
+        has not yet judged (:meth:`_reconcile_twins`), which reaches the addresses
+        imported history brought in without asking, and the ``national_number`` rule
+        suggests, for review only, the parties of the international numbers a
+        national-format one may be (:meth:`_reconcile_national_numbers`).
         Downstream addons contribute the rest as dotted callables, so parties reads
         no other addon's models:
 
@@ -2767,6 +2778,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
 
         with system_context(reason="parties.reconcile_suggestions"):
             changed = self._reconcile_twins()
+            changed += self._reconcile_national_numbers()
             changed += self._reconcile_display_names(
                 self.shared_sender_ids() if shared is None else frozenset(shared)
             )
@@ -2969,13 +2981,9 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                 .select_related("party")
                 .order_by("sqid")
             )
-            # The durable-pair check reads once per owner, not once per pair:
-            # steady state re-proposes tens of thousands of existing links, and a
-            # get_or_create probe for each is the pass's dominant cost.
-            existing_pairs = set(
-                self.handle_statements()
-                .filter(status=self.handle_statements().model.StatementStatus.ASSERTED, handle__created_by_id=owner_id)
-                .values_list("subject_id", "handle_id")
+            existing_pairs = self._asserted_pairs(owner_id)
+            held = set(
+                handle_model.objects.held_in_partition(owner_id).exclude(display_name="").values_list("pk", flat=True)
             )
             pools: defaultdict[str, list[Any]] = defaultdict(list)
             for handle in handles:
@@ -2990,8 +2998,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                 seen_parties: set[Any] = set()
                 for candidate in pools.get(normalized_name, ()):
                     if (
-                        candidate.party_id is None
-                        or candidate.party.owner_id != owner_id
+                        candidate.pk not in held
                         or handle_model.normalize_display_name(candidate.party.display_name) != normalized_name
                         or candidate.platform == handle.platform
                         or candidate.party_id in seen_parties
@@ -3010,6 +3017,97 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                         evidence=[candidate],
                     )
         return created + self._withdraw_unsupported("display_name", supported, ("subject_id", "handle_id"))
+
+    def _reconcile_national_numbers(self) -> int:
+        """Reconcile review-only suggestions between national-format numbers and the international ones they may be.
+
+        An address book often stores a number without its ``+``, as it is dialled
+        at home or as bare international digits, so its key is the phone rule's fallback digits and never
+        meets the same person's WhatsApp, iMessage or Signal account
+        (``Handle.is_fallback_key``). No country is assumed: each such handle is
+        read in every region of its creator's international numbers
+        (``Handle.national_readings``, ``Handle.phone_region``), the only regions in
+        which a reading can be a number the creator has a handle of, and it is
+        evidence only when exactly one reading is, held by a party or not. Several
+        such readings say nothing about which number it is, so the handle is left
+        alone.
+
+        Across that one match, each live party in the creator's partition
+        (``HandleQuerySet.held_in_partition``) holding one side is suggested at
+        ``0.3`` for each unresolved handle on the other side, by the
+        ``national_number`` rule citing the side that carries the party. It stays
+        below ``Party.REVIEW_CONFIDENCE``, so a person accepts or dismisses every
+        one; nothing is linked silently. As for twins, a handle already resolved
+        is left as it is: two parties holding the two sides are no same-person
+        pair (the same-person links compare one platform's addresses). A pair any
+        statement already asserts, a dismissal included, is never stated again;
+        a suggestion its readings no longer support is withdrawn, so every run
+        reads every creator's numbers. Returns the suggestions created plus those
+        withdrawn.
+        """
+
+        handle_model = apps.get_model("parties", "Handle")
+        numbers = (
+            handle_model.objects.canonical()
+            .filter(created_by__isnull=False)
+            .exclude(normalized_value="")
+            .alias(_address_family=handle_model.address_family_expression())
+        )
+        national = numbers.filter(handle_model.fallback_key_filter()).exclude(value__contains="+")
+        supported: set[tuple[Any, Any]] = set()
+        created = 0
+        # Clear the default ordering: its columns would join the DISTINCT (see the display-name pass).
+        for owner_id in national.values_list("created_by_id", flat=True).order_by().distinct():
+            # The owner's numbers and partition are read once: a steady-state run writes nothing and probes no card.
+            international: defaultdict[str, list[Any]] = defaultdict(list)
+            for row in (
+                numbers.filter(created_by_id=owner_id, _address_family="phone_number")
+                .select_related("party")
+                .order_by("sqid")
+            ):
+                international[row.normalized_value].append(row)
+            regions = {region for key in international if (region := handle_model.phone_region(key))}
+            cards = list(national.filter(created_by_id=owner_id).select_related("party").order_by("sqid"))
+            held = set(
+                handle_model.objects.held_in_partition(owner_id)
+                .filter(platform__in=handle_model.PHONE_ADDRESS_PLATFORMS)
+                .values_list("pk", flat=True)
+            )
+            existing_pairs = self._asserted_pairs(owner_id)
+            for card in cards:
+                matched = handle_model.national_readings(card.platform, card.value, regions) & international.keys()
+                if len(matched) != 1:
+                    continue
+                twins = international[next(iter(matched))]
+                # Each side a live party holds suggests that party for the other side's handles.
+                sides = [(card, twins)] + [(twin, [card]) for twin in twins]
+                for holder, handles in sides:
+                    if holder.pk not in held:
+                        continue
+                    for handle in handles:
+                        supported.add((holder.party_id, handle.pk))
+                        if handle.party_id is not None or (holder.party_id, handle.pk) in existing_pairs:
+                            continue
+                        existing_pairs.add((holder.party_id, handle.pk))
+                        created += self._suggest(
+                            holder.party, handle, confidence=0.3, kind="national_number", evidence=[holder]
+                        )
+        return created + self._withdraw_unsupported("national_number", supported, ("subject_id", "handle_id"))
+
+    def _asserted_pairs(self, owner_id: Any) -> set[tuple[Any, Any]]:
+        """The (party, handle) pairs an asserted statement names on the handles ``owner_id`` created.
+
+        The suggesters' durable-pair check: a pair any source asserts, a person's
+        dismissal included, is never suggested again. Read once per owner, not once
+        per pair: steady state re-proposes tens of thousands of existing links, and
+        a probe for each is a pass's dominant cost.
+        """
+
+        statements = self.handle_statements()
+        return set(
+            statements.filter(status=statements.model.StatementStatus.ASSERTED, handle__created_by_id=owner_id)
+            .values_list("subject_id", "handle_id")
+        )
 
     def _withdraw_unsupported(self, kind: str, supported: set[tuple[Any, ...]], key: tuple[str, ...]) -> int:
         source = self.rule_source(kind)
