@@ -48,8 +48,8 @@ def _party(name: str) -> Any:
     return Party._base_manager.create(display_name=name)
 
 
-def _handle(party: Any | None, value: str, *, platform: str = "email") -> Any:
-    return Handle._base_manager.create(platform=platform, value=value, party=party)
+def _handle(party: Any | None, value: str, *, platform: str = "email", confirmed: bool = False) -> Any:
+    return Handle._base_manager.create(platform=platform, value=value, party=party, party_link_confirmed=confirmed)
 
 
 def _message(
@@ -237,7 +237,7 @@ def test_a_handle_merge_keeps_correspondence_on_the_merged_handle_for_readers_to
             for value in ("alice@old.example.com", "alice@example.com")
         )
         for handle in (old, new):
-            Party.objects.assert_handle(alice, handle, asserted_by=owner)
+            Party.objects.assert_handle(alice, handle, asserted_by=owner).with_actor(owner).confirm()
         message = _message(
             sender=_handle(bob, "bob@example.com"),
             thread=Thread._base_manager.create(platform="email"),
@@ -265,9 +265,9 @@ def test_involving_parties_reads_sent_messages_from_their_sender(db: None) -> No
     owner = User.objects.create_user(audience="member", username="sender-membership-reader")
     with system_context(reason="fixtures.load"):
         alice, bob = Party._base_manager.create(display_name="Alice", created_by=owner), _party("Bob")
-        alice_handle, bob_handle = _handle(None, "alice@example.com"), _handle(bob, "bob@example.com")
-        # The fold re-resolves the survivor's party, so the link is a statement.
-        Party.objects.assert_handle(alice, alice_handle, asserted_by=owner)
+        alice_handle, bob_handle = _handle(None, "alice@example.com"), _handle(bob, "bob@example.com", confirmed=True)
+        # The fold re-resolves the survivor's party, so the link is a confirmed statement.
+        Party.objects.assert_handle(alice, alice_handle, asserted_by=owner).with_actor(owner).confirm()
         alias = _handle(None, "alice@old.example.com")
         sent = _message(sender=alias, thread=Thread._base_manager.create(platform="email"), sent_at=_T0,
                         external_id="alice-to-bob")
@@ -278,6 +278,24 @@ def test_involving_parties_reads_sent_messages_from_their_sender(db: None) -> No
 
         assert _messages_involving(alice) == sorted([sent.pk, to_self.pk])
         assert _messages_involving(bob) == [sent.pk]
+
+
+def test_involving_parties_counts_only_confirmed_links(db: None) -> None:
+    """A suggested link does not consolidate identity, as the inbox's party selection reads it."""
+
+    del db
+    with system_context(reason="fixtures.load"):
+        ada = _party("Ada")
+        confirmed = _handle(ada, "ada@example.com", confirmed=True)
+        suggested = _handle(ada, "ada@old.example.com")
+        thread = Thread._base_manager.create(platform="email")
+        sent = _message(sender=confirmed, thread=thread, sent_at=_T0, external_id="from-confirmed")
+        received = _message(sender=None, thread=thread, sent_at=_T0, external_id="to-suggested")
+        _address(received, suggested)
+
+        assert _messages_involving(ada) == [sent.pk]
+        Handle._base_manager.filter(pk=suggested.pk).update(party_link_confirmed=True)
+        assert _messages_involving(ada) == sorted([sent.pk, received.pk])
 
 
 def test_recompute_derives_addressed_reply_and_mention_edges_once(db: None) -> None:
