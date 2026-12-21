@@ -45,6 +45,7 @@ from angee.decisions.contracts import (
     DecisionRecordReference,
     DecisionRequest,
 )
+from angee.decisions_celery.tasks import remind_due
 from angee.decisions_messaging import models as decision_mail
 from angee.decisions_messaging.checks import check_audiences
 from angee.decisions_messaging.constants import MAIL_DECISION_TASK, MAIL_DIGESTS_TASK
@@ -1215,6 +1216,101 @@ def test_an_invalid_audience_setting_is_refused_at_start_up_naming_the_entry(
 def test_the_audience_check_runs_with_the_systems_checks(settings: Any) -> None:
     settings.ANGEE_DECISIONS_MESSAGING_AUDIENCES = {"*": "everyone"}
     assert "decisions_messaging.E001" in {message.id for message in run_checks(tags=[Tags.compatibility])}
+
+
+def test_the_audience_check_accepts_none_and_names_it_among_the_audiences(settings: Any) -> None:
+    settings.ANGEE_DECISIONS_MESSAGING_AUDIENCES = {"*": "none", "Approve order": "deciders"}
+    assert check_audiences() == []
+    settings.ANGEE_DECISIONS_MESSAGING_AUDIENCES = {"*": "nobody"}
+    (error,) = check_audiences()
+    assert "one of deciders, administrators, none" in error.msg
+
+
+def mail_scheduled(sent: list[Any], since: int = 0) -> dict[tuple[Any, str], int]:
+    """Run each decision mail task scheduled since ``since`` as a worker would; how many people each mailed.
+
+    Every message the runs record is one of those mails.
+    """
+
+    with system_context(reason=READ):
+        before = Message._base_manager.count()
+    outcomes = {
+        (kwargs["decision_id"], str(kwargs["occasion"])): mail_decision(**kwargs)
+        for name, kwargs in sent[since:] if name == MAIL_DECISION_TASK
+    }
+    with system_context(reason=READ):
+        assert Message._base_manager.count() - before == sum(outcomes.values())
+    return outcomes
+
+
+def test_a_kind_mapped_to_none_is_mailed_on_no_occasion_while_other_kinds_still_are(
+    world: Any, settings: Any, sent: list[Any], django_capture_on_commit_callbacks: Any,
+) -> None:
+    settings.ANGEE_DECISIONS_MESSAGING_AUDIENCES = {"*": "deciders", "private_review": "none"}
+    due = timezone.now() + timedelta(hours=1)
+    with django_capture_on_commit_callbacks(execute=True):
+        private = ask(world, world.reviewer, kind="private_review", remind_after=due)
+        addressed = ask(world, world.reviewer, kind="private_review", assigned_only=True, remind_after=due)
+        other = ask(world, world.reviewer, remind_after=due)
+    assert mail_scheduled(sent) == {(private.pk, "asked"): 0, (addressed.pk, "asked"): 0, (other.pk, "asked"): 2}
+
+    since = len(sent)
+    with django_capture_on_commit_callbacks(execute=True), system_context(reason="tests.decisions_messaging.rephrase"):
+        replacement = Decision.objects.supersede(
+            private, private.replacement_request(due_at=None, remind_after=due), actor=world.requester,
+            reason="Rephrased",
+        )
+    assert mail_scheduled(sent, since) == {(replacement.pk, "asked"): 0}
+
+    since = len(sent)
+    with django_capture_on_commit_callbacks(execute=True):
+        assert remind_due(timestamp=int((due + timedelta(minutes=1)).timestamp())) == 3
+    assert mail_scheduled(sent, since) == {
+        (replacement.pk, "reminder"): 0, (addressed.pk, "reminder"): 0, (other.pk, "reminder"): 2,
+    }
+    assert mailed(private) == mailed(addressed) == mailed(replacement) == []
+    assert mailed(other) == [
+        (world.reviewer.pk, "asked"), (world.admin.pk, "asked"),
+        (world.reviewer.pk, "reminder"), (world.admin.pk, "reminder"),
+    ]
+
+    assert DigestNotice.objects.mail_digests(now=timezone.now() + timedelta(days=2)) == 2
+    for person in (world.reviewer, world.admin):
+        ((_subject, text),) = mails(DigestNotice, person)
+        assert link(other) in text
+        assert link(addressed) not in text and link(replacement) not in text
+
+
+@pytest.mark.parametrize(
+    "audiences",
+    [
+        pytest.param({"*": "deciders", "private_review": "none"}, id="one-kind"),
+        pytest.param({"*": "none", "Approve order": "deciders", "Approve order above threshold": "administrators"},
+                     id="every-other-kind"),
+    ],
+)
+def test_none_wins_over_addressing_from_both_sides(world: Any, settings: Any, audiences: dict[str, str]) -> None:
+    settings.ANGEE_DECISIONS_MESSAGING_AUDIENCES = audiences
+    kinds = ("private_review", "Approve order", "Approve order above threshold", "order_review")
+    questions = [
+        ask(world, world.reviewer, kind=kind, assigned_only=addressed) for kind in kinds for addressed in (False, True)
+    ]
+    unmailed = {question.pk for question in questions if audiences.get(question.kind, audiences["*"]) == "none"}
+    assert unmailed and {
+        question.pk for question in questions
+        if MailAudience.of(question.kind, assigned_only=question.assigned_only) is MailAudience.NONE
+    } == unmailed
+    for audience in MailAudience:
+        selected = set(Decision.system_queryset().filter(audience.kinds()).values_list("pk", flat=True))
+        assert selected == {
+            question.pk for question in questions
+            if MailAudience.of(question.kind, assigned_only=question.assigned_only) is audience
+        }, audience
+
+    assert {question.pk for question in questions if mail_decision(question.pk, "asked") == 0} == unmailed
+    assert DigestNotice.objects.mail_digests(now=timezone.now() + timedelta(days=2)) == 2
+    digests = "".join(text for person in (world.reviewer, world.admin) for _title, text in mails(DigestNotice, person))
+    assert {question.pk for question in questions if link(question) not in digests} == unmailed
 
 
 # ---------- the facts a person is shown ----------

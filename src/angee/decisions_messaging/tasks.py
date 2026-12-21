@@ -49,7 +49,7 @@ def _run(task: Task, call: Callable[[], int]) -> int:
 
 @shared_task(name=MAIL_DECISION_TASK, **_RETRYING)
 def mail_decision(self: Task, decision_id: Any, occasion: str) -> int:
-    """Mail one question's ``occasion`` to its deciders."""
+    """Mail one question's ``occasion`` to its kind's audience (``MailAudience.of``)."""
 
     notices = apps.get_model("decisions_messaging", "DecisionNotice").objects
     return _run(self, lambda: notices.mail_decision(decision_id, occasion=occasion))
