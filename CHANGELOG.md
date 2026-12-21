@@ -21,6 +21,21 @@ live in code docstrings.
   `OpenAIInferenceBackend._listed_models`. No migration; existing rows read
   unknown until their provider's next refresh.
 
+- **[An extractor keeps its reader's run state](src/angee/provenance/README.md).**
+  `provenance.Extractor` gains `watermark`, the instant its reader has read up to
+  (`None` before any pass), and `basis_hash`, the digest of what that pass ran
+  under (its prompt, or the list it chose from). An incremental reader resumes
+  from them: a pass locks its extractor, states and withdraws, and writes both in
+  that transaction. `updated_at` stays the row's own save time, so a reader no
+  longer keeps progress in it or recovers its basis from its statements'
+  `basis_hash`. Only the latest pass's state is kept; members who read the
+  extractor cannot move it. **Upgrade:** two new columns on the extractor table.
+  Hosts that review their own migration history author them
+  (`manage.py makemigrations provenance`) before provisioning. Existing extractors
+  start with no run state. A reader that kept its watermark in `updated_at` copies
+  it into `watermark` in its own data migration, or its next pass reads from the
+  start.
+
 - **[A national-format phone number is suggested for the international one it can be](src/angee/parties/README.md).**
   A contact card's number stored without its `+` (as dialled at home, or as bare
   international digits) never met the same person's WhatsApp, iMessage or Signal

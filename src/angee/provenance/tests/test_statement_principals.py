@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 from django.apps import apps
-from rebac import system_context, to_subject_ref
+from django.db import transaction
+from django.utils import timezone
+from rebac import PermissionDenied, actor_context, system_context, to_subject_ref
 
 from angee.base.models.base import record_display_label
 from angee.base.models.identity import public_id_of
-from angee.iam.testing import create_platform_admin
+from angee.iam.testing import create_platform_admin, create_user
 from angee.provenance.evidence import FactAuthority
 from angee.provenance.schema import field_provenance
 from angee.provenance.statements import SourceKind, StatementSourceMixin, origin_words
@@ -127,3 +131,66 @@ def test_a_rerun_withdraws_only_the_statements_its_own_key_no_longer_supports() 
     }
     dropped.refresh_from_db()
     assert dropped.vat == "THEIRS"
+
+
+def _pass(key: str, *, read_up_to: object, basis: str, fail: bool = False) -> None:
+    """One reader pass: lock the extractor, state what it read, record its run state, all in one transaction."""
+
+    with transaction.atomic():
+        extractor, _ = Extractor.objects.select_for_update().get_or_create(key=key)
+        record = Claimed.objects.create(name="Acme")
+        record.statements.set(aspect="tax", values={"vat": "READ"}, asserted_by=extractor, basis_hash=basis)
+        extractor.watermark, extractor.basis_hash = read_up_to, basis
+        extractor.save(update_fields=("watermark", "basis_hash", "updated_at"))
+        if fail:
+            raise RuntimeError("the reader's model call failed")
+
+
+def test_an_extractor_keeps_its_readers_run_state_apart_from_its_save_time() -> None:
+    """A pass records how far it read and under what; the next pass obtains the same row and reads both back."""
+
+    read_up_to = timezone.now() - timedelta(hours=1)
+    basis = hashlib.sha256(b"the menu the reader chose from").hexdigest()
+    with system_context(reason="tests.provenance.principals"):
+        first = Extractor.objects.get_or_create(key="tests.reader.runs")[0]
+        other = Extractor.objects.get_or_create(key="tests.reader.other")[0]
+        _pass("tests.reader.runs", read_up_to=read_up_to, basis=basis)
+        again = Extractor.objects.get_or_create(key="tests.reader.runs")[0]
+        other.refresh_from_db()
+
+    assert (first.watermark, first.basis_hash) == (None, "")
+    assert (again.pk, again.watermark, again.basis_hash) == (first.pk, read_up_to, basis)
+    assert again.updated_at > again.watermark
+    assert (other.watermark, other.basis_hash) == (None, "")
+    statement_basis = Claimed.statements.model._meta.get_field("basis_hash")
+    assert Extractor._meta.get_field("basis_hash").max_length == statement_basis.max_length
+
+
+def test_a_pass_that_rolls_back_leaves_the_run_state_as_it_was() -> None:
+    """The run state commits with the statements a pass states, or not at all."""
+
+    earlier = timezone.now() - timedelta(days=1)
+    with system_context(reason="tests.provenance.principals"):
+        _pass("tests.reader.rollback", read_up_to=earlier, basis="a" * 64)
+        with pytest.raises(RuntimeError):
+            _pass("tests.reader.rollback", read_up_to=timezone.now(), basis="b" * 64, fail=True)
+        extractor = Extractor.objects.get(key="tests.reader.rollback")
+        stated = Claimed.statements.model._base_manager.filter(asserted_by=str(to_subject_ref(extractor)))
+
+        assert (extractor.watermark, extractor.basis_hash) == (earlier, "a" * 64)
+        assert list(stated.values_list("basis_hash", flat=True)) == ["a" * 64]
+
+
+def test_a_reader_of_an_extractor_cannot_move_its_run_state() -> None:
+    """Members read the principal; only its managers or the reader's system work move how far it has read."""
+
+    member = create_user("principals-member")
+    with system_context(reason="tests.provenance.principals"):
+        extractor = Extractor.objects.get_or_create(key="tests.reader.guarded")[0]
+    with actor_context(member):
+        seen = Extractor.objects.with_actor(member).get(pk=extractor.pk)
+        seen.watermark = timezone.now()
+        with pytest.raises(PermissionDenied):
+            seen.with_actor(member).save(update_fields=("watermark", "updated_at"))
+    extractor.refresh_from_db()
+    assert extractor.watermark is None
