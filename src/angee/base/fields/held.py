@@ -47,13 +47,23 @@ class HeldValueMixin(models.Field):
 
         if instance._state.adding or instance.pk is None or not self.refuses(value):
             return False
+        held = self.held_value(instance)
+        return held is not None and bool(held == value)
+
+    def held_value(self, instance: models.Model) -> Any:
+        """The value ``instance``'s stored row holds in this column; ``None`` for no row or an empty column.
+
+        A row that remembers the values it was loaded with (:class:`LoadedValues`)
+        answers from them, reading nothing; any other row reads the column as it
+        stands, structurally (the model's ``_base_manager``, unscoped and unaudited).
+        """
+
         if isinstance(instance, LoadedValues) and (loaded := instance.loaded_value(self)) is not None:
-            return bool(loaded == value)
-        stored = (
+            return loaded
+        return (
             type(instance)._base_manager.using(instance._state.db).filter(pk=instance.pk)
             .values_list(self.attname, flat=True).first()
         )
-        return stored is not None and stored == value
 
     def clean(self, value: Any, model_instance: models.Model | None) -> Any:
         """Clean ``value`` as input, except one the rule refuses that the stored row holds (:meth:`holds`)."""
