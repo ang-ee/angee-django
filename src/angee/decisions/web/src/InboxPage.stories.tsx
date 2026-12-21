@@ -43,12 +43,14 @@ export function DecisionStory({ appearance, multiple = false, offered = false, c
     let current = decisionFixture({ permissions: readOnly ? [] : ["write"], context: { facts: [{ pointer: "/reference", label: "Reference", value: "R-7", authority: "source" }], references: [] } });
     if (multiple) current = { ...current, proposal: { ...v.parse(ProposalSchema, current.proposal), multiple: true } };
     // The accept alternative offers a typed item, a record item and an item the reader may not read (its key alone).
-    if (offered) current = { ...current, proposal: { alternatives: v.parse(ProposalSchema, current.proposal).alternatives.map((alternative) =>
-      alternative.key === "accept" ? { ...alternative, items: [
+    if (offered) current = { ...current, proposal: { alternatives: [
+      { key: "accept", label: "Accept and archive", outcome: "accepted", items: [
         { key: "review", type: "tag", label: "Quarterly review", record: null, evidence: [] },
         { key: "notes", type: "note", label: "", record: { model: "notes.Note", id: "nte_7", label: "Review notes" }, evidence: [] },
         { key: "private" },
-      ] } : alternative) } };
+      ] },
+      { key: "reject", label: "Keep what is on the record", outcome: "rejected" },
+    ] } };
     if (closed) current = { ...current, is_open: false, permissions: [], verdict: ["accept"], verdict_label: "Accept and archive",
       answered_by: { display_name: "Reviewer" }, answered_at: "2026-09-29T09:30:00Z" };
     if (emptyFacts) current = { ...current, answered_by: null, answered_at: null };
