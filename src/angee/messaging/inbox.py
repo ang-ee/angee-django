@@ -31,7 +31,8 @@ class InboxCoverage(BaseModel):
     """Independent dimensions intersect; values within a dimension unite.
 
     Empty kinds mean conversations (excluding status feeds). ``updates`` opts
-    into one-way statuses, alone or alongside explicit conversation kinds.
+    into one-way statuses, alone or alongside explicit conversation kinds
+    (``MessageQuerySet.of_conversation_kinds``).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -217,18 +218,9 @@ class MessageInbox:
         if coverage.accounts:
             accounts = self.collection("integrate", "Integration")
             rows = rows.filter(channel_id__in=Subquery(accounts.filter(sqid__in=coverage.accounts).values("pk")))
-        if coverage.kinds:
-            allowed = {"mail": "email_thread", "direct": "direct", "group": "group", "updates": "status"}
-            if any(kind not in {*allowed, "other"} for kind in coverage.kinds):
-                raise ValueError("Unknown conversation kind.")
-            predicate = Q(thread__modality__in=[allowed[kind] for kind in coverage.kinds if kind in allowed])
-            if "other" in coverage.kinds:
-                predicate |= Q(thread__isnull=True) | ~Q(thread__modality__in=list(allowed.values()))
-            rows = rows.filter(predicate)
-        else:
-            # A normal conversation view excludes one-way status feeds. Explicit
-            # update coverage uses the same actor/source/date scope in both panes.
-            rows = rows.exclude(thread__modality="status")
+        # No kinds is a normal conversation view, without one-way status feeds.
+        # Explicit update coverage uses the same actor/source/date scope in both panes.
+        rows = rows.of_conversation_kinds(coverage.kinds)
         if coverage.after is not None:
             rows = rows.filter(_order_at__gte=coverage.after)
         if coverage.before is not None:
@@ -256,14 +248,20 @@ class MessageInbox:
         ))
 
     def selection(self, *, sender: str = "", circle: str = "") -> InboxSelection | None:
-        """Resolve selection labels and commands through the authorized record owner."""
+        """Resolve selection labels and commands through the authorized record owner.
+
+        Each refusal is Django's ``BadRequest``, a client error whose message
+        reaches the client (``classify_error``): both a sender and a circle, an
+        unknown sender kind, or a record that is missing or unreadable, which
+        read alike.
+        """
 
         if sender and circle:
-            raise ValueError("Choose one sender or one circle.")
+            raise BadRequest("Choose one sender or one circle.")
         if circle:
             selected = self.collection("parties", "Circle").from_public_id(circle)
             if selected is None:
-                raise ValueError("Circle unavailable.")
+                raise BadRequest("Circle unavailable.")
             return InboxSelection(id=f"circle:{selected.public_id}", label=selected.name, circle=selected)
         if not sender:
             return None
@@ -277,23 +275,30 @@ class MessageInbox:
             if handle is not None:
                 return InboxSelection(id=sender, label=handle._sender_name, handle=handle)
         else:
-            raise ValueError("Unknown sender selection.")
-        raise ValueError("Sender unavailable.")
+            raise BadRequest("Unknown sender selection.")
+        raise BadRequest("Sender unavailable.")
 
     def scoped(self, rows: Any, *, sender: str = "", circle: str = "") -> Any:
-        """Restrict messages to an independently readable navigator selection."""
+        """Restrict messages to an independently readable navigator selection.
+
+        A handle selects its own messages; a party, or a circle's confirmed
+        members, select those of their readable confirmed handles
+        (``MessageQuerySet.ids_involving_parties``).
+        """
 
         selected = self.selection(sender=sender, circle=circle)
         if selected is None:
             return rows
-        if selected.party is not None:
-            handles = self.handles.filter(party=selected.party, party_link_confirmed=True)
-        elif selected.handle is not None:
-            handles = self.handles.filter(pk=selected.handle.pk)
-        else:
-            members = self.parties.in_circle(selected.circle, confirmed_only=True)
-            handles = self.handles.filter(party_id__in=Subquery(members.values("pk")), party_link_confirmed=True)
-        return self.involving_handles(rows, handles)
+        if selected.handle is not None:
+            return self.involving_handles(rows, self.handles.filter(pk=selected.handle.pk))
+        parties = (
+            [selected.party] if selected.party is not None
+            else self.parties.in_circle(selected.circle, confirmed_only=True)
+        )
+        # Membership is read in the authorized corpus, as ``involving_handles`` reads it.
+        return rows.filter(pk__in=MessageQuerySet.ids_involving_parties(
+            parties, handles=self.handles, messages=self.messages, recipients=self.recipients,
+        ))
 
     def matching(self, rows: Any, search: InboxSearch) -> Any:
         """Search readable part uses with native Postgres full text and filename matching."""

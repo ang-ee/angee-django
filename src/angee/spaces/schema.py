@@ -11,6 +11,7 @@ from django.db.models import Exists, OuterRef, QuerySet
 from rebac import current_actor, system_context
 from strawberry import auto
 
+from angee.base.models.base import record_display_label_relations
 from angee.graphql.actions import authorized_action_target, authorized_permission_target
 from angee.graphql.capabilities import permissions_field
 from angee.graphql.data.hasura import AngeeHasuraWriteBackend, hasura_model_resource, public_pk_decoder
@@ -112,8 +113,8 @@ class SpaceThreadType(AngeeNode):
 
     display_name: str = strawberry_django.field(
         resolver=AngeeNode.display_name,
-        only=Thread.display_title_fields(),
-        select_related=["title"],
+        only=Thread.record_display_label_fields(),
+        select_related=record_display_label_relations(Thread),
         description=NODE_DISPLAY_NAME_DESCRIPTION,
     )
     title: FragmentType | None

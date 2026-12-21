@@ -63,6 +63,12 @@ export interface PaneRowProps {
   disabled?: boolean;
   /** Why the row is unavailable (implies `disabled`; null, false and "" are no reason): shown in full under the title and read as its description. */
   disabledReason?: React.ReactNode;
+  /**
+   * Names the row: it becomes a `group` of that name holding its control, leading control
+   * and verb, so the row is found by role. The control keeps the name its content gives it.
+   * An empty name is no name.
+   */
+  "aria-label"?: string;
   className?: string;
 }
 
@@ -80,7 +86,7 @@ const UNAVAILABLE_TARGET_CLASS = "cursor-not-allowed text-fg-muted";
  */
 export function PaneRow({
   icon, avatar, tone = "muted", leading, title, detail, meta, sub, verb, needsMe = false, selected, href, target, rel, onClick, onOpen, label,
-  disabled = false, disabledReason, className,
+  disabled = false, disabledReason, "aria-label": ariaLabel, className,
 }: PaneRowProps): React.ReactElement {
   const link = useInAppLink(href, { onClick });
   const reasonId = React.useId();
@@ -119,7 +125,8 @@ export function PaneRow({
     : onOpen ? <button type="button" {...common} className={TARGET_CLASS} onClick={onOpen}>{leading ? null : glyph}{body}</button>
       : <span {...common} className={TARGET_CLASS}>{leading ? null : glyph}{body}</span>;
   return (
-    <span className={cn(ROW_CLASS, !unavailable && ROW_HOVER_CLASS, className)}>
+    <span role={ariaLabel ? "group" : undefined} aria-label={ariaLabel || undefined}
+      className={cn(ROW_CLASS, !unavailable && ROW_HOVER_CLASS, className)}>
       {leading ? <span className="mt-0.5 shrink-0">{leading}</span> : null}
       {control}
       {verb && typeof verb !== "string" ? (
@@ -179,13 +186,18 @@ export interface PaneLabelProps {
   onToggle?: () => void;
   /** The label's one verb (a group's "Upload", "Bind"). */
   action?: React.ReactNode;
+  /**
+   * Names the label's list item, which takes no name from its content, so the label is
+   * found by role. The name includes the visible text, which stays the label. An empty name is no name.
+   */
+  "aria-label"?: string;
   className?: string;
 }
 
 /** A day or section label above rows: 12px, muted, with an optional count, fold and verb.
  * @kind fragment
  */
-export function PaneLabel({ children, labelAction, count, folded, onToggle, action, className }: PaneLabelProps): React.ReactElement {
+export function PaneLabel({ children, labelAction, count, folded, onToggle, action, "aria-label": ariaLabel, className }: PaneLabelProps): React.ReactElement {
   const t = useUiT();
   const text = (
     <>
@@ -195,7 +207,8 @@ export function PaneLabel({ children, labelAction, count, folded, onToggle, acti
     </>
   );
   return (
-    <li className={cn("group flex items-center gap-1 px-1 pb-1 pt-4 text-12 font-medium text-fg-muted first:pt-1", className)}>
+    <li aria-label={ariaLabel || undefined}
+      className={cn("group flex items-center gap-1 px-1 pb-1 pt-4 text-12 font-medium text-fg-muted first:pt-1", className)}>
       {labelAction ? <>
         {onToggle ? <button type="button" aria-expanded={!folded}
           aria-label={t(folded ? "chrome.expandItem" : "chrome.collapseItem", { label: typeof children === "string" ? children : "" })}
