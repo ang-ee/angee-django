@@ -31,7 +31,10 @@ def _display_names() -> Evidence:
         ada = Party._base_manager.create(display_name="Ada Lovelace", created_by=owner)
         email, phone = (
             Handle._base_manager.create(platform=platform, value=value, display_name="Ada Lovelace", created_by=owner)
-            for platform, value in ((Handle.Platform.EMAIL, "ada@example.com"), (Handle.Platform.PHONE, "+442079460958"))
+            for platform, value in (
+                (Handle.Platform.EMAIL, "ada@example.com"),
+                (Handle.Platform.PHONE, "+442079460958"),
+            )
         )
         Party.objects.assert_handle(ada, email, asserted_by=owner)
 
@@ -126,3 +129,13 @@ def test_a_suggestion_follows_its_evidence_and_a_dismissal_outlasts_it(
     dismissal.refresh_from_db()
     assert suggestion.status == "withdrawn"
     assert (dismissal.is_dismissed, dismissal.status, dismissal.applied) == (True, "asserted", True)
+
+
+def test_a_trashed_party_is_no_display_name_evidence(db: None) -> None:
+    """A party that left its owner's partition (trashed) suggests nothing by its name."""
+
+    del db
+    owner, ada, _supported = _display_names()
+    with system_context(reason="fixtures.load"):
+        ada.trash(reason="test")
+        assert Party.objects.reconcile_suggestions() == 0

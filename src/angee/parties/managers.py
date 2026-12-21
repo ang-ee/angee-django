@@ -3093,6 +3093,9 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                 .order_by("sqid")
             )
             existing_pairs = self._asserted_pairs(owner_id)
+            held = set(
+                handle_model.objects.held_in_partition(owner_id).exclude(display_name="").values_list("pk", flat=True)
+            )
             pools: defaultdict[str, list[Any]] = defaultdict(list)
             for handle in handles:
                 normalized_name = handle_model.normalize_display_name(handle.display_name)
@@ -3106,8 +3109,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                 seen_parties: set[Any] = set()
                 for candidate in pools.get(normalized_name, ()):
                     if (
-                        candidate.party_id is None
-                        or candidate.party.owner_id != owner_id
+                        candidate.pk not in held
                         or handle_model.normalize_display_name(candidate.party.display_name) != normalized_name
                         or candidate.platform == handle.platform
                         or candidate.party_id in seen_parties
@@ -3130,15 +3132,16 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
     def _reconcile_national_numbers(self) -> int:
         """Reconcile review-only suggestions between national-format numbers and the international ones they may be.
 
-        An address book often stores a number as it is dialled at home, with no
-        country code, so its key is the phone rule's fallback digits and never
+        An address book often stores a number without its ``+``, as it is dialled
+        at home or as bare international digits, so its key is the phone rule's fallback digits and never
         meets the same person's WhatsApp, iMessage or Signal account
         (``Handle.is_fallback_key``). No country is assumed: each such handle is
         read in every region of its creator's international numbers
         (``Handle.national_readings``, ``Handle.phone_region``), the only regions in
-        which a reading can be a number the creator holds, and it is evidence only
-        when exactly one reading is. Several such readings say nothing about which
-        number it is, so the handle is left alone.
+        which a reading can be a number the creator has a handle of, and it is
+        evidence only when exactly one reading is, held by a party or not. Several
+        such readings say nothing about which number it is, so the handle is left
+        alone.
 
         Across that one match, each live party in the creator's partition
         (``HandleQuerySet.held_in_partition``) holding one side is suggested at
@@ -3157,38 +3160,40 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         handle_model = apps.get_model("parties", "Handle")
         numbers = (
             handle_model.objects.canonical()
-            .filter(platform__in=handle_model.PHONE_ADDRESS_PLATFORMS, created_by__isnull=False)
+            .filter(created_by__isnull=False)
             .exclude(normalized_value="")
+            .alias(_address_family=handle_model.address_family_expression())
         )
-        # Signal and Telegram carry a number only with its ``+``: none of theirs is national.
-        national = (
-            numbers.exclude(platform__in=handle_model.NUMBER_SHAPED_PLATFORMS)
-            .exclude(normalized_value__startswith="+")
-            .exclude(value__contains="+")
-            .exclude(value__contains="@")
-        )
+        national = numbers.filter(handle_model.fallback_key_filter()).exclude(value__contains="+")
         supported: set[tuple[Any, Any]] = set()
         created = 0
         # Clear the default ordering: its columns would join the DISTINCT (see the display-name pass).
         for owner_id in national.values_list("created_by_id", flat=True).order_by().distinct():
-            international = numbers.filter(created_by_id=owner_id, normalized_value__startswith="+")
-            keys = set(international.values_list("normalized_value", flat=True).order_by().distinct())
-            regions = {region for key in keys if (region := handle_model.phone_region(key))}
-            cards = national.filter(created_by_id=owner_id).select_related("party").order_by("sqid")
-            held = handle_model.objects.held_in_partition(owner_id)
+            # The owner's numbers and partition are read once: a steady-state run writes nothing and probes no card.
+            international: defaultdict[str, list[Any]] = defaultdict(list)
+            for row in (
+                numbers.filter(created_by_id=owner_id, _address_family="phone_number")
+                .select_related("party")
+                .order_by("sqid")
+            ):
+                international[row.normalized_value].append(row)
+            regions = {region for key in international if (region := handle_model.phone_region(key))}
+            cards = list(national.filter(created_by_id=owner_id).select_related("party").order_by("sqid"))
+            held = set(
+                handle_model.objects.held_in_partition(owner_id)
+                .filter(platform__in=handle_model.PHONE_ADDRESS_PLATFORMS)
+                .values_list("pk", flat=True)
+            )
             existing_pairs = self._asserted_pairs(owner_id)
             for card in cards:
-                matched = handle_model.national_readings(card.platform, card.value, regions) & keys
+                matched = handle_model.national_readings(card.platform, card.value, regions) & international.keys()
                 if len(matched) != 1:
                     continue
-                twins = list(
-                    international.filter(normalized_value=next(iter(matched))).select_related("party").order_by("sqid")
-                )
-                holding = set(held.filter(pk__in=[card.pk, *(twin.pk for twin in twins)]).values_list("pk", flat=True))
+                twins = international[next(iter(matched))]
                 # Each side a live party holds suggests that party for the other side's handles.
                 sides = [(card, twins)] + [(twin, [card]) for twin in twins]
                 for holder, handles in sides:
-                    if holder.pk not in holding:
+                    if holder.pk not in held:
                         continue
                     for handle in handles:
                         supported.add((holder.party_id, handle.pk))

@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 from django.apps import apps
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from rebac import system_context, to_subject_ref
 
 from angee.iam.testing import create_user
@@ -110,14 +112,19 @@ def test_a_number_two_regions_read_as_two_held_numbers_suggests_nothing(db: None
     assert _suggestions() == {}
 
 
-def test_an_invalid_number_and_resolved_handles_are_left_alone(db: None) -> None:
-    """No valid reading, or both sides already held: the rule states nothing."""
+def test_an_unread_number_and_resolved_handles_are_left_alone(db: None) -> None:
+    """No reading is a number the owner has, or both sides are already held: the rule states nothing.
+
+    Two parties holding the two sides are no same-person pair, as for twins: the
+    same-person links compare one platform's addresses.
+    """
 
     del db
     owner = create_user("national-left-alone")
     with system_context(reason="test national number"):
         _card(owner, "Short", "12345")
-        _number(owner, "+4412345")
+        _card(owner, "Elsewhere", "020 7946 0957")
+        _number(owner, "+442079460956")
         _card(owner, "Ada", "020 7946 0958")
         _card(owner, "Ada (WhatsApp)", "+442079460958", platform=Handle.Platform.WHATSAPP)
         assert Party.objects.reconcile_suggestions() == 0
@@ -125,21 +132,73 @@ def test_an_invalid_number_and_resolved_handles_are_left_alone(db: None) -> None
     assert _suggestions() == {}
 
 
+def test_bare_international_digits_read_in_the_region_of_their_calling_code(db: None) -> None:
+    """A number stored without its ``+`` is read as its own international number too."""
+
+    del db
+    owner = create_user("national-bare-digits")
+    with system_context(reason="test national number"):
+        ada, _ = _card(owner, "Ada", "442079460958", platform=Handle.Platform.WHATSAPP)
+        chat = _number(owner, "+442079460958", platform=Handle.Platform.IMESSAGE)
+        Party.objects.reconcile_suggestions()
+
+    assert set(_suggestions()) == {(ada.pk, chat.pk)}
+
+
 def test_suggestions_stay_inside_the_owner_partition(db: None) -> None:
-    """Another user's account of the number, or the number of a trashed card, is suggested nothing."""
+    """Another user's holder of the number is no evidence for the owner's card, nor is a trashed card."""
 
     del db
     owner = create_user("national-owner")
     other = create_user("national-other")
     with system_context(reason="test national number"):
-        _card(owner, "Ada", "020 7946 0958")
-        stranger = _number(other, "+44 (20) 7946-0958")
+        card = _number(owner, "020 7946 0958", platform=Handle.Platform.PHONE)
+        _card(other, "Eve", "+44 (20) 7946-0958", platform=Handle.Platform.WHATSAPP)
         gone, _ = _card(owner, "Gone", "020 7946 0959")
         orphan = _number(owner, "+442079460959")
         gone.trash(reason="test")
         assert Party.objects.reconcile_suggestions() == 0
 
     assert _suggestions() == {}
-    stranger.refresh_from_db()
+    card.refresh_from_db()
     orphan.refresh_from_db()
-    assert (stranger.party_id, orphan.party_id) == (None, None)
+    assert (card.party_id, orphan.party_id) == (None, None)
+
+
+def test_a_suggestion_is_withdrawn_when_its_holder_is_trashed(db: None) -> None:
+    """The card's party leaving the partition takes its suggestion with it."""
+
+    del db
+    owner = create_user("national-trashed-holder")
+    with system_context(reason="test national number"):
+        ada, _ = _card(owner, "Ada", "020 7946 0958")
+        chat = _number(owner, "+442079460958")
+        assert Party.objects.reconcile_suggestions() == 1
+        ada.trash(reason="test")
+        assert Party.objects.reconcile_suggestions() == 1
+
+    assert _suggestions()[ada.pk, chat.pk].status == "withdrawn"
+
+
+def test_a_steady_run_reads_each_owner_once_whatever_the_number_of_cards(db: None) -> None:
+    """Nothing to change means no per-card query: the owner's numbers and partition are read once."""
+
+    del db
+    owner = create_user("national-steady")
+
+    def measure() -> int:
+        Party.objects._reconcile_national_numbers()
+        with CaptureQueriesContext(connection) as queries:
+            assert Party.objects._reconcile_national_numbers() == 0
+        return len(queries.captured_queries)
+
+    with system_context(reason="test national number"):
+        _card(owner, "Card 0", "020 7946 0900")
+        _number(owner, "+442079460900")
+        few = measure()
+        for index in range(1, 6):
+            _card(owner, f"Card {index}", f"020 7946 09{index:02d}")
+            _number(owner, f"+4420794609{index:02d}")
+        many = measure()
+
+    assert many == few

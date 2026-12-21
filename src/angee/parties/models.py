@@ -1298,8 +1298,10 @@ class Handle(
         """The E.164 numbers ``value`` names when dialled in each of ``regions``: a national-format number's candidates.
 
         The phone rule reads a number only with its country code
-        (:meth:`normalize_value`), so a number written as it is dialled at home
-        (``020 7946 0958``) keeps its fallback digits (:meth:`is_fallback_key`).
+        (:meth:`normalize_value`), so a number written without its ``+``, as it is
+        dialled at home (``020 7946 0958``) or as bare international digits
+        (``442079460958``, which a region whose calling code they start with reads
+        too), keeps its fallback digits (:meth:`is_fallback_key`).
         Each region (ISO 3166 alpha-2) reads such a value as libphonenumber parses
         a number dialled there, and only a possible, valid number is a reading. A
         value the phone rule reads, or one written with ``+``, has none: its country
@@ -1310,7 +1312,7 @@ class Handle(
         if "+" in value or not cls.is_fallback_key(platform, cls.normalize_value(platform, value)):
             return frozenset()
         readings: set[str] = set()
-        for region in sorted(set(regions)):
+        for region in regions:
             try:
                 number = parse(value, region)
             except NumberParseException:
@@ -1332,7 +1334,7 @@ class Handle(
             region = region_code_for_number(parse(key, None))
         except NumberParseException:
             return ""
-        return region if region and len(region) == 2 and region != "ZZ" else ""
+        return region if region and len(region) == 2 else ""
 
     @classmethod
     def reads_as_phone(cls, platform: str, value: str) -> bool:
@@ -1368,6 +1370,18 @@ class Handle(
         if platform in cls.PHONE_ADDRESS_PLATFORMS and key.startswith("+"):
             return "phone_number"
         return platform
+
+    @classmethod
+    def fallback_key_filter(cls, prefix: str = "") -> models.Q:
+        """:meth:`is_fallback_key` as a filter over the handle at ``prefix``: the phone rule's unread digits."""
+
+        return models.Q(**{
+            f"{prefix}platform__in": [
+                platform for platform in cls.PHONE_ADDRESS_PLATFORMS if platform not in cls.NUMBER_SHAPED_PLATFORMS
+            ],
+        }) & ~models.Q(**{f"{prefix}normalized_value__contains": "@"}) & ~models.Q(
+            **{f"{prefix}normalized_value__startswith": "+"}
+        )
 
     @classmethod
     def address_family_expression(cls, prefix: str = "") -> models.Case:

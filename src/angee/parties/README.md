@@ -492,18 +492,19 @@ asking are reached too; a judged handle is never asked again. The family is a
 suggestion signal only: the holders read, the holding blocker and the
 same-person links still compare one platform's addresses.
 
-A number an address book stores as it is dialled at home (`020 7946 0958`) has
-no country code, so its key is the phone rule's fallback digits and is no twin
-of the same person's WhatsApp account. No country is assumed for it. The
-scheduled `reconcile_suggestions` reads each such number in every region of its
-creator's international numbers (`Handle.national_readings`,
+A number an address book stores without its `+`, as it is dialled at home
+(`020 7946 0958`) or as bare international digits, has the phone rule's
+fallback digits for its key (`Handle.fallback_key_filter` is that rule in SQL),
+so it is no twin of the same person's WhatsApp account. No country is assumed
+for it. The scheduled `reconcile_suggestions` reads each such number in every
+region of its creator's international numbers (`Handle.national_readings`,
 `Handle.phone_region`), the only regions in which a reading can be a number the
-creator holds; when exactly one reading is, each live party in the creator's
-partition (`HandleQuerySet.held_in_partition`) holding one side is suggested
-for the unresolved handles on the other side by the `national_number` rule, at
-`0.3`, citing the side that carries the party
-(`PartyManager._reconcile_national_numbers`). Readings that match several held
-numbers say nothing about which number it is and suggest nothing. The
+creator has a handle of. When exactly one reading is, each live party in the
+creator's partition (`HandleQuerySet.held_in_partition`) holding one side is
+suggested for the unresolved handles on the other side by the `national_number`
+rule, at `0.3`, citing the side that carries the party
+(`PartyManager._reconcile_national_numbers`). Readings that match several of the
+creator's numbers say nothing about which number it is and suggest nothing. The
 suggestion stays below review confidence: a person accepts or dismisses it on
 the Review page, and nothing is linked silently. As for twins, a handle already
 resolved is left as it is, and two parties holding the two sides are no
