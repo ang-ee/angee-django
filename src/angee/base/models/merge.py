@@ -413,6 +413,16 @@ class MergeableMixin(AngeeModel):
             ) from error
 
 
+def canonical_record[RowT: models.Model](row: RowT) -> RowT:
+    """Read a stored pointer's record as its merge survivor; a record of a model that never merges is itself.
+
+    A pointer that keeps naming a merged record as history (``KEEP``) resolves
+    through this when the caller acts on what the record became.
+    """
+
+    return cast(RowT, row.canonical()) if isinstance(row, MergeableMixin) else row
+
+
 def reference_blockers(model: type[models.Model]) -> tuple[tuple[Q, str], ...]:
     """Return a refusal condition on ``model`` rows per ``BLOCK`` reference, with its message.
 

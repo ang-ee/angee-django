@@ -8,6 +8,7 @@ from django.apps import apps
 from django.contrib.auth import authenticate, get_user_model
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.utils import timezone
 from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref
 from rebac.models import active_relationship_model
@@ -21,6 +22,7 @@ from angee.iam import schema as iam_schema
 from angee.iam.auth import ModelBackend
 from angee.iam.models import PROTECTED_ACCOUNT_MESSAGE
 from angee.iam.testing import create_platform_admin, create_user
+from angee.provenance.context import changeset, changeset_model_label, current_changeset
 
 User = get_user_model()
 MERGE = """mutation($id: ID!, $records: [ID!]!) {
@@ -172,3 +174,35 @@ def test_an_account_merge_cannot_be_reverted(db: None, django_capture_on_commit_
         boundary.with_actor(admin).revert()
     assert apps.get_model("projects", "Project")._base_manager.get(pk=project.pk).owner_id == kept.pk
     assert boundary.pk not in project.revertable_changesets([boundary], actor=admin)
+
+
+def test_an_account_whose_creation_a_keyed_changeset_recorded_merges_and_replays_as_the_kept_account(db: None) -> None:
+    """The claim keeps naming the merged account as history; replaying its key returns the kept account."""
+
+    admin = create_platform_admin("merge-claim-admin")
+    kept = create_user("merge-claim-kept")
+    claims = apps.get_model(changeset_model_label()).objects
+    values = {"username": "merge-claim-merged"}
+    unavailable = ValidationError("unavailable")
+
+    def claim() -> Any:
+        with changeset(fresh=True), transaction.atomic():
+            replay = claims.claim_created(
+                "tests.iam.create", "request", values=values, model=User, unavailable=unavailable,
+            )
+            if replay is None:
+                current_changeset(required=True).record_created(create_user(values["username"]))
+            return replay
+
+    assert claim() is None
+    merged = User._base_manager.get(username=values["username"])
+    receipt = claims.model._base_manager.get(scope="tests.iam.create", key="request")
+
+    with actor_context(admin):
+        kept.with_actor(admin).merge(records=[merged.public_id])
+
+    receipt.refresh_from_db()
+    assert receipt.created_row == merged
+    assert claim() == kept
+    replayed = claims.replay_created("tests.iam.create", "request", values=values, model=User, unavailable=unavailable)
+    assert replayed == kept

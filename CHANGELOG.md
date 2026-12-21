@@ -10,6 +10,17 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A record whose creation a keyed changeset recorded can be merged.**
+  `Changeset.created_row` is history, like the changeset's `origin`: its
+  `merge_policies` now declare it `KEEP`, so the receipt keeps naming the merged
+  record where until now it refused the merge (`changesets (created_row) still
+  refer to it.`), which refused every account merge of an account created
+  through an idempotency key. Replaying that key (`claim_created`,
+  `replay_created`, GraphQL `idempotency_key`) returns the merged record's
+  survivor, read through the new `canonical_record(row)` in
+  `angee.base.models.merge`, which webforms' made-record read now composes too.
+  No migration.
+
 - **A create-only implementation selector holds on every model.**
   `ImplClassField(create_only=True)` owns its rule
   (`ImplClassField.refuses_change`, enforced by its `pre_save`): a save writing

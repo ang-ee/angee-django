@@ -9,12 +9,13 @@ from typing import TYPE_CHECKING, Any, Self, cast
 
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import ValidationError
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.db import IntegrityError, connection, models, transaction
 from django.db.models import Q
 from simple_history.utils import get_history_manager_for_model
 
 from angee.base.managers import AngeeManager
+from angee.base.models.merge import canonical_record
 from angee.base.querysets import AngeeQuerySet
 from angee.provenance.context import current_changeset, discard_changeset_claim, require_changeset
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
@@ -192,12 +193,20 @@ def _same_content[ChangesetT: models.Model](claimed: ChangesetT, fingerprint: st
 def _created_row[CreatedT: models.Model](
     claimed: models.Model, model: type[CreatedT], unavailable: Exception,
 ) -> CreatedT:
-    """Return the row a completed claim created, refusing one of another model."""
+    """Return the row a completed claim created, refusing one of another model.
+
+    A created row merged into another since is returned as its survivor: the
+    claim keeps naming what was made, and the redirect is identity. A survivor
+    that no longer exists is unavailable.
+    """
 
     created = cast(Any, claimed).created_row
     if not isinstance(created, model):
         raise unavailable
-    return created
+    try:
+        return canonical_record(created)
+    except ObjectDoesNotExist:
+        raise unavailable from None
 
 
 class ChangesetManager[ChangesetT: Changeset](_ChangesetManagerBase[ChangesetT]):
