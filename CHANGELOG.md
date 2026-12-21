@@ -10,6 +10,23 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[A decision can ask which of a set of records or typed items to keep](src/angee/decisions/README.md).**
+  An `Alternative` may offer `items`, each an `OfferedItem`: a record (`record`), or a
+  typed item its asker names (`type`, `label`), with `evidence` naming the records a
+  typed item is drawn from. Asking admits every record an item names for the asker and
+  every participant. `decision.decide(..., items={"<alternative>": ["<item>", ...]})`
+  (GraphQL `decide(items:)`) answers each chosen alternative that offers items with any
+  subset, and the verdict keeps it in authored order as `verdict_items`;
+  `DecisionProposal.choose(..., items=decision.verdict_items)` returns the chosen
+  alternatives offering only their selected items. A reader is shown an item they may
+  not read as its key alone and cannot select it: the GraphQL `proposal` field is now
+  `Decision.proposal_for(reader)`, read for a list in one batch. The decision card
+  renders a chosen alternative's items as a multi-select. Proposals without items
+  store, compare and read as before. **Upgrade:** hosts that review their own
+  migration history author the new nullable `verdict_items` column and the widened
+  `decisions_verdict_consistent` constraint (`manage.py makemigrations decisions`)
+  before provisioning. No data step.
+
 - **[A merge keeps the stance a source still holds over one it withdrew](src/angee/provenance/README.md).**
   When a record merge folds two subjects' statements and one source holds a stance
   under the same key on both, `StatementManager.merge` keeps the stance the source

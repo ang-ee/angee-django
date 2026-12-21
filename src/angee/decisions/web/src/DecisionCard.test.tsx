@@ -198,6 +198,90 @@ test("a closed card resolves the persisted chosen relation's value label", async
   expect(screen.getByText(/^Chose:/).textContent).toBe("Chose: Another contact: Visible contact");
 });
 
+/** A typed item, an item the reader may not read (its key alone, as the server shows it) and a record item. */
+const itemsDecision = (overrides: Parameters<typeof decisionFixture>[0] = {}) => decisionFixture({ proposal: { alternatives: [
+  { key: "apply", label: "Apply the parts", outcome: "applied", items: [
+    { key: "review", type: "new_tag", label: "Quarterly review", record: null, evidence: [] },
+    { key: "private" },
+    { key: "kickoff", type: "note", label: "", record: { model: "notes.Note", id: "nte_9", label: "Kickoff notes" }, evidence: [] },
+  ] },
+  { key: "reject", label: "Reject", outcome: "rejected" },
+] }, ...overrides });
+const itemsGroup = () => screen.getByRole("group", { name: "Apply the parts: select the items" });
+
+test("a chosen alternative's offered items are a multi-select whose hidden item cannot be selected", async () => {
+  decide.mockResolvedValue({ decide: { ok: true, message: "" } });
+  const decision = itemsDecision();
+  render(<Provider><DecisionCard decision={decision} /></Provider>);
+  expect(screen.queryByRole("group", { name: "Apply the parts: select the items" })).toBeNull();
+  expect(screen.getByText("3 items to select from")).toBeTruthy();
+  fireEvent.click(screen.getByRole("radio", { name: /^Apply the parts/ }));
+  const group = itemsGroup();
+  const box = (name: string) => within(group).getByRole("checkbox", { name });
+  const hidden = box("An item you cannot see");
+  expect(hidden.getAttribute("aria-disabled")).toBe("true");
+  expect(document.getElementById(hidden.getAttribute("aria-describedby")!.split(" ").at(-1)!)?.textContent)
+    .toBe("You cannot read this item, so you cannot select it.");
+  fireEvent.click(hidden);
+  expect(hidden.getAttribute("aria-checked")).toBe("false");
+  // Select all takes every item the reader reads, and leaving one out makes it partial.
+  fireEvent.click(box("Select all"));
+  expect(["Quarterly review", "Kickoff notes"].map((name) => box(name).getAttribute("aria-checked"))).toEqual(["true", "true"]);
+  expect(hidden.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(box("Quarterly review"));
+  expect(box("Select all").getAttribute("aria-checked")).toBe("mixed");
+  fireEvent.click(box("Quarterly review"));
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  await waitFor(() => expect(decide).toHaveBeenCalledExactlyOnceWith({ id: decision.id, revision: decision.revision,
+    chosen: ["apply"], values: {}, items: { apply: ["review", "kickoff"] } }));
+});
+
+test("an empty selection is an answer", async () => {
+  decide.mockResolvedValue({ decide: { ok: true, message: "" } });
+  const decision = itemsDecision();
+  render(<Provider><DecisionCard decision={decision} /></Provider>);
+  fireEvent.click(screen.getByRole("radio", { name: /^Apply the parts/ }));
+  fireEvent.click(within(itemsGroup()).getByRole("checkbox", { name: "Kickoff notes" }));
+  fireEvent.click(within(itemsGroup()).getByRole("checkbox", { name: "Kickoff notes" }));
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  await waitFor(() => expect(decide).toHaveBeenCalledExactlyOnceWith({ id: decision.id, revision: decision.revision,
+    chosen: ["apply"], values: {}, items: { apply: [] } }));
+});
+
+test("an alternative without items sends no selection", async () => {
+  decide.mockResolvedValue({ decide: { ok: true, message: "" } });
+  const decision = itemsDecision();
+  render(<Provider><DecisionCard decision={decision} /></Provider>);
+  fireEvent.click(screen.getByRole("radio", { name: /^Reject/ }));
+  expect(screen.queryByRole("group", { name: "Apply the parts: select the items" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  await waitFor(() => expect(decide).toHaveBeenCalledOnce());
+  expect(decide.mock.calls[0]?.[0]).toStrictEqual({ id: decision.id, revision: decision.revision, chosen: ["reject"], values: {} });
+});
+
+test("a new revision clears the selected items", () => {
+  const decision = itemsDecision();
+  const view = render(<Provider><DecisionCard decision={decision} /></Provider>);
+  fireEvent.click(screen.getByRole("radio", { name: /^Apply the parts/ }));
+  fireEvent.click(within(itemsGroup()).getByRole("checkbox", { name: "Quarterly review" }));
+  view.rerender(<Provider><DecisionCard decision={{ ...decision, revision: 4 }} /></Provider>);
+  fireEvent.click(screen.getByRole("radio", { name: /^Apply the parts/ }));
+  expect(within(itemsGroup()).getByRole("checkbox", { name: "Quarterly review" }).getAttribute("aria-checked")).toBe("false");
+});
+
+test("an answered question names how many items were selected, and its page marks each one", () => {
+  const decision = itemsDecision({ is_open: false, permissions: [], verdict: ["apply"], verdict_label: "Apply the parts",
+    verdict_items: { apply: ["kickoff"] }, answered_at: "2026-12-20T10:00:00Z", answered_by: { display_name: "Reviewer" } });
+  const view = render(<Provider><DecisionCard decision={decision} /></Provider>);
+  expect(screen.getByText(/^Chose:/).textContent).toBe("Chose: Apply the parts: 1 item selected");
+  view.rerender(<Provider><DecisionCard decision={decision} detail /></Provider>);
+  const decided = screen.getByRole("list", { name: "Items, the selected ones marked" });
+  expect(within(decided).getAllByRole("listitem").map((item) => [
+    within(item).getByRole("img").getAttribute("aria-label"), item.textContent,
+  ])).toEqual([["Not selected", "Quarterly review"], ["Not selected", "An item you cannot see"], ["Selected", "Kickoff notes"]]);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
 test("multiple placements of a question have distinct checkbox ids", () => {
   const decision = decisionFixture({ proposal: { multiple: true, alternatives: [{ key: "accept", label: "Accept", outcome: "done" }] } });
   render(<Provider><DecisionCard decision={decision} /><DecisionCard decision={decision} /></Provider>);

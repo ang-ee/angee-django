@@ -10,7 +10,7 @@ import {
 import { contextRecords, DecisionContext, parseDecisionContext } from "./DecisionContext";
 import { DECISION_MODELS, DecideDocument, DecisionDocument, type Decision } from "./documents.console";
 import { useDecisionsT } from "./i18n";
-import { ProposalSchema, VerdictValuesSchema } from "./proposal";
+import { isShownItem, ProposalSchema, VerdictItemsSchema, VerdictValuesSchema, type OfferedItem } from "./proposal";
 import { DecisionProvider, DecisionOriginOutlet } from "./origin";
 
 export interface DecisionCardProps {
@@ -51,9 +51,13 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
   }, [highlighted]);
   const open = decision.is_open;
   const verdict = v.safeParse(v.array(v.string()), decision.verdict);
-  const [choice, setChoice] = useState({ revision: decision.revision, keys: [] as string[], values: {} as v.InferOutput<typeof VerdictValuesSchema> });
+  const [choice, setChoice] = useState({ revision: decision.revision, keys: [] as string[], values: {} as v.InferOutput<typeof VerdictValuesSchema>,
+    items: {} as v.InferOutput<typeof VerdictItemsSchema> });
   const chosen = choice.revision === decision.revision ? choice.keys : [];
   const alternatives = proposal.success ? proposal.output.alternatives : [];
+  // Each chosen alternative that offers items answers with the keys selected from them, none included.
+  const offering = alternatives.filter((alternative) => chosen.includes(alternative.key) && alternative.items.length);
+  const items = Object.fromEntries(offering.map(({ key }) => [key, choice.items[key] ?? []]));
   const chooseFields = alternatives.filter((alternative) => chosen.includes(alternative.key)).flatMap((alternative) =>
     Object.entries(alternative.actions).flatMap(([id, action]) => Object.entries(action.fields)
       .flatMap(([field, operation]) => operation.choose ? [{ id, field }] : [])));
@@ -66,7 +70,7 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
   const setChosen = (keys: string[]) => setChoice((current) => ({ ...current, revision: decision.revision, keys }));
   const [error, setError] = useState<string>();
   useEffect(() => {
-    setChoice((current) => current.revision === decision.revision ? current : { revision: decision.revision, keys: [], values: {} });
+    setChoice((current) => current.revision === decision.revision ? current : { revision: decision.revision, keys: [], values: {}, items: {} });
     setError(undefined);
   }, [decision.revision]);
   const [busy, setBusy] = useState(false);
@@ -99,7 +103,7 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
     if (locked || !complete || revision === null) return;
     setBusy(true); setError(undefined);
     try {
-      const result = await decide({ id: decision.id, revision, chosen, values })
+      const result = await decide({ id: decision.id, revision, chosen, values, ...(offering.length ? { items } : {}) })
         .then((data) => actionFormSubmitResult(data, "decide")).catch(formSubmitError);
       if (result.status === "ok") {
         focusAfterLocalAnswer.current = true;
@@ -128,13 +132,17 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
   if (!open) {
     const withdrawn = verdict.success && verdict.output.length === 0;
     const supplied = v.safeParse(VerdictValuesSchema, decision.verdict_values);
+    const selected = v.safeParse(VerdictItemsSchema, decision.verdict_items);
+    const suppliedValues = supplied.success ? supplied.output : {};
+    const selectedItems = selected.success ? selected.output : {};
     const summary = <p ref={closedRef} tabIndex={-1} className={textRoleVariants({ role: detail ? "value" : "caption" })}>{decision.kind_label}{" · "}
       {!withdrawn && decision.answered_by ? <><span>{decision.answered_by.display_name}</span>{" · "}</> : null}<span>{withdrawn
       ? t("decision.withdrawn", { name: decision.answered_by?.display_name ?? t("decision.operator") })
-      : supplied.success && verdict.success && proposal.success ? <>{t("decision.chose", { labels: "" })}{alternatives.filter((alternative) => verdict.output.includes(alternative.key)).map((alternative, index) =>
+      : (supplied.success || selected.success) && verdict.success && proposal.success ? <>{t("decision.chose", { labels: "" })}{alternatives.filter((alternative) => verdict.output.includes(alternative.key)).map((alternative, index) =>
         <span key={alternative.key}>{index ? "; " : ""}{alternative.label}{Object.entries(alternative.actions).flatMap(([id, action]) => Object.entries(action.fields)
-          .filter(([field, operation]) => operation.choose && Object.hasOwn(supplied.output[id] ?? {}, field))
-          .map(([field]) => <span key={`${id}:${field}`}>: {fieldValue(id, field, supplied.output[id]![field]!, action.model)}</span>))}</span>)}</>
+          .filter(([field, operation]) => operation.choose && Object.hasOwn(suppliedValues[id] ?? {}, field))
+          .map(([field]) => <span key={`${id}:${field}`}>: {fieldValue(id, field, suppliedValues[id]![field]!, action.model)}</span>))}
+          {Object.hasOwn(selectedItems, alternative.key) ? <span>: {t("decision.itemsSelected", { count: selectedItems[alternative.key]!.length })}</span> : null}</span>)}</>
       : t("decision.chose", { labels: decision.verdict_label ?? "" })}</span>
       {decision.answered_at ? <>{" · "}<RelativeTime value={decision.answered_at} /></> : null}</p>;
     if (!detail) return summary;
@@ -159,10 +167,11 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
                     id: field,
                     label: fieldLabel(id, field, actions.model),
                     value: operation.choose
-                      ? fieldValue(id, field, supplied.success ? supplied.output[id]?.[field] ?? null : null, actions.model)
+                      ? fieldValue(id, field, suppliedValues[id]?.[field] ?? null, actions.model)
                       : operation.set === undefined ? t("decision.currentValue") : fieldValue(id, field, operation.set, actions.model),
                   }))} />
-                </span>)}</span> : null}
+                </span>)}
+                {alternative.items.length ? <DecidedItems items={alternative.items} selected={selectedItems[alternative.key] ?? []} /> : null}</span> : null}
             </span>
           </li>;
         })}
@@ -191,7 +200,8 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
             return fieldValue(id, field, operation.set, actions.model);
           })(),
         }))} />
-      </span>)}</span>;
+      </span>)}
+      {alternative.items.length ? <span>{t("decision.itemsOffered", { count: alternative.items.length })}</span> : null}</span>;
   const editField = alternatives.flatMap((alternative) => Object.keys(alternative.actions[selfId ?? ""]?.fields ?? {}))[0];
   return <DecisionProvider value={{ decision }}><Card asChild className={cn("min-w-0 p-3 shadow-none", highlighted && "border-brand ring-2 ring-brand/30")}>
     <section ref={ref} aria-label={decision.kind_label ?? undefined} data-decision={decision.id}>
@@ -224,6 +234,10 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
               className={cn("border", chosen[0] === alternative.key ? "border-brand bg-brand-tint" : "border-border-subtle")}
               description={changes(alternative)} />)}
           </RadioGroup>}</div>
+        {/* A chosen alternative's offered items are selected below the choices, outside its label. */}
+        {offering.map((alternative) => <OfferedItems key={`${decision.revision}:${alternative.key}`} label={alternative.label}
+          items={alternative.items} selected={items[alternative.key] ?? []} disabled={locked || !canAnswer}
+          onChange={(keys) => setChoice((current) => ({ ...current, items: { ...current.items, [alternative.key]: keys } }))} />)}
       </> : <ErrorBanner description={t("decision.invalidProposal")} />}
       {error ? <ErrorBanner description={error} /> : null}
       <div className="mt-2 flex flex-wrap gap-2">
@@ -238,4 +252,61 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
         : assignees.length ? <p className={cn(textRoleVariants({ role: "caption" }), "mt-2")}>{t("decision.mayAnswer", { names: assignees.map(({ display_name }) => display_name).join(", ") })}</p> : null}
     </section>
   </Card></DecisionProvider>;
+}
+
+type RecordIdentity = { model: string; id: string };
+
+/** What an offered item is, as its reader is shown it: its record, or its label; a hidden item says only that it is hidden. */
+function ItemLabel({ item, records }: { item: OfferedItem; records: readonly RecordIdentity[] }): ReactElement {
+  const t = useDecisionsT();
+  if (!isShownItem(item)) return <span className="text-fg-muted">{t("decision.itemHidden")}</span>;
+  return item.record ? <RecordReference model={item.record.model} id={item.record.id} label={item.label || item.record.label || undefined}
+    tab={item.record.tab} search={item.record.search} references={records} /> : <>{item.label}</>;
+}
+
+function itemRecords(items: readonly OfferedItem[]): RecordIdentity[] {
+  return items.flatMap((item) => isShownItem(item) && item.record ? [item.record] : []);
+}
+
+/** A chosen alternative's offered items as a multi-select; an item its reader may not read is shown and cannot be selected. */
+function OfferedItems({ label, items, selected, disabled, onChange }: {
+  label: string; items: readonly OfferedItem[]; selected: readonly string[]; disabled: boolean; onChange: (keys: string[]) => void;
+}): ReactElement {
+  const t = useDecisionsT();
+  const domId = useId();
+  const selectable = items.filter(isShownItem).map(({ key }) => key);
+  const records = itemRecords(items);
+  const all = selectable.length > 0 && selectable.every((key) => selected.includes(key));
+  // Keys are kept in authored order, whatever order they were ticked in.
+  const toggle = (key: string, on: boolean) => onChange(selectable.filter((candidate) => candidate === key ? on : selected.includes(candidate)));
+  return <div role="group" aria-label={t("decision.items", { label })} className="mt-2 grid gap-1 rounded-6 border border-border-subtle p-2">
+    {selectable.length > 1 ? <div className="flex min-w-0 items-center gap-2 border-b border-border-subtle pb-1">
+      <Checkbox id={`${domId}-all`} aria-label={t("decision.selectAll")} checked={all} indeterminate={!all && selected.length > 0}
+        disabled={disabled} onCheckedChange={(on) => onChange(on ? selectable : [])} />
+      <label htmlFor={`${domId}-all`} className="font-medium">{t("decision.selectAll")}</label>
+    </div> : null}
+    {items.map((item, index) => {
+      const id = `${domId}-${index}`;
+      const shown = isShownItem(item);
+      return <div key={item.key} className="flex min-w-0 items-start gap-2">
+        <Checkbox id={id} aria-labelledby={`${id}-label`} checked={shown && selected.includes(item.key)} disabled={disabled}
+          {...(shown ? {} : { disabledReason: t("decision.itemHiddenReason") })} onCheckedChange={(on) => toggle(item.key, on)} />
+        <label id={`${id}-label`} htmlFor={id} className="min-w-0 [overflow-wrap:anywhere]"><ItemLabel item={item} records={records} /></label>
+      </div>;
+    })}
+  </div>;
+}
+
+/** An answered alternative's offered items on the decision's page, the selected ones marked. */
+function DecidedItems({ items, selected }: { items: readonly OfferedItem[]; selected: readonly string[] }): ReactElement {
+  const t = useDecisionsT();
+  const records = itemRecords(items);
+  return <ul aria-label={t("decision.itemsDecided")} className="grid gap-1">{items.map((item) => {
+    const isSelected = selected.includes(item.key);
+    return <li key={item.key} className={cn("flex min-w-0 items-start gap-1.5", !isSelected && "text-fg-muted")}>
+      <StatusIcon tone={isSelected ? "success" : "muted"} icon={isSelected ? "circle-check" : "minus"} size="sm" className="mt-0.5"
+        label={t(isSelected ? "decision.itemSelected" : "decision.itemNotSelected")} />
+      <span className="min-w-0 [overflow-wrap:anywhere]"><ItemLabel item={item} records={records} /></span>
+    </li>;
+  })}</ul>;
 }
