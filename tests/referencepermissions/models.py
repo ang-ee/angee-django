@@ -48,7 +48,7 @@ class Selection(ChecklistMixin, StatementsMixin, AngeeDataModel, concrete=True):
     reviewer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
     candidate = models.ForeignKey(Reference, on_delete=models.PROTECT, related_name="+")
     selected = models.ForeignKey(Reference, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
-    statements = StatementRecords(aspects={"selection": Aspect(fields=("selected",))}, sqid_prefix="xst_")
+    statements = StatementRecords(aspects={"selection": Aspect(fields=("selected",))}, sqid_prefix="xse_")
 
     class Meta(AngeeDataModel.Meta):
         abstract = True

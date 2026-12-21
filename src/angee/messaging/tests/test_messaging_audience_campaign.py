@@ -130,7 +130,7 @@ def test_roster_add_dismiss_and_remove_take_effect_without_copying_followers(aud
     member = add_member(case)
     assert ThreadNotification._base_manager.filter(message=fanout(case)).count() == 1
     with system_context(reason="fixtures.load"):
-        Membership._base_manager.filter(pk=member.pk).update(is_dismissed=True)
+        Membership._base_manager.filter(pk=member.pk).update(status="dismissed")
     assert not ThreadNotification._base_manager.filter(message=fanout(case)).exists()
     with system_context(reason="fixtures.load"):
         Membership._base_manager.filter(pk=member.pk).delete()
@@ -269,7 +269,7 @@ def test_roster_expansion_uses_one_audited_read_at_team_size(audience_record, dj
     with system_context(reason="fixtures.load"):
         for index in range(size):
             party = Party.objects.create(display_name=f"Member {index}")
-            Membership.objects.create(group=case.team, party=party, is_confirmed=True)
+            Membership.objects.create(group=case.team, party=party, status="confirmed")
     # One system-queryset audit INSERT and one roster SELECT at either size.
     with django_assert_num_queries(2):
         members = list(case.team.thread_audience())

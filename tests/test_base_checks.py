@@ -20,6 +20,7 @@ from angee.base.checks import (
     check_ownership,
     check_public_origin,
     check_sealed_permissions,
+    check_sqid_prefixes,
     check_stored_impl_keys,
 )
 from angee.base.fields.implementation import ImplClassField
@@ -31,6 +32,7 @@ from angee.base.models.append_only import AppendOnlyModel, AppendOnlyQuerySet
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
+from angee.base.models.identity import SqidMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.trash import TrashMixin, TrashQuerySet
 from angee.base.origins import PublicOriginUnavailable, configured_public_origin
@@ -261,6 +263,56 @@ def test_a_database_router_is_refused() -> None:
         [error] = check_database_routers()
     assert error.id == "angee.E050"
     assert "DATABASE_ROUTERS" in error.msg
+
+
+def test_a_sqid_prefix_names_one_model_and_begins_no_other() -> None:
+    """E060: a shared prefix and one beginning another are refused; an MTI child and a proxy read their parent's."""
+
+    assert sum(check is check_sqid_prefixes for check in registry.registered_checks) == 1
+    with isolate_apps("django.contrib.contenttypes") as isolated:
+        class Invoice(SqidMixin):
+            sqid_prefix = "inv_"
+
+            class Meta:
+                app_label = "contenttypes"
+
+        class CreditNote(Invoice):
+            """An MTI child declaring no prefix: its rows are its parent's, under the parent's ids."""
+
+            class Meta:
+                app_label = "contenttypes"
+
+        class InvoiceView(Invoice):
+            class Meta:
+                app_label = "contenttypes"
+                proxy = True
+
+        class Inventory(SqidMixin):
+            sqid_prefix = "inv"
+
+            class Meta:
+                app_label = "contenttypes"
+
+        class InvoiceLine(SqidMixin):
+            sqid_prefix = "inv_ln_"
+
+            class Meta:
+                app_label = "contenttypes"
+
+        class Unprefixed(SqidMixin):
+            class Meta:
+                app_label = "contenttypes"
+
+        errors = check_sqid_prefixes(list(isolated.get_app_configs()))
+    assert [(error.id, error.obj, error.msg) for error in errors] == [
+        ("angee.E060", Invoice, "Sqid prefix 'inv_' is declared by contenttypes.Inventory, contenttypes.Invoice."),
+        (
+            "angee.E060", InvoiceLine,
+            "Sqid prefix 'inv_' (contenttypes.Inventory, contenttypes.Invoice) begins "
+            "'inv_ln_' (contenttypes.InvoiceLine).",
+        ),
+    ]
+    assert {CreditNote, InvoiceView, Unprefixed}.isdisjoint(error.obj for error in errors)
 
 
 @pytest.mark.parametrize("aliases", [(), ("other",), ("default", "other")])

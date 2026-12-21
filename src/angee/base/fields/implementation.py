@@ -27,7 +27,8 @@ def create_only_selectors(model: type[models.Model]) -> tuple[str, ...]:
     """The names of ``model``'s implementation columns declared ``create_only``, in field order.
 
     The resource layer reads them once: it adds them to an update input and publishes them in the
-    resource's metadata, while the model's save decides when one may change (a repair).
+    resource's metadata, while the field decides on a save when one may change (a repair,
+    :meth:`ImplClassField.refuses_change`).
     """
 
     return tuple(
@@ -52,12 +53,18 @@ class ImplClassField[T: RegistryBase = RegistryBase](HeldValueMixin, TextChoices
     lifecycle change or a rolling deploy's other release goes on with it.
     Nothing writes such a key the row does not already hold: choosing another
     is validated as any write is, and an insert, ``bulk_update`` or
-    ``QuerySet.update`` has no stored row to keep, so each refuses it. A
-    ``create_only`` selector holding such a key may move, once, to a registered
-    key (``ImplDefaultsMixin.save``): the config its implementations own is
-    carried over (``ImplBase.carried_config``), the new key is written only
-    while the row still holds the old one, and afterwards the selector is
-    create-only again. A repair's config is what the chosen implementation
+    ``QuerySet.update`` has no stored row to keep, so each refuses it.
+
+    A ``create_only`` selector is chosen when its row is created: a save that
+    would write another key over the one its stored row holds is refused
+    (:meth:`refuses_change`, enforced by :meth:`pre_save` on every model that
+    declares the field), except, once, off a key the choices no longer name: a
+    repair. ``QuerySet.update`` and ``bulk_update`` save no row, so the rule is
+    a save's. On a model composing ``ImplDefaultsMixin`` the repair also
+    carries over the config its implementations own
+    (``ImplBase.carried_config``), and the new key is written only while the row
+    still holds the old one; afterwards the selector is create-only again. A
+    repair's config is what the chosen implementation
     carries over, valid by construction (a kept value it refuses takes its
     default; a key it does not read is dropped), which the repair read shows
     before the save; a config sent with the selector is validated as sent. A
@@ -65,7 +72,7 @@ class ImplClassField[T: RegistryBase = RegistryBase](HeldValueMixin, TextChoices
     (loaded before its stored key moved) that would write another config is
     refused as stale. Every update input of an Angee resource carries its
     model's create-only selectors (:func:`create_only_selectors`), and its
-    metadata publishes them, so only the model decides when one may change.
+    metadata publishes them, so only the field decides when one may change.
     ``check --database`` (``angee.E052``) names such rows.
 
     Reads forgive and writes do not: a lookup matches what a person or a URL
@@ -171,6 +178,40 @@ class ImplClassField[T: RegistryBase = RegistryBase](HeldValueMixin, TextChoices
         """The field's plain refusal of ``value``, naming the key and nothing internal."""
 
         return ValidationError(self.error_messages["invalid_choice"], code="invalid_choice", params={"value": value})
+
+    def refuses_change(self, value: Any, held: Any) -> bool:
+        """Whether an update writing ``value`` over ``held``, the key its stored row holds, is refused.
+
+        Only a ``create_only`` selector refuses, and only a change off a key its
+        choices name: a key they no longer name (or none) may move, once, to
+        another (a repair), which the write itself still refuses unless the
+        choices name the new key (:meth:`get_db_prep_save`).
+        """
+
+        return self.create_only and value != held and self.has_key(held)
+
+    def create_only_refusal(self) -> ValidationError:
+        """The field's refusal of a change :meth:`refuses_change` refuses."""
+
+        return ValidationError("Implementation selection is create-only.", code="create_only")
+
+    def pre_save(self, model_instance: models.Model, add: bool) -> Any:
+        """Refuse an update writing a ``create_only`` selector off the key its stored row holds.
+
+        The held key is the one the row was loaded with where it remembers it
+        (``ImplDefaultsMixin``), else the stored column, read once for the save
+        (``HeldValueMixin.held_value``); a row no update finds (an insert through
+        Django's update path) holds none. A key the row holds and keeps writes as
+        the column itself (``HeldValueMixin.pre_save``), changing nothing.
+        """
+
+        value = super().pre_save(model_instance, add)
+        if (
+            self.create_only and not add and model_instance.pk is not None and not hasattr(value, "as_sql")
+            and self.refuses_change(value, self.held_value(model_instance))
+        ):
+            raise ValidationError({self.name: self.create_only_refusal()})
+        return value
 
     def to_python(self, value: Any) -> Any:
         """Convert an input value as the enum field does, refusing a key outside the choices with the plain message.

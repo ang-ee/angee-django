@@ -41,7 +41,7 @@ def queue_case(explicit_grants, stable_user_factory):
                 group=queue.group_ptr,
                 party=Person.objects.for_user(people[role]),
                 role=membership,
-                is_confirmed=True,
+                status="confirmed",
             )
         task = Task.objects.create(title="Request", queue=queue, owner=people["owner"], assignee=people["assignee"])
     grant(task, "viewer", people["reader"])

@@ -67,9 +67,8 @@ class SpaceMembershipType(AngeeNode):
     permissions = permissions_field(("write", "write__role", "delete"))
     group: SpaceGroupType | None = actor_scoped_to_one("group")
     role: auto
+    status: auto
     confidence: auto
-    is_confirmed: auto
-    is_dismissed: auto
     notification_policy: auto
     subtype_keys: list[str]
     created_at: auto
@@ -83,7 +82,7 @@ class SpaceMembershipType(AngeeNode):
         ),
     })
     def viewer_is_holder(self) -> bool:
-        """Whether the viewer holds this confirmed, non-dismissed seat and may set its preferences."""
+        """Whether the viewer holds this confirmed seat and may set its preferences."""
 
         record = cast(Any, self)
         projected = getattr(record, "_viewer_is_holder", None)
@@ -161,7 +160,7 @@ class SpacesMembershipMutation:
         info: strawberry.Info,
         id: strawberry.ID,
     ) -> SpaceMembershipType:
-        """Confirm an authorized roster row; access follows its persisted flags."""
+        """Confirm an authorized roster row; access follows its persisted status."""
 
         membership = authorized_action_target(info, Membership, id, "write")
         membership.confirm()
@@ -173,7 +172,7 @@ class SpacesMembershipMutation:
         info: strawberry.Info,
         id: strawberry.ID,
     ) -> SpaceMembershipType:
-        """Dismiss an authorized roster row; access follows its persisted flags."""
+        """Dismiss an authorized roster row; access follows its persisted status."""
 
         membership = authorized_action_target(info, Membership, id, "write")
         membership.dismiss()
@@ -244,8 +243,7 @@ _MEMBERSHIP_RESOURCE = hasura_model_resource(
         "group",
         "party",
         "role",
-        "is_confirmed",
-        "is_dismissed",
+        "status",
         "created_at",
         "updated_at",
     ],

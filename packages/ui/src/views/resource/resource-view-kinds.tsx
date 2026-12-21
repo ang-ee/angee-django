@@ -22,7 +22,7 @@ const BUILT_IN_KINDS: Readonly<Record<BuiltInResourceViewKind, { labelKey: strin
  * A resource collection's containers. `#views` holds the view kinds its switcher
  * offers: the framework declares the built-in kinds (under the ids URLs and
  * saved views already carry), and addons contribute `<model>#views` children
- * such as `nexus.graph`; layers narrow either with `only` and `hide` (G-18).
+ * such as `insights.graph`; layers narrow either with `only` and `hide` (G-18).
  * `#utilities` holds collection utilities beside the toolbar.
  * `#search` holds shortcut declarations and page extras; the box is never a child.
  * `#card` holds a model's card for its board and gallery kinds: one child per

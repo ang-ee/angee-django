@@ -369,7 +369,7 @@ def test_reparent_requires_source_share_and_destination_write(tree, missing):
     assert_tree(tree.model)
 
 
-@pytest.mark.parametrize("label", ["spaces.Group", "portfolio.Initiative", "parties.Circle", "projects.Task"])
+@pytest.mark.parametrize("label", ["spaces.Group", "portfolio.Initiative", "projects.Task"])
 @pytest.mark.parametrize("partial", [False, True])
 def test_non_lineage_hierarchies_keep_native_saves(label, partial):
     model = apps.get_model(label)

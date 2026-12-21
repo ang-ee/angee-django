@@ -33,7 +33,7 @@ def roster(db):
         for seat in (*ROLES, "pending", "dismissed"):
             rows[seat] = Membership.objects.create(
                 group=group, party=people[seat], role=seat if seat in ROLES else "owner",
-                is_confirmed=seat != "pending", is_dismissed=seat == "dismissed",
+                status={"pending": "suggested", "dismissed": "dismissed"}.get(seat, "confirmed"),
             )
     return SimpleNamespace(group=group, actors=actors, people=people, rows=rows)
 

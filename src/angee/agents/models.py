@@ -1043,6 +1043,28 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
         return provider_model or self.name
 
     @property
+    def runs_locally(self) -> bool | None:
+        """Whether the provider endpoint serves this model itself, as its last refresh reported.
+
+        A backend that knows records ``config.remote_host`` at refresh: the upstream
+        host it forwards the model to, or ``""`` when it serves the model itself.
+        ``False`` means requests leave for :attr:`remote_host`, as an Ollama cloud
+        model's do; ``None`` means unknown, because the backend reports no placement
+        or its read failed. Content that must stay on the provider's own host needs
+        ``True``; the provider's ``base_url`` says where that host is.
+        """
+
+        config = self.config if isinstance(self.config, Mapping) else {}
+        host = config.get("remote_host")
+        return not host.strip() if isinstance(host, str) else None
+
+    @property
+    def remote_host(self) -> str | None:
+        """The upstream host this model is forwarded to, or ``None`` unless :attr:`runs_locally` is ``False``."""
+
+        return str(self.config["remote_host"]).strip() if self.runs_locally is False else None
+
+    @property
     def credential(self) -> Any:
         """Return the API credential for this model, via its provider's integration."""
 

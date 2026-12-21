@@ -95,7 +95,7 @@ class Tag(AngeeDataModel):
     test — the relation round-trip is.
     """
 
-    sqid_prefix = "tag_"
+    sqid_prefix = "ltg_"
 
     name = models.CharField(max_length=200)
 

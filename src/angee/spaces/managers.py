@@ -52,9 +52,9 @@ class MembershipQuerySet[MembershipT: Membership](AngeeHistoryQuerySet[Membershi
     """Canonical roster selections shared by admission and the team audience."""
 
     def confirmed(self) -> Self:
-        """Return accepted roster rows that have not been dismissed."""
+        """Return the confirmed roster rows, the only ones that grant their role."""
 
-        return self.filter(is_confirmed=True, is_dismissed=False)
+        return self.filter(status=self.model.MembershipStatus.CONFIRMED)
 
     def held_by(self, actor: SubjectRef | None) -> Self:
         """Return confirmed seats whose person is the acting user, regardless of roster role."""
@@ -137,9 +137,9 @@ class MembershipManager[MembershipT: Membership](_MembershipManagerBase[Membersh
             memberships = self.get_queryset().lock_if_supported().filter(group=group, party=party)
             membership = memberships.first()
             if membership is not None:
-                if provisioned_by is None and not membership.has_access("write__is_confirmed"):
+                if provisioned_by is None and not membership.has_access("write__status"):
                     raise PermissionDenied("Confirmation access to this membership is required")
-                confirmed = {"confidence": 1.0, "is_confirmed": True, "is_dismissed": False}
+                confirmed = {"confidence": 1.0, "status": self.model.MembershipStatus.CONFIRMED}
                 if (
                     provisioned_by is not None
                     and membership.role == role_member
@@ -166,8 +166,7 @@ class MembershipManager[MembershipT: Membership](_MembershipManagerBase[Membersh
                 party=party,
                 role=role_member,
                 confidence=1.0,
-                is_confirmed=True,
-                is_dismissed=False,
+                status=self.model.MembershipStatus.CONFIRMED,
             )
             if provisioned_by is not None:
                 membership.created_by_id = provisioned_by.pk

@@ -10,7 +10,7 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import actor_context, system_context
 
-from angee.graphql.testing.documents import execute_schema, graphql_request, result_data
+from angee.base.exceptions import ErrorClassification, classify_error
 from angee.integrate.testing.records import make_integration
 from angee.messaging.inbox import InboxCoverage, InboxSearch
 from angee.messaging.inbox_groups import InboxGroupScope
@@ -18,9 +18,7 @@ from angee.messaging.inbox_navigator import InboxMembershipSource, InboxNavigato
 from angee.messaging.inbox_related import InboxRelated
 from angee.messaging.inbox_results import InboxResultOptions, InboxResults
 from angee.messaging.inbox_transcript import InboxTranscript
-from angee.messaging.testing.schemas import nexus_console_schema as _schema
 from angee.messaging.tests.test_messaging import _storage_drive
-from angee.nexus.inbox import NexusInboxNavigator, NexusInboxNavigatorOptions
 
 Channel = apps.get_model("messaging", "Channel")
 Fragment = apps.get_model("messaging", "Fragment")
@@ -172,48 +170,6 @@ def test_attachment_page_cost_does_not_grow_with_its_rows(tmp_path):
     assert wide_largest - narrow_largest < 15 * 100
 
 
-def test_circle_groups_deduplicate_confirmed_subtrees_and_keep_empty_circles():
-    owner = User.objects.create_user(audience="member", username="explorer-circles")
-    Circle = apps.get_model("parties", "Circle")
-    CircleMember = apps.get_model("parties", "CircleMember")
-    channel = make_integration(owner.username, model=Channel, owner=owner)
-    with system_context(reason="seed circle explorer"):
-        root = Circle.objects.create(created_by=owner, name="Friends")
-        child = Circle.objects.create(created_by=owner, name="Close friends", parent=root)
-        empty = Circle.objects.create(created_by=owner, name="Empty")
-        ada = Party._base_manager.create(created_by=owner, display_name="Ada")
-        other = Party._base_manager.create(created_by=owner, display_name="Suggested")
-        for party in (ada, other):
-            handle = Handle._base_manager.create(
-                created_by=owner,
-                platform="email",
-                value=f"circle{party.pk}@example.com",
-                party=party,
-                party_link_confirmed=True,
-            )
-            Message._base_manager.create(
-                channel=channel,
-                created_by=owner, sender=handle, direction="inbound", status="synced", sent_at=T0
-            )
-        for circle in (root, child):
-            CircleMember._base_manager.create(created_by=owner, circle=circle, party=ada, is_confirmed=True)
-        CircleMember._base_manager.create(created_by=owner, circle=root, party=other, is_confirmed=False)
-    with actor_context(owner):
-        navigator = InboxNavigator(Message.objects.all(), InboxCoverage(), InboxNavigatorOptions())
-        groups = navigator.groups("circle").page()
-        assert groups.record_count == 2
-        assert {row.value: row.count for row in groups.rows} == {str(root.sqid): 1, str(child.sqid): 1, None: 1}
-        members = navigator.page(scope=InboxGroupScope(axis="circle", value=str(root.sqid)))
-        assert [(row.id, row.count) for row in members.rows] == [(f"party:{ada.sqid}", 1)]
-        circles = InboxNavigator(Message.objects.all(), InboxCoverage(), InboxNavigatorOptions(lens="circles"))
-        assert {row.id: row.count for row in circles.page().rows} == {
-            f"circle:{root.sqid}": 1,
-            f"circle:{empty.sqid}": 0,
-        }
-        assert circles.page(parent=str(root.sqid)).rows[0].id == f"circle:{child.sqid}"
-        assert navigator.scoped(navigator.messages, circle=str(root.sqid)).count() == 1
-
-
 class SpacesInboxNavigator(InboxNavigator):
     """Another addon's own grouping, as an axis and a tree lens, from one declared source."""
 
@@ -252,9 +208,9 @@ def test_a_declared_membership_source_is_a_navigator_axis_and_a_tree_lens():
                     channel=channel, created_by=owner, direction="outbound", status="sent", sent_at=T0,
                 )
                 Recipient._base_manager.create(created_by=owner, message=sent, handle=handle, role="to")
-        Membership.objects.create(group=core, party=ada, role="member", is_confirmed=True)
+        Membership.objects.create(group=core, party=ada, role="member", status="confirmed")
         # The reader cannot read this group, so Bob's seat in it places him nowhere.
-        Membership.objects.create(group=hidden, party=bob, role="member", is_confirmed=True)
+        Membership.objects.create(group=hidden, party=bob, role="member", status="confirmed")
     with actor_context(owner):
         navigator = SpacesInboxNavigator(Message.objects.all(), InboxCoverage(), InboxNavigatorOptions())
         groups = navigator.groups("space").page()
@@ -281,7 +237,7 @@ def test_a_declared_membership_source_is_a_navigator_axis_and_a_tree_lens():
             (f"space:{team.sqid}", "Team", 2, True, None), (f"space:{empty.sqid}", "Empty", 0, False, None),
         ]
         assert (roots.count, roots.message_count) == (2, 3)
-        assert [(row.bucket, row.circle) for row in roots.rows] == [(team, None), (empty, None)]
+        assert [row.bucket for row in roots.rows] == [team, empty]
         children = spaces.page(parent=str(team.sqid))
         assert [(row.id, row.count, row.parent_id) for row in children.rows] == [
             (f"space:{core.sqid}", 2, f"space:{team.sqid}"),
@@ -878,58 +834,6 @@ def test_merged_threads_group_under_their_readable_survivor():
                 results.page(scope=InboxGroupScope(axis="conversation", value=f"thread:{redirect.sqid}"))
 
 
-def test_live_schema_projects_sections_and_independent_message():
-    owner = User.objects.create_user(audience="member", username="explorer-schema")
-    channel = make_integration(owner.username, model=Channel, owner=owner)
-    with system_context(reason="fixtures.load"):
-        handle = Handle._base_manager.create(created_by=owner, value="sender@example.com", platform="email")
-        message = Message._base_manager.create(
-            channel=channel,
-            created_by=owner, sender=handle, status="synced", direction="inbound", sent_at=T0
-        )
-    request = graphql_request(owner)
-    result = execute_schema(
-        _schema(),
-        """query($id: ID!) {
-      inbox_senders { count rows { id count handle { id value } } }
-      inbox_navigator { count rows { id label count handle { id } thread { id } } }
-      inbox_navigator_groups(axis: "platform") { count record_count rows { value label count } }
-      inbox_results { count message_count rows { id latest message_id } messages { id } }
-      inbox_result_groups(axis: "day") { count record_count rows { value label count } }
-      carried_results: inbox_result_groups(axis: "conversation", leaf_size: 3) {
-        rows { value rows { message_id } } messages { id }
-      }
-      carried_navigator: inbox_navigator_groups(axis: "platform", leaf_size: 2) { rows { value rows { id } } }
-      inbox_message(id: $id, coverage: {platforms: ["slack"]}) {
-        matches message { id starred } uses { part_id target count }
-      }
-    }""",
-        {"id": str(message.sqid)},
-        request=request,
-    )
-    data = result_data(result)
-    assert data["inbox_results"]["rows"][0]["message_id"] == str(message.sqid)
-    assert data["inbox_results"]["messages"] == [{"id": str(message.sqid)}]
-    assert data["carried_results"]["rows"][0]["rows"] == [{"message_id": str(message.sqid)}]
-    assert data["carried_results"]["messages"] == [{"id": str(message.sqid)}]
-    assert data["carried_navigator"]["rows"][0]["rows"] == [{"id": f"handle:{handle.sqid}"}]
-    assert data["inbox_senders"]["count"] == 1
-    assert data["inbox_navigator"]["rows"][0]["label"] == "sender@example.com"
-    assert data["inbox_navigator_groups"]["record_count"] == 1
-    assert data["inbox_message"]["matches"] is False
-    starred = result_data(
-        execute_schema(
-            _schema(),
-            """mutation($id: ID!) {
-      set_inbox_message_starred(id: $id, starred: true) { id starred }
-    }""",
-            {"id": str(message.sqid)},
-            request=request,
-        )
-    )
-    assert starred["set_inbox_message_starred"]["starred"] is True
-
-
 def test_day_content_and_navigator_group_pages_carry_their_first_pages():
     owner = User.objects.create_user(audience="member", username="explorer-carried-pages")
     channel = make_integration(owner.username, model=Channel, owner=owner)
@@ -966,50 +870,6 @@ def test_day_content_and_navigator_group_pages_carry_their_first_pages():
         for row in groups.rows:
             expected = navigator.page(scope=InboxGroupScope(axis="platform", value=row.value), size=2)
             assert [identity.id for identity in row.rows] == [identity.id for identity in expected.rows]
-
-
-def test_result_page_loads_each_message_relation_once():
-    owner = User.objects.create_user(audience="member", username="explorer-page-relations")
-    channel = make_integration(owner.username, model=Channel, owner=owner)
-    with system_context(reason="fixtures.load"):
-        handle = Handle._base_manager.create(created_by=owner, value="sender@example.com", platform="email")
-        title = Fragment.objects.upsert(text="A conversation", created_by_id=owner.pk)
-
-    def seed(count: int, start: int) -> None:
-        with system_context(reason="fixtures.load"):
-            for index in range(start, start + count):
-                thread = Thread._base_manager.create(created_by=owner, channel=channel, title=title, platform="email")
-                message = Message._base_manager.create(
-                    channel=channel, created_by=owner, sender=handle, thread=thread, status="synced",
-                    direction="inbound", sent_at=T0 + timedelta(days=index),
-                )
-                Part._base_manager.create(created_by=owner, message=message, role="title", fragment=title, position=0)
-
-    query = """{
-      inbox_results(options: {lens: "timeline"}) {
-        count rows { id message_id }
-        messages { id title sender { id display_name } thread { id title { text } } channel { id display_name } }
-      }
-    }"""
-    request = graphql_request(owner)
-
-    def statements() -> int:
-        with CaptureQueriesContext(connection) as captured:
-            data = result_data(execute_schema(_schema(), query, request=request))
-        assert len(data["inbox_results"]["messages"]) == data["inbox_results"]["count"]
-        assert all(message["title"] == "A conversation" for message in data["inbox_results"]["messages"])
-        assert all(
-            message["channel"]["display_name"] == "Explorer-Page-Relations (connected)"
-            for message in data["inbox_results"]["messages"]
-        )
-        return len(captured)
-
-    seed(1, 0)
-    statements()  # warm per-process schema and policy caches
-    one = statements()
-    seed(3, 1)
-    # Rows name their messages; the page loads each selected relation once.
-    assert statements() == one
 
 
 def test_transcript_anchor_is_bounded_and_can_continue_both_directions():
@@ -1092,69 +952,20 @@ def test_navigator_selection_label_is_independent_of_finder_and_read_gated():
 
 
 @pytest.mark.parametrize(
-    ("field", "arguments", "message"),
-    [
-        ("inbox_selection", {"sender": "handle:any", "circle": "any"}, "Choose one sender or one circle."),
-        ("inbox_results", {"sender": "handle:any", "circle": "any"}, "Choose one sender or one circle."),
-        ("inbox_selection", {"sender": "thread:any"}, "Unknown sender selection."),
-        ("inbox_selection", {"sender": "hidden handle"}, "Sender unavailable."),
-        ("inbox_selection", {"circle": "hidden circle"}, "Circle unavailable."),
-    ],
+    ("sender", "message"),
+    [("thread:any", "Unknown sender selection."), ("hidden handle", "Sender unavailable.")],
 )
-def test_a_refused_selection_reaches_the_client_as_its_message(field, arguments, message):
-    """A selection the client must change answers its own words, never the masked unexpected error."""
+def test_a_refused_selection_reaches_the_client_as_its_message(sender, message):
+    """A selection the client must change is a client error in its own words, never the masked unexpected error."""
 
     owner = User.objects.create_user(audience="member", username="explorer-refused-selection")
     outsider = User.objects.create_user(audience="member", username="explorer-refused-selection-hidden")
     with system_context(reason="seed unreadable selections"):
         handle = Handle._base_manager.create(created_by=outsider, platform="email", value="hidden@example.com")
-        circle = apps.get_model("parties", "Circle").objects.create(created_by=outsider, name="Hidden")
-    hidden = {"hidden handle": f"handle:{handle.public_id}", "hidden circle": circle.public_id}
-    selection = "count" if field == "inbox_results" else "id"
-    result = execute_schema(
-        _schema(),
-        f"query($sender: String!, $circle: String!) {{ {field}(sender: $sender, circle: $circle) {{ {selection} }} }}",
-        {"sender": "", "circle": "", **{key: hidden.get(value, value) for key, value in arguments.items()}},
-        request=graphql_request(owner),
-    )
-    assert [(error.message, error.extensions) for error in result.errors or []] == [
-        (message, {"code": "BAD_USER_INPUT"}),
-    ]
-
-
-def test_fading_is_a_persisted_viewer_relative_fact_not_message_age():
-    owner = User.objects.create_user(audience="member", username="explorer-fading")
-    Person = apps.get_model("parties", "Person")
-    Tie = apps.get_model("nexus", "Tie")
-    channel = make_integration(owner.username, model=Channel, owner=owner)
-    with system_context(reason="fixtures.load"):
-        viewer = Person._base_manager.create(created_by=owner, user=owner, display_name="Viewer")
-        targets = [
-            Party._base_manager.create(created_by=owner, display_name=name)
-            for name in ("Fading", "Active", "Unrelated")
-        ]
-        for index, party in enumerate(targets):
-            handle = Handle._base_manager.create(
-                created_by=owner,
-                platform="email",
-                value=f"fading{index}@example.com",
-                party=party,
-                party_link_confirmed=True,
-            )
-            Message._base_manager.create(
-                channel=channel,
-                created_by=owner,
-                sender=handle,
-                status="synced",
-                direction="inbound",
-                sent_at=T0 + timedelta(days=100 if index == 0 else 0),
-            )
-        Tie._base_manager.create(party_a=viewer, party_b=targets[0], is_fading=True)
-        Tie._base_manager.create(party_a=viewer, party_b=targets[1], is_fading=False)
-        Tie._base_manager.create(party_a=targets[1], party_b=targets[2], is_fading=True)
-    with actor_context(owner):
-        navigator = NexusInboxNavigator(Message.objects.all(), InboxCoverage(), NexusInboxNavigatorOptions(fading=True))
-        assert [(row.id, row.count) for row in navigator.page().rows] == [(f"party:{targets[0].sqid}", 1)]
+    hidden = {"hidden handle": f"handle:{handle.public_id}"}
+    with actor_context(owner), pytest.raises(BadRequest) as refused:
+        Message.objects.all().explorer().results(InboxCoverage(), InboxSearch(), sender=hidden.get(sender, sender))
+    assert classify_error(refused.value) == ErrorClassification("BAD_USER_INPUT", message)
 
 
 def test_organization_groups_use_current_readable_edges_and_distinct_root_totals():

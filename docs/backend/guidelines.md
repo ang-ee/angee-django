@@ -520,9 +520,15 @@ Use these owners instead of maintaining another contract in an addon:
   public refusal naming the column
   ([`AngeeSchema`](../../src/angee/graphql/schema.py)); the same holds for any
   choices column holding a value its choices no longer name. No "Not
-  registered" group exists yet. A
-  `create_only` selector holding such a key may move, once, to a registered
-  key: the config its implementations own is carried over
+  registered" group exists yet. A `create_only` selector is the field's own
+  rule, whichever model declares it: a save writing another key over the one
+  its stored row holds is refused
+  ([`ImplClassField.refuses_change`](../../src/angee/base/fields/implementation.py),
+  enforced by its `pre_save`, which reads the held key from the loaded row
+  where the model remembers it, else from the stored column), so a model
+  without `ImplDefaultsMixin` refuses the change too. Such a selector holding
+  a key the choices no longer name may move, once, to a registered
+  key; on an `ImplDefaultsMixin` model the config its implementations own is carried over
   ([`ImplBase.carried_config`](../../src/angee/base/implementations.py), since
   choosing a class chooses its config's shape: kept, a stored value the new
   class reads and accepts; reset to its default, a value it refuses, and every
@@ -538,8 +544,8 @@ Use these owners instead of maintaining another contract in an addon:
   update surface once: every update input carries its model's create-only
   selectors ([`create_only_selectors`](../../src/angee/base/fields/implementation.py),
   read by `hasura_model_resource`) and the resource metadata publishes them
-  (`createOnly`), so no resource or page restates one; the model's save
-  decides. Create-only therefore means: chosen on create, and once more only
+  (`createOnly`), so no resource or page restates one; the field decides on
+  the save. Create-only therefore means: chosen on create, and once more only
   while its stored key is not registered: through the API, by a person the
   create flow admits to choose it whose update of the record is allowed (the
   repair read and the update ask the same gate, below); in code, by any save,
@@ -1667,7 +1673,12 @@ those models ([shared test graph](../../tests/models.py)).
   `angee.base.fields.SqidField` reads that prefix in `contribute_to_class`; don't
   re-declare the column. The field is NULL-safe by design, because a sqid can be
   selected through a nullable join where `django_sqids.SqidsField` crashes on a
-  NULL (REBAC `// rebac:field=` arrows run over nullable FKs).
+  NULL (REBAC `// rebac:field=` arrows run over nullable FKs). A prefix names one
+  model: base's system check `angee.E060`
+  ([`check_sqid_prefixes`](../../src/angee/base/checks.py)) refuses two installed
+  models declaring the same prefix, or one prefix beginning another, while an
+  MTI child or a proxy declaring none reads its parent's column and shares its
+  prefix.
 - **`AngeeModel` managers/querysets must keep the canon.** If a model customizes
   `objects`, its queryset class must derive from `AngeeQuerySet`; otherwise
   shared methods such as public-id lookup, actor scoping, and elevated reads drift
@@ -1797,9 +1808,6 @@ those models ([shared test graph](../../tests/models.py)).
   outside its scope. Compose `HierarchyQuerySet` before every other queryset
   guard, including on secondary managers; the base `angee.E021` check rejects
   ordering or `update` overrides that path maintenance would bypass.
-- **`MembershipDecisionMixin` owns plain roster decisions, not provenance.**
-  A subclass that needs REBAC side effects overrides the transition; never add
-  REBAC writes to the shared mixin.
 - **`EncryptedField` keys are bound to `model._meta.label_lower` plus field
   name.** Renaming a model/app/field changes the derived key. Plan
   `ANGEE_FERNET_KEYS`/`MultiFernet` rotation before such a rename, and treat one
@@ -2151,8 +2159,7 @@ open fresh evaluator scopes for authorization and change-feed reads.
   through `manager.create(**kwargs)`, so the instance it validated is not the
   saved instance. Model and input defaults must agree: required fields and defaults
   come from the final input contract, never a second list in a consumer form;
-  model-owned defaults belong in `clean()` and `save()`
-  ([`Cadence`](../../src/angee/nexus/models.py)); a required field that
+  model-owned defaults belong in `clean()` and `save()`; a required field that
   `clean()` defaults declares `blank=True` so field validation defers to that
   owner while the column stays non-null; and an optional create-input field
   over a non-null column defaults to `strawberry.UNSET`, never `None`. Factory

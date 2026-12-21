@@ -187,7 +187,7 @@ class WorkCampaignTests(TransactionTestCase):
             member = get_user_model().objects.create_user(username="work-member", password=None, audience="member")
             person = apps.get_model("parties", "Person").objects.for_user(member)
             apps.get_model("spaces", "Membership").objects.create(
-                group=self.queue, party=person, role="member", is_confirmed=True,
+                group=self.queue, party=person, role="member", status="confirmed",
             )
         with actor_context(member), evaluator_scope():
             backend().schema()

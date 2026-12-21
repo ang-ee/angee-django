@@ -22,8 +22,6 @@ from angee.messaging.models import ThreadAttachment as AbstractThreadAttachment
 from angee.messaging.models import ThreadFollower as AbstractThreadFollower
 from angee.messaging.models import ThreadNotification as AbstractThreadNotification
 from angee.parties.models import Address as AbstractAddress
-from angee.parties.models import Circle as AbstractCircle
-from angee.parties.models import CircleMember as AbstractCircleMember
 from angee.parties.models import Directory as AbstractDirectory
 from angee.parties.models import Folder as AbstractContactFolder
 from angee.parties.models import Handle as AbstractHandle
@@ -247,30 +245,6 @@ class Address(AbstractAddress):
         app_label = "parties"
         db_table = "test_parties_address"
         rebac_resource_type = "parties/address"
-
-
-class Circle(AbstractCircle):
-    """Concrete circle used by parties-schema imports across the suite."""
-
-    class Meta(AbstractCircle.Meta):
-        """Django model options for the canonical test circle."""
-
-        abstract = False
-        app_label = "parties"
-        db_table = "test_parties_circle"
-        rebac_resource_type = "parties/circle"
-
-
-class CircleMember(AbstractCircleMember):
-    """Concrete circle membership used by parties-schema imports across the suite."""
-
-    class Meta(AbstractCircleMember.Meta):
-        """Django model options for the canonical test circle membership."""
-
-        abstract = False
-        app_label = "parties"
-        db_table = "test_parties_circle_member"
-        rebac_resource_type = "parties/circle_member"
 
 
 class RelationshipKind(AbstractRelationshipKind):

@@ -12,10 +12,8 @@ model (:class:`Person`, :class:`Organization`), not a column — a person carrie
 name parts and a link to its :class:`~angee.iam.models.User`, an organisation
 carries its legal name and domain.
 
-Parties are organised two ways, both human-owned facts: :class:`Circle` is a
-private, overlapping grouping (a party may belong to many circles; circles nest
-as a :class:`~angee.base.models.hierarchy.HierarchyMixin` tree), and :class:`Relationship`
-is a typed, directed party↔party edge whose vocabulary
+Parties relate through :class:`Relationship`, a human-owned fact: a typed,
+directed party↔party edge whose vocabulary
 (:class:`RelationshipKind`) is catalogue data seeded from the XFN / vCard
 ``RELATED`` values — never a schema fact.
 """
@@ -56,27 +54,22 @@ from rebac.mixins import RebacModelBase
 from angee.base.email_addresses import ADDRESS_WHITESPACE, normalize_local_part
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
-from angee.base.fields.text import ColorField
 from angee.base.lineage import concrete_child, concrete_child_models, most_derived_concrete
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
-from angee.base.models.hierarchy import HierarchyMixin
 from angee.base.models.identity import public_id_of
 from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.merge import MERGE_REASON, MergeableMixin, merge_maintenance
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.timestamps import auto_now_stamps
 from angee.base.models.trash import TrashMixin
-from angee.base.permissions import actor_user_id, instance_actor, reader_queryset
-from angee.base.prefetch import prefetched
+from angee.base.permissions import actor_user_id, instance_actor
 from angee.integrate.mixins import LinkedRecordMixin, StatedRecordMixin
 from angee.integrate.models import Bridge, IntegrationCreateMode
 from angee.parties.backends import DirectoryBackend, ParsedAddress
 from angee.parties.connections import ConnectionHandle
 from angee.parties.fields import CountryCodeField, LanguageCodesField
 from angee.parties.managers import (
-    VISIBLE_CIRCLE_MEMBERS,
-    CircleManager,
     DirectoryManager,
     FolderManager,
     HandleManager,
@@ -86,7 +79,7 @@ from angee.parties.managers import (
     RelationshipManager,
     ValueOwned,
 )
-from angee.parties.mixins import MembershipDecisionMixin, PartyAspectMixin, PartyStatementMixin
+from angee.parties.mixins import PartyAspectMixin, PartyStatementMixin
 from angee.provenance.context import current_changeset
 from angee.provenance.contrib.angee.history import HistoryMixin, ModelHistory
 from angee.provenance.contrib.angee.managers import AngeeHistoryMergeableUnscopedManager
@@ -694,19 +687,6 @@ class Party(
         if self.handle_count != count:
             self.handle_count = count
             self.save_without_historical_record(update_fields=("handle_count",))
-
-    def circle_names(self) -> list[str]:
-        """Return this party's actor-visible circle names, from its read's prefetch when present.
-
-        Resource reads install :meth:`PartyQuerySet.with_circle_names`; any other read
-        prefetches the same readable memberships for this row as its actor.
-        """
-
-        def hint() -> models.Prefetch:
-            return reader_queryset(type(self).objects.all(), self.actor()).circle_members_prefetch()
-
-        memberships = prefetched(self, VISIBLE_CIRCLE_MEMBERS, hint)
-        return list(dict.fromkeys(membership.circle.name for membership in memberships))
 
     def apply_pair(self, *, aspect: str, other: Any, statement: Any | None) -> None:
         """Identity survivorship selects a pending decision; merge chooses the survivor."""
@@ -2234,99 +2214,6 @@ class Folder(StatedRecordMixin, HistoryMixin, OwnerMixin, AngeeDataModel, concre
         return self.name
 
 
-class Circle(HierarchyMixin, OwnerMixin, AngeeDataModel, concrete=True):
-    """A private, overlapping grouping of parties — how the owner organises people.
-
-    Circles are the curated counterpart of :class:`Folder` (which mirrors a synced
-    address book): "Family", "Inner Circle", a climbing crew. A party may belong to
-    many circles (:class:`CircleMember`), and circles nest as a tree — overlap
-    comes from multi-membership, never from multiple parents. The tree is
-    :class:`~angee.base.models.hierarchy.HierarchyMixin`'s materialized path, so "everyone in
-    this circle including sub-circles" is an indexed prefix scan
-    (``Circle.objects.subtree_of(circle)``), and ``hierarchy_scope_fields`` keeps a
-    personal circle tree from straddling owners: the transferable ``owner`` scopes
-    the tree, so a transfer never leaves a circle's parent or children under
-    another owner.
-
-    Circles are an organising surface only — they never gate visibility or
-    sharing; REBAC stays the one authorization owner.
-    """
-
-    def member_count(self) -> int:
-        """Return the count selected by CircleQuerySet.with_member_counts, or zero."""
-
-        return int(self.__dict__.get("_member_count", 0))
-
-    sqid_prefix = "cir_"
-    hierarchy_scope_fields = ("owner",)
-
-    name = models.CharField(max_length=200)
-    description = models.TextField(blank=True, default="")
-    color = ColorField(max_length=32, blank=True, default="")
-    """Display colour for chips/dots; presentation only."""
-
-    icon = models.CharField(max_length=128, blank=True, default="")
-    """Icon registry name for navigation; presentation only."""
-
-    position = models.PositiveIntegerField(default=0)
-
-    objects = CircleManager()
-
-    class Meta(HierarchyMixin.Meta):
-        """Django model options carrying the hierarchy path index."""
-
-        abstract = True
-        ordering = ("position", "name", "sqid")
-        rebac_resource_type = "parties/circle"
-
-    def __str__(self) -> str:
-        """Return the circle name for Django displays."""
-
-        return self.name
-
-
-class CircleMember(MembershipDecisionMixin, AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
-    """A party's reviewable membership of one circle.
-
-    Membership is a plain decision row so a suggester (community detection, an
-    org-domain rule, an LLM) can propose a weak membership for review instead of
-    silently filing people; a human decision records acceptance at full confidence.
-    One row per ``(circle, party)`` — re-suggesting an existing membership updates
-    the row rather than duplicating it.
-    """
-
-    sqid_prefix = "cme_"
-
-    circle = models.ForeignKey(
-        "parties.Circle",
-        on_delete=models.CASCADE,
-        related_name="members",
-    )
-    party = models.ForeignKey(
-        "parties.Party",
-        on_delete=models.CASCADE,
-        related_name="circle_members",
-    )
-
-    class Meta:
-        """Django model options for the circle-membership source model."""
-
-        abstract = True
-        ordering = ("circle", "sqid")
-        rebac_resource_type = "parties/circle_member"
-        constraints = (
-            models.UniqueConstraint(
-                fields=("circle", "party"),
-                name="uq_circle_member",
-            ),
-        )
-
-    def __str__(self) -> str:
-        """Return a readable membership description for Django displays."""
-
-        return f"{self.party_id}∈{self.circle_id}"
-
-
 class RelationshipKind(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=True):
     """The relationship vocabulary — types as catalogue data, never schema.
 
@@ -2530,7 +2417,7 @@ class Relationship(TrashMixin, PartyAspectMixin, HistoryMixin, AuditMixin, Angee
                 precedence=cast(tuple[SourceKind, ...], (SourceKind.PERSON, SourceKind.DIRECTORY, SourceKind.IMPORT)),
             )
         },
-        sqid_prefix="rls_",
+        sqid_prefix="rst_",
     )
 
     party = models.ForeignKey(

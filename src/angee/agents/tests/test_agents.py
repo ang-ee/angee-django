@@ -817,14 +817,38 @@ def test_openai_backend_refresh_syncs_native_and_broker_models(
     assert models["gpt-4.2"].display_name == "gpt-4.2"
 
 
+@pytest.mark.parametrize(
+    "config, runs_locally, remote_host",
+    [
+        ({"remote_host": ""}, True, None),
+        ({"remote_host": "https://ollama.com:443"}, False, "https://ollama.com:443"),
+        ({"remote_host": " "}, True, None),
+        ({}, None, None),
+        ({"remote_host": None}, None, None),
+        ({"remote_host": 443}, None, None),
+        ([], None, None),
+    ],
+)
+def test_inference_model_reads_recorded_placement_and_defaults_to_unknown(
+    config: Any, runs_locally: bool | None, remote_host: str | None,
+) -> None:
+    """Only a recorded host string decides placement; anything else stays unknown."""
+
+    model = InferenceModel(name="model", config=config)
+    assert model.runs_locally is runs_locally
+    assert model.remote_host == remote_host
+
+
 @pytest.mark.parametrize("base_url", ["", "http://ollama.internal:11434/v1", "https://models.example.invalid/ollama/v1"])
 def test_ollama_backend_lists_tagged_models_without_a_credential(monkeypatch: Any, base_url: str) -> None:
-    """Ollama uses its native show endpoint once per physical listed model."""
+    """Ollama reads native tags once and its show endpoint once per physical listed model."""
 
     requests: list[httpx2.Request] = []
 
     def handle(request: httpx2.Request) -> httpx2.Response:
         requests.append(request)
+        if request.url.path.endswith("/api/tags"):
+            return httpx2.Response(200, json={"models": [{"model": "llama3.2:latest"}]})
         if request.url.path.endswith("/v1/models"):
             return httpx2.Response(
                 200,
@@ -880,16 +904,19 @@ def test_ollama_backend_lists_tagged_models_without_a_credential(monkeypatch: An
     assert {spec.config["source"] for spec in specs} == {"ollama"}
     assert all(spec.model_use == "" for spec in specs)
     assert all("model_use" not in spec.upsert_defaults() for spec in specs)
-    assert [json.loads(request.content)["model"] for request in requests[1:]] == [
+    assert [json.loads(request.content)["model"] for request in requests[2:]] == [
         "llama3.2:latest",
         "nomic-embed-text:latest",
         "qwen2.5-coder:7b",
     ]
     endpoint = base_url or OllamaInferenceBackend.default_base_url
+    native = endpoint.removesuffix("/v1")
     assert [str(request.url) for request in requests] == (
-        [f"{endpoint}/models"] + [f"{endpoint.removesuffix('/v1')}/api/show"] * 3
+        [f"{endpoint}/models", f"{native}/api/tags"] + [f"{native}/api/show"] * 3
     )
     by_handle = {spec.handle: spec for spec in specs}
+    assert by_handle["ollama/llama3.2:latest"].config["remote_host"] == ""
+    assert "remote_host" not in by_handle["qwen2.5-coder:7b"].config
     assert by_handle["llama3.2:latest"].context_window == 131072
     assert by_handle["ollama/llama3.2:latest"].context_window == 131072
     assert by_handle["llama3.2:latest"].config["ollama_num_ctx"] == 32768

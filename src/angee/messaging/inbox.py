@@ -142,7 +142,6 @@ class InboxSelection:
     label: str
     party: Any | None = None
     handle: Any | None = None
-    circle: Any | None = None
 
 
 class MessageInbox:
@@ -242,27 +241,19 @@ class MessageInbox:
         ids = handles.model._base_manager.redirect_groups(Subquery(handles.survivor_ids())).values("pk")
         # Membership is built from the authorized corpus, then intersects the
         # caller's scope once: reusing rows inside each arm recursively duplicates
-        # its earlier sender/circle predicates when an exact-handle filter is added.
+        # its earlier sender predicates when an exact-handle filter is added.
         return rows.filter(pk__in=MessageQuerySet.ids_involving_handles(
             ids, messages=self.messages, recipients=self.recipients,
         ))
 
-    def selection(self, *, sender: str = "", circle: str = "") -> InboxSelection | None:
+    def selection(self, *, sender: str = "") -> InboxSelection | None:
         """Resolve selection labels and commands through the authorized record owner.
 
         Each refusal is Django's ``BadRequest``, a client error whose message
-        reaches the client (``classify_error``): both a sender and a circle, an
-        unknown sender kind, or a record that is missing or unreadable, which
-        read alike.
+        reaches the client (``classify_error``): an unknown sender kind, or a
+        record that is missing or unreadable, which read alike.
         """
 
-        if sender and circle:
-            raise BadRequest("Choose one sender or one circle.")
-        if circle:
-            selected = self.collection("parties", "Circle").from_public_id(circle)
-            if selected is None:
-                raise BadRequest("Circle unavailable.")
-            return InboxSelection(id=f"circle:{selected.public_id}", label=selected.name, circle=selected)
         if not sender:
             return None
         kind, _, public_id = sender.partition(":")
@@ -278,26 +269,21 @@ class MessageInbox:
             raise BadRequest("Unknown sender selection.")
         raise BadRequest("Sender unavailable.")
 
-    def scoped(self, rows: Any, *, sender: str = "", circle: str = "") -> Any:
+    def scoped(self, rows: Any, *, sender: str = "") -> Any:
         """Restrict messages to an independently readable navigator selection.
 
-        A handle selects its own messages; a party, or a circle's confirmed
-        members, select those of their readable confirmed handles
-        (``MessageQuerySet.ids_involving_parties``).
+        A handle selects its own messages; a party selects those of its readable
+        confirmed handles (``MessageQuerySet.ids_involving_parties``).
         """
 
-        selected = self.selection(sender=sender, circle=circle)
+        selected = self.selection(sender=sender)
         if selected is None:
             return rows
         if selected.handle is not None:
             return self.involving_handles(rows, self.handles.filter(pk=selected.handle.pk))
-        parties = (
-            [selected.party] if selected.party is not None
-            else self.parties.in_circle(selected.circle, confirmed_only=True)
-        )
         # Membership is read in the authorized corpus, as ``involving_handles`` reads it.
         return rows.filter(pk__in=MessageQuerySet.ids_involving_parties(
-            parties, handles=self.handles, messages=self.messages, recipients=self.recipients,
+            [selected.party], handles=self.handles, messages=self.messages, recipients=self.recipients,
         ))
 
     def matching(self, rows: Any, search: InboxSearch) -> Any:
@@ -378,10 +364,10 @@ class MessageInbox:
             kinds.add("reply")
         return sorted(kinds)
 
-    def results(self, coverage: InboxCoverage, search: InboxSearch, *, sender: str = "", circle: str = "") -> Any:
+    def results(self, coverage: InboxCoverage, search: InboxSearch, *, sender: str = "") -> Any:
         """The one intersection used by conversation rows, counts and selection status."""
 
-        scoped = self.scoped(self.coverage(coverage), sender=sender, circle=circle)
+        scoped = self.scoped(self.coverage(coverage), sender=sender)
         return self.matching(scoped, search).canonical()
 
     def page_messages(self, ids: Any) -> Any:

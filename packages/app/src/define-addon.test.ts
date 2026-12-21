@@ -141,25 +141,25 @@ describe("composeAddons", () => {
       id: "history",
       containers: {
         "parties.Party#aside": { "history.party": history },
-        "parties.Circle#aside": { "history.circle": history },
+        "parties.Folder#aside": { "history.folder": history },
       },
     })], IDENTITY_CANONICALIZER);
     expect(Object.keys(composed.containers.children).filter((address) => address.includes("."))).toEqual([
       "parties.Party#aside",
-      "parties.Circle#aside",
+      "parties.Folder#aside",
     ]);
     expect(ids(resolveContainer(composed.containers, "record#aside", { models: ["parties.Party"] }))).toContain("history.party");
-    expect(ids(resolveContainer(composed.containers, "record#aside", { models: ["parties.Party"] }))).not.toContain("history.circle");
+    expect(ids(resolveContainer(composed.containers, "record#aside", { models: ["parties.Party"] }))).not.toContain("history.folder");
     const both = composeAddons([defineAddon({
       id: "history",
-      containers: { "parties.Party#aside": { "history.history": history }, "parties.Circle#aside": { "history.history": history } },
+      containers: { "parties.Party#aside": { "history.history": history }, "parties.Folder#aside": { "history.history": history } },
     })], IDENTITY_CANONICALIZER);
-    expect(ids(resolveContainer(both.containers, "record#aside", { models: ["parties.Circle"] }))).toContain("history.history");
+    expect(ids(resolveContainer(both.containers, "record#aside", { models: ["parties.Folder"] }))).toContain("history.history");
     // The kind's own address renders with every model's, so there one id is one child.
     expect(() => composeAddons([defineAddon({
       id: "history",
-      containers: { "record#aside": { "history.history": history }, "parties.Circle#aside": { "history.history": history } },
-    })], IDENTITY_CANONICALIZER)).toThrow(/"history.history" at "record#aside" and "parties.Circle#aside", which render together; one id per container/);
+      containers: { "record#aside": { "history.history": history }, "parties.Folder#aside": { "history.history": history } },
+    })], IDENTITY_CANONICALIZER)).toThrow(/"history.history" at "record#aside" and "parties.Folder#aside", which render together; one id per container/);
   });
 
   test("an addon declares children only in its namespace and alters only its dependencies' children", () => {

@@ -12,7 +12,7 @@ import { MergePage } from "./MergePage";
 const doubles = vi.hoisted(() => {
   const party = (id: string, display_name: string): MergePartyRecord => ({
     id, display_name, display_avatar: null, notes: null, first_met_note: null, merge_scalar_fields: ["display_name"],
-    handles: [], circle_members: [], relationships: [], inbound_relationships: [],
+    handles: [], relationships: [], inbound_relationships: [],
   });
   const person = (id: string): MergePersonRecord => ({
     id, merge_scalar_fields: ["given_name"], name_prefix: "", given_name: "Ada",
@@ -23,7 +23,7 @@ const doubles = vi.hoisted(() => {
     family_name: null, name_suffix: null, nickname: null, birthday: null, anniversary: null,
   });
   const partyStub = (record: MergePartyRecord) => ({
-    ...record, merge_scalar_fields: null, handles: null, circle_members: null, relationships: null, inbound_relationships: null,
+    ...record, merge_scalar_fields: null, handles: null, relationships: null, inbound_relationships: null,
   });
   const initial = { left: party("ada", "Ada Example"), right: party("grace", "A. Example"), left_person: null, right_person: null };
   const stubs = {
@@ -59,7 +59,7 @@ afterEach(() => {
 const routeHref = createRouteHref(parties.routes ?? []);
 const COMPARISON = routeHref("parties.merge", { left: "ada", right: "grace" });
 // The people list as another app mounts it, narrowed by its scope search.
-const MOUNTED_PEOPLE = "/desk/people?peopleScope=UNASSIGNED";
+const MOUNTED_PEOPLE = "/desk/people?peopleScope=TO_REVIEW";
 const mergeRoute = parties.routes?.find((route) => route.name === "parties.merge");
 if (mergeRoute === undefined) throw new Error("Parties must register the merge route");
 const MERGE_PATH = mergeRoute.path;
@@ -91,7 +91,7 @@ test("Cancel returns to the list the comparison was opened from, in the app that
   fireEvent.click(await screen.findByRole("button", { name: CANCEL }));
 
   await screen.findByText("Mounted people");
-  expect(router.state.location.search).toEqual({ peopleScope: "UNASSIGNED" });
+  expect(router.state.location.search).toEqual({ peopleScope: "TO_REVIEW" });
 });
 
 test("Keep separate saves the decision, then returns to the list it was opened from", async () => {
@@ -101,7 +101,7 @@ test("Keep separate saves the decision, then returns to the list it was opened f
 
   await screen.findByText("Mounted people");
   expect(doubles.mutate).toHaveBeenCalledWith({ aId: "ada", bId: "grace" });
-  expect(router.state.location.search).toEqual({ peopleScope: "UNASSIGNED" });
+  expect(router.state.location.search).toEqual({ peopleScope: "TO_REVIEW" });
 });
 
 test("a comparison opened directly goes back to the review queue, its route parent", async () => {

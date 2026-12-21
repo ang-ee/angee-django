@@ -759,7 +759,7 @@ selection. The two aggregate checks wait for their workers.
   `-n auto --dist loadfile` with migrations enabled and `DATABASE_URL` unset.
   A reached composed profile boots once and reports its tests as subtests.
   The [composed examples](../tests/test_composed_examples.py) profile selects
-  its native Notes and Nexus roots and their prerequisites. Global emitted
+  its native Notes, Spaces and Posts roots and their prerequisites. Global emitted
   registry contracts run without provisioning a database.
 - **PostgreSQL:** [declared contracts](../.github/postgres-selection.txt) are
   intersected with reached shared paths and isolated addon hosts. The shared

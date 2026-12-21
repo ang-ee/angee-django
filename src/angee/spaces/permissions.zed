@@ -2,16 +2,16 @@ use typechecking
 
 // @rebac_package: spaces
 // @rebac_package_version: 0.1.0
-// @rebac_schema_revision: 9
+// @rebac_schema_revision: 10
 
 definition spaces/group {
     relation admin: angee/role // rebac:const=admin
-    relation commenter: auth/user // rebac:field={"filters":{"memberships__is_confirmed":true,"memberships__is_dismissed":false,"memberships__role":"member"},"path":"memberships__party__person__user"}
-    relation editor: auth/user // rebac:field={"filters":{"memberships__is_confirmed":true,"memberships__is_dismissed":false,"memberships__role":"moderator"},"path":"memberships__party__person__user"}
-    relation manager: auth/user // rebac:field={"filters":{"memberships__is_confirmed":true,"memberships__is_dismissed":false,"memberships__role":"owner"},"path":"memberships__party__person__user"}
+    relation commenter: auth/user // rebac:field={"filters":{"memberships__status":"confirmed","memberships__role":"member"},"path":"memberships__party__person__user"}
+    relation editor: auth/user // rebac:field={"filters":{"memberships__status":"confirmed","memberships__role":"moderator"},"path":"memberships__party__person__user"}
+    relation manager: auth/user // rebac:field={"filters":{"memberships__status":"confirmed","memberships__role":"owner"},"path":"memberships__party__person__user"}
     relation owner: auth/user // rebac:field=owner
     relation public: iam/audience // rebac:const={"filters":{"visibility":"public"},"target_id":"member"}
-    relation viewer: auth/user // rebac:field={"filters":{"memberships__is_confirmed":true,"memberships__is_dismissed":false,"memberships__role":"viewer"},"path":"memberships__party__person__user"}
+    relation viewer: auth/user // rebac:field={"filters":{"memberships__status":"confirmed","memberships__role":"viewer"},"path":"memberships__party__person__user"}
     relation workspace: iam/audience // rebac:const=member
 
     permission comment = (commenter + write)
@@ -37,9 +37,8 @@ definition spaces/membership {
     permission read = parent->read
     permission write = parent->write
     permission write__confidence = manage
-    permission write__is_confirmed = manage
-    permission write__is_dismissed = manage
     permission write__notification_policy = manage
     permission write__role = manage
+    permission write__status = manage
     permission write__subtype_keys = manage
 }

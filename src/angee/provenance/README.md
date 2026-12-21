@@ -40,6 +40,27 @@ one stable key per thing it reads for and obtains its extractor with
 `withdraw_unsupported(extractor, supported, aspect=...)` then withdraws only that
 key's earlier statements.
 
+An extractor's row keeps its reader's run state, so an incremental reader resumes
+where its last pass left off. `watermark` is the instant the reader has read up
+to, `None` before any pass: the next pass reads what changed after it.
+`basis_hash` is the digest of what that pass ran under, such as the prompt or the
+list it chose from; a reader whose current basis differs knows the watermark was
+read under another. A pass locks the row, states and withdraws, and writes both
+fields in that transaction, so a pass that rolls back leaves the state as it was:
+
+```python
+with transaction.atomic(), system_context(reason="<reader>.run"):
+    extractor, _ = Extractor.objects.select_for_update().get_or_create(key=key)
+    resume = extractor.watermark if extractor.basis_hash == basis else None
+    ...  # read what changed after `resume`, then set and withdraw statements
+    extractor.watermark, extractor.basis_hash = read_up_to, basis
+    extractor.save(update_fields=("watermark", "basis_hash", "updated_at"))
+```
+
+`updated_at` is the row's own save time and never progress. The state is the
+latest pass's only; provenance keeps no history of passes, and the changesets
+of a pass's writes already attribute what it stated.
+
 `subject.withdraw_statements(actor=actor)` requires `manage` on the subject.
 It withdraws each current source through the native
 transition and survivorship owner, including sources whose write access was
