@@ -488,7 +488,15 @@ decides the handle's party; several holding the address (a household line, a
 switchboard) are each a `0.3` suggestion for review. The scheduled
 `reconcile_suggestions` runs the same rule (`_reconcile_twins`) for unresolved
 handles it has not yet judged, so addresses imported history brought in without
-asking are reached too; a judged handle is never asked again. The family is a
+asking are reached too. A judged handle is asked again only when the rule judged
+it ambiguous, its twins now name one live party and every current stance of the
+rule on it names that party with none applying: the parties sharing the address
+were merged, and the merge collapsed their stances onto the survivor. The rule
+then states the one holder at `1.0` and the link applies. A stance left on a
+trashed holder or on one that stopped holding the address keeps the handle as
+judged, so trashing one holder of a shared line links nothing. Otherwise a judged
+handle is never asked again, and a person's dismissal, their own stance,
+outranks the rule's either way. The family is a
 suggestion signal only: the holders read, the holding blocker and the
 same-person links still compare one platform's addresses.
 
@@ -775,7 +783,14 @@ gives every group its read matches, each a set, listed page by page through the
 list resource's own groups read (at most 1,000 a confirm). The dialog lists the
 sets before anything merges. `PartyManager.batch_mergeable` admits only a person
 who holds `manage` on every member. A service or agent account merges nothing
-through this batch verb, and no agent tool offers it. A set never holds an account's
+through this batch verb, and no agent tool offers it. An agent helping a person
+review works pair by pair as that person, through the parties MCP tools
+(`list_review_queue`, `list_same_as_pairs`, `merge_parties`,
+`confirm_party_statement`, `dismiss_party_statement`, `dismiss_same_as`,
+`update_party` in [mcp_tools.py](mcp_tools.py)), each the console GraphQL verb
+under the caller's actor, and only on the person's explicit approval; a survivor's
+chosen name travels with the merge as `field_overrides`; the
+[parties-review](skills/parties-review/SKILL.md) skill is the procedure. A set never holds an account's
 own person (merged by hand, on the compare page), records of two kinds (a person
 and an organization), a trashed or merged record, or two records a person kept apart; each is refused for that set
 with its reason, and a set merges exactly as the person confirmed it or not at all.

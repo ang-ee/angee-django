@@ -64,6 +64,30 @@ live in code docstrings.
   such suggestions on its next run. **Upgrade:** provisioning loads the new install
   rule; no migration.
 
+- **[A merge that ends a number's ambiguity lets the twin rule link it](src/angee/parties/README.md).**
+  When two parties held one address, the `parties.normalized_twin` rule suggested
+  each for a twin handle at `0.3` and never asked about that handle again, so
+  merging the two parties left the handle unlinked at `0.3` until a person
+  confirmed it. `reconcile_suggestions` (the hourly `parties.refresh_handle_suggestions`)
+  now asks again about a handle the rule judged ambiguous once its twins name one
+  live party and every current stance of the rule names that party, none applying
+  (the merge collapsed the pair's two stances onto the survivor): it states that
+  party at `1.0` and the link applies. Trashing one holder of a shared line links
+  nothing, and a person's dismissal still outranks the rule. A `parties.national_number`
+  suggestion stays a `0.3` suggestion for review after such a merge: that rule never
+  links. No migration.
+
+- **[An agent can run the parties review with a person](src/angee/parties/skills/parties-review/SKILL.md).**
+  The `parties-review` capability skill is the procedure: measure the queue by rule
+  and engagement, present a handle suggested for two parties once as a candidate pair,
+  present batches with console links and flags, apply only what the person
+  approved as that person (a survivor's chosen name through the merge's
+  `field_overrides`), offer renames, re-measure. Parties' MCP tools gain
+  `list_same_as_pairs`, `dismiss_same_as` and `update_party` over the existing
+  console fields; the review queue pages with `offset` and projects each suggested
+  party's kind; and the write tools' descriptions require the person's explicit
+  approval. No migration.
+
 - **[A decision can ask which of a set of records or typed items to keep](src/angee/decisions/README.md).**
   An `Alternative` may offer `items`, each an `OfferedItem`: a record (`record`), or a
   typed item its asker names (`type`, `label`), with `evidence` naming the records a

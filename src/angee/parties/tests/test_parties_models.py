@@ -965,6 +965,74 @@ def test_suggest_for_a_number_several_live_parties_hold_decides_nothing(db: None
     assert chat.party_id is None
 
 
+def test_a_merge_of_a_shared_numbers_holders_lets_the_twin_rule_link_the_handle(db: None) -> None:
+    """Merging the two parties that made a number ambiguous lets the next pass state it once, unambiguously."""
+
+    del db
+    with system_context(reason="test twins merged"):
+        owner = _user("twins-merged")
+        ada, _ = _card(owner, "Ada", "+44 20 7946 0958")
+        twin, _ = _card(owner, "Ada Lovelace", "+442079460958", platform="whatsapp")
+        chat = Handle._base_manager.create(platform=Handle.Platform.SIGNAL, value="+442079460958", created_by=owner)
+        Party.objects.reconcile_suggestions()
+        assert sorted(Party.statements.filter(handle=chat).values_list("confidence", flat=True)) == [0.3, 0.3]
+
+    with actor_context(owner):
+        Party.objects.get(pk=ada.pk).with_actor(owner).merge(records=[twin.public_id])
+    with system_context(reason="test twins merged refresh"):
+        restated = Party.objects.reconcile_suggestions()
+        again = Party.objects._reconcile_twins()
+        current = list(Party.statements.filter(handle=chat).current())
+
+    chat.refresh_from_db()
+    assert restated == 1 and again == 0
+    assert chat.party_id == ada.pk
+    assert [(row.subject_id, row.confidence, row.applied) for row in current] == [(ada.pk, 1.0, True)]
+
+
+def test_a_dismissed_ambiguous_suggestion_stays_dismissed_after_its_holders_merge(db: None) -> None:
+    """The rule restates the survivor under the person's dismissal: nothing links, nothing returns to review."""
+
+    del db
+    with system_context(reason="test twins dismissed merged"):
+        owner = _user("twins-dismissed-merged")
+        ada, _ = _card(owner, "Ada", "+44 20 7946 0958")
+        twin, _ = _card(owner, "Ada Lovelace", "+442079460958", platform="whatsapp")
+        chat = Handle._base_manager.create(platform=Handle.Platform.SIGNAL, value="+442079460958", created_by=owner)
+        Party.objects.reconcile_suggestions()
+        Party.statements.get(handle=chat, subject=ada).with_actor(owner).dismiss()
+
+    with actor_context(owner):
+        Party.objects.get(pk=ada.pk).with_actor(owner).merge(records=[twin.public_id])
+    with system_context(reason="test twins dismissed merged refresh"):
+        Party.objects.reconcile_suggestions()
+        again = Party.objects._reconcile_twins()
+        pending = Party.statements.filter(handle=chat).to_review().count()
+
+    chat.refresh_from_db()
+    assert chat.party_id is None
+    assert pending == 0 and again == 0
+
+
+def test_trashing_one_holder_of_a_shared_number_links_nothing(db: None) -> None:
+    """A trashed holder's suggestion keeps the handle judged: the shared line never links to the other holder."""
+
+    del db
+    with system_context(reason="test twins trashed"):
+        owner = _user("twins-trashed")
+        ada, _ = _card(owner, "Ada", "+44 20 7946 0958")
+        bob, _ = _card(owner, "Bob", "+442079460958", platform="whatsapp")
+        chat = Handle._base_manager.create(platform=Handle.Platform.SIGNAL, value="+442079460958", created_by=owner)
+        Party.objects.reconcile_suggestions()
+        Party._base_manager.get(pk=bob.pk).trash(reason="test")
+        written = Party.objects._reconcile_twins()
+        links = {row.subject_id: row.confidence for row in Party.statements.filter(handle=chat).current()}
+
+    chat.refresh_from_db()
+    assert written == 0 and chat.party_id is None
+    assert links == {ada.pk: 0.3, bob.pk: 0.3}
+
+
 def test_reconcile_suggestions_reaches_twins_imported_history_never_asked_about(db: None) -> None:
     """The scheduled pass states each unresolved twin once, keeps to the partition, and never revives a dismissal."""
 

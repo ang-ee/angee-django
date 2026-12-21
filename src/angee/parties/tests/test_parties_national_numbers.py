@@ -7,7 +7,7 @@ from typing import Any
 from django.apps import apps
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from rebac import system_context, to_subject_ref
+from rebac import actor_context, system_context, to_subject_ref
 
 from angee.iam.testing import create_user
 
@@ -202,3 +202,27 @@ def test_a_steady_run_reads_each_owner_once_whatever_the_number_of_cards(db: Non
         many = measure()
 
     assert many == few
+
+
+def test_a_merge_of_two_cards_holding_one_national_number_leaves_one_suggestion_for_review(db: None) -> None:
+    """The merge collapses the two suggestions onto the survivor; the rule still links nothing and restates nothing."""
+
+    del db
+    owner = create_user("national-merged")
+    with system_context(reason="test national number merged"):
+        ada, _ = _card(owner, "Ada", "020 7946 0958")
+        twin, _ = _card(owner, "Ada L", "442079460958")
+        chat = _number(owner, "+442079460958")
+        Party.objects.reconcile_suggestions()
+        assert set(_suggestions()) == {(ada.pk, chat.pk), (twin.pk, chat.pk)}
+
+    with actor_context(owner):
+        Party.objects.get(pk=ada.pk).with_actor(owner).merge(records=[twin.public_id])
+    with system_context(reason="test national number merged refresh"):
+        Party.objects.reconcile_suggestions()
+        again = Party.objects.reconcile_suggestions()
+        current = list(Party.statements.filter(handle=chat).current())
+
+    chat.refresh_from_db()
+    assert again == 0 and chat.party_id is None
+    assert [(row.subject_id, row.confidence, row.applied) for row in current] == [(ada.pk, 0.3, False)]

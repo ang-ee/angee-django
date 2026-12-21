@@ -75,6 +75,10 @@ Six capability guides live beside the engine they extend rather than here: `mcp-
 addon-local guide on its own, so a source checkout of this repository is the
 prerequisite for loading one. Delivering the guides with the installed wheel is a
 later phase.
+One operating procedure lives beside its engine the same way: `parties-review`
+(`src/angee/parties/skills/parties-review/SKILL.md`) has an agent review parties'
+identity suggestions with a person through the parties MCP tools, reached from the
+`angee-design` *Read next* list and the owner index.
 [`CONSTITUTION.md`](CONSTITUTION.md) maps each skill to the rule it enforces.
 
 ## Harness permissions

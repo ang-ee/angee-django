@@ -2755,7 +2755,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
 
         Twin, national-number and display-name evidence are parties' own: the
         ``normalized_twin`` rule states the twins' parties for unresolved handles it
-        has not yet judged (:meth:`_reconcile_twins`), which reaches the addresses
+        has not yet decided (:meth:`_reconcile_twins`), which reaches the addresses
         imported history brought in without asking, and the ``national_number`` rule
         suggests, for review only, the parties of the international numbers a
         national-format one may be (:meth:`_reconcile_national_numbers`).
@@ -2824,17 +2824,25 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
     """The most handles one :meth:`_reconcile_twins` run asks about; the next run continues."""
 
     def _reconcile_twins(self) -> int:
-        """State the twins' parties for every unresolved handle the ``normalized_twin`` rule has not yet judged.
+        """State the twins' parties for every unresolved handle the ``normalized_twin`` rule has not yet decided.
 
         A handle first seen in imported history is never suggested on arrival
         (historical ingest has no side effects), so this pass reaches it: an
         unresolved handle with a resolved twin (``HandleQuerySet.address_twins``)
         and no statement of the rule, current or superseded, at most
-        :attr:`TWIN_RECONCILE_LIMIT` a run in primary-key order. A judged handle is
-        never asked again, so a dismissed suggestion stays dismissed and a rerun
-        writes nothing; a twin holder appearing later is the arrival path's. Each
-        handle runs in its own savepoint, so one that fails is logged and the rest
-        go on. Returns the statements written.
+        :attr:`TWIN_RECONCILE_LIMIT` a run in primary-key order. It also asks again
+        about a handle the rule judged ambiguous once its twins name one live party,
+        every current stance of the rule on it names that party and none applies at
+        review confidence: the parties that shared the address were merged, whose
+        stances the merge collapsed onto the survivor, so the rule states the one
+        holder unambiguously. A stance left on a trashed party or on one that stopped
+        holding the address keeps the handle as judged, so trashing a holder never
+        links a shared line to the other. Otherwise a judged handle is never asked
+        again, so a rerun writes nothing; a person's dismissal is their own stance,
+        which the rule's never outranks. A twin holder appearing later is the
+        arrival path's.
+        Each handle runs in its own savepoint, so one that fails is logged and the
+        rest go on. Returns the statements written.
         """
 
         handle_model = apps.get_model("parties", "Handle")
@@ -2846,13 +2854,33 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             exclude_pk=OuterRef("pk"),
         )
         stated = self.handle_statements().filter(handle_id=OuterRef("pk"), asserted_by=str(to_subject_ref(rule)))
+        standing = stated.current().filter(status=stated.model.StatementStatus.ASSERTED)
+        deciding = standing.filter(confidence__gte=self.model.REVIEW_CONFIDENCE)
+        # The twins' holders, counted in one group: one party left among them is no longer ambiguous.
+        one_holder = (
+            twins.order_by()
+            .values("created_by_id")
+            .annotate(holders=Count("party_id", distinct=True))
+            .filter(holders=1)
+        )
+        # A stance of the rule on a party that holds no twin: trashed, or no longer holding the address.
+        stray = standing.exclude(
+            Exists(
+                handle_model.objects.address_twins(
+                    family=OuterRef(OuterRef("_address_family")),
+                    key=OuterRef(OuterRef("normalized_value")),
+                    created_by_id=OuterRef(OuterRef("created_by_id")),
+                    exclude_pk=OuterRef(OuterRef("pk")),
+                ).filter(party_id=OuterRef("subject_id"))
+            )
+        )
         candidates = (
             handle_model.objects.canonical()
             .filter(party__isnull=True, created_by__isnull=False)
             .exclude(normalized_value="")
             .annotate(_address_family=handle_model.address_family_expression())
             .filter(Exists(twins))
-            .exclude(Exists(stated))
+            .filter(~Exists(stated) | (Exists(one_holder) & ~Exists(deciding) & ~Exists(stray)))
             .order_by("pk")[: self.TWIN_RECONCILE_LIMIT]
         )
         written = 0
