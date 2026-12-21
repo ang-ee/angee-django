@@ -221,7 +221,8 @@ slot).
 (one row per registered rule or matcher, kind RULE, created by the owning resource
 declaration), `Seed` (one row per seed load, kind SEED) and `Extractor` (one row
 per automated reader and what it reads for, kind EXTRACTION, its statements
-unverified). They assert the statements no person or integration made.
+unverified, its row keeping the reader's run state: `watermark` and
+`basis_hash`). They assert the statements no person or integration made.
 
 **User (row)** — the database-layer principal record. Not synonymous with "a
 human" or "a login": `kind` distinguishes `person` from `service`, and only

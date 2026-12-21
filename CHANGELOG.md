@@ -10,6 +10,21 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[An extractor keeps its reader's run state](src/angee/provenance/README.md).**
+  `provenance.Extractor` gains `watermark`, the instant its reader has read up to
+  (`None` before any pass), and `basis_hash`, the digest of what that pass ran
+  under (its prompt, or the list it chose from). An incremental reader resumes
+  from them: a pass locks its extractor, states and withdraws, and writes both in
+  that transaction. `updated_at` stays the row's own save time, so a reader no
+  longer keeps progress in it or recovers its basis from its statements'
+  `basis_hash`. Only the latest pass's state is kept; members who read the
+  extractor cannot move it. **Upgrade:** two new columns on the extractor table.
+  Hosts that review their own migration history author them
+  (`manage.py makemigrations provenance`) before provisioning. Existing extractors
+  start with no run state. A reader that kept its watermark in `updated_at` copies
+  it into `watermark` in its own data migration, or its next pass reads from the
+  start.
+
 - **[A decision kind can be mailed to nobody](src/angee/decisions_messaging/README.md#who-is-mailed).**
   `ANGEE_DECISIONS_MESSAGING_AUDIENCES` accepts a third audience, `none`
   (`MailAudience.NONE`), for a kind whose questions never leave the application by
