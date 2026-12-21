@@ -62,7 +62,7 @@ Run `angee-design` first for the owner map; `angee-models` and
            return f"{self.code} — {self.name}"
    ```
 
-   A relation projects as the target's node type (`currency: CurrencyType`); a computed label binds `AngeeNode.display_name` with the columns `__str__` reads (notes `NoteType.display_name`). If a closed set is hand-typed → an `enum.StrEnum` with `@strawberry.enum`, never `str`.
+   A relation projects as the target's node type (`currency: CurrencyType`); a computed label binds `AngeeNode.display_name` with the columns `__str__` reads (notes `NoteType.display_name`); a label reading a relation declares its paths once on the model, `record_display_label_fields()`, which the hint names with `select_related=record_display_label_relations(Model)` (messaging `ThreadType.display_name`) and a generic-reference list selects with its targets. If a closed set is hand-typed → an `enum.StrEnum` with `@strawberry.enum`, never `str`.
    **Owner rule:** the model owns fields, choices and relations; the type projects them from the composed runtime class, so enums and extensions already reflect every addon ([Rules](../../../docs/backend/guidelines.md#rules) **GraphQL types and enums bind to the composed runtime model**).
 
 2. **Declare the resource once.** Query intent is declared here; capabilities are finalized from the composed schema.

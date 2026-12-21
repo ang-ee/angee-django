@@ -1045,6 +1045,36 @@ class ThreadQuerySet[ThreadT: Thread](
         attached = thread_model._base_manager.redirect_groups(chatter).order_by().values("pk")
         return ~models.Q(**{f"{through}pk__in": attached})
 
+    def of_conversation_kinds(self, kinds: Collection[str]) -> Self:
+        """Return the threads of the named conversation kinds (:meth:`of_conversation_kinds_q`)."""
+
+        return self.filter(self.of_conversation_kinds_q(kinds))
+
+    @staticmethod
+    def of_conversation_kinds_q(kinds: Collection[str], through: str = "") -> models.Q:
+        """Select threads of conversation ``kinds``, or rows reaching one through the relation path ``through``.
+
+        Each kind names a ``modality`` (``Thread.CONVERSATION_KINDS``) and the
+        kinds unite. ``other`` is every other modality and, through a relation, a
+        row without a thread, as ``MessageQuerySet.of_conversation_kinds`` reads a
+        threadless message. No kinds selects every conversation but status feeds:
+        one-way ``updates`` are read only when named. An unknown kind raises
+        ``ValueError`` rather than widening the selection.
+        """
+
+        thread_model = apps.get_model("messaging", "Thread")
+        named = thread_model.CONVERSATION_KINDS
+        if not kinds:
+            return ~models.Q(**{f"{through}modality": thread_model.Modality.STATUS})
+        if any(kind not in {*named, "other"} for kind in kinds):
+            raise ValueError("Unknown conversation kind.")
+        predicate = models.Q(**{f"{through}modality__in": [named[kind] for kind in kinds if kind in named]})
+        if "other" in kinds:
+            if through:
+                predicate |= models.Q(**{f"{through.removesuffix('__')}__isnull": True})
+            predicate |= ~models.Q(**{f"{through}modality__in": list(named.values())})
+        return predicate
+
     def for_channel(self, channel: Any) -> Self:
         """Return the threads that belong to ``channel`` — the purge-scope predicate.
 
@@ -2822,6 +2852,14 @@ class MessageQuerySet[MessageT: Message](
 
         return ThreadQuerySet.inbox_q(f"{through}thread__")
 
+    def of_conversation_kinds(self, kinds: Collection[str]) -> Self:
+        """Return the messages in threads of conversation ``kinds``; a threadless message is ``other``.
+
+        The thread's rule decides (``ThreadQuerySet.of_conversation_kinds_q``).
+        """
+
+        return self.filter(ThreadQuerySet.of_conversation_kinds_q(kinds, "thread__"))
+
     def automated_sender_ids(self) -> models.QuerySet[Any]:
         """Return the senders whose every message here is automated mail.
 
@@ -2977,14 +3015,19 @@ class MessageQuerySet[MessageT: Message](
     def ids_involving_parties(
         parties: Any, *, handles: models.QuerySet, messages: models.QuerySet, recipients: models.QuerySet,
     ) -> models.QuerySet:
-        """The ids of the ``messages`` ``parties``' resolved handles sent or received (:meth:`ids_involving_handles`).
+        """The ids of the ``messages`` ``parties``' confirmed handles sent or received (:meth:`ids_involving_handles`).
 
         ``parties`` is a lazy Party queryset or a concrete iterable;
-        ``Handle.party`` is the resolution-materialised owner. A handle merge keeps
-        senders and recipients on the retired handle, so each matching handle
-        selects its redirect group.
+        ``Handle.party`` is the resolution-materialised owner, and a handle counts
+        only while that link is confirmed (``Handle.party_link_confirmed``): a
+        suggested link does not consolidate identity, and the inbox's party
+        selection (``MessageInbox.scoped``) reads this population. A handle merge
+        keeps senders and recipients on the retired handle, so each matching
+        handle selects its redirect group.
         """
-        survivors = handles.filter(party__in=parties, merged_into__isnull=True).order_by().values("pk")
+        survivors = handles.filter(
+            party__in=parties, party_link_confirmed=True, merged_into__isnull=True,
+        ).order_by().values("pk")
         handle_ids = handles.model._base_manager.redirect_groups(models.Subquery(survivors)).values("pk")
         return MessageQuerySet.ids_involving_handles(handle_ids, messages=messages, recipients=recipients)
 

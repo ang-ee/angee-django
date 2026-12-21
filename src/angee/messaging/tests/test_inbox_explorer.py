@@ -5,10 +5,12 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.core.exceptions import BadRequest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import actor_context, system_context
 
+from angee.base.exceptions import ErrorClassification, classify_error
 from angee.integrate.testing.records import make_integration
 from angee.messaging.inbox import InboxCoverage, InboxSearch
 from angee.messaging.inbox_groups import InboxGroupScope
@@ -945,8 +947,25 @@ def test_navigator_selection_label_is_independent_of_finder_and_read_gated():
         selected = inbox.selection(sender=f"handle:{handle.public_id}")
         assert selected.label == "Ada"
         assert selected.handle == handle
-        with pytest.raises(ValueError, match="unavailable"):
+        with pytest.raises(BadRequest, match="unavailable"):
             inbox.selection(sender=f"handle:{hidden.public_id}")
+
+
+@pytest.mark.parametrize(
+    ("sender", "message"),
+    [("thread:any", "Unknown sender selection."), ("hidden handle", "Sender unavailable.")],
+)
+def test_a_refused_selection_reaches_the_client_as_its_message(sender, message):
+    """A selection the client must change is a client error in its own words, never the masked unexpected error."""
+
+    owner = User.objects.create_user(audience="member", username="explorer-refused-selection")
+    outsider = User.objects.create_user(audience="member", username="explorer-refused-selection-hidden")
+    with system_context(reason="seed unreadable selections"):
+        handle = Handle._base_manager.create(created_by=outsider, platform="email", value="hidden@example.com")
+    hidden = {"hidden handle": f"handle:{handle.public_id}"}
+    with actor_context(owner), pytest.raises(BadRequest) as refused:
+        Message.objects.all().explorer().results(InboxCoverage(), InboxSearch(), sender=hidden.get(sender, sender))
+    assert classify_error(refused.value) == ErrorClassification("BAD_USER_INPUT", message)
 
 
 def test_organization_groups_use_current_readable_edges_and_distinct_root_totals():

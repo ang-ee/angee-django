@@ -88,6 +88,17 @@ live in code docstrings.
     `MembershipDecisionMixin`, the circle models or `angee.messaging.testing.models.Circle`
     composes its own.
 
+- **[A merge keeps the stance a source still holds over one it withdrew](src/angee/provenance/README.md).**
+  When a record merge folds two subjects' statements and one source holds a stance
+  under the same key on both, `StatementManager.merge` keeps the stance the source
+  has not withdrawn current, whichever record survives, and supersedes the
+  withdrawn one beneath it with its values and history. Before, the trust
+  ordering alone decided, so a newer withdrawn confirmation could displace the
+  same person's live deny and let another source's value through. Between two
+  stances of one standing the trust ordering still decides. A consumer that
+  supersedes the withdrawn stance itself before calling the merge can drop that
+  step. No migration.
+
 - **[A decision kind can be mailed to nobody](src/angee/decisions_messaging/README.md#who-is-mailed).**
   `ANGEE_DECISIONS_MESSAGING_AUDIENCES` accepts a third audience, `none`
   (`MailAudience.NONE`), for a kind whose questions never leave the application by
@@ -97,6 +108,17 @@ live in code docstrings.
   addon that asks its own kinds adds their audiences from its `autoconfig.py`:
   `"ANGEE_DECISIONS_MESSAGING_AUDIENCES:append": {"<kind>": "none"}`. No migration;
   existing mappings mail as before.
+
+- **A record label declares the relations it reads, and a list of generic
+  references reads them with its targets.** `AngeeModel.record_display_label_fields()`
+  names the lookup paths a model's record label reads (none by default);
+  `record_display_label_relations(model)` derives the to-one relations they walk.
+  `RecordRefMixin.record_targets_prefetch` selects them with each referenced
+  type's targets, so a generic-pointer list of titled threads (a workflow run's
+  subject label, a decision's concern labels) no longer reads each title once per
+  row. **Breaking:** `messaging.Thread.display_title_fields()` is renamed
+  `record_display_label_fields()`; a GraphQL type naming it as its `display_name`
+  hint uses the new name with `select_related=record_display_label_relations(Thread)`.
 
 - **[An automated reader states what it read as an extraction](src/angee/provenance/README.md).**
   Provenance adds `Extractor`, a statement principal beside `Rule` and `Seed`
