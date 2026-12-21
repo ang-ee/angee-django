@@ -31,7 +31,8 @@ class InboxCoverage(BaseModel):
     """Independent dimensions intersect; values within a dimension unite.
 
     Empty kinds mean conversations (excluding status feeds). ``updates`` opts
-    into one-way statuses, alone or alongside explicit conversation kinds.
+    into one-way statuses, alone or alongside explicit conversation kinds
+    (``MessageQuerySet.of_conversation_kinds``).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -217,18 +218,9 @@ class MessageInbox:
         if coverage.accounts:
             accounts = self.collection("integrate", "Integration")
             rows = rows.filter(channel_id__in=Subquery(accounts.filter(sqid__in=coverage.accounts).values("pk")))
-        if coverage.kinds:
-            allowed = {"mail": "email_thread", "direct": "direct", "group": "group", "updates": "status"}
-            if any(kind not in {*allowed, "other"} for kind in coverage.kinds):
-                raise ValueError("Unknown conversation kind.")
-            predicate = Q(thread__modality__in=[allowed[kind] for kind in coverage.kinds if kind in allowed])
-            if "other" in coverage.kinds:
-                predicate |= Q(thread__isnull=True) | ~Q(thread__modality__in=list(allowed.values()))
-            rows = rows.filter(predicate)
-        else:
-            # A normal conversation view excludes one-way status feeds. Explicit
-            # update coverage uses the same actor/source/date scope in both panes.
-            rows = rows.exclude(thread__modality="status")
+        # No kinds is a normal conversation view, without one-way status feeds.
+        # Explicit update coverage uses the same actor/source/date scope in both panes.
+        rows = rows.of_conversation_kinds(coverage.kinds)
         if coverage.after is not None:
             rows = rows.filter(_order_at__gte=coverage.after)
         if coverage.before is not None:
