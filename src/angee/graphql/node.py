@@ -33,7 +33,10 @@ class AngeeNode:
         ``display_name`` field, which overrides this resolver on that type.
         A computed label declares its model dependencies on the concrete type
         with native ``strawberry_django.field(resolver=AngeeNode.display_name,
-        only=[...])`` hints, so narrow selections do not defer label fields.
+        only=[...])`` hints, so narrow selections do not defer label fields. A
+        label reading a relation declares its paths once on the model
+        (``AngeeModel.record_display_label_fields``), which the hint reads, with
+        ``select_related=record_display_label_relations(Model)``.
         """
 
         return record_display_label(cast(models.Model, self))
