@@ -21,7 +21,8 @@ with the same token and workflow request key. The first delivery to start
 consumes it. An abandoned `SYNCING` attempt with no lock or run owner gets
 an interruption marker and a new token without claiming another interval.
 The scheduler skips rows that want a live session. The live reconciler
-owns their recovery.
+owns their recovery: a transient failure of such a row's sync leaves its
+runtime health to the live session's runner (`Bridge.record_live_session_failure`).
 
 On [worker drain](../jobs/README.md#graceful-stop), a stream sync commits its
 current page and cursor. It records unfinished work as a shutdown interruption
@@ -604,8 +605,8 @@ the type.
 Failures after sending retain an uncertain transport outcome. A hint implies transience unless explicitly declared
 otherwise. Aggregate failures retain a partition's horizon even when another
 partition has a permanent refusal. `BridgeSyncError` retains stream
-and partition identity and is transient when all failed partitions are transient,
-using their longest hint. Bridge schedules at the later of its normal interval
+and partition identity and is transient when `is_transient_failure` holds for
+every failed partition's cause, using their longest hint. Bridge schedules at the later of its normal interval
 and that hint, while paused rows stay unscheduled.
 
 Concrete types compose `IntegrationOAuthMixin` (included in `BridgeTypeMixin`)

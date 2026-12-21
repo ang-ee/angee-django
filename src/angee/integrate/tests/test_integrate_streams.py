@@ -2692,6 +2692,25 @@ def test_partition_error_names_all_failures_in_order_and_bounds_the_total_messag
     assert BridgeSyncError(failures).public_message.endswith("…")
 
 
+@pytest.mark.parametrize(
+    ("causes", "transient"),
+    [
+        ((TimeoutError("The read operation timed out"),), True),
+        ((ConnectionResetError(), IntegrationError("Busy.", transient=True)), True),
+        ((TimeoutError("The read operation timed out"), RuntimeError("private payload")), False),
+        ((IntegrationError("Login refused."),), False),
+    ],
+    ids=["raw-timeout", "reset-and-declared", "one-permanent", "declared-permanent"],
+)
+def test_partition_error_is_transient_only_when_every_cause_is(causes: tuple[Exception, ...], transient: bool) -> None:
+    """A raw infrastructure failure counts as :func:`is_transient_failure` says, not only a declared one."""
+
+    failures = [
+        PartitionFailure(StreamDefinition("messages", str(index)), "pull", cause) for index, cause in enumerate(causes)
+    ]
+    assert BridgeSyncError(failures).transient is transient
+
+
 def test_partition_data_error_persists_safe_stream_partition_and_reason(
     stream_bridge: Channel,
     monkeypatch: pytest.MonkeyPatch,

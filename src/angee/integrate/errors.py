@@ -17,6 +17,7 @@ import socket
 import ssl
 from dataclasses import dataclass
 from datetime import timedelta
+from urllib.error import URLError
 
 import httpx2
 from django.core.exceptions import ValidationError
@@ -134,6 +135,8 @@ def is_transient_failure(error: BaseException) -> bool:
     timed-out connection, a DNS lookup failure, an exhausted OS resource
     (:data:`RETRYABLE_ERRNOS`), an HTTP transport failure or an answer whose
     status :func:`is_transient_status` names, and a dropped database connection.
+    A ``urllib`` ``URLError`` is judged by the failure it wraps (its ``reason``),
+    since urllib reports a timed-out or refused connection through it.
     A known-broken setup — a failed certificate verification, a missing file or
     binary, a permission refusal — is not.
     Callers whose attempt may already have caused a side effect (a sent message)
@@ -142,6 +145,8 @@ def is_transient_failure(error: BaseException) -> bool:
 
     if isinstance(error, IntegrationError):
         return error.transient
+    if isinstance(error, URLError) and isinstance(error.reason, BaseException):
+        return is_transient_failure(error.reason)
     if isinstance(error, httpx2.HTTPStatusError):
         return is_transient_status(error.response.status_code)
     if isinstance(error, ssl.SSLCertVerificationError):

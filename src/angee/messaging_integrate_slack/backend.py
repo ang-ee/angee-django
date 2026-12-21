@@ -27,13 +27,17 @@ A conversation discovery lists but Slack refuses to read
 longer read) is skipped for the poll and its refusal kept as
 ``conversation.unreadable``; its watermarks stay, so reading resumes where it
 stopped once access returns. A thread whose parent was deleted leaves the reply
-rescan. Token-wide refusals (``invalid_auth``, ``token_revoked``,
-``missing_scope``) and rate limits still fail the poll.
+rescan. Token-wide refusals (``REFUSED_TOKEN_ERRORS``) still fail the poll as
+:class:`SlackTokenRefused`, which only the operator repairs. A rate limit the
+SDK's retries did not outlast, a Slack server error and a failed transport (a
+read timeout, a reset connection) fail it transiently
+(:func:`slack_failure`), so a later sync retries.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 from collections import deque
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -54,9 +58,10 @@ from slack_sdk.http_retry import (
     default_retry_handlers,
 )
 
+from angee.integrate.errors import IntegrationError, is_transient_failure, is_transient_status
 from angee.integrate.states import StreamDefinition
 from angee.integrate.streams import CursorInvalid, StreamPage
-from angee.messaging.backends import ChannelBackend, MediaItem, ParsedMessage
+from angee.messaging.backends import LiveChannelBackend, MediaItem, ParsedMessage
 from angee.messaging_integrate_slack.identity import current_message, parsed_message, referenced_users, response_data
 
 _CONVERSATION_TYPES = "public_channel,private_channel,mpim,im"
@@ -67,20 +72,70 @@ _DEFAULT_MAX_MEDIA_BYTES = 50_000_000
 _DEFAULT_MAX_BATCH_BYTES = 64_000_000
 _MAX_REQUEST_RETRIES = 5
 _MAX_RATE_LIMIT_SLEEP_SECONDS = 60.0
+_MAX_RETRY_AFTER = timedelta(hours=1)
+"""Longest ``Retry-After`` an exhausted rate limit carries forward as its ``retry_after``."""
 _UNREADABLE_CONVERSATION_ERRORS = frozenset(
     {"channel_not_found", "not_in_channel", "channel_is_limited_access", "team_access_not_granted"}
 )
 """Slack refusals of one conversation's history or replies that leave the token's other conversations readable."""
 _UNKNOWN_USER_ERRORS = frozenset({"user_not_found", "user_not_visible"})
 """``users.info`` refusals that leave the user unnamed (the raw id stays) without failing the poll."""
+REFUSED_TOKEN_ERRORS = frozenset(
+    {
+        "access_denied",
+        "account_inactive",
+        "invalid_auth",
+        "missing_scope",
+        "no_permission",
+        "not_allowed_token_type",
+        "not_authed",
+        "token_expired",
+        "token_revoked",
+    }
+)
+"""Slack refusals of a token itself or its scopes, which only the operator can repair."""
+_UNAVAILABLE_ERRORS = frozenset({"fatal_error", "internal_error", "request_timeout", "service_unavailable"})
+"""Slack's own failures to serve a call, which it may answer with a 200 status; a later call can succeed."""
+SESSION_QUEUE = "slack"
+"""Dedicated queue whose threads-pool worker hosts the Slack live sessions."""
+APP_TOKEN_KEY = "app_token"
+"""Credential material key holding the optional app-level (``xapp-``) Socket Mode token."""
 _SLACK_FILE_HOSTS = ("slack.com", "slack-gov.com")
 """Hosts that may receive the user token: Slack serves a file's bytes only from these and their subdomains."""
 
 logger = logging.getLogger(__name__)
 
 
-class SlackRateLimitError(TimeoutError):
-    """Slack kept this poll rate-limited beyond its bounded retry/time budget."""
+class SlackRateLimitError(IntegrationError):
+    """Slack kept this poll rate-limited beyond its bounded retry/time budget.
+
+    Slack's last ``Retry-After`` becomes :attr:`retry_after` (at most
+    :data:`_MAX_RETRY_AFTER`), so the next attempt waits at least that long.
+    """
+
+    transient = True
+
+    def __init__(self, public_message: str, *, retry_after_seconds: float | None = None) -> None:
+        hint = None
+        if retry_after_seconds is not None and retry_after_seconds > 0:
+            hint = timedelta(seconds=min(retry_after_seconds, _MAX_RETRY_AFTER.total_seconds()))
+        super().__init__(public_message, retry_after=hint)
+
+
+class SlackUnavailableError(IntegrationError):
+    """Slack failed to answer one Web API call: a server error, a timeout or a dropped connection."""
+
+    transient = True
+
+    def __init__(self) -> None:
+        super().__init__("Slack did not answer in time or failed to answer; a later sync retries.")
+
+
+class SlackTokenRefused(IntegrationError):
+    """Slack refused the channel's User OAuth token or one of its scopes (``REFUSED_TOKEN_ERRORS``)."""
+
+    def __init__(self) -> None:
+        super().__init__("Slack refused the channel's sync; check its User OAuth token and scopes.")
 
 
 class _ConversationUnreadable(Exception):
@@ -91,8 +146,50 @@ class _ConversationUnreadable(Exception):
         self.code = code
 
 
-def _slack_error_code(error: SlackApiError) -> str:
+def slack_error_code(error: SlackApiError) -> str:
+    """Return the ``error`` code of Slack's refusal, or ``""``."""
+
     return str(response_data(error.response).get("error") or "")
+
+
+def _retry_after_seconds(headers: Mapping[str, Any]) -> float | None:
+    """Return the ``Retry-After`` seconds Slack sent, or ``None`` when it is absent or unreadable."""
+
+    value = next((value for key, value in headers.items() if key.lower() == "retry-after"), None)
+    if isinstance(value, list | tuple):
+        value = value[0] if value else None
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    return seconds if math.isfinite(seconds) else None
+
+
+def slack_failure(error: Exception) -> Exception:
+    """Return the integration failure one Slack Web API call's ``error`` means, else ``error`` itself.
+
+    A rate limit the retries did not outlast, a Slack server error and a failed
+    transport (a read timeout, a refused or reset connection) are transient
+    (:func:`~angee.integrate.errors.is_transient_failure`); a token or scope refusal is
+    :class:`SlackTokenRefused`. Any other refusal is its caller's to decide.
+    """
+
+    if isinstance(error, SlackApiError):
+        status = error.response.status_code
+        if status == 429:
+            return SlackRateLimitError(
+                "Slack rate-limit retry budget exhausted; resume on the next poll.",
+                retry_after_seconds=_retry_after_seconds(error.response.headers),
+            )
+        code = slack_error_code(error)
+        if is_transient_status(status) or code in _UNAVAILABLE_ERRORS:
+            return SlackUnavailableError()
+        return SlackTokenRefused() if code in REFUSED_TOKEN_ERRORS else error
+    if isinstance(error, IntegrationError):
+        return error
+    return SlackUnavailableError() if is_transient_failure(error) else error
 
 
 @contextmanager
@@ -102,7 +199,7 @@ def _conversation_scope() -> Iterator[None]:
     try:
         yield
     except SlackApiError as error:
-        code = _slack_error_code(error)
+        code = slack_error_code(error)
         if code in _UNREADABLE_CONVERSATION_ERRORS:
             raise _ConversationUnreadable(code) from error
         raise
@@ -121,18 +218,17 @@ class _RateLimitRetryHandler(RateLimitErrorRetryHandler):
 
     @contextmanager
     def deadline(self, deadline: float | None) -> Iterator[None]:
-        """Scope one SDK request's deadline and translate exhausted rate limits."""
+        """Scope one SDK request's deadline and translate its failure (:func:`slack_failure`)."""
 
         previous = self._deadline
         self._deadline = deadline
         try:
             yield
-        except SlackApiError as error:
-            if error.response.status_code == 429:
-                raise SlackRateLimitError(
-                    "Slack rate-limit retry budget exhausted; resume on the next poll."
-                ) from error
-            raise
+        except Exception as error:
+            failure = slack_failure(error)
+            if failure is error:
+                raise
+            raise failure from error
         finally:
             self._deadline = previous
 
@@ -154,20 +250,16 @@ class _RateLimitRetryHandler(RateLimitErrorRetryHandler):
 
         if response is None:
             raise ValueError("A rate-limit retry requires a Slack response.")
-        raw_delay = next((value for key, value in response.headers.items() if key.lower() == "retry-after"), ["1"])
-        try:
-            delay = min(_MAX_RATE_LIMIT_SLEEP_SECONDS, max(0.0, float(raw_delay[0])))
-        except TypeError, ValueError:
-            delay = 1.0
+        retry_after = _retry_after_seconds(response.headers)
+        delay = 1.0 if retry_after is None else min(_MAX_RATE_LIMIT_SLEEP_SECONDS, max(0.0, retry_after))
+        exhausted = "Slack sync time budget exhausted while rate limited; resume next poll."
         if self._deadline is not None and delay >= self._deadline - monotonic():
-            raise SlackRateLimitError(
-                "Slack sync time budget exhausted while rate limited; resume next poll."
-            ) from error
+            raise SlackRateLimitError(exhausted, retry_after_seconds=retry_after) from error
         sleep(delay)
         if self._deadline is not None and monotonic() >= self._deadline:
-            raise SlackRateLimitError(
-                "Slack sync time budget exhausted while rate limited; resume next poll."
-            ) from error
+            # The capped sleep already waited ``delay`` of Slack's horizon.
+            rest = None if retry_after is None else retry_after - delay
+            raise SlackRateLimitError(exhausted, retry_after_seconds=rest) from error
         state.next_attempt_requested = True
         state.increment_current_attempt()
 
@@ -205,8 +297,15 @@ class _ConversationWork:
     reply_ids: set[str] = field(default_factory=set)
 
 
-class SlackChannelBackend(ChannelBackend):
-    """Poll one Slack workspace through a user-scoped internal app token.
+class SlackChannelBackend(LiveChannelBackend):
+    """Read one Slack workspace through a user-scoped internal app token.
+
+    A connected channel runs one live session (:class:`~angee.messaging_integrate_slack.session.SlackSession`).
+    It runs this backend's stream sync on the channel's ``poll_interval``, the
+    only reader while the channel has no app-level token. With one
+    (:data:`APP_TOKEN_KEY` in the credential), Slack also pushes message events
+    over Socket Mode, which land within seconds (:meth:`live_message`); the
+    timed sync then fills what a disconnect missed.
 
     Slack deliberately opts out of the generic partition pool. Discovering one
     Slack conversation is not an independent cheap operation like listing IMAP
@@ -226,6 +325,8 @@ class SlackChannelBackend(ChannelBackend):
     defaults = {"vendor": "slack"}
     quote_edges: ClassVar[bool] = False
     sync_parallelism = 1
+    session_queue = SESSION_QUEUE
+    session_class = "angee.messaging_integrate_slack.session.SlackSession"
 
     client_class: ClassVar[type[WebClient]] = WebClient
     """Official protocol client factory; tests substitute an in-memory client."""
@@ -249,7 +350,6 @@ class SlackChannelBackend(ChannelBackend):
 
         self._conversations = self._discover_conversations(deadline=deadline)
         return tuple(StreamDefinition(key="messages", partition=key) for key in sorted(self._conversations))
-
 
     def extract(self, stream: Any, page_bound: int, *, deadline: float | None = None) -> StreamPage:
         """Read one conversation page; its cursor commits with the ingested messages."""
@@ -281,6 +381,54 @@ class SlackChannelBackend(ChannelBackend):
                 self._skip_unreadable(stream.partition, refusal.code)
             self._work.popleft()
         return StreamPage(records=(), cursor=deepcopy(self._cursor), exhausted=True)
+
+    def parse_live_message(self, message: ParsedMessage) -> ParsedMessage:
+        """Pass a live event's already-parsed message through (:meth:`live_message`)."""
+
+        return message
+
+    def account_label(self, own_id: str) -> str:
+        """Label the paired account as its workspace and Slack user id."""
+
+        team_id = self._team_id()
+        return f"{team_id}:{own_id}" if team_id else own_id
+
+    def app_token(self) -> str:
+        """Return the channel's app-level Socket Mode token, or ``""`` when it polls only."""
+
+        credential = self.bridge.fresh_credential()
+        if credential is None:
+            return ""
+        return str(credential.reveal().get(APP_TOKEN_KEY) or "").strip()
+
+    def forget_directory(self) -> None:
+        """Drop the cached users and conversations, so the next event reads current names."""
+
+        self._users = None
+        self._conversations = {}
+
+    def live_message(self, event: Mapping[str, Any]) -> ParsedMessage | None:
+        """Parse one Socket Mode ``message`` event, its files downloaded, or ``None`` for noise.
+
+        The event names its conversation by id; one this backend has not
+        discovered (a DM opened since) is discovered again once. A conversation
+        still unknown afterwards is not the token owner's, and is skipped.
+        """
+
+        self._load_credentials()
+        channel_id = str(event.get("channel") or "")
+        if not channel_id:
+            return None
+        if channel_id not in self._conversations:
+            self._conversations = self._discover_conversations()
+        conversation = self._conversations.get(channel_id)
+        if conversation is None:
+            return None
+        message = self._parse_without_media(event, conversation, deadline=None)
+        if message is None:
+            return None
+        media, _downloaded = self._media(event, byte_budget=self._max_batch_bytes())
+        return message.with_media(media)
 
     def _skip_unreadable(self, partition: str, code: str) -> None:
         """Record why this conversation was skipped, warning once per change of refusal."""
@@ -383,7 +531,7 @@ class SlackChannelBackend(ChannelBackend):
                 channel_id, oldest=oldest, cursor=cursor, latest=last_ts if after_ts else "", deadline=deadline
             )
         except SlackApiError as error:
-            if not cursor or _slack_error_code(error) != "invalid_cursor":
+            if not cursor or slack_error_code(error) != "invalid_cursor":
                 raise
             # Only the history pagination state expired; conversation and
             # thread watermarks remain valid in the successor generation.
@@ -456,7 +604,7 @@ class SlackChannelBackend(ChannelBackend):
                             cursor=work.cursor or None,
                         )
                 except SlackApiError as error:
-                    if _slack_error_code(error) != "thread_not_found":
+                    if slack_error_code(error) != "thread_not_found":
                         raise
                     # The parent was deleted: its replies are gone with it, so the rescan forgets it.
                     self._cursor_threads().pop(work.parent_ts, None)
@@ -600,7 +748,7 @@ class SlackChannelBackend(ChannelBackend):
                 with self._rate_limit_retry.deadline(deadline):
                     response = self._client_or_create().users_info(user=user_id)
             except SlackApiError as error:
-                if _slack_error_code(error) not in _UNKNOWN_USER_ERRORS:
+                if slack_error_code(error) not in _UNKNOWN_USER_ERRORS:
                     raise
                 users[user_id] = {}
                 continue
@@ -807,7 +955,7 @@ def _slack_file_url(file: Mapping[str, Any]) -> str:
 
 
 def _files(raw: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...]:
-    """Return current-message file mappings; event unwrap is reserved for a future live seam."""
+    """Return the current message's file mappings, unwrapping a live ``message_changed`` event."""
 
     current = current_message(raw)[0]
     return tuple(item for item in current.get("files") or () if isinstance(item, Mapping))
