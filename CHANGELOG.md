@@ -31,6 +31,17 @@ live in code docstrings.
   `"ANGEE_DECISIONS_MESSAGING_AUDIENCES:append": {"<kind>": "none"}`. No migration;
   existing mappings mail as before.
 
+- **A record label declares the relations it reads, and a list of generic
+  references reads them with its targets.** `AngeeModel.record_display_label_fields()`
+  names the lookup paths a model's record label reads (none by default);
+  `record_display_label_relations(model)` derives the to-one relations they walk.
+  `RecordRefMixin.record_targets_prefetch` selects them with each referenced
+  type's targets, so a generic-pointer list of titled threads (a workflow run's
+  subject label, a decision's concern labels) no longer reads each title once per
+  row. **Breaking:** `messaging.Thread.display_title_fields()` is renamed
+  `record_display_label_fields()`; a GraphQL type naming it as its `display_name`
+  hint uses the new name with `select_related=record_display_label_relations(Thread)`.
+
 - **[An automated reader states what it read as an extraction](src/angee/provenance/README.md).**
   Provenance adds `Extractor`, a statement principal beside `Rule` and `Seed`
   (`xtr_`, `provenance/extractor`): one row per automated reader and what it reads

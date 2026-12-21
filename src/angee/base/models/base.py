@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeVar, cast
 from django.core import checks
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, ValidationError
 from django.db import models, transaction
+from django.db.models.constants import LOOKUP_SEP
 from django.utils.text import capfirst
 from django_compose.models import Composable
 from rebac import (
@@ -357,6 +358,19 @@ class AngeeModel(
         """Return the public record label shared by references and presentation."""
 
         return str(self)
+
+    @classmethod
+    def record_display_label_fields(cls) -> tuple[str, ...]:
+        """The lookup paths :attr:`record_display_label` reads beyond the row's identity; none by default.
+
+        A model whose label reads a to-one relation names the path through it
+        (``("title__text",)``): a list reading many rows' labels selects those
+        relations with the rows (:func:`record_display_label_relations`), so it
+        reads no relation once per row, and a GraphQL type declares the same
+        paths as its ``display_name``'s ``only`` hint.
+        """
+
+        return ()
 
     @classmethod
     def get_rebac_grantable(cls) -> dict[str, str]:
@@ -742,6 +756,33 @@ def record_display_label(record: models.Model) -> str:
         reference = RecordRef.from_instance(record)
         return render_reference(reference.model_label, reference.public_id)
     return record.record_display_label if isinstance(record, AngeeModel) else str(record)
+
+
+def record_display_label_relations(model: type[models.Model]) -> tuple[str, ...]:
+    """The to-one relations ``model``'s record label reads, to select with its rows.
+
+    Each path :meth:`AngeeModel.record_display_label_fields` declares contributes
+    the forward or reverse to-one relations it walks through (``title__text``
+    contributes ``title``), in declaration order; a path stops at its first
+    column, to-many relation or generic pointer, which a join cannot select. A
+    model outside ``AngeeModel`` declares none.
+    """
+
+    if not issubclass(model, AngeeModel):
+        return ()
+    relations: dict[str, None] = {}
+    for path in model.record_display_label_fields():
+        current: type[models.Model] = model
+        walked: list[str] = []
+        for part in path.split(LOOKUP_SEP):
+            field = current._meta.get_field(part)
+            related = field.related_model
+            if not (field.many_to_one or field.one_to_one) or not isinstance(related, type):
+                break
+            walked.append(part)
+            relations[LOOKUP_SEP.join(walked)] = None
+            current = related
+    return tuple(relations)
 
 
 def _relationship_subject(value: Any) -> SubjectRef:
