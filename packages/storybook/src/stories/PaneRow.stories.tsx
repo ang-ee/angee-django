@@ -64,6 +64,24 @@ export const Labels: Story = {
   },
 };
 
+/**
+ * Accessible names, for assistive technology and role queries: a named row is a `group` holding
+ * its control and verb, whose control keeps the name its text gives it; a named label names its list item.
+ */
+export const Named: Story = {
+  render: () => (
+    <div className="w-[26rem] rounded-6 border border-border-subtle bg-sheet">
+      <PaneRows className="px-2 py-1">
+        <PaneLabel aria-label="Conversations, 2" count={2}>Conversations</PaneLabel>
+        <li><PaneRow aria-label="Conversation: Sofia Marin" icon="comments" title="Sofia Marin" sub="Email · sofia@example.test"
+          meta="09:12" onOpen={noop} label="Open conversation" /></li>
+        <li><PaneRow aria-label="Conversation: Alex Morgan" icon="comments" title="Alex Morgan" sub="Chat" meta="08:40"
+          onOpen={noop} label="Open conversation" verb={<PaneLabelAction icon="file" onClick={noop}>Details</PaneLabelAction>} /></li>
+      </PaneRows>
+    </div>
+  ),
+};
+
 /** Scope chips: the pane's filter row, one active. */
 export const Scopes: Story = {
   render: function Scopes() {

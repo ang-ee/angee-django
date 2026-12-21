@@ -1,4 +1,4 @@
-"""Cross-channel messages on their concerned parties and confirmed circles."""
+"""Cross-channel messages on the parties of their confirmed handles and on confirmed circles."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ class CorrespondenceKind(TimelineKind):
         "messaging.Recipient": ("message", "handle"),
         "messaging.Thread": ("merged_into", "kind"),
         "messaging.ThreadAttachment": ("thread",),
-        "parties.Handle": ("party", "display_name"),
+        "parties.Handle": ("party", "party_link_confirmed", "display_name"),
         "parties.Party": ("merged_into", "is_trashed"),
         "parties.Circle": ("parent", "path"),
         "parties.CircleMember": ("party", "circle", "is_confirmed", "is_dismissed"),
@@ -56,7 +56,9 @@ class CorrespondenceKind(TimelineKind):
     def _record_messages(record: Any, messages: models.QuerySet) -> models.QuerySet:
         """The ids of ``messages`` the record's parties sent or received (``MessageQuerySet.ids_involving_parties``).
 
-        The readable message owns its envelope, including private membership edges.
+        A party's messages are its confirmed handles', as the inbox selects a
+        party's. The readable message owns its envelope, including private
+        membership edges.
         """
         party = apps.get_model("parties", "Party")
         circle = apps.get_model("parties", "Circle")
@@ -97,7 +99,9 @@ class CorrespondenceKind(TimelineKind):
         A message concerns the parties of the handles that sent or received it
         (:meth:`MessageQuerySet.involved_handle_ids`), each read through its merge
         redirect: the handle's own party and the party of the handle it merged into.
-        Each step is an id union inside ``pk IN``, so no join multiplies rows.
+        Each step is an id union inside ``pk IN``, so no join multiplies rows. An
+        unconfirmed link concerns its party too: confirming or withdrawing it
+        changes that party's correspondence, which must be read again.
         """
         message = apps.get_model("messaging", "Message")
         handle = apps.get_model("parties", "Handle")

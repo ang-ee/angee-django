@@ -264,6 +264,7 @@ def _party_scope(owner: Any, rows: list[Any]) -> tuple[Any, Any, Any]:
             platform="email",
             value=f"party-{party.pk}@example.com",
             party=party,
+            party_link_confirmed=True,
             created_by=owner,
         )
         for row in rows:
@@ -322,6 +323,13 @@ def test_nexus_timeline_preserves_message_visibility_and_current_party_links() -
     page = _correspondence_page(owner, party)
     assert [row["target_id"] for row in page["entries"]] == [str(row.sqid) for row in reversed(rows)]
     assert page["kinds"][0]["count"] == 5
+    with system_context(reason="fixtures.load"):
+        Handle._base_manager.filter(party=party).update(party_link_confirmed=False)
+    # A suggested link files nothing on the party, as the inbox selects none of its mail.
+    assert not _correspondence_page(owner, party)["entries"]
+    with system_context(reason="fixtures.load"):
+        Handle._base_manager.filter(party=party).update(party_link_confirmed=True)
+    assert _correspondence_page(owner, party)["kinds"][0]["count"] == 5
     with system_context(reason="fixtures.load"):
         Handle._base_manager.filter(party=party).update(party=None)
     assert not _correspondence_page(owner, party)["entries"]
