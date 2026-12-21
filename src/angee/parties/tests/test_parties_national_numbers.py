@@ -115,8 +115,8 @@ def test_a_number_two_regions_read_as_two_held_numbers_suggests_nothing(db: None
 def test_an_unread_number_and_resolved_handles_are_left_alone(db: None) -> None:
     """No reading is a number the owner has, or both sides are already held: the rule states nothing.
 
-    Two parties holding the two sides are no same-person pair, as for twins: the
-    same-person links compare one platform's addresses.
+    Two parties holding the two sides are a same-person pair for review, which
+    the ``same_number`` rule proposes (``test_parties_same_numbers``), not this one.
     """
 
     del db

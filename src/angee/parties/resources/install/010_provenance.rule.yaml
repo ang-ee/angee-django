@@ -21,3 +21,8 @@
 # proposes the two as one person for the same-as review.
 - xref: directory_match
   key: parties.directory_match
+# Two live parties of one owner hold one phone number (the same number on two
+# cards, or a card's number and a chat account resolved to another contact):
+# proposed as one person for the same-as review, below review confidence.
+- xref: same_number
+  key: parties.same_number

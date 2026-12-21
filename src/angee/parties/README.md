@@ -496,8 +496,8 @@ then states the one holder at `1.0` and the link applies. A stance left on a
 trashed holder or on one that stopped holding the address keeps the handle as
 judged, so trashing one holder of a shared line links nothing. Otherwise a judged
 handle is never asked again, and a person's dismissal, their own stance,
-outranks the rule's either way. The family is a
-suggestion signal only: the holders read, the holding blocker and the
+outranks the rule's either way. The family is a signal for suggestions and for
+the same-number pairs (below) only: the holders read, the holding blocker and the
 same-person links still compare one platform's addresses.
 
 A number an address book stores without its `+`, as it is dialled at home
@@ -515,8 +515,8 @@ rule, at `0.3`, citing the side that carries the party
 creator's numbers say nothing about which number it is and suggest nothing. The
 suggestion stays below review confidence: a person accepts or dismisses it on
 the Review page, and nothing is linked silently. As for twins, a handle already
-resolved is left as it is, and two parties holding the two sides are no
-same-person pair. A suggestion the readings no longer support is withdrawn, and
+resolved is left as it is; two parties holding the two sides are a
+same-person pair for review (below). A suggestion the readings no longer support is withdrawn, and
 a pair any statement already asserts, a dismissal included, is never stated
 again. Changing
 what `Handle.spelling_key_of`, `Handle.normalize_value` or
@@ -739,7 +739,7 @@ nothing. An address more than `PartyManager.SHARED_ADDRESS_LIMIT` parties are
 linked to (a switchboard, a family line) is shared and pairs nobody, as is one the
 shared-sender providers name. A pair needs two sources: two parties whose only
 links to the address one source states are that source's distinct records (two
-cards of one address book), so they are not proposed. A holding counts as the
+cards of one address book), so this rule does not propose them. A holding counts as the
 source of the statement that decides it; a source's claim and a holder found on its
 row name no single source, so each is a source of its own. The job finds the
 candidate addresses in SQL and reads only their links. Pairs follow from the
@@ -757,8 +757,32 @@ checks that each cited handle links one of the two and that they share a cited
 address, states the same rule's statement, names no caller and never merges; the
 job heals a proposal it missed. A pair locks both parties in one identity pass
 (`Party.lock_subjects`, the provenance pair-lock hook), Handles before Parties, as
-a merge does. A
-preferred no_value is the symmetric anti-link; preferred value
+a merge does.
+
+One phone number two live parties hold is evidence of its own
+(`PartyManager.reconcile_same_numbers`, which the scheduled task runs after
+`reconcile_same_as`): a card's number on one contact and the WhatsApp account on
+it resolved to another, or two cards of one address book carrying one number.
+Within one owner's partition (`HandleQuerySet.held_in_partition`), a handle
+carries a number when its key is one, or when its national-format value reads as
+exactly one international number its creator has a handle of
+(`PartyManager.carried_number`, which the `national_number` rule reads too). When
+exactly two parties carry a number (`PartyManager.SAME_NUMBER_HOLDER_LIMIT`; a
+third holder is a household line or a switchboard), they are
+`PartyManager.pairable` (one kind, not both an account's own person) and their
+merge would not set two contacts of one pull-only directory on one person
+(`PartyManager.directory_merge_blocker`), the `same_number` rule states their
+pair, citing a handle of each. Its confidence, `0.4`, or `0.3` when a side only
+reads as the number, ranks this evidence below a source's own; a pair statement
+applies whatever its confidence, so the pair joins the same-as review either
+way, where a person merges or dismisses it. A person and an organization holding
+one number (a person and where they work), or a number on a shared sender, pair
+nobody. A pair holding any other current assertion, a keep-separate decision
+included, is never stated again; a pair the address-pair rule supports is that
+rule's, which withdraws the `same_number` statement as it states its own; and
+the rule's statement is withdrawn when no number supports the pair any more.
+
+A preferred no_value is the symmetric anti-link; preferred value
 awaits a person's survivor choice. `survivor.merge` owns the changeset and redirect;
 pointing owners union statements, retaining collisions as superseded. Where the
 records disagree on a merge field, the merging person confirms the value kept

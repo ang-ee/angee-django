@@ -45,6 +45,23 @@ live in code docstrings.
   it into `watermark` in its own data migration, or its next pass reads from the
   start.
 
+- **[Two contacts holding one phone number are proposed as one person](src/angee/parties/README.md).**
+  When a number's handles are resolved to two different live parties of one owner (a
+  card's number and the WhatsApp account on it resolved to another contact, two
+  cards of one address book sharing a number, or a national-format card number that
+  reads as the other's international number), the new `parties.same_number` rule
+  states their same-as pair at `0.4` (`0.3` through a national reading), so it joins
+  the same-as review on the Review page and the merge page, where a person merges or
+  keeps them separate; nothing merges by itself. A number on more than two parties,
+  on a person and an organization, or on a shared sender proposes nothing, nor do two
+  contacts of one pull-only directory, whose merge is refused; a pair kept separate is
+  never proposed again; unsupported pairs are withdrawn; a pair the address-pair
+  rule supports yields to it. `PartyManager.reconcile_same_numbers` runs in the
+  scheduled `parties.refresh_handle_suggestions` after `reconcile_same_as`.
+  `PartyManager.pairable` is the one kind rule both same-person rules keep,
+  `PartyManager.carried_number` the one number reading both phone passes keep, and
+  `PartyManager.pull_directories` the bulk read `directory_merge_blocker` judges by.
+
 - **[A national-format phone number is suggested for the international one it can be](src/angee/parties/README.md).**
   A contact card's number stored without its `+` (as dialled at home, or as bare
   international digits) never met the same person's WhatsApp, iMessage or Signal
