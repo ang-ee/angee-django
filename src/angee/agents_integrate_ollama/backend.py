@@ -17,7 +17,7 @@ from angee.agents.sdk_backends import SDKInferenceBackend
 from angee.agents_integrate_openai.backend import OpenAIInferenceBackend
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
     from pydantic_ai.embeddings import EmbeddingResult, EmbeddingSettings, EmbedInputType
     from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
@@ -164,6 +164,48 @@ class OllamaInferenceBackend(OpenAIInferenceBackend):
         if limit <= 0 or exact != limit:
             raise ValueError("Ollama generation_limit must be a positive integer.")
         return limit
+
+    def _listed_models(self, client: Any) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Add the ``remote_host`` that native ``/api/tags`` reports for each listed model.
+
+        The host is the upstream Ollama URL a forwarded (cloud) model runs on, or
+        ``""`` for a model this endpoint serves itself. A model the read omits, or
+        reports in another shape, gets no key, so its placement stays unknown.
+        """
+
+        remote_hosts = self._remote_hosts(client)
+        for model_id, listed in super()._listed_models(client):
+            if model_id in remote_hosts:
+                listed = {**listed, "remote_host": remote_hosts[model_id]}
+            yield model_id, listed
+
+    @staticmethod
+    def _remote_hosts(client: Any) -> dict[str, str]:
+        """Map each ``/api/tags`` model to its documented ``remote_host``, blank when it has none.
+
+        ``remote_model`` without a ``remote_host`` still reports a remote model, so
+        such an entry is left unknown rather than read as local.
+        """
+
+        try:
+            listed = client.with_options(max_retries=0).get("../api/tags", cast_to=dict[str, Any])
+        except Exception as exc:
+            logger.warning("Could not read Ollama model placement: %s", exc)
+            return {}
+        models = listed.get("models") if isinstance(listed, Mapping) else None
+        hosts: dict[str, str] = {}
+        for entry in models if isinstance(models, list) else ():
+            if not isinstance(entry, Mapping):
+                continue
+            # The compatible listing's id is the summary's ``model``, else its ``name``.
+            model_id = entry.get("model") or entry.get("name")
+            host = entry.get("remote_host", "")
+            upstream = entry.get("remote_model", "")
+            if not (model_id and isinstance(model_id, str) and isinstance(host, str) and isinstance(upstream, str)):
+                continue
+            if host.strip() or not upstream.strip():
+                hosts[model_id] = host.strip()
+        return hosts
 
     def _model_discovery(self, client: Any, model_id: str) -> dict[str, Any]:
         """Read native capabilities and architecture; absent facts preserve curated rows."""
