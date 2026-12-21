@@ -10,6 +10,17 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[A catalogue model says whether it runs on its provider's own host](docs/howto/inference.md).**
+  `InferenceModel.runs_locally` is `True` when the provider endpoint serves the
+  model, `False` when it forwards requests to `InferenceModel.remote_host`, and
+  `None` when placement is unknown. Ollama refresh records it from the documented
+  `remote_host` and `remote_model` fields of `/api/tags`, so a pulled cloud model
+  reads `False` whatever its name; a failed or partial read leaves a model
+  unknown, never local. The fact rides the existing `config` JSON as
+  `remote_host`, and OpenAI-compatible backends add listing facts through
+  `OpenAIInferenceBackend._listed_models`. No migration; existing rows read
+  unknown until their provider's next refresh.
+
 - **[A national-format phone number is suggested for the international one it can be](src/angee/parties/README.md).**
   A contact card's number stored without its `+` (as dialled at home, or as bare
   international digits) never met the same person's WhatsApp, iMessage or Signal

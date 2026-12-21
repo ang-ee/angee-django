@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import AbstractAsyncContextManager
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlsplit
@@ -80,17 +80,10 @@ class OpenAIInferenceBackend(SDKInferenceBackend):
 
         specs: list[InferenceModelSpec] = []
         with self.client() as client:
-            for model in client.models.list():
-                model_id = str(model.id or "").strip()
-                if not model_id:
-                    continue
+            for model_id, listed in self._listed_models(client):
                 if not self._is_catalogue_model(model_id):
                     continue
-                config = {"provider_model": model_id, "source": self.key}
-                # OpenAI-compatible catalogues can omit ownership metadata in SDK-constructed models.
-                owned_by = str(getattr(model, "owned_by", "") or "").strip()
-                if owned_by:
-                    config["owned_by"] = owned_by
+                config = {"provider_model": model_id, "source": self.key, **listed}
                 discovery = self._model_discovery(client, model_id)
                 config.update(discovery.get("config", {}))
                 specs.extend(
@@ -104,6 +97,17 @@ class OpenAIInferenceBackend(SDKInferenceBackend):
                     )
                 )
         return specs
+
+    def _listed_models(self, client: Any) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Yield each listed model id with the catalogue config its listing reports."""
+
+        for model in client.models.list():
+            model_id = str(model.id or "").strip()
+            if not model_id:
+                continue
+            # OpenAI-compatible catalogues can omit ownership metadata in SDK-constructed models.
+            owned_by = str(getattr(model, "owned_by", "") or "").strip()
+            yield model_id, ({"owned_by": owned_by} if owned_by else {})
 
     def _model_discovery(self, client: Any, model_id: str) -> dict[str, Any]:
         """Return optional native discovery facts for one listed physical model."""
