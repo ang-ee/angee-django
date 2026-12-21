@@ -24,9 +24,10 @@ _RELATIONSHIP = (
     "ended_at",
     "notes",
 )
+_REVIEW_PARTY = (*_PARTY_SUMMARY, "concrete_kind")
 _HANDLE_STATEMENT = (
     "sqid",
-    ("subject", _PARTY_SUMMARY),
+    ("subject", _REVIEW_PARTY),
     ("handle", ("sqid", "platform", "value")),
     "confidence",
     "source_kind",
@@ -70,13 +71,18 @@ def register(server: FastMCP) -> None:
                 name="list_review_queue",
                 fields=_HANDLE_STATEMENT,
                 limit_arg="limit",
+                args=("offset",),
                 fixed={
                     "where": {
                         "to_review": {"_eq": True},
                     }
                 },
                 description="List low-confidence undecided handle statements for human "
-                "review. Statement ids are pst_ sqids used by the confirm/dismiss tools.",
+                "review. Statement ids are pst_ sqids used by the confirm/dismiss tools; asserted_by "
+                "names the rule or source that stated each. Two statements of one handle (hdl_ sqid) "
+                "for two different parties may mean the parties are duplicates, or a shared line: "
+                "present them once as a candidate pair, not two links. Page with offset until a page "
+                "comes back short.",
             ),
             GraphQLTool(
                 operation="confirm_party_statement",
@@ -84,7 +90,8 @@ def register(server: FastMCP) -> None:
                 fields=_HANDLE_STATEMENT,
                 id_arg="id",
                 description="Confirm one review statement by pst_ sqid when the handle truly belongs to "
-                "the proposed party; confirmation becomes the strongest identity signal.",
+                "the proposed party; confirmation becomes the strongest identity signal. Writes as the "
+                "calling person: call it only after they approved this statement in the conversation.",
             ),
             GraphQLTool(
                 operation="dismiss_party_statement",
@@ -92,15 +99,47 @@ def register(server: FastMCP) -> None:
                 fields=_HANDLE_STATEMENT,
                 id_arg="id",
                 description="Dismiss one review statement by pst_ sqid when the proposed identity is wrong; "
-                "the durable anti-link prevents the same statement being suggested again.",
+                "the durable anti-link prevents the same statement being suggested again. Writes as the "
+                "calling person: call it only after they explicitly approved the dismissal in the conversation.",
             ),
             GraphQLTool(
                 operation="merge_parties",
                 name="merge_parties",
                 fields=("sqid", "display_name", "notes"),
                 args=("into_id", "from_id", "field_overrides"),
-                description="Merge from_id into survivor into_id (both pty_ sqids). "
-                "field_overrides is an optional object containing only approved human scalar fields.",
+                description="Merge from_id into survivor into_id (both pty_ sqids). The survivor keeps its own "
+                "values unless field_overrides, an optional object of approved scalar fields such as "
+                "display_name, names the person's choice. Undone only by history revert: call it only "
+                "after the calling person explicitly approved this pair, its survivor and its name.",
+            ),
+            GraphQLTool(
+                operation="same_as_pairs",
+                name="list_same_as_pairs",
+                fields=("id", ("left", _REVIEW_PARTY), ("right", _REVIEW_PARTY), "normalized_value"),
+                limit_arg="limit",
+                args=("after",),
+                description="List open same-person pairs (two parties sharing one normalized address) "
+                "awaiting a survivor choice, in review order; pass the last pair's id as after for the "
+                "next page. Merge a pair with merge_parties or keep it separate with dismiss_same_as.",
+            ),
+            GraphQLTool(
+                operation="dismiss_same_as",
+                name="dismiss_same_as",
+                fields=("sqid", "rank", "snak", "status"),
+                args=("a_id", "b_id"),
+                description="Keep two parties (pty_ sqids a_id and b_id) separate: the durable "
+                "keep-separate decision stops the pair being proposed again. Writes as the calling "
+                "person: call it only after they explicitly approved keeping this pair apart.",
+            ),
+            GraphQLTool(
+                operation="update_parties_by_pk",
+                name="update_party",
+                fields=_PARTY_SUMMARY,
+                id_arg="pk_columns",
+                flatten="_set",
+                description="Update a writable party's updatable fields (such as display_name) by pty_ sqid. "
+                "Writes as the calling person: call it only after they gave the new value in the "
+                "conversation.",
             ),
             GraphQLTool(
                 operation="insert_party_relationships_one",

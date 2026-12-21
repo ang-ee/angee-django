@@ -1,0 +1,6 @@
+interface:
+  display_name: "Parties Review"
+  short_description: "Review parties' identity suggestions with a person and apply the approved ones as them."
+  default_prompt: "Use $parties-review to review my contact suggestions and apply the merges and links I approve."
+policy:
+  allow_implicit_invocation: false
