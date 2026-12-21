@@ -200,6 +200,29 @@ live in code docstrings.
     `MembershipDecisionMixin`, the circle models or `angee.messaging.testing.models.Circle`
     composes its own.
 
+- **[One person's two accounts merge into one](src/angee/iam/README.md#merging-accounts).**
+  `iam.User` composes `MergeableMixin`, so a platform administrator merges a
+  second account into the one kept through the shared `merge_records` verb
+  (target type `auth/user`). What the merged account owns or wrote moves; an
+  integration moves with its credential and external account, so a bridge stays
+  connected, unlike `transfer_ownership`. The merged account's stored grants
+  (memberships, roles, direct shares) move with their lifecycle claims through
+  `User.move_merged_grants`, a new `MergeableMixin` hook, and the new
+  `move_subject_grants` grant writer. A text column holding the account's
+  subject reference is a merge reference when its model declares it in
+  `MergeContractMixin.merge_subject_fields` (`SubjectReference`, checked by
+  `angee.E060`); provenance
+  declares a statement's `asserted_by`, so the merged account's stances become
+  the kept one's. Parties folds the merged account's person into the kept
+  account's (`Person.merge_contract`), storage drops the duplicate Trash smart
+  folder (`Folder.merge_identity`) and a sign-in link stays with its account
+  (`SignInLink.merge_policies`). The merged account stays as an inactive
+  redirect with an unusable password, and frees its username and email for the
+  kept account. Protected accounts are never merged away, and an account merge
+  cannot be reverted (`Changeset.revert` refuses a merge of records that keep no
+  history; such a merge no longer lists their table as touched). Migration: the user
+  table gains `merged_into`; a project runs `makemigrations iam` and migrates.
+
 - **[A merge keeps the stance a source still holds over one it withdrew](src/angee/provenance/README.md).**
   When a record merge folds two subjects' statements and one source holds a stance
   under the same key on both, `StatementManager.merge` keeps the stance the source

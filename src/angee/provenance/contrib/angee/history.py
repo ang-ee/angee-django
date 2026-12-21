@@ -675,7 +675,7 @@ class HistoryMixin(CaptureHistoryMixin, PersistenceMixin, RebacTrackedMixin, His
         if not self.has_access(self.history_revert_permission):
             return frozenset()
         offered = {changeset.pk: changeset for changeset in page if changeset.pk in admitted}
-        blocked: set[Any] = set()
+        blocked = {pk for pk, changeset in offered.items() if changeset.merges_unreplayable_records()}
         for label in sorted({label for changeset in offered.values() for label in changeset.touched}):
             model = apps.get_model(label)
             history = model_history(model)

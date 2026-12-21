@@ -76,6 +76,10 @@ has not withdrawn stays current over one it withdrew, whichever record survives:
 a person's deny on one record outlasts their withdrawn confirmation on the
 other. Between two stances of one standing the trust ordering keeps the better.
 Each subject the statements moved to is then resolved over every aspect.
+The same contract re-keys a merged principal's stances: `asserted_by` is a
+declared subject-reference column (`merge_subject_fields`), so merging one
+person's second account into the account they keep makes its stances the kept
+account's, and a stance both accounts held on one fact keeps one current.
 
 Statements are retained: no delete removes a statement row, and a subject that
 carries statements cannot be deleted. The one exception is a subject whose own

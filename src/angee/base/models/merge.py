@@ -11,7 +11,10 @@ much as Django's ``on_delete`` decides what a delete does to such rows:
   the pointing model's ``merge_policies`` names a key whose policy differs;
 - a polymorphic edge (:class:`~angee.base.models.refs.RecordRefMixin`) follows its
   model's ``merge_policy``, which blocks unless the edge declares another;
-- any other generic foreign key has no declared policy and blocks.
+- any other generic foreign key has no declared policy and blocks;
+- a text column a model declares in ``merge_subject_fields`` (a statement's
+  ``asserted_by``) points at a principal by its REBAC subject reference and
+  moves like a foreign key unless its ``merge_policies`` entry differs.
 
 A row that names a record in a form no reference reads (a resource ledger's
 public id), or work that retiring the record would cancel (an unfinished workflow
@@ -28,8 +31,11 @@ other unique collision refuses the merge, including one under a rule no field se
 describes (an expression constraint). The merged record's own many-to-many
 rows are its data, not references: they leave with it unless
 :meth:`MergeableMixin.merge_fields` carries them over. Stored REBAC
-relationships naming a merged record (a share, a membership) refuse the merge:
-retiring the record would drop them, and no merge moves them yet.
+relationships naming a merged record (a share, a membership) refuse the merge of
+a record that is not retained: retiring it would drop them. A model whose records
+hold grants as subjects moves them in :meth:`MergeableMixin.move_merged_grants`
+(an account's memberships and roles, through
+:func:`~angee.base.grants.move_subject_grants`); no other merge moves them.
 
 Every merge shares one system fold, :meth:`MergeableMixin._fold`: its refusals, the
 moves (and the identity copies they drop) as named system work, and the merge
@@ -102,8 +108,9 @@ class MergeableMixin(AngeeModel):
     actor, then folds them (:meth:`MergeableMixin._fold`): the fold refuses a record a
     :meth:`merge_blockers` condition, a stored relationship or a merge guard
     holds, :meth:`validate_merge` adds the model's own refusals,
-    :meth:`merge_fields` carries values over, references move as named system
-    work and :meth:`retire_merged` retires each merged record. A model adapts the
+    :meth:`merge_fields` carries values over, references and
+    :meth:`move_merged_grants` move as named system work and :meth:`retire_merged`
+    retires each merged record. A model adapts the
     merge by overriding those hooks and calling ``super()``.
     """
 
@@ -113,7 +120,7 @@ class MergeableMixin(AngeeModel):
     retains_merged: ClassVar[bool] = False
     """Keep every merged record as a redirect, even one no other row names."""
     merge_moves_references: ClassVar[bool] = True
-    """Whether a fold re-points ``MOVE`` references.
+    """Whether a fold re-points ``MOVE`` references and calls :meth:`move_merged_grants`.
 
     ``False`` keeps them on the retired record, which readers resolve through
     :meth:`canonical`.
@@ -309,6 +316,8 @@ class MergeableMixin(AngeeModel):
                             )
                         if pointing.exists():
                             reference.move(pointing, survivor=survivor)
+                    if model.merge_moves_references:
+                        survivor.move_merged_grants(record)
             for record in merged:
                 self.retire_merged(record)
 
@@ -370,6 +379,15 @@ class MergeableMixin(AngeeModel):
         del merged
         if options:
             raise ValidationError(f"Unsupported merge options: {', '.join(sorted(options))}.")
+
+    def move_merged_grants(self, merged: Self) -> None:
+        """Re-point the stored grants ``merged`` holds as a subject to this record; the default holds none.
+
+        Runs as the fold's system work after the references move. A model whose
+        records act as principals (an account) overrides it.
+        """
+
+        del merged
 
     def retire_merged(self, merged: Self) -> None:
         """Retain a redirect where :meth:`retains` says so; otherwise delete through its lock."""

@@ -402,6 +402,18 @@ class Changeset(Composable, RecordRefMixin, SqidMixin, RebacMixin, concrete=True
             type(self)._base_manager.filter(pk=self.pk).update(hash=digest)
         return text
 
+    def merges_unreplayable_records(self) -> bool:
+        """Whether this is a merge of records whose model keeps no history, so no replay restores them.
+
+        Such a merge (an account merge) moves rows that do keep history, but its
+        retired records would stay retired: :meth:`revert` refuses it.
+        """
+
+        if self.activity != self.Activity.MERGE or self.origin_content_type_id is None:
+            return False
+        merged = ContentType.objects.get_for_id(self.origin_content_type_id).model_class()
+        return merged is not None and model_history(merged) is None
+
     def revert(self) -> Any:
         """Undo the first-to-last boundary atomically as a new changeset.
 
@@ -417,6 +429,8 @@ class Changeset(Composable, RecordRefMixin, SqidMixin, RebacMixin, concrete=True
         actor = instance_actor(self) or current_actor()
         if self.state != self.State.CLOSED or self.outcome != self.Outcome.SUCCESS:
             raise ValidationError("Only a successfully closed changeset can be reverted.")
+        if self.merges_unreplayable_records():
+            raise ValidationError("This merge cannot be reverted: the merged records keep no history.")
         with (
             actor_context(actor) if actor is not None else nullcontext(),
             transaction.atomic(),

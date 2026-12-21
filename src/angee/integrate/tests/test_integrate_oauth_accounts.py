@@ -250,6 +250,28 @@ def test_ownership_transfer_hands_the_recipient_an_unbound_integration(transfero
         assert bridge.can_connect(recipient)
 
 
+def test_merging_the_owner_s_account_keeps_the_integration_connected() -> None:
+    """Unlike a transfer, an account merge moves the owner's grant and identity with the integration: no re-consent."""
+
+    bridge, client = _bridge("binding-merge")
+    first = _connect(client, bridge.owner, "account-one")
+    bridge.attach_credential(first.credential)
+    bridge.refresh_from_db()
+    connected = (bridge.credential_id, bridge.account_id, bridge.lifecycle)
+    merged, kept = bridge.owner, create_user("binding-merge-kept")
+    admin = create_platform_admin("binding-merge-admin")
+
+    with actor_context(admin):
+        kept.with_actor(admin).merge(records=[merged.public_id])
+
+    bridge.refresh_from_db()
+    assert bridge.owner_id == kept.pk
+    assert (bridge.credential_id, bridge.account_id, bridge.lifecycle) == connected
+    with system_context(reason="fixtures.load"):
+        assert Credential._base_manager.get(pk=bridge.credential_id).user_id == kept.pk
+        assert ExternalAccount._base_manager.get(pk=bridge.account_id).owner_id == kept.pk
+
+
 def _bound_and_detached(slug: str) -> tuple[ConnectionBridge, OAuthClient, Any]:
     """A bridge bound to its owner's ``account-one``, detached from its credential, so Connect reuses that grant."""
 

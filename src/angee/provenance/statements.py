@@ -648,8 +648,10 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
     def merge(self, reference: Any, rows: models.QuerySet[Any], *, survivor: Any) -> None:
         """Retain both stances on a key collision, then resolve every subject the rows moved to.
 
-        A moved row collides with the current row its source holds under the
-        same key at the destination. One stays current; the other is superseded
+        A move re-keys the rows to the record that is kept, or, when their
+        asserting principal merges (``asserted_by``), to the principal that is
+        kept. A moved row collides with the current row holding the same key
+        at the destination. One stays current; the other is superseded
         by it and keeps its values and history. A stance the source has not
         withdrawn stays current over one it withdrew, whichever record survives:
         withdrawing its stance on one record takes no stance against what the
@@ -1680,6 +1682,8 @@ class Statement(MergeContractMixin, HistoryMixin, ChangesetHistory, SqidMixin, T
     statement_subject_model: type[StatementsMixin]
     statement_aspects: dict[str, Aspect]
     statement_link: str | None
+    merge_subject_fields = ("asserted_by",)
+    """A merged principal's stances become the survivor's, through :meth:`merge_contract`."""
     subject: models.ForeignKey[Any, Any]
     asserted_by = models.TextField()
     source_kind = StateField(choices_enum=SourceKind)

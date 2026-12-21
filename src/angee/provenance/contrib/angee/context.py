@@ -44,13 +44,15 @@ def merge_context(survivor: models.Model, *, join: bool = False) -> Iterator[Non
     """
 
     context = current_changeset() if join else None
+    history = model_history(type(survivor))
     with changeset(
         fresh=context is None,
         activity="merge" if context is None else None,
         origin=survivor if context is None else None,
     ):
-        if context is None and (history := model_history(type(survivor))) is not None and history.capture_enabled:
+        if context is None and history is not None and history.capture_enabled:
             history.record_baseline(survivor)
         yield
-        if (context := current_changeset(required=True, record=True)) is not None:
+        # A survivor keeping no history (an account) names no history table its readers could replay.
+        if history is not None and (context := current_changeset(required=True, record=True)) is not None:
             context.touched.append(type(survivor)._meta.label_lower)

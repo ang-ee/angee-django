@@ -328,8 +328,9 @@ count names a group, not an edge model: several groups may list one record edge.
 
 **Merge** — folding one or more *merged records* into a *survivor* of the same
 model (`MergeableMixin.merge`, the shared `merge_records` verb). Each
-*reference* to a merged record, meaning a foreign key or a record edge pointing
-at it, follows its merge policy: move to the survivor, keep pointing at the
+*reference* to a merged record, meaning a foreign key, a record edge or, for a
+principal, a declared subject-reference column pointing at it, follows its merge
+policy: move to the survivor, keep pointing at the
 merged record, or block the merge. The merged record is then retired
 (`retire_merged`): kept as a redirect to the survivor (`merged_into`, trashed on
 a trash owner) when the model, its trash owner or the references naming it

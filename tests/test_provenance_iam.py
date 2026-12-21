@@ -53,23 +53,19 @@ else:
     composition = ModelComposition.discover((apps.get_app_config("iam"), apps.get_app_config("provenance")))
     assert composition.donors(User) == (donor,)
     from django.test.utils import isolate_apps
-    with isolate_apps():
-        class BaselineUser(User):
-            class Meta(User.Meta):
-                abstract = False
-                app_label = "iam"
-        class ComposedUser(donor, User):
-            class Meta(User.Meta):
-                abstract = False
-                app_label = "iam"
-        def fields(model):
-            return {name: field.deconstruct()[1:]
-                    for name, field in ModelState.from_model(model).fields.items()}
-        assert fields(ComposedUser) == fields(BaselineUser)
-        for kind in ("person", "service"):
-            for active in (False, True):
-                user = ComposedUser(kind=kind, is_active=active)
-                assert user.source_kind == ("person" if kind == "person" and active else None)
+    def concrete(*bases):
+        # One name in separate registries: a self-reference (merged_into) names the same target.
+        with isolate_apps():
+            meta = type("Meta", (User.Meta,), {"abstract": False, "app_label": "iam"})
+            model = type("User", bases, {"__module__": __name__, "Meta": meta})
+            return model, {name: field.deconstruct()[1:]
+                           for name, field in ModelState.from_model(model).fields.items()}
+    ComposedUser, composed = concrete(donor, User)
+    assert composed == concrete(User)[1]
+    for kind in ("person", "service"):
+        for active in (False, True):
+            user = ComposedUser(kind=kind, is_active=active)
+            assert user.source_kind == ("person" if kind == "person" and active else None)
 '''
     root = Path(__file__).resolve().parents[1]
     environment = {**os.environ, "PYTHONPATH": os.pathsep.join((str(root), str(root / "src")))}

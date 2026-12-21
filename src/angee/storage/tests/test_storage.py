@@ -1584,6 +1584,24 @@ def test_users_get_a_trash_smart_folder(db: None) -> None:
     assert folders.get().drive_id is None
 
 
+def test_an_account_merge_keeps_one_trash_smart_folder(db: None) -> None:
+    """Both accounts own a Trash; the merged account's is the same folder, so the kept account keeps only its own."""
+
+    del db
+    users = get_user_model().objects
+    kept, merged = (
+        users.create_user(username=f"storage-{name}", email=f"{name}@example.com", audience="member")
+        for name in ("kept", "merged")
+    )
+    trash = Folder._base_manager.get(owner=kept, is_virtual=True)
+    admin = create_platform_admin("storage-merge-admin")
+
+    with actor_context(admin):
+        kept.with_actor(admin).merge(records=[merged.public_id])
+
+    assert list(Folder._base_manager.filter(owner__in=(kept, merged), is_virtual=True)) == [trash]
+
+
 @pytest.mark.parametrize("schema_name", ["public", "console"])
 def test_folder_kind_projects_native_null_and_enum(drive: Any, schema_name: str) -> None:
     """Real folders persist absence as NULL and smart folders expose their enum."""
