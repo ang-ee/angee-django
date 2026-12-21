@@ -365,12 +365,63 @@ class RecordActions(BaseModel):
         return resolved
 
 
+class OfferedItem(BaseModel):
+    """One item an alternative offers its answerer to select: a record, or a typed item its asker names.
+
+    ``key`` names the item within its alternative, and a verdict keeps the keys its
+    answerer selected (``Decision.verdict_items``). A key is an identity, never a
+    description: a reader who may not read the item is still shown its key.
+    ``record`` is the record the item is. ``type`` says what kind of item it is in
+    the asker's own vocabulary; decisions never reads it. ``label`` is how a reader
+    is shown the item, and a record item without one reads as its record. An item
+    names a record, a label or both. ``evidence`` names the records a typed item is
+    drawn from or relates.
+
+    A reader is shown an item only when they read every record it names
+    (:meth:`records`); any other item is shown as its key alone
+    (``Decision.proposal_for``), and they cannot select it (``Decision.decide``).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    key: str = Field(min_length=1, pattern=r"\S")
+    record: DecisionRecordReference | None = None
+    type: str = ""
+    label: str = ""
+    evidence: tuple[DecisionRecordReference, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_named(self) -> "OfferedItem":
+        if self.record is None and not self.label.strip():
+            raise ValueError("An offered item names its record or its label.")
+        return self
+
+    def records(self) -> tuple[DecisionRecordReference, ...]:
+        """Every record a reader must read to be shown this item: its own record, then its evidence."""
+        return (*((self.record,) if self.record is not None else ()), *self.evidence)
+
+
 class Alternative(BaseModel):
+    """One answer a proposal offers: its label, its record actions, the items it offers and its outcome.
+
+    An alternative that offers ``items`` asks its answerer, when chosen, which of them
+    to select, none or all of them included. A proposal stored before items existed
+    stores none, and an alternative without items stores no ``items`` key, so it
+    reads and compares unchanged.
+    """
+
     model_config = ConfigDict(extra="forbid", frozen=True)
     key: str = Field(min_length=1, pattern=r"\S")
     label: str = Field(min_length=1, pattern=r"\S")
     actions: dict[str, RecordActions] = Field(default_factory=dict)
     outcome: str = Field(min_length=1, pattern=r"\S")
+    items: tuple[OfferedItem, ...] = Field(default=(), exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def validate_items(self) -> "Alternative":
+        keys = [item.key for item in self.items]
+        if len(keys) != len(set(keys)):
+            raise ValueError("Offered item keys must be unique within their alternative.")
+        return self
 
 
 class DecisionProposal(BaseModel):
@@ -398,14 +449,27 @@ class DecisionProposal(BaseModel):
                 actions.resolve(records[identity], context=context)
         return self
 
+    def records(self) -> tuple[DecisionRecordReference, ...]:
+        """Every record the alternatives' offered items name (:meth:`OfferedItem.records`), in authored order."""
+        return tuple(
+            reference for alternative in self.alternatives for item in alternative.items for reference in item.records()
+        )
+
     def choose(
         self,
         chosen: Sequence[str],
         *,
         values: dict[str, dict[str, JsonValue]] | None = None,
+        items: Mapping[str, Sequence[str]] | None = None,
         record_models: Mapping[str, type[models.Model]] | None = None,
     ) -> tuple[Alternative, ...]:
-        """Validate a verdict and return alternatives in authored order."""
+        """Validate a verdict and return the chosen alternatives in authored order.
+
+        ``items`` maps each chosen alternative that offers items to the distinct keys
+        selected from them, none included; no other alternative takes a selection.
+        Each returned alternative offers only the items selected from it, in authored
+        order, so whoever reads an answer reads what its answerer kept.
+        """
         if isinstance(chosen, (str, bytes)) or not chosen or any(not isinstance(key, str) for key in chosen):
             raise ValueError("Choose at least one alternative.")
         if len(chosen) != len(set(chosen)) or not self.multiple and len(chosen) != 1:
@@ -444,7 +508,19 @@ class DecisionProposal(BaseModel):
                 for name, operation in actions.fields.items():
                     if isinstance(operation, ChooseValue) and model._meta.get_field(name).many_to_many:
                         TypeAdapter(list[str]).validate_python((values or {})[identity][name], strict=True)
-        return selected
+        selection = TypeAdapter(dict[str, list[str]]).validate_python({} if items is None else items)
+        offering = {alternative.key: alternative for alternative in selected if alternative.items}
+        if selection.keys() != offering.keys():
+            raise ValueError("Select items for every chosen alternative that offers them, and for no other.")
+        for key, keys in selection.items():
+            if len(keys) != len(set(keys)) or set(keys) - {item.key for item in offering[key].items}:
+                raise ValueError("Select distinct items the chosen alternative offers.")
+        return tuple(
+            alternative.model_copy(update={
+                "items": tuple(item for item in alternative.items if item.key in selection[alternative.key]),
+            }) if alternative.key in offering else alternative
+            for alternative in selected
+        )
 
 
 class DecisionRequest(BaseModel):

@@ -910,8 +910,8 @@ class Thread(
         return self.display_title or f"thread:{self.public_id}"
 
     @classmethod
-    def display_title_fields(cls) -> tuple[str, ...]:
-        """Fields :attr:`display_title`, and so ``__str__``, reads from a projected row (``title`` selected)."""
+    def record_display_label_fields(cls) -> tuple[str, ...]:
+        """Fields :attr:`display_title`, and so ``__str__`` and the record label, reads: the title's text."""
 
         return ("title__text", "modality")
 
