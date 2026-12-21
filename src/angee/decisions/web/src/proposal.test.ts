@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import * as v from "valibot";
-import { decisionFieldMarks, ProposalSchema, VerdictValuesSchema } from "./proposal";
+import { decisionFieldMarks, isShownItem, ProposalSchema, VerdictItemsSchema, VerdictValuesSchema } from "./proposal";
 
 const proposal = { multiple: true, alternatives: [
   { key: "rename", label: "Rename", outcome: "done", actions: { nte_1: { model: "knowledge.Note", fields: { title: { set: "Draft" }, body: { set: null } } } } },
@@ -38,4 +38,18 @@ test.each([{ ids: [] }, { ids: ["cnt_1", "cnt_2"] }])("preserves relation lists 
   }] };
   expect(v.parse(ProposalSchema, proposal).alternatives[0]?.actions.nte_1?.fields.contacts?.set).toEqual(ids);
   expect(v.parse(VerdictValuesSchema, { nte_1: { contacts: ids } })).toEqual({ nte_1: { contacts: ids } });
+});
+
+test("reads offered items, an unreadable one as its key alone, and refuses an unnamed item or a repeated key", () => {
+  const offering = (items: unknown[]) => ({ alternatives: [{ key: "apply", label: "Apply", outcome: "done", items }] });
+  const record = { model: "notes.Note", id: "nte_1", pointer: "", label: "", tab: null, page: null, search: {} };
+  const typed = { key: "new", record: null, type: "new_tag", label: "A new tag", evidence: [record] };
+  const parsed = v.parse(ProposalSchema, offering([typed, { key: "note", record, type: "", label: "", evidence: [] }, { key: "hidden" }]));
+  expect(parsed.alternatives[0]?.items.map((item) => isShownItem(item) ? item.label || item.record?.id : null))
+    .toEqual(["A new tag", "nte_1", null]);
+  expect(v.parse(ProposalSchema, { alternatives: [{ key: "keep", label: "Keep", outcome: "done" }] }).alternatives[0]?.items).toEqual([]);
+  for (const items of [[{ key: "blank", record: null, type: "", label: " ", evidence: [] }], [typed, typed], [{ key: "" }]])
+    expect(v.safeParse(ProposalSchema, offering(items)).success, JSON.stringify(items)).toBe(false);
+  expect(v.parse(VerdictItemsSchema, { apply: [] })).toEqual({ apply: [] });
+  expect(v.safeParse(VerdictItemsSchema, { apply: "new" }).success).toBe(false);
 });

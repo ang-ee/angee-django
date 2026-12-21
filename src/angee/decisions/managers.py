@@ -378,6 +378,7 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
             raise ValidationError({"proposal": str(error)}) from error
         references = (
             *request.context.records(),
+            *request.proposal.records(),
             *(
                 DecisionRecordReference(model=record._meta.label, id=public_id_of(record))
                 for record in (*request.records, *related_records)
