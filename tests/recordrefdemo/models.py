@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.db import models
 from django.db.models.functions import Lower
 
+from angee.base.managers import AngeeManager
 from angee.base.models.base import AngeeModel
+from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
 from angee.base.models.identity import SqidMixin
 from angee.base.models.merge import MergeableMixin
+from angee.base.models.merge_references import MergePolicy
 from angee.base.models.refs import RecordRefMixin
+from angee.base.querysets import AngeeQuerySet, MergeableQuerySet
 from angee.provenance.history import HistoryMixin
 
 
@@ -144,3 +150,61 @@ class TagSlot(HistoryMixin, models.Model):
 
         db_table = "test_merge_tag_slot"
         constraints = (models.UniqueConstraint(Lower("label"), "tag", name="uq_test_merge_tag_slot_label"),)
+
+
+class UniteAccount(MergeableMixin):
+    """An account two of which merge into one: what ``UNITE`` rows point at."""
+
+    retains_merged = True
+
+    name = models.CharField(max_length=80)
+
+    class Meta(MergeableMixin.Meta):
+        abstract = False
+        db_table = "test_merge_unite_account"
+
+
+class UniteNodeQuerySet(HierarchyQuerySet["UniteNode"], MergeableQuerySet["UniteNode"], AngeeQuerySet["UniteNode"]):
+    """Tree and redirect scopes for the united tree probe."""
+
+
+class UniteNode(HierarchyMixin, MergeableMixin):
+    """One node of an account's tree, unique per account by key: two accounts' trees unite on a merge."""
+
+    hierarchy_scope_fields = ("account",)
+    retains_merged = True
+    merge_policies: ClassVar[dict[str, MergePolicy]] = {"account": MergePolicy.UNITE}
+
+    account = models.ForeignKey(UniteAccount, on_delete=models.PROTECT, related_name="+")
+    key = models.CharField(max_length=40)
+
+    objects = AngeeManager.from_queryset(UniteNodeQuerySet)()
+
+    class Meta(HierarchyMixin.Meta):
+        abstract = False
+        db_table = "test_merge_unite_node"
+        ordering = ("path", "pk")
+        constraints = (models.UniqueConstraint(fields=("account", "key"), name="uq_test_merge_unite_node_key"),)
+
+
+class UnitePin(models.Model):
+    """A row pointing at a tree node, which follows the node into its partner."""
+
+    node = models.ForeignKey(UniteNode, on_delete=models.CASCADE, related_name="pins")
+
+    class Meta:
+        db_table = "test_merge_unite_pin"
+
+
+class UniteSlot(MergeableMixin):
+    """A flat row unique per account by key, which unites without a tree."""
+
+    merge_policies: ClassVar[dict[str, MergePolicy]] = {"account": MergePolicy.UNITE}
+
+    account = models.ForeignKey(UniteAccount, on_delete=models.PROTECT, related_name="+")
+    key = models.CharField(max_length=40)
+
+    class Meta(MergeableMixin.Meta):
+        abstract = False
+        db_table = "test_merge_unite_slot"
+        constraints = (models.UniqueConstraint(fields=("account", "key"), name="uq_test_merge_unite_slot_key"),)

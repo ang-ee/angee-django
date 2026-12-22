@@ -1457,11 +1457,23 @@ its column in `binding_move_reasons` (per binding attname),
 closed collection) names the reference in `merge_contract_references` and moves
 it in `merge_contract`, by its own write or `reference.reassign`; a receipt (who
 asked, who decided, who wrote) is `KEEP`; and a column whose owner's invariants
-no merge re-runs (a round's facilitator) is `BLOCK`. `angee.E061` checks every
-moved column a contract does not own by name against what its default move
-would meet (`Reference.reassign_refusals`: the closed collection, then
-`PersistenceRulesMixin.update_refusal`); row-value validators run at merge
-time. A derived or high-volume row is `KEEP` instead, and
+no merge re-runs (a round's facilitator) is `BLOCK`. A column inside a unique
+set whose rows of one key on both sides are one record (an owner's key in a
+taxonomy) is `UNITE`: `Reference.unite` folds each merged-side row into the
+kept side's row of the same other values (or the record a retired one merged
+into) through the pointing model's own merge (`MergeableMixin.unite`, refused
+by `validate_unite`) and moves the rest; in a tree scoped by the column the
+hierarchy moves the branches (`HierarchyMixin.unite_branches`, through
+`transplant`), parents first under their partners, and pairs fold children
+first, so the kept tree's place for a shared key stands. A tree's `parent`
+moves through the hierarchy's default contract, which keeps children of
+another scope in place. `angee.E061` asks the merging model what each moved
+column a contract does not own by name would meet
+(`MergeableMixin.move_refusals`: the reference's closed collection, a tree's
+scope and parent and `PersistenceRulesMixin.update_refusal`, through
+`Reference.move_refusals`, and for `UNITE` a mergeable model, one unique set and
+retired pair rows left only on a merged record the merge keeps); row-value
+validators run at merge time. A derived or high-volume row is `KEEP` instead, and
 its readers resolve the redirect through `MergeableQuerySet.survivor_id`,
 `survivor_field` and `redirect_groups`. Retained
 references include their historical versions. Redirects flatten in the same

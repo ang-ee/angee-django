@@ -10,13 +10,37 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A merge can unite two owners' keyed rows.** `MergePolicy.UNITE` declares a
+  reference inside a unique set (an owner's key) whose rows of one key on both
+  sides of a merge are one record: `Reference.unite` folds each merged-side row
+  into the kept side's row of the same other values (or the record a retired
+  one merged into) through the pointing model's own merge
+  (`MergeableMixin.unite`, refused by the new `validate_unite`, by default
+  `validate_merge`; the base refusals are now `validate_fold`) and moves the
+  rest. In a tree scoped by the column, the hierarchy moves the branches
+  (`HierarchyMixin.unite_branches`, through the new system-only `transplant`),
+  parents first under their partners, and pairs fold children first, so the
+  kept tree's place for a shared key stands. `HierarchyMixin` now owns a default
+  `parent` merge contract (children move under the survivor through the
+  hierarchy; children of another scope stay), replacing per-model copies.
+  `angee.E061` asks the merging model (`MergeableMixin.move_refusals`) and
+  refuses a `UNITE` on a model that is not mergeable or pairs on no single
+  unique set, one whose retired pair rows would stay on a merged record the
+  merge drops, and a default move of a tree's scope or parent column, which only
+  the hierarchy writes. `EvidenceReference.of_pk` names a record by its key
+  without loading it.
+- **An account that asked or owns a question merges.** A decision is
+  append-only, so every account reference on it blocked an account merge. The
+  question's owner now moves to the account kept (`Decision.merge_contract`,
+  an owner write), so it answers what stays open; who asked, who answered and
+  who wrote stay as receipts (`KEEP`).
 - **A merge cannot meet a column its write rules refuse.** A new system check,
   `angee.E061`, names every column a record merge moves (`moved_references()`)
   whose default move would be refused under the merge's `"merge"` reason,
   which until now refused every merge of a record it named at run time: a
   collection closed to generic edits, an audited `system_written` update, a
   system field, a binding or an immutable identity
-  (`Reference.reassign_refusals`, over the queryset's `validate_collection_update`
+  (`Reference.move_refusals`, over the queryset's `validate_collection_update`
   and the model's new `PersistenceRulesMixin.update_refusal`; row-value
   validators still run at merge time). Each owner decides: it admits
   `"merge"` for the column, moves the reference in its `merge_contract`, keeps

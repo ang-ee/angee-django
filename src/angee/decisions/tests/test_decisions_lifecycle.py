@@ -11,6 +11,7 @@ from django.db import IntegrityError, transaction
 from pydantic import ValidationError as ContractError
 from rebac import (
     RelationshipTuple,
+    actor_context,
     current_actor,
     delete_relationship,
     system_context,
@@ -501,3 +502,20 @@ def test_system_withdrawal_retains_time_without_inventing_a_user(people):
     assert withdrawn.answered_at is not None
     with pytest.raises(IntegrityError), transaction.atomic():
         Decision.system_queryset().filter(pk=withdrawn.pk).owner_update(verdict=["complete"])
+
+
+def test_an_account_merge_hands_its_questions_to_the_account_kept(people):
+    """The kept account owns the merged account's questions; who asked stays a receipt."""
+
+    requester, reviewer, *_ = people
+    with actor_context(requester):
+        question = Decision.objects.ask(request_for(people), actor=requester)
+    kept, admin = create_user("kept-requester", audience="member"), create_platform_admin("decisions-merge-admin")
+    with system_context(reason="tests.decisions.read"):
+        assert Decision._base_manager.get(pk=question.pk).owner_id == requester.pk
+    with actor_context(admin):
+        kept.with_actor(admin).merge(records=[requester.public_id])
+    with system_context(reason="tests.decisions.read"):
+        stored = Decision._base_manager.get(pk=question.pk)
+        assert list(stored.assignees.values_list("pk", flat=True)) == [reviewer.pk]
+    assert (stored.owner_id, stored.requester_id) == (kept.pk, requester.pk)

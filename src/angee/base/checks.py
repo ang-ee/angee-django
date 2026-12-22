@@ -79,12 +79,15 @@ def check_merge_moves(
     """Require every column a record merge moves to admit the merge's write.
 
     The moved references are the fold's own (:meth:`MergeableMixin.moved_references`),
-    and each answers for its default move (:meth:`Reference.reassign_refusals`), so
+    and the merging model answers for each (:meth:`MergeableMixin.move_refusals`), so
     a column the merge would re-point against its owners' declared rules (a closed
-    collection, an audited system update, a system field, a binding or an
-    immutable identity) fails here instead of refusing every merge of a record
-    it names. A reference its model's ``merge_contract`` owns by name
-    (``merge_contract_references``) is that contract's to move.
+    collection, a tree's scope or parent, an audited system update, a system
+    field, a binding or an immutable identity) fails here instead of refusing
+    every merge of a record it names; so does a ``UNITE`` move a model cannot
+    make (no single unique set, no merge to fold pairs, or retired pair rows
+    left on a merged record the merge drops). A reference its
+    model's ``merge_contract`` owns by name (``merge_contract_references``) is
+    that contract's to move.
     """
 
     del kwargs
@@ -99,7 +102,7 @@ def check_merge_moves(
                 # A reference its model's contract owns by name is moved by that owner.
                 if reference.contract_owned:
                     continue
-                for name, refusal in reference.reassign_refusals(MERGE_REASON).items():
+                for name, refusal in model.move_refusals(reference).items():
                     refused.setdefault((pointing._meta.label, name), (pointing, model._meta.label, refusal))
     return [
         checks.Error(
@@ -107,8 +110,9 @@ def check_merge_moves(
             hint=(
                 f"When the row follows its record, admit {MERGE_REASON!r} for the column (binding_move_reasons, "
                 "immutable_write_reasons, system_write_reasons or system_field_reasons) or move it through "
-                "the model's merge_contract (merge_contract_references); declare it KEEP in merge_policies "
-                "when it is history, or BLOCK when its owner must decide first."
+                "the model's merge_contract (merge_contract_references); declare it UNITE in merge_policies "
+                "when rows of one key on both sides are one record, KEEP when it is history, or BLOCK when its "
+                "owner must decide first."
             ),
             obj=pointing,
             id="angee.E061",

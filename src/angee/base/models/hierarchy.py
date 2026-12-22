@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import copy
@@ -11,9 +11,11 @@ from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeVar, cast
 
 from django.core import checks
 from django.core.exceptions import ImproperlyConfigured, ValidationError
-from django.db import NotSupportedError, connection, models, router, transaction
+from django.db import IntegrityError, NotSupportedError, connection, models, router, transaction
 from django.db.models import Case, F, Value, When
 from django.db.models.functions import Cast, Concat, Substr
+from rebac import PermissionDenied
+from rebac.actors import is_sudo
 from rebac.managers import RebacQuerySet
 
 from angee.base.fields.ordering import FractionalRankField
@@ -508,6 +510,88 @@ class HierarchyMixin(_HierarchyBase):
             locked.sudo(reason="hierarchy.reparent").save(update_fields=("parent",))
             self.refresh_from_db()
         return self
+
+    def transplant(self, parent: Self | None, **scope: Any) -> None:
+        """Move this node and its whole subtree into another scope, under ``parent`` there or as a root.
+
+        The admitted scope change (:meth:`_validate_hierarchy_scope` refuses one
+        row at a time, which would strand a subtree), for system work only: under
+        this node's lock, every row of its subtree takes the new ``scope`` values
+        in one owner write, then this node re-parents through :meth:`save`, which
+        rejects a cycle or a parent of another scope and re-paths the subtree. One
+        transaction holds both, so a refusal leaves the subtree where it was. The
+        written columns still answer to the model's persistence rules under the
+        current system reason.
+        """
+
+        if not is_sudo():
+            raise PermissionDenied("A transplant requires a system boundary.")
+        if set(scope) != set(self.hierarchy_scope_fields):
+            raise ValueError(f"A transplant names every scope field: {', '.join(self.hierarchy_scope_fields)}.")
+        owner = self._hierarchy_owner()
+        columns = {self._hierarchy_column(name).attname: value for name, value in scope.items()}
+        rows = owner.system_queryset(lock=("self",))
+        if isinstance(rows, RebacQuerySet) and (reason := system_write_reason(self)) is not None:
+            rows = rows.sudo(reason=reason)
+        try:
+            with transaction.atomic():
+                path = rows.filter(pk=self.pk).values_list("path", flat=True).get()
+                if not path:
+                    raise ValidationError({"path": "Cannot transplant an unmaterialized node."})
+                with _writing_hierarchy(owner):
+                    cast(HierarchyQuerySet[Any], rows.filter(path__startswith=path)).owner_update(**columns)
+                self.refresh_from_db()
+                self.parent = parent
+                self.save(update_fields=("parent",))
+        except IntegrityError as error:
+            # A rule of the new scope (one ranked child per parent, say) refuses the move instead of failing it.
+            raise ValidationError({"parent": "This branch breaks one of the new scope's rules."}) from error
+
+    @classmethod
+    def unite_branches(
+        cls, rows: models.QuerySet[Any], *, staying: Collection[Any], partners: Mapping[Any, Any], **scope: Any,
+    ) -> None:
+        """Re-scope the branches of ``rows`` a merge's ``UNITE`` moves, parents first, under their parents' partners.
+
+        ``staying`` rows (pairs to fold, redirects) keep their side; one whose
+        parent moves first leaves for a root of its side. Every other row moves
+        with the branch it tops: a top whose parent stays moves under that
+        parent's partner, or to a root where the parent has none. ``scope`` gives
+        the scope values the moved reference columns take; the rest are each row's
+        own.
+        """
+
+        nodes = {row.pk: row for row in rows.order_by("path", "pk")}
+        for row in nodes.values():
+            if row.pk in staying and row.parent_id in nodes and row.parent_id not in staying:
+                row.refresh_from_db()
+                row.parent = None
+                row.save(update_fields=("parent",))
+        for row in nodes.values():
+            if row.pk in staying or (row.parent_id in nodes and row.parent_id not in staying):
+                continue
+            row.refresh_from_db()
+            row.transplant(
+                partners.get(row.parent_id),
+                **{name: scope.get(name, getattr(row, name)) for name in cls.hierarchy_scope_fields},
+            )
+
+    merge_contract_references: ClassVar[frozenset[str] | None] = frozenset({"parent"})
+
+    @classmethod
+    def merge_contract(cls, reference: Any, rows: models.QuerySet[Any], *, survivor: Any) -> None:
+        """Move a merged node's children under its survivor through the hierarchy, which re-paths them.
+
+        Only children of the survivor's scope move: a pair a ``UNITE`` folds
+        across scopes keeps its side's remaining children (pairs it already
+        folded, now redirects) where they are.
+        """
+
+        del reference
+        fields = [cls._hierarchy_column(name).attname for name in cls.hierarchy_scope_fields]
+        for child in rows.filter(**{name: getattr(survivor, name) for name in fields}).order_by("pk"):
+            child.parent = survivor
+            child.save(update_fields=("parent",))
 
     def validate_persistence(self, previous, *, fields, reason):
         """Only this owner derives tree columns, including through the base manager."""

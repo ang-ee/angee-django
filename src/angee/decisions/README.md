@@ -10,7 +10,10 @@ verdict with who stopped it; no verdict is the sole open-state rule.
 Requests declare `kind`, saved `records`, `proposal`, and optional `assignees`,
 `requester`, `context`, `due_at` and `remind_after`. Assignees default to `()` and requester to `None`. Ordinary admission preserves native ownership. Workflow admission passes
 `ownerless=True`: a run actor receives no implicit owner or answer authority.
-Replacing an ownerless question preserves that choice.
+Replacing an ownerless question preserves that choice. An account merge hands the
+merged account's questions to the account kept (`Decision.merge_contract`), which then
+answers those still open; the requester, the answerer and the audit stamps stay as
+receipts on the merged account.
 When supplied, assignees must be active and at least one must be permitted to
 answer. Answers use the closed `write` permission. The interim policy derives
 question access from its owner, assignees, requester, explicit grants and platform
