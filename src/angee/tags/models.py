@@ -41,7 +41,7 @@ from django.apps import apps
 from django.contrib.contenttypes.fields import GenericForeignKey, GenericRelation
 from django.contrib.contenttypes.models import ContentType
 from django.core import checks
-from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
+from django.core.exceptions import NON_FIELD_ERRORS, ObjectDoesNotExist, ValidationError
 from django.db import models, transaction
 from rebac import GenericTarget, PermissionDenied, generic_target
 from rebac.field_backing import canonical_model
@@ -302,7 +302,7 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
     def attach(self, target_type: str, target_id: str, tag_ids: list[str]) -> list[Any]:
         """Attach each tag to the target row, idempotently per edge.
 
-        Fails fast with :class:`ValueError` on an unresolvable target or tag (an
+        Fails fast with :class:`~django.core.exceptions.ObjectDoesNotExist` on an unresolvable target or tag (an
         unreadable row is indistinguishable from a missing one, by design); the
         parent is admitted once for the batch. Each new edge retains the structural
         checks in :meth:`TagAssignment.save`; a refusal attaches nothing.
@@ -310,7 +310,7 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
 
         target = self.resolve_target(target_type, target_id)
         if target is None:
-            raise ValueError("tag target not found")
+            raise ObjectDoesNotExist("tag target not found")
         tag_rows = [self._tag_for_id(tag_id) for tag_id in tag_ids]
         lookups = target.lookups(self.model, "target")
         with transaction.atomic():
@@ -328,7 +328,7 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
 
         target = self.resolve_target(target_type, target_id)
         if target is None:
-            raise ValueError("tag target not found")
+            raise ObjectDoesNotExist("tag target not found")
         tag_pks = [self._tag_for_id(tag_id).pk for tag_id in tag_ids]
         with transaction.atomic():
             record = self.lock_record(target.content_type.pk, target.object_id)
@@ -461,8 +461,8 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
         """Hold the tagged row's lock (``no_key``) to the end of the transaction.
 
         Edges key on the canonical model, so every address of one row takes the
-        same lock and tag writes on it serialize. Raises :class:`ValueError` when the
-        row does not exist.
+        same lock and tag writes on it serialize. Raises
+        :class:`~django.core.exceptions.ObjectDoesNotExist` when the row does not exist.
         """
 
         model = ContentType.objects.get_for_id(content_type_id).model_class()
@@ -472,7 +472,7 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
         assert isinstance(rows, AngeeQuerySetMixin), f"{model} is tagged but is not an Angee model"
         record = rows.lock_if_supported(no_key=True).first()
         if not isinstance(record, TaggedModel):
-            raise ValueError("tag target not found")
+            raise ObjectDoesNotExist("tag target not found")
         return record
 
     def lock_tags(self, tag_ids: Iterable[Any]) -> dict[Any, Any]:
@@ -533,7 +533,7 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
         tag_model = self.model.tag.field.related_model
         tag_row = instance_from_public_id(tag_model, str(tag_id))
         if tag_row is None:
-            raise ValueError(f"tag {str(tag_id)!r} not found")
+            raise tag_model.DoesNotExist(f"tag {str(tag_id)!r} not found")
         return tag_row.canonical()
 
 

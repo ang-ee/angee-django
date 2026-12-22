@@ -736,7 +736,7 @@ class PartiesIdentityMutation:
         survivor = Party.objects.all().from_public_id(str(into_id))
         source = Party.objects.all().from_public_id(str(from_id))
         if survivor is None or source is None:
-            raise ValueError("party not found")
+            raise Party.DoesNotExist("party not found")
         return cast(
             PartyType,
             survivor.merge(records=[source.public_id], field_overrides=field_overrides),
@@ -772,7 +772,7 @@ class PartiesIdentityMutation:
         party_a = Party.objects.all().from_public_id(str(a_id))
         party_b = Party.objects.all().from_public_id(str(b_id))
         if party_a is None or party_b is None:
-            raise ValueError("party not found")
+            raise Party.DoesNotExist("party not found")
         return cast(SameAsStatementType, Party.same_as.for_pair(party_a, party_b).dismiss_statement(aspect="same_as"))
 
 
