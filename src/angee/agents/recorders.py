@@ -69,7 +69,7 @@ class RecorderBackend(BridgeImpl):
     suffixes: ClassVar[tuple[str, ...]] = ()
     """File name endings that can be a transcript; the drive is filtered by them before :meth:`admits`."""
     mapping_version: ClassVar[int] = 1
-    """Raise it to read every file again after a parser change."""
+    """Raise it with a parser change: the next import reads every file again and rebuilds what it holds."""
 
     def __init__(self, integration: Any) -> None:
         super().__init__(integration)
@@ -265,7 +265,10 @@ class RecorderBackend(BridgeImpl):
         self, stream: Any, file: Any, key: str, sessions: tuple[RecordedSession, ...],
         failure: SemanticError | None = None,
     ) -> RecordChange:
-        """Describe a file by its content hash alone: links are read with the integration, not the conversation."""
+        """Describe a file by its content hash alone: links are read with the integration, not the conversation.
+
+        The pass is a dependency, so a new one applies an unchanged file again.
+        """
 
         link = self._link(stream, key)
         base = link.applied_base if link is not None else None
@@ -276,6 +279,7 @@ class RecorderBackend(BridgeImpl):
             file.content_hash,
             projection=base.mapped_payload if base is not None else None,
             mapped_payload={"content_hash": file.content_hash},
+            dependency_digest=str(stream.generation),
             failure=failure,
         )
 
@@ -317,12 +321,14 @@ class RecorderBackend(BridgeImpl):
     def apply_record(self, stream: Any, record: Any) -> ApplyResult:
         """Store the conversations parsed from one file. A removed file leaves them in place."""
 
-        del stream
         if record.tombstone:
             return ApplyResult(mapped_payload={}, count=0)
         sessions = self._parsed.pop(record.external_key)
-        changed = apps.get_model("agents", "AgentSession").objects.ingest(self.bridge, sessions) if sessions else 0
-        return ApplyResult(mapped_payload=record.mapped_payload, count=changed)
+        manager = apps.get_model("agents", "AgentSession").objects
+        changed = manager.ingest(self.bridge, sessions, generation=stream.generation) if sessions else 0
+        return ApplyResult(
+            mapped_payload=record.mapped_payload, count=changed, dependency_digest=record.dependency_digest,
+        )
 
     def finish_page(self, stream: Any, page: StreamPage, outcomes: Sequence[ApplyResult]) -> None:
         """Drop transcripts the driver did not need to apply."""

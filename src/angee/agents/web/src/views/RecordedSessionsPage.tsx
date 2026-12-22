@@ -5,6 +5,7 @@ import { Column, Facet, Field, Form, Group, List, ResourceList, useRouteHref, ty
 import { AGENT_SESSION_MODEL } from "../documents";
 import { useAgentsT } from "../i18n";
 import { RecordedConversation } from "./RecordedConversation";
+import { RefusedSessionFiles } from "./RefusedSessionFiles";
 import { SessionUploadButtons, useSessionTools, useSessionUpload } from "./SessionUpload";
 
 /** Conversations imported from other AI tools. A subagent's is reached from the one that started it. */
@@ -14,6 +15,7 @@ export function RecordedSessionsPage(): React.ReactElement {
   return (
     <div className="flex h-full min-h-0 flex-col">
       {uploads.tasks.length > 0 ? <StorageUploadTasks uploads={uploads} t={storageT} /> : null}
+      <RefusedSessionFiles />
       <div className="min-h-0 flex-1">
         <RecordedSessions toolbarActions={<SessionUploadButtons upload={upload} />} />
       </div>
@@ -72,7 +74,9 @@ function RecordedSessions({ parentId, toolbarActions }: {
           <Field name="user" />
           <Field name="parent" label={t("recorded.parent")} showWhen={(row) => Boolean(row.parent)} />
         </Group>
-        <Field name="usage" label={t("recorded.usage")} widget="json" />
+        <Group label={t("recorded.usage")} columns={1} collapsible defaultOpen={false}>
+          <Field name="usage" label={t("recorded.usage")} widget="json" />
+        </Group>
       </Form>
     </ResourceList>
   );

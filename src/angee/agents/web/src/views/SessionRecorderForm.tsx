@@ -1,6 +1,7 @@
 import * as React from "react";
 import { IntegrationSyncFields, useIntegrationSyncAction } from "@angee/integrate";
-import { Field, Form, Group, registerForm, useEnumOptions, useImplPrefill, type RegisteredFormProps } from "@angee/ui";
+import { Action, Field, Form, Group, registerForm, useEnumOptions, useImplPrefill, useRecordActionMutation, type RegisteredFormProps } from "@angee/ui";
+import type { ActionFieldName } from "@angee/gql/console/actions";
 
 import { SESSION_RECORDER_MODEL } from "../documents";
 import { useAgentsT } from "../i18n";
@@ -11,6 +12,7 @@ function SessionRecorderForm({ resource: _resource, ...props }: RegisteredFormPr
   const backendOptions = useEnumOptions(SESSION_RECORDER_MODEL, "backend_class");
   const prefill = useImplPrefill(SESSION_RECORDER_MODEL, "backend_class");
   const sync = useIntegrationSyncAction("import_recorded_sessions", t("recorder.import"));
+  const [reimport] = useRecordActionMutation<ActionFieldName>("reimport_recorded_sessions");
   return (
     <Form {...props} resource={SESSION_RECORDER_MODEL}>
       <Field name="display_name" title />
@@ -25,6 +27,7 @@ function SessionRecorderForm({ resource: _resource, ...props }: RegisteredFormPr
       </Group>
       {IntegrationSyncFields({ label: t("recorder.sync") })}
       {sync}
+      <Action id="reimport" label={t("recorder.reimport")} icon="refresh" run={reimport} />
     </Form>
   );
 }

@@ -125,7 +125,7 @@ from angee.base.locks import LockKey, record_lock_key
 from angee.base.managers import AngeeUnscopedManager
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel
-from angee.base.models.identity import instance_from_public_id, public_id_for
+from angee.base.models.identity import instance_from_public_id, instances_from_public_ids, public_id_for
 from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.merge_references import MergePolicy
@@ -3257,6 +3257,28 @@ class SessionRecorder(Bridge, inherits="integrate.Integration"):
         self.sync_owner()
         return super().sync()
 
+    def reimport(self) -> bool:
+        """Read every file again and rebuild what it holds; return whether an import was queued now.
+
+        A running import finishes first, and the next one starts the new pass.
+        """
+
+        streams = apps.get_model("integrate", "SyncStream").objects
+        for stream in streams.current_for_bridge(self):
+            streams.request_resync(stream)
+        return self.request_sync()
+
+    def refused_files(self) -> list[tuple[str, str]]:
+        """Name the files the last import refused, each with its reason; a file the reader cannot see has no name."""
+
+        refusals = [
+            (str(failure.details.get("external_key", "")).partition("/")[0], str(failure.details.get("message", "")))
+            for stream in self._open_sync_epochs
+            for failure in stream.sync_failures(open_only=True)
+        ]
+        files = instances_from_public_ids(apps.get_model("storage", "File"), {key for key, _ in refusals})
+        return [(files[key].filename if key in files else "", message) for key, message in refusals]
+
     def forget_session(self, external_id: str) -> None:
         """Keep a deleted conversation from returning with the next read of its file."""
 
@@ -3563,19 +3585,25 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
         with system_context(reason="agents.session.deprovision"):
             self.release(close=self.model.system_queryset().filter(agent=agent).values_list("pk", flat=True))
 
-    def ingest(self, recorder: SessionRecorder, sessions: Iterable[RecordedSession]) -> int:
+    def ingest(self, recorder: SessionRecorder, sessions: Iterable[RecordedSession], *, generation: int = 0) -> int:
         """Store recorded conversations; return how many changed.
 
         Conversations match by the recorder's external ids and turns by theirs.
-        A turn whose journal grew takes the new updates. Nothing stored is
-        removed or rewritten: a truncated or rewritten source only adds what is
-        new. One a person deleted stays deleted.
+        A turn whose journal grew takes the new updates. Within one pass over the
+        files (``generation``) nothing stored is removed or rewritten: a truncated
+        or rewritten source only adds what is new. A later pass rebuilds each
+        conversation once from its files. One a person deleted stays deleted.
         """
 
         with system_context(reason=INGEST_REASON), transaction.atomic():
-            return sum(self._ingest_one(recorder, recorded) for recorded in self._news(recorder, sessions))
+            return sum(
+                self._ingest_one(recorder, recorded, generation)
+                for recorded in self._news(recorder, sessions, generation)
+            )
 
-    def _news(self, recorder: SessionRecorder, sessions: Iterable[RecordedSession]) -> Iterator[RecordedSession]:
+    def _news(
+        self, recorder: SessionRecorder, sessions: Iterable[RecordedSession], generation: int,
+    ) -> Iterator[RecordedSession]:
         """Drop the conversations of a prompt history whose last prompt is no later than the last turn stored.
 
         A session can hold a subagent's place with no turn yet, so turns are compared, not its activity.
@@ -3585,11 +3613,15 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
 
         remaining = iter(sessions)
         while batch := list(islice(remaining, 500)):
-            known = dict(
-                self.filter(
+            known = {
+                external_id: latest
+                for external_id, latest, oldest_pass in self.filter(
                     recorder_id=recorder.pk, external_id__in=[item.external_id for item in batch if item.prompts_only],
-                ).values_list("external_id", models.Max("turns__started_at"))
-            )
+                ).values_list(
+                    "external_id", models.Max("turns__started_at"), models.Min("turns__source_generation"),
+                )
+                if oldest_pass is not None and oldest_pass >= generation
+            }
             for item in batch:
                 stored = known.get(item.external_id)
                 if stored is None or item.last_activity_at is None or stored < item.last_activity_at:
@@ -3625,7 +3657,7 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
         session.save(force_insert=True)
         return session
 
-    def _ingest_one(self, recorder: SessionRecorder, recorded: RecordedSession) -> bool:
+    def _ingest_one(self, recorder: SessionRecorder, recorded: RecordedSession, generation: int) -> bool:
         session = self._recorded(recorder, recorded.external_id)
         created = session is None
         if session is None:
@@ -3646,7 +3678,7 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
                 return False
         elif recorded.prompts_only and session.turns.exclude(kind=TurnKind.PROMPT).exists():
             return False
-        turns_changed = session._ingest_turns(recorded.turns)
+        turns_changed = session._ingest_turns(recorded.turns, generation)
         return session._describe_recording(recorded, usage=turns_changed) or turns_changed or created
 
 
@@ -3820,20 +3852,35 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
             self.save(update_fields=[*changed, "updated_at"])
         return bool(changed)
 
-    def _ingest_turns(self, turns: Sequence[RecordedTurn]) -> bool:
-        """Extend stored turns and append new ones, under the session lock. Return whether anything changed."""
+    def _ingest_turns(self, turns: Sequence[RecordedTurn], generation: int) -> bool:
+        """Extend stored turns and append new ones, under the session lock. Return whether anything changed.
+
+        A turn an earlier pass wrote is replaced. One the source no longer tells,
+        though it covers that time, was a misreading and goes; one from before or
+        after what the source still holds stays.
+        """
 
         incoming = {turn.external_id: turn for turn in turns}
+        times = [turn.started_at for turn in turns if turn.started_at is not None]
         prompts: list[AgentTurn] = []
-        changed = False
+        misread: list[int] = []
+        changed = rebuilding = False
         last = 0
         for stored in self.turns.order_by("index").iterator(chunk_size=50):
             last = stored.index
             turn = incoming.pop(stored.external_id, None)
+            outdated = stored.source_generation < generation
+            rebuilding = rebuilding or outdated
             if turn is not None:
-                changed = stored._extend_recording(turn) or changed
+                write = stored._replace_recording if outdated else stored._extend_recording
+                changed = write(turn, generation) or changed
             elif stored.kind == TurnKind.PROMPT:
                 prompts.append(stored)
+            elif outdated and stored.started_at is not None and times and min(times) <= stored.started_at <= max(times):
+                misread.append(stored.pk)
+        if misread:
+            self.turns.filter(pk__in=misread).delete()
+            changed = True
         if not incoming:
             return changed
         # A prompt can be repeated word for word, so each turn replaces only the nearest entry it matches.
@@ -3850,16 +3897,16 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
             model(
                 session=self, index=index, external_id=turn.external_id, kind=turn.kind, prompt=turn.prompt,
                 status=TurnStatus.COMPLETED, started_at=turn.started_at, updates=turn.updates, text=turn.text,
-                usage=turn.usage, model_name=turn.model_name,
+                usage=turn.usage, model_name=turn.model_name[:255], source_generation=generation,
             )
             for index, turn in enumerate(incoming.values(), last + 1)
         ], batch_size=20)
-        if prompts:
+        if prompts or rebuilding:
             self._order_by_time()
         return True
 
     def _order_by_time(self) -> None:
-        """Place a transcript's turns among the prompts already known from a history.
+        """Place new turns among those already stored: a history's prompts, or an earlier pass's turns.
 
         New indexes start after every stored one, so no intermediate state repeats an index.
         """
@@ -4508,7 +4555,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
     )
     system_fields = (
         "index", "context", "status", "updates", "text", "output", "usage", "error", "kind", "external_id",
-        "model_name",
+        "model_name", "source_generation",
     )
 
     sqid_prefix = "atn_"
@@ -4516,7 +4563,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         "session_id", "index", "created_by_id", "prompt", "context", "output_schema", "kind", "external_id",
         *ADMISSION_FIELDS,
     )
-    immutable_write_reasons = {"index": (INGEST_REASON,)}
+    immutable_write_reasons = dict.fromkeys(("index", "prompt", "kind"), (INGEST_REASON,))
     # Who asked and who last wrote are the turn's receipts: an account merge leaves them on the merged account.
     merge_policies: ClassVar[Mapping[str, MergePolicy]] = dict.fromkeys(("created_by", "updated_by"), MergePolicy.KEEP)
     session = models.ForeignKey("agents.AgentSession", on_delete=models.CASCADE, related_name="turns")
@@ -4528,6 +4575,8 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
     """A recorded turn's identity in its source."""
     model_name = models.CharField(max_length=255, blank=True, default="", db_default="", editable=False)
     """The model a recorded turn's source names; it need not be in this catalogue."""
+    source_generation = models.PositiveIntegerField(default=0, db_default=0, editable=False)
+    """The pass over a recorder's files (its stream's generation) that last wrote this recorded turn."""
     prompt = models.TextField()
     """What was asked, or the summary a compaction continued from."""
     context = models.JSONField(default=dict, blank=True, editable=False)
@@ -4647,21 +4696,33 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             return timedelta.max
         return abs(self.started_at - turn.started_at)
 
-    def _extend_recording(self, turn: RecordedTurn) -> bool:
+    def _extend_recording(self, turn: RecordedTurn, generation: int) -> bool:
         """Take a source turn that continues this one; keep the stored turn when it does not."""
 
         stored = self.updates or []
         if len(turn.updates) < len(stored) or not json_equal(stored, turn.updates[:len(stored)]):
             return False
-        values = {
-            "updates": turn.updates, "text": turn.text, "usage": turn.usage,
-            "model_name": turn.model_name[:255],
+        return self._write_recording(turn, generation)
+
+    def _replace_recording(self, turn: RecordedTurn, generation: int) -> bool:
+        """Take a source turn as a later pass reads it, whatever an earlier one stored."""
+
+        return self._write_recording(turn, generation, prompt=turn.prompt, kind=turn.kind, started_at=turn.started_at)
+
+    def _write_recording(self, turn: RecordedTurn, generation: int, **facts: Any) -> bool:
+        """Store what differs and the pass that read it. Return whether the recording itself changed."""
+
+        journal = {
+            "updates": turn.updates, "text": turn.text, "usage": turn.usage, "model_name": turn.model_name[:255],
         }
-        changed = [name for name, value in values.items() if not json_equal(getattr(self, name), value)]
+        values = facts | journal
+        changed = [name for name in facts if getattr(self, name) != facts[name]]
+        changed += [name for name in journal if not json_equal(getattr(self, name), journal[name])]
         for name in changed:
             setattr(self, name, values[name])
-        if changed:
-            self.save(update_fields=[*changed, "updated_at"])
+        if changed or self.source_generation != generation:
+            self.source_generation = generation
+            self.save(update_fields=[*changed, "source_generation", "updated_at"])
         return bool(changed)
 
     @staticmethod

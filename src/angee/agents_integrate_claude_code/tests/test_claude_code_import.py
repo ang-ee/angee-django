@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import zipfile
 from collections.abc import Callable
+from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
 from typing import Any
@@ -291,6 +292,43 @@ def test_a_broken_file_is_recorded_and_blocks_nothing(recorder: Any, monkeypatch
     monkeypatch.setattr(ClaudeCodeRecorder, "parse", lambda self, path, opener: parsed.append(path) or original(
         self, path, opener))
     assert sync(recorder) == 0 and parsed == []
+
+
+def test_the_owner_reads_which_files_were_refused(recorder: Any) -> None:
+    store_file(recorder, f"{PROJECT}/{OTHER}.jsonl", b'{"some": "other json"}\n')
+    sync(recorder)
+    query = "{ session_recorders { refused_files { name message } } }"
+    console = console_schema()
+    assert result_data(execute_schema(console, query, user=recorder.owner))["session_recorders"] == [
+        {"refused_files": [
+            {"name": f"{OTHER}.jsonl", "message": "This file is not a Claude Code transcript."},
+        ]},
+    ]
+    assert result_data(execute_schema(console, query, user=create_user("refused-other")))["session_recorders"] == []
+
+
+@pytest.mark.parametrize("trigger", ["reimport", "parser"])
+def test_unchanged_files_are_rebuilt_on_request_or_with_a_new_parser(
+    recorder: Any, monkeypatch: pytest.MonkeyPatch, trigger: str,
+) -> None:
+    store_file(recorder, f"{PROJECT}/{SESSION}.jsonl", simple().data())
+    store_file(recorder, "all.zip", archive({f"{PROJECT}/{OTHER}.jsonl": simple("Zipped", OTHER).data()}))
+    with monkeypatch.context() as patch:
+        original: Callable[..., Any] = ClaudeCodeRecorder.parse
+        patch.setattr(ClaudeCodeRecorder, "parse", lambda self, path, opener: [
+            replace(item, turns=tuple(replace(turn, prompt="Misread") for turn in item.turns))
+            for item in original(self, path, opener)
+        ])
+        assert sync(recorder) == 2
+    assert sync(recorder) == 0
+    if trigger == "reimport":
+        with system_context(reason="tests.claude.reimport"):
+            assert recorder.reimport()
+    else:
+        monkeypatch.setattr(ClaudeCodeRecorder, "mapping_version", 2)
+    sync(recorder)
+    assert {row.prompt for session in stored() for row in turns(session)} == {"Hello", "Zipped"}
+    assert sync(recorder) == 0 and stored().count() == 2
 
 
 def test_a_failed_file_is_retried_alone(recorder: Any, monkeypatch: pytest.MonkeyPatch) -> None:

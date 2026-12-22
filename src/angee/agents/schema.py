@@ -107,6 +107,14 @@ class InferenceProviderType(IntegrationLabelMixin, IntegrationOAuthMixin, AngeeN
     updated_at: auto
 
 
+@strawberry.type
+class RefusedSessionFile:
+    """One file an import could not read. Its name is empty when the reader cannot see the file."""
+
+    name: str
+    message: str
+
+
 @strawberry_django.type(SessionRecorder)
 class SessionRecorderType(BridgeTypeMixin, AngeeNode):
     """Projection of one importer of recorded conversations, with its sync health."""
@@ -114,6 +122,12 @@ class SessionRecorderType(BridgeTypeMixin, AngeeNode):
     vendor: VendorType
     drive: DriveType | None = actor_scoped_to_one("drive")
     last_error: auto
+
+    @strawberry_django.field(only=["id"])
+    def refused_files(self) -> list[RefusedSessionFile]:
+        """The files the last import refused, with their reasons."""
+
+        return [RefusedSessionFile(name=name, message=text) for name, text in cast(Any, self).refused_files()]
 
 
 @strawberry_django.type(Integration, name="IntegrationType", extend=True)
@@ -887,6 +901,16 @@ class SessionRecorderMutation:
         recorder = authorized_action_target(info, SessionRecorder, id, "write")
         queued = recorder.request_sync()
         message = "Import started." if queued else "An import is already running. The next one reads files added since."
+        return ActionResult(ok=True, message=message)
+
+    @strawberry.mutation
+    @action_guard("Unable to import conversations again.")
+    def reimport_recorded_sessions(self, info: strawberry.Info, id: PublicID) -> ActionResult:
+        """Rebuild a recorder's conversations from all its files. Deleted ones stay deleted."""
+
+        recorder = authorized_action_target(info, SessionRecorder, id, "write")
+        queued = recorder.reimport()
+        message = "Reading every file again." if queued else "An import is running. The next one starts over."
         return ActionResult(ok=True, message=message)
 
 

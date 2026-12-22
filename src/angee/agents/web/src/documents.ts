@@ -165,6 +165,13 @@ export const RecordedTurnsDocument = graphql(`
   }
 `);
 
+/** The files the reader's imports refused. */
+export const RefusedSessionFilesDocument = graphql(`
+  query RefusedSessionFiles {
+    session_recorders { id refused_files { name message } }
+  }
+`);
+
 export const EnsureSessionUploadTarget = graphql(`
   mutation EnsureSessionUploadTarget($backend_class: String!) {
     ensure_session_upload_target(backend_class: $backend_class) { recorder_id drive_id }

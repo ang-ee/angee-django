@@ -216,6 +216,10 @@ export const enAgentsMessages: Record<string, string> = {
   "recorded.upload": "Upload {tool} sessions",
   "recorded.tooLarge": "{names} cannot be uploaded: the limit is {limit} MB per file. Zip the file, or ask an administrator to import a mounted folder.",
   "recorded.uploadFailed": "Could not start the upload.",
+  "recorded.refused": "Some files could not be imported",
+  "recorded.refusedFile": "{name}: {message}",
+  "recorded.refusedMore": "And {count} more.",
+  "recorded.unnamedFile": "A file",
   "recorded.conversation": "Conversation",
   "recorded.subagents": "Subagents",
   "recorded.noSubagents": "This conversation started no subagents.",
@@ -236,6 +240,7 @@ export const enAgentsMessages: Record<string, string> = {
   "recorder.driveHint": "Sessions are read from this drive. For a mounted folder, choose the drive its mount fills.",
   "recorder.import": "Import now",
   "recorder.sync": "Import",
+  "recorder.reimport": "Import everything again",
 
   // SourcesPage — skill-source form.
   "sources.pointer": "Pointer",

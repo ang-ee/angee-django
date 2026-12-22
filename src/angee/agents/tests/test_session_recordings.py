@@ -56,8 +56,8 @@ def sessions() -> Any:
     return apps.get_model("agents", "AgentSession").objects.system_context(reason="tests.recordings.read")
 
 
-def ingest(recorder: Any, *items: RecordedSession) -> int:
-    return apps.get_model("agents", "AgentSession").objects.ingest(recorder, items)
+def ingest(recorder: Any, *items: RecordedSession, generation: int = 0) -> int:
+    return apps.get_model("agents", "AgentSession").objects.ingest(recorder, items, generation=generation)
 
 
 def prompts(session: Any) -> list[str]:
@@ -144,6 +144,28 @@ def test_a_repeated_prompt_replaces_only_its_own_history_entry(recorder: Any) ->
     with system_context(reason="tests.recordings.read"):
         stored = list(sessions().get().turns.order_by("index").values_list("external_id", flat=True))
     assert stored == ["history:0", "history:1", "c"]
+
+
+def test_a_later_pass_rebuilds_what_an_earlier_one_misread(recorder: Any) -> None:
+    def at(minutes: int) -> datetime:
+        return START + timedelta(minutes=minutes)
+
+    early, late = turn("early", "Early", at=at(0)), turn("late", "Late", at=at(30))
+    ingest(recorder, recording(
+        early, turn("a", "Wrong", "Bad", at=at(10)), turn("notice", "Not a prompt", at=at(11)),
+        turn("b", "Next", "Done", at=at(20)), late,
+    ), generation=1)
+    # The files now start later and end sooner, and the parser reads what they hold differently.
+    fixed = recording(
+        turn("a", "Right", "Good", at=at(10)), turn("found", "Missed", at=at(15)), turn("b", "Next", "Done", at=at(20)),
+    )
+    assert ingest(recorder, fixed, generation=2) == 1
+    assert prompts(sessions().get()) == ["Early", "Right", "Missed", "Next", "Late"]
+    assert ingest(recorder, fixed, generation=2) == 0
+    # Another, older copy read in the same pass does not undo the first.
+    assert ingest(recorder, recording(turn("a", "Right", at=at(10))), generation=2) == 0
+    with system_context(reason="tests.recordings.read"):
+        assert sessions().get().turns.get(external_id="a").text == "Good"
 
 
 def test_a_deleted_recording_stays_deleted(recorder: Any) -> None:
@@ -370,13 +392,17 @@ def test_the_console_lists_and_filters_recordings(recorder: Any, session: Any) -
     assert result_data(execute_schema(console, query, user=create_user("console-other")))["agent_turns"] == []
 
 
-def test_only_a_recorders_writer_may_start_its_import(recorder: Any) -> None:
-    mutation = "mutation Import($id: ID!) { import_recorded_sessions(id: $id) { ok message } }"
+@pytest.mark.parametrize(("verb", "message"), [
+    ("import_recorded_sessions", "Import started."),
+    ("reimport_recorded_sessions", "Reading every file again."),
+])
+def test_only_a_recorders_writer_may_start_its_import(recorder: Any, verb: str, message: str) -> None:
+    mutation = f"mutation Import($id: ID!) {{ {verb}(id: $id) {{ ok message }} }}"
     console, variables = console_schema(), {"id": recorder.public_id}
     refused = execute_schema(console, mutation, variables, user=create_user("import-other"))
-    assert refused.errors or not refused.data["import_recorded_sessions"]["ok"]
+    assert refused.errors or not refused.data[verb]["ok"]
     started = result_data(execute_schema(console, mutation, variables, user=recorder.owner))
-    assert started["import_recorded_sessions"] == {"ok": True, "message": "Import started."}
+    assert started[verb] == {"ok": True, "message": message}
 
 
 def test_only_administrators_configure_recorders(recorder: Any) -> None:
