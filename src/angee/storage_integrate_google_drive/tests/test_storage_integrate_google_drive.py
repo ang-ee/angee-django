@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import importlib
-import json
 import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -787,22 +786,21 @@ def test_a_refused_download_answers_a_clean_status(drive_env: SimpleNamespace, q
     assert async_to_sync(_streamed_body)(fine) == b"fine"
     fake.items["x-binned"].trashed = True
     fake.items["x-blocked"].refused = "cannotDownloadFile"
-    for key, status, code in (("x-binned", 404, "not_found"), ("x-blocked", 502, "unavailable")):
-        refused = download(key)
-        assert (refused.status_code, json.loads(refused.content)["code"]) == (status, code)
+    for key, status in (("x-binned", 404), ("x-blocked", 502)):
+        assert download(key).status_code == status
 
     def unreachable_host(request: httpx2.Request) -> httpx2.Response:
         raise httpx2.ConnectError("Google is unreachable.", request=request)
 
     fake.refusal = unreachable_host
     unreachable = download("x-fine")
-    assert (unreachable.status_code, json.loads(unreachable.content)["code"]) == (502, "unavailable")
+    assert unreachable.status_code == 502
     fake.refusal = None
 
     with system_context(reason="test Google Drive download of a disconnected mount"):
         mount.disconnect()
     denied = download("x-fine")
-    assert (denied.status_code, json.loads(denied.content)["code"]) == (403, "denied")
+    assert denied.status_code == 403
 
 
 def test_serving_opens_eagerly_and_refuses_a_trashed_or_changed_file(

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import importlib
-import json
 import os
 from datetime import timedelta
 from pathlib import Path
@@ -304,7 +303,7 @@ def test_a_reference_file_changed_since_the_sync_is_refused_rather_than_truncate
 
     (root / "grown.txt").write_bytes(b"much longer than when it was indexed")
     refused = storage_views.download(request, row.filename)
-    assert (refused.status_code, json.loads(refused.content)["code"]) == (502, "unavailable")
+    assert refused.status_code == 502
 
 
 def test_connect_refusals_are_field_keyed_for_unsafe_or_duplicate_roots(
@@ -680,7 +679,7 @@ def test_reference_sync_skips_unmirrorable_directory_without_aborting(
     """An un-mirrorable source directory is skipped, never fatal to the run.
 
     ``FolderManager.ensure_path`` rejects a path segment carrying a separator, so
-    a directory named with a backslash raises ``UploadError`` out of the mirror
+    a directory named with a backslash raises ``ValidationError`` out of the mirror
     pass. Without per-directory containment that aborts the whole sync — latching
     ``runtime_status=ERROR`` with nothing indexed. Contained, the odd directory
     is counted and skipped while normal directories still index their files.

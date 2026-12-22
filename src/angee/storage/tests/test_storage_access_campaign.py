@@ -30,7 +30,7 @@ from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_platform_admin, create_user
 from angee.knowledge.testing import vault_for
-from angee.storage import exceptions, views
+from angee.storage import views
 from angee.storage import schema as storage_schema
 from angee.storage.testing import PNG_BYTES
 from angee.storage.testing import drive as drive
@@ -59,7 +59,7 @@ def test_download_urls_are_window_aligned_and_expire_from_the_window_start(drive
         monkeypatch.setattr("time.time", lambda: start + DOWNLOAD_TOKEN_MAX_AGE)
         assert File.objects.for_download_token(token).pk == row.pk
         monkeypatch.setattr("time.time", lambda: start + DOWNLOAD_TOKEN_MAX_AGE + 1)
-        with pytest.raises(exceptions.UploadDenied, match="expired"):
+        with pytest.raises(PermissionDenied, match="expired"):
             File.objects.for_download_token(token)
 
 
@@ -322,7 +322,7 @@ def test_download_rejects_legacy_and_malformed_actor_claims(drive: Any, actor_cl
     if actor_claim is not None:
         claims["actor"] = actor_claim
     token = signing.dumps(claims, salt=DOWNLOAD_TOKEN_SALT)
-    with pytest.raises(exceptions.UploadDenied):
+    with pytest.raises(PermissionDenied):
         File.objects.for_download_token(token)
     with system_context(reason="test.storage.actorless.token"), pytest.raises(NoActorResolvedError):
         row.issue_download_token()

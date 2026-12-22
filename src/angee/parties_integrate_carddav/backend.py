@@ -34,6 +34,7 @@ from django.core.exceptions import ValidationError
 from django.db.models import CharField
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Coalesce
+from django.template.defaultfilters import filesizeformat
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic import ValidationError as PydanticValidationError
 
@@ -1016,7 +1017,8 @@ def _photo_refused(refusal: HttpRefusal) -> Exception:
     """Return a refused photo download's error; storage's image cap refuses an oversized one, as an inline one."""
 
     if refusal.cause == "oversized":
-        return UploadTooLarge("The vCard photo is larger than the image size cap.")
+        limit = filesizeformat(settings.ANGEE_STORAGE_IMAGE_MAX_BYTES)
+        return UploadTooLarge(f"The contact photo is too large. The limit is {limit}.")
     return refusal.as_error(CardDavError, "CardDAV", public_message=_PHOTO_UNAVAILABLE)
 
 

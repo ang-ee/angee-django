@@ -13,8 +13,6 @@ export const StorageFileUploadBegin = graphql(`
       method
       upload_url
       upload_token
-      error
-      error_code
       file {
         id
         filename
@@ -27,8 +25,6 @@ export const StorageFileUploadBegin = graphql(`
 export const StorageFileUploadFinalize = graphql(`
   mutation StorageFileUploadFinalize($input: FileUploadFinalizeInput!) {
     file_upload_finalize(input: $input) {
-      error
-      error_code
       file {
         id
         filename

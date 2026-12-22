@@ -11,7 +11,7 @@ from django.core.exceptions import ValidationError
 from rebac import PermissionDenied, actor_context, generic_target, system_context
 
 from angee.iam.testing import stable_user_factory as stable_user_factory
-from angee.storage.exceptions import UploadRecordDenied
+from angee.storage.exceptions import RECORD_DENIED
 from angee.storage.testing import PNG_BYTES
 from angee.storage.testing import drive as drive
 
@@ -322,5 +322,5 @@ def test_record_ingestion_and_draft_check_parent_and_match_content_across_drives
         }
         with pytest.raises(PermissionDenied):
             File.objects.ingest_bytes(PNG_BYTES, filename="denied.png", record=foreign, drive_id=str(drive.sqid))
-        with pytest.raises(UploadRecordDenied):
+        with pytest.raises(PermissionDenied, match=RECORD_DENIED):
             File.objects.draft(filename="denied.png", record=foreign, drive_id=str(drive.sqid))

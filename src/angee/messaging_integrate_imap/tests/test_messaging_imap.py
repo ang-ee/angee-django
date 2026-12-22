@@ -24,7 +24,7 @@ from unittest.mock import Mock
 import pytest
 from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
-from django.core.exceptions import ValidationError
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from imapclient.exceptions import IMAPClientError, LoginError
@@ -57,7 +57,6 @@ from angee.messaging_integrate_imap.parser import (
 )
 from angee.messaging_integrate_imap.testing.server import INTERNAL_DATE, ImapServer, mailbox, serve
 from angee.messaging_integrate_imap.testing.server import imap_server as imap_server
-from angee.storage.exceptions import UploadTargetNotFound
 from angee.workflows.steps import NextPage
 from angee.workflows_integrate.archive_steps import ArchiveExecutionReporter
 
@@ -2468,7 +2467,7 @@ def test_failed_run_never_persists_the_cursor(imap_server: ImapServer) -> None:
     with system_context(reason="test imap failed sync"), pytest.raises(BridgeSyncError) as refused:
         channel.run_sync(now=datetime(2026, 7, 2, 12, 0, tzinfo=UTC))
 
-    assert isinstance(refused.value.__cause__, UploadTargetNotFound)
+    assert isinstance(refused.value.__cause__, ObjectDoesNotExist)
     channel.refresh_from_db()
     assert current_stream(channel, "messages", "INBOX").cursor == {}
     assert Message._base_manager.count() == 0
@@ -2499,7 +2498,7 @@ def test_failed_run_keeps_successfully_ingested_batch_cursor(imap_server: ImapSe
     with system_context(reason="test imap partial sync"), pytest.raises(BridgeSyncError) as refused:
         channel.run_sync(now=datetime(2026, 7, 2, 12, 0, tzinfo=UTC))
 
-    assert isinstance(refused.value.__cause__, UploadTargetNotFound)
+    assert isinstance(refused.value.__cause__, ObjectDoesNotExist)
     assert Message._base_manager.count() == 2
     channel.refresh_from_db()
     assert current_stream(channel, "messages", "INBOX").cursor == {"uidvalidity": 100, "last_uid": 2}
@@ -2516,7 +2515,7 @@ def test_failed_second_record_rolls_back_the_whole_page(imap_server: ImapServer)
 
     with system_context(reason="test imap page rollback"), pytest.raises(BridgeSyncError) as refused:
         channel.run_sync(now=datetime(2026, 7, 2, 12, 0, tzinfo=UTC))
-    assert isinstance(refused.value.__cause__, UploadTargetNotFound)
+    assert isinstance(refused.value.__cause__, ObjectDoesNotExist)
     assert Message._base_manager.count() == 0
     assert current_stream(channel, "messages", "INBOX").cursor == {}
 

@@ -9,6 +9,7 @@ from typing import IO, Any, Literal
 
 from asgiref.sync import sync_to_async
 from django.apps import apps
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
 from django.http import HttpRequest, JsonResponse, StreamingHttpResponse
 from django.http.response import HttpResponseBase
 from django.utils.cache import get_conditional_response, patch_cache_control, patch_vary_headers
@@ -76,8 +77,8 @@ def upload(request: HttpRequest) -> JsonResponse:
     try:
         row = file_model.objects.for_upload_token(token)
         row.receive_bytes(request)
-    except exceptions.UploadError as error:
-        return JsonResponse({"error": str(error), "code": error.code}, status=error.status_code)
+    except (ObjectDoesNotExist, PermissionDenied, ValidationError) as error:
+        return _refusal(error)
     return JsonResponse({"id": str(row.sqid)})
 
 
@@ -112,8 +113,8 @@ def download(request: HttpRequest, filename: str) -> HttpResponseBase:
     file_model = apps.get_model("storage", "File")
     try:
         row = file_model.objects.for_download_token(token)
-    except exceptions.UploadError as error:
-        return JsonResponse({"error": str(error), "code": error.code}, status=error.status_code)
+    except (ObjectDoesNotExist, PermissionDenied, ValidationError) as error:
+        return _refusal(error)
     etag = quote_etag(row.content_hash)
     mime_type = row.mime_type
     content_type = mime_type.mime_type if mime_type is not None else FALLBACK_MIME
@@ -131,23 +132,39 @@ def download(request: HttpRequest, filename: str) -> HttpResponseBase:
     return _download_cache_response(response, etag, content_type)
 
 
+# Most specific first: the upload refusals that have their own HTTP status, then Django's types.
+_REFUSAL_STATUS: tuple[tuple[type[Exception], int], ...] = (
+    (exceptions.UploadTooLarge, 413),
+    (exceptions.UploadTypeRefused, 415),
+    (exceptions.UploadConflict, 409),
+    (ValidationError, 400),
+    (PermissionDenied, 403),
+    (ObjectDoesNotExist, 404),
+)
+
+
+def _refusal(error: ObjectDoesNotExist | PermissionDenied | ValidationError) -> JsonResponse:
+    """Answer an upload or download refusal with its HTTP status and message."""
+
+    status = next(status for kind, status in _REFUSAL_STATUS if isinstance(error, kind))
+    message = " ".join(error.messages) if isinstance(error, ValidationError) else str(error)
+    return JsonResponse({"error": message}, status=status)
+
+
 def _storage_refusal(row: Any, error: OSError) -> JsonResponse:
     """Answer a backend's refusal to open stored bytes: missing 404, refused 403, otherwise 502.
 
-    The status and code follow the upload flow's errors; the backend's own
-    message, which may name a path or a remote reason, goes to the log only.
+    The backend's own message, which may name a path or a remote reason, goes to the log only.
     """
 
-    refusal: type[exceptions.UploadError] | None = None
     if isinstance(error, FileNotFoundError):
-        refusal, message = exceptions.UploadTargetNotFound, "The stored file is missing."
+        status, message = 404, "The stored file is missing."
     elif isinstance(error, PermissionError):
-        refusal, message = exceptions.UploadDenied, "The storage refused to serve this file."
+        status, message = 403, "The storage refused to serve this file."
     else:
-        message = "The storage could not serve this file."
-    status, code = (refusal.status_code, refusal.code) if refusal is not None else (502, "unavailable")
+        status, message = 502, "The storage could not serve this file."
     logger.warning("storage.download: %s refused %s: %s", type(error).__name__, row.sqid, error)
-    return JsonResponse({"error": message, "code": code}, status=status)
+    return JsonResponse({"error": message}, status=status)
 
 
 class _StoredBytes:

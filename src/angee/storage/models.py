@@ -53,6 +53,7 @@ from django.core.files.base import File as DjangoFile
 from django.db import IntegrityError, models, router, transaction
 from django.db.models import ProtectedError, Q
 from django.db.models.signals import post_save
+from django.template.defaultfilters import filesizeformat
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.text import get_valid_filename
@@ -73,12 +74,12 @@ from angee.base.fields.state import StateField
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
+from angee.base.models.identity import actor_user_id, canonical_subject_ref, public_subject_ref
 from angee.base.models.ownership import ItemOwnershipMixin, OwnerMixin, OwnerQuerySet
 from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.rules import lock_binding_targets
 from angee.base.models.trash import ArchiveMixin, ArchiveQuerySet, TrashMixin, TrashQuerySet
-from angee.base.models.identity import actor_user_id, canonical_subject_ref, public_subject_ref
 from angee.base.preflight import candidate_relationships
 from angee.base.querysets import row_lock_queryset
 from angee.provenance.contrib.angee.history import HistoryMixin
@@ -525,25 +526,22 @@ class FolderManager[FolderT: Folder](_FolderManagerBase[FolderT]):
         drive_model = self.model.drive.field.related_model
         drive = drive_model._default_manager.all().from_public_id(str(drive_id))
         if drive is None:
-            raise exceptions.UploadTargetNotFound("drive not found")
+            raise drive_model.DoesNotExist("drive not found")
         if not drive.storage.writable:
-            raise exceptions.UploadConflict("drive is read-only")
+            raise exceptions.UploadConflict("This drive is read-only.")
         if not drive.has_access("write"):
-            raise exceptions.UploadDenied("write access to the drive is required")
+            raise PermissionDenied("write access to the drive is required")
         parent = None
         if parent_id:
             parent = self.all().from_public_id(str(parent_id))
             if parent is None or parent.is_virtual:
-                raise exceptions.UploadTargetNotFound("parent folder not found")
+                raise self.model.DoesNotExist("parent folder not found")
         actor = current_actor()
         folder = self.model(
             drive_id=drive.pk, parent_id=parent.pk if parent is not None else None, name=name, description=description
         )
         folder.sudo(reason="storage.folder.create")
-        try:
-            folder.full_clean()
-        except ValidationError as error:
-            raise exceptions.UploadError(f"invalid folder request: {error}") from error
+        folder.full_clean()
         folder.save()
         return folder.with_actor(actor) if actor is not None else folder.unsudo()
 
@@ -566,7 +564,7 @@ class FolderManager[FolderT: Folder](_FolderManagerBase[FolderT]):
             for raw_part in parts:
                 name = str(raw_part).strip()
                 if not name or name in {".", ".."} or "/" in name or "\\" in name:
-                    raise exceptions.UploadError(f"invalid folder path segment: {raw_part!r}")
+                    raise ValidationError({"path": f"Invalid folder path segment: {raw_part!r}."})
                 prefix = (*prefix, name)
                 if prefix in prefixes:
                     parent = prefixes[prefix]
@@ -899,19 +897,19 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
 
         drive = self._drive_for(drive_id=drive_id, drive_slug=drive_slug, folder_id=folder_id)
         if not drive.storage.writable:
-            raise exceptions.UploadConflict("drive is read-only")
+            raise exceptions.UploadConflict("This drive is read-only.")
         folder = self._folder_for(folder_id, drive=drive)
         if not drive.has_access("write"):
-            raise exceptions.UploadDenied("write access to the drive is required")
+            raise PermissionDenied("write access to the drive is required")
 
         if record is not None and owner_id is not None:
-            raise exceptions.UploadError("Record files must be ownerless.")
+            raise ValueError("Record files must be ownerless.")
         try:
             if record is not None:
                 self.model.validate_target(record)
             target = generic_target(record) if record is not None else None
         except (ValueError, ValidationError) as error:
-            raise exceptions.UploadRecordDenied() from error
+            raise PermissionDenied(exceptions.RECORD_DENIED) from error
 
         digest = _normalized_hash(content_hash) if content_hash else ""
         actor = current_actor()
@@ -921,10 +919,10 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 try:
                     record_parent = row_lock_queryset(target.content_type.model_class()).get(pk=target.object_id)
                 except ObjectDoesNotExist as error:
-                    raise exceptions.UploadRecordDenied() from error
+                    raise PermissionDenied(exceptions.RECORD_DENIED) from error
                 actor, elevated = self.effective_actor(strict=True)
                 if not elevated and not record_parent.with_actor(actor).has_access("write"):
-                    raise exceptions.UploadRecordDenied()
+                    raise PermissionDenied(exceptions.RECORD_DENIED)
             parent = target or generic_target(folder if folder is not None else drive)
             if digest:
                 existing = (
@@ -941,7 +939,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 )
                 if existing is not None:
                     if ownerless and existing.owner_id is not None:
-                        raise exceptions.UploadConflict("The existing bytes belong to a personal file.")
+                        raise exceptions.UploadConflict("This file already exists in someone's personal files.")
                     if existing.is_trashed:
                         existing.restore()
                     return existing
@@ -962,15 +960,12 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 **parent.lookups(self.model, "parent"),
             )
             row.sudo(reason="storage.file.draft")
-            try:
-                row.full_clean()
-            except ValidationError as error:
-                raise exceptions.UploadError(f"invalid file request: {error}") from error
+            row.full_clean()
             try:
                 row.save(ownerless=ownerless)
             except ValidationError as error:
                 if target is not None and "parent" in getattr(error, "message_dict", {}):
-                    raise exceptions.UploadRecordDenied() from error
+                    raise PermissionDenied(exceptions.RECORD_DENIED) from error
                 raise
         return row.with_actor(actor) if actor is not None else row.unsudo()
 
@@ -1021,16 +1016,17 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         another such image, never a user's file, and every signed-in user reads it
         through the drive's signed-in visibility. Raises :class:`exceptions.UploadTooLarge` or
         :class:`exceptions.UploadTypeRefused` before anything is stored, and
-        :class:`exceptions.UploadTargetNotFound` while no image drive can exist.
+        ``Drive.DoesNotExist`` while no image drive can exist.
         An image-drive convenience, it returns the bare File rather than
         :meth:`ingest_bytes`'s ``(file, created)``: a shared, ownerless image is
         never its caller's to discard, so whether this call created it decides nothing.
         """
 
         mime = require_image(content)
-        drive = self.model.drive.field.related_model.objects.image_drive()
+        drive_model = self.model.drive.field.related_model
+        drive = drive_model.objects.image_drive()
         if drive is None:
-            raise exceptions.UploadTargetNotFound("The image drive needs a default drive to provision it.")
+            raise drive_model.DoesNotExist("The image drive needs a default drive to provision it.")
         image, _created = self.ingest_bytes(
             content,
             filename=f"image{attachment_extension(mime)}",
@@ -1113,7 +1109,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 ).first()
                 if winner is not None:
                     if owner_id is None and winner.owner_id is not None:
-                        raise exceptions.UploadConflict("The existing bytes belong to a personal file.")
+                        raise exceptions.UploadConflict("This file already exists in someone's personal files.")
                     winner._grant_dedup_reach(owner_id)
                     result = winner
                 else:
@@ -1147,7 +1143,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
 
         path = str(storage_path).strip()
         if not path:
-            raise exceptions.UploadError("storage_path is required")
+            raise ValidationError({"storage_path": "This field is required."})
         digest = _normalized_hash(content_hash)
         with system_context(reason=_EXTERNAL_FILE_CONTENT_WRITE), transaction.atomic():
             mime = self._cached_mime_row(mime_type, cache=mime_cache)
@@ -1191,10 +1187,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                     owner_id=owner_id,
                     **parent.lookups(self.model, "parent"),
                 )
-                try:
-                    row.full_clean()
-                except ValidationError as error:
-                    raise exceptions.UploadError(f"invalid external file: {error}") from error
+                row.full_clean()
                 try:
                     with transaction.atomic():
                         row.save()
@@ -1245,10 +1238,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                     setattr(row, field, value)
                     updates.append(field.removesuffix("_id"))
             if updates:
-                try:
-                    row.full_clean()
-                except ValidationError as error:
-                    raise exceptions.UploadError(f"invalid external file: {error}") from error
+                row.full_clean()
                 try:
                     with transaction.atomic():
                         row.save(update_fields=[*updates, "updated_at"])
@@ -1322,21 +1312,21 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         try:
             payload = signing.loads(token, salt=UPLOAD_TOKEN_SALT, max_age=UPLOAD_TOKEN_MAX_AGE)
         except signing.SignatureExpired as error:
-            raise exceptions.UploadDenied("upload token expired") from error
+            raise PermissionDenied("upload token expired") from error
         except signing.BadSignature as error:
-            raise exceptions.UploadDenied("invalid upload token") from error
+            raise PermissionDenied("invalid upload token") from error
         file_id = str(payload.get("file") or "")
         nonce = str(payload.get("nonce") or "")
         if not file_id or not nonce:
-            raise exceptions.UploadDenied("invalid upload token")
+            raise PermissionDenied("invalid upload token")
         row = self.system_context(reason="storage.upload.proxy").select_related("drive").filter(sqid=file_id).first()
         if row is None:
-            raise exceptions.UploadTargetNotFound("file not found")
+            raise self.model.DoesNotExist("file not found")
         if row.upload_state != UploadState.DRAFT:
-            raise exceptions.UploadConflict("file is not awaiting bytes")
+            raise exceptions.UploadConflict("This upload is already finished.")
         envelope = dict(row.upload_envelope or {})
         if envelope.get("nonce") != nonce or envelope.get("used"):
-            raise exceptions.UploadDenied("upload token already used")
+            raise PermissionDenied("upload token already used")
         row._upload_nonce = nonce
         return row
 
@@ -1353,17 +1343,17 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         try:
             payload = signing.loads(token, salt=DOWNLOAD_TOKEN_SALT, max_age=DOWNLOAD_TOKEN_MAX_AGE)
         except signing.SignatureExpired as error:
-            raise exceptions.UploadDenied("download token expired") from error
+            raise PermissionDenied("download token expired") from error
         except signing.BadSignature as error:
-            raise exceptions.UploadDenied("invalid download token") from error
+            raise PermissionDenied("invalid download token") from error
         file_id = str(payload.get("file") or "")
         actor_claim = str(payload.get("actor") or "")
         if not file_id:
-            raise exceptions.UploadDenied("invalid download token")
+            raise PermissionDenied("invalid download token")
         try:
             actor = canonical_subject_ref(actor_claim)
         except ValueError as error:
-            raise exceptions.UploadDenied("invalid download token") from error
+            raise PermissionDenied("invalid download token") from error
         row = (
             self.system_context(reason="storage.download.proxy")
             .select_related("mime_type")
@@ -1371,10 +1361,10 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
             .first()
         )
         if row is None:
-            raise exceptions.UploadTargetNotFound("file not found")
+            raise self.model.DoesNotExist("file not found")
         row.with_actor(actor)
         if not row.has_access("read"):
-            raise exceptions.UploadDenied("read access to the file is required")
+            raise PermissionDenied("read access to the file is required")
         return row
 
     def _drive_for(self, *, drive_id: str, drive_slug: str, folder_id: str = "") -> Any:
@@ -1395,9 +1385,9 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
             slug = drive_slug or str(settings.ANGEE_STORAGE_DEFAULT_DRIVE)
             drive = drive_model._default_manager.filter(slug=slug).first()
         if drive is None:
-            raise exceptions.UploadTargetNotFound("drive not found")
+            raise drive_model.DoesNotExist("drive not found")
         if drive.is_archived:
-            raise exceptions.UploadConflict("drive is archived")
+            raise exceptions.UploadConflict("This drive is archived.")
         return drive
 
     def _folder_for(self, folder_id: str, *, drive: Any) -> Any | None:
@@ -1411,8 +1401,8 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
             self.model.validate_placement(folder, drive.pk)
         except ValidationError as error:
             if error.code == "folder_not_found":
-                raise exceptions.UploadTargetNotFound("folder not found") from error
-            raise exceptions.UploadConflict("folder does not belong to the drive") from error
+                raise folder_model.DoesNotExist("folder not found") from error
+            raise exceptions.UploadConflict("That folder is not in this drive.") from error
         return folder
 
 
@@ -1848,7 +1838,7 @@ class File(
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
             if not locked.has_place_parent():
-                raise exceptions.UploadConflict("identical bytes already exist")
+                raise exceptions.UploadConflict("This file was already uploaded.")
             if owner_id is None or str(locked.owner_id or "") == str(owner_id):
                 return
             user = get_user_model().objects.get(pk=owner_id)
@@ -2018,7 +2008,8 @@ class File(
         except BodyTooLarge as error:
             storage.discard(self.storage_path, context="proxy.too_large")
             self._fail(reason="too_large")
-            raise exceptions.UploadTooLarge(f"proxy upload exceeds {max_bytes} bytes") from error
+            limit = filesizeformat(max_bytes)
+            raise exceptions.UploadTooLarge(f"The file is too large. The limit is {limit}.") from error
         except Exception:
             self._fail(reason="proxy_error")
             raise
@@ -2043,15 +2034,15 @@ class File(
         if self.upload_state == UploadState.READY:
             return self
         if self.upload_state == UploadState.FAILED:
-            raise exceptions.UploadConflict("upload already failed")
+            raise exceptions.UploadConflict("This upload failed. Upload the file again.")
         if not self.has_access("write"):
-            raise exceptions.UploadDenied("write access to the file is required")
+            raise PermissionDenied("write access to the file is required")
 
         storage = self.storage
         try:
             stream = storage.open(self.storage_path, "rb")
         except OSError as error:
-            raise exceptions.UploadTargetNotFound("the bytes are not visible yet") from error
+            raise exceptions.UploadConflict("The file has not arrived yet. Try again.") from error
         try:
             actual_hash, actual_size, head = sha256_stream(stream, capture_head=MIME_SNIFF_BYTES)
         finally:
@@ -2061,11 +2052,11 @@ class File(
         if expected_hash and _normalized_hash(expected_hash) != actual_hash:
             storage.discard(self.storage_path, context="finalize.mismatch")
             self._fail(reason="hash_mismatch")
-            raise exceptions.UploadConflict("the bytes do not match the declared hash")
+            raise exceptions.UploadConflict("The file changed during upload. Upload it again.")
         if expected_size is not None and int(expected_size) != actual_size:
             storage.discard(self.storage_path, context="finalize.mismatch")
             self._fail(reason="size_mismatch")
-            raise exceptions.UploadConflict("the bytes do not match the declared size")
+            raise exceptions.UploadConflict("The file changed during upload. Upload it again.")
 
         duplicate = (
             type(self)
@@ -2123,14 +2114,14 @@ class File(
             if winner is not None:
                 self._yield_to_duplicate(winner, storage=storage)
             self._fail(reason="duplicate")
-            raise exceptions.UploadConflict("identical bytes already exist") from error
+            raise exceptions.UploadConflict("This file was already uploaded.") from error
         if not claimed:
             self.refresh_from_db()
             if self.upload_state == UploadState.READY:
                 return self
             if self.upload_state == UploadState.FAILED:
-                raise exceptions.UploadConflict("upload already failed")
-            raise exceptions.UploadConflict("upload is no longer awaiting bytes")
+                raise exceptions.UploadConflict("This upload failed. Upload the file again.")
+            raise exceptions.UploadConflict("This upload is already finished.")
         self.updated_at = updated_at
         self._emit_saved(
             update_fields=(
@@ -2146,9 +2137,9 @@ class File(
         actor = current_actor()
         user_id = actor_user_id(actor)
         if actor is None or user_id is None:
-            raise exceptions.UploadDenied("an authenticated user is required")
+            raise PermissionDenied("an authenticated user is required")
         if not copy(self).with_actor(actor).has_access("write"):
-            raise exceptions.UploadDenied("write access to the file is required")
+            raise PermissionDenied("write access to the file is required")
 
     def _consume_upload_token(self) -> None:
         """Spend the one-shot proxy token atomically, failing closed on reuse.
@@ -2161,14 +2152,14 @@ class File(
         with system_context(reason="storage.upload.consume_token"), transaction.atomic():
             locked = type(self)._base_manager.select_for_update().filter(pk=self.pk).first()
             if locked is None:
-                raise exceptions.UploadTargetNotFound("file not found")
+                raise type(self).DoesNotExist("file not found")
             if locked.upload_state != UploadState.DRAFT:
-                raise exceptions.UploadConflict("file is not awaiting bytes")
+                raise exceptions.UploadConflict("This upload is already finished.")
             envelope = dict(locked.upload_envelope or {})
             # Bind to the token resolved by for_upload_token: a re-issued token
             # rotates the nonce, so spending under the lock must match it.
             if envelope.get("used") or (nonce is not None and envelope.get("nonce") != nonce):
-                raise exceptions.UploadDenied("upload token already used")
+                raise PermissionDenied("upload token already used")
             envelope["used"] = True
             locked.upload_envelope = envelope
             locked.save(update_fields=["upload_envelope"])
@@ -2187,7 +2178,7 @@ class File(
         if duplicate.is_trashed and actor is not None and duplicate.with_actor(actor).has_access("read"):
             duplicate.sudo(reason="storage.finalize.restore_duplicate").restore()
         self._fail(reason="duplicate")
-        raise exceptions.UploadConflict("identical bytes already exist")
+        raise exceptions.UploadConflict("This file was already uploaded.")
 
     def delete(self, using: str | None = None, keep_parents: bool = False) -> tuple[int, dict[str, int]]:
         """Move into the Trash smart folder; backend bytes stay.
@@ -2331,7 +2322,7 @@ def _normalized_hash(value: str) -> str:
 
     digest = str(value or "").strip().lower()
     if not _SHA256_HEX.fullmatch(digest):
-        raise exceptions.UploadError("content_hash must be a SHA-256 hex digest")
+        raise ValidationError({"content_hash": "Must be a SHA-256 hex digest."})
     return digest
 
 
