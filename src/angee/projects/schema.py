@@ -10,7 +10,7 @@ import strawberry
 import strawberry_django
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from django.core.exceptions import BadRequest, ObjectDoesNotExist, ValidationError
 from graphql import GraphQLError
 from rebac import current_actor
 from rebac.graphql.strawberry_django import optimize
@@ -1004,7 +1004,7 @@ class ProjectTaskActionMutation:
         project = authorized_permission_target(info, Project, project_id, "share")
         target_model = model_for_resource_type(target.resource_type)
         if target_model is None:
-            raise ValueError(f"Unknown resource type {target.resource_type!r}.")
+            raise BadRequest(f"Unknown resource type {target.resource_type!r}.")
         target_record = authorized_action_target(info, target_model, target.record_id, "write")
         binding = ProjectBinding.objects.bind(project=project, target=target_record)
         return ActionResult(ok=True, message="Resource bound to project.", id=binding.sqid)
@@ -1022,7 +1022,7 @@ class ProjectTaskActionMutation:
         project = authorized_permission_target(info, Project, project_id, "share")
         target_model = model_for_resource_type(target.resource_type)
         if target_model is None:
-            raise ValueError(f"Unknown resource type {target.resource_type!r}.")
+            raise BadRequest(f"Unknown resource type {target.resource_type!r}.")
         target_record = authorized_action_target(info, target_model, target.record_id, "write")
         ProjectBinding.objects.unbind(project=project, target=target_record)
         return ActionResult(ok=True, message="Resource unbound from project.", id=project.sqid)

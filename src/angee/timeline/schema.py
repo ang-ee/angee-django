@@ -9,15 +9,15 @@ from typing import Any
 import strawberry
 from channels.db import database_sync_to_async
 from django.apps import apps
-from django.core.exceptions import ValidationError
+from django.core.exceptions import BadRequest, ValidationError
 from django.db import models
 from django.http import HttpRequest
 from rebac import current_actor
 from strawberry_django.auth.utils import get_current_user
 from strawberry_django.utils.requests import get_request
 
-from angee.base.pagination import InvalidKeysetCursor, clamp_page_size
 from angee.base.models.identity import RecordRef
+from angee.base.pagination import InvalidKeysetCursor, clamp_page_size
 from angee.graphql.ids import PublicID, require_instance_for_id
 from angee.graphql.subscriptions import subscribe_group
 from angee.timeline.events import timeline_group
@@ -38,7 +38,7 @@ def _timeline_record(model: str, id: PublicID, actor: Any) -> models.Model:
     try:
         record_model = apps.get_model(model)
     except (LookupError, ValueError) as error:
-        raise ValidationError(f"Unknown model {model!r}.", code="invalid") from error
+        raise BadRequest(f"Unknown model {model!r}.") from error
     return require_instance_for_id(
         record_model, str(id), queryset=record_model.objects.with_actor(actor),
     )

@@ -22,8 +22,8 @@ from django.utils import timezone
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from rebac import current_actor
 
-from angee.base.pagination import valid_page_size
 from angee.base.models.identity import actor_user_id
+from angee.base.pagination import valid_page_size
 from angee.messaging.managers import MessageQuerySet
 
 
@@ -220,7 +220,7 @@ class MessageInbox:
         if coverage.kinds:
             allowed = {"mail": "email_thread", "direct": "direct", "group": "group", "updates": "status"}
             if any(kind not in {*allowed, "other"} for kind in coverage.kinds):
-                raise ValueError("Unknown conversation kind.")
+                raise BadRequest("Unknown conversation kind.")
             predicate = Q(thread__modality__in=[allowed[kind] for kind in coverage.kinds if kind in allowed])
             if "other" in coverage.kinds:
                 predicate |= Q(thread__isnull=True) | ~Q(thread__modality__in=list(allowed.values()))
@@ -259,7 +259,7 @@ class MessageInbox:
         """Resolve selection labels and commands through the authorized record owner."""
 
         if sender and circle:
-            raise ValueError("Choose one sender or one circle.")
+            raise BadRequest("Choose one sender or one circle.")
         if circle:
             selected = self.collection("parties", "Circle").from_public_id(circle)
             if selected is None:
@@ -277,7 +277,7 @@ class MessageInbox:
             if handle is not None:
                 return InboxSelection(id=sender, label=handle._sender_name, handle=handle)
         else:
-            raise ValueError("Unknown sender selection.")
+            raise BadRequest("Unknown sender selection.")
         raise ObjectDoesNotExist("Sender unavailable.")
 
     def scoped(self, rows: Any, *, sender: str = "", circle: str = "") -> Any:
@@ -300,7 +300,7 @@ class MessageInbox:
 
         if search.direction:
             if search.direction not in ("inbound", "outbound"):
-                raise ValueError("Unknown message direction.")
+                raise BadRequest("Unknown message direction.")
             rows = rows.filter(direction=search.direction)
         if search.handle:
             handle = self.handles.from_public_id(search.handle)
@@ -322,7 +322,7 @@ class MessageInbox:
                     Q(type__startswith="image/") | Q(type__startswith="video/") | Q(type__startswith="audio/")
                 )
             elif search.attachment not in ("any", "none"):
-                raise ValueError("Unknown attachment type.")
+                raise BadRequest("Unknown attachment type.")
             rows = rows.filter(~Exists(attachments) if search.attachment == "none" else Exists(attachments))
         roles = ("title", "body", "quoted", "signature") if search.quoted else ("title", "body")
         for term in search.terms():
@@ -345,7 +345,7 @@ class MessageInbox:
             rows = rows.filter(pk__in=Subquery(text_matches.union(filenames)))
         if search.relations:
             if set(search.relations) - {*apps.get_model("messaging", "MessageEdge").EdgeKind.values, "reply"}:
-                raise ValueError("Unknown message relation kind.")
+                raise BadRequest("Unknown message relation kind.")
             edges = self.edges().filter(kind__in=search.relations)
             predicate = Q(pk__in=Subquery(edges.values("src_id"))) | Q(pk__in=Subquery(edges.values("dst_id")))
             if "reply" in search.relations:
@@ -409,7 +409,7 @@ class MessageInbox:
         elif kind == "fragment":
             parts = self.parts.filter(fragment__sqid=public_id)
         else:
-            raise ValueError("Unknown Related target.")
+            raise BadRequest("Unknown Related target.")
         if kind == "fragment" and not parts.exists():
             raise ObjectDoesNotExist("Related content unavailable.")
         return parts

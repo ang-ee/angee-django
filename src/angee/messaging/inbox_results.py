@@ -11,7 +11,7 @@ from functools import reduce
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
-from django.core.exceptions import ObjectDoesNotExist
+from django.core.exceptions import BadRequest, ObjectDoesNotExist
 from django.db import models
 from django.db.models import Case, Count, Exists, F, Max, OuterRef, Q, Subquery, Value, When
 from django.db.models.functions import Cast, TruncDate
@@ -56,7 +56,7 @@ class InboxResults:
 
     def __init__(self, inbox: MessageInbox, messages: Any, options: InboxResultOptions) -> None:
         if options.lens not in ("conversations", "timeline", "attachments", "text"):
-            raise ValueError("Unknown result lens.")
+            raise BadRequest("Unknown result lens.")
         self.inbox = inbox
         self.messages = messages
         self.options = options
@@ -83,7 +83,7 @@ class InboxResults:
                 )
             )
         if set(self.options.roles) - {"title", "body", "quoted", "signature", "attachment"}:
-            raise ValueError("Unknown shared-text part role.")
+            raise BadRequest("Unknown shared-text part role.")
         # Eligibility needs a second distinct readable message, not the full use
         # count. EXISTS can stop at the first other use of a ubiquitous fragment.
         # The inbox's parts check each candidate use's message through the part's
@@ -109,7 +109,7 @@ class InboxResults:
             else {"account", "platform", "conversation", "day"}
         )
         if axis not in allowed:
-            raise ValueError("This grouping does not apply to the result lens.")
+            raise BadRequest("This grouping does not apply to the result lens.")
         rows = self.activity(require_shared=require_shared)
         prefix = "message__" if self.is_content else ""
         kwargs: dict[str, Any] = {
@@ -177,7 +177,7 @@ class InboxResults:
             return self.activity(require_shared=require_shared)
         if scope.axis == "day":
             if self.is_content or scope.value is None:
-                raise ValueError("Invalid day grouping.")
+                raise BadRequest("Invalid day grouping.")
             day = date.fromisoformat(scope.value)
             return self.activity(require_shared=require_shared).filter(
                 _order_at__gte=datetime.combine(day, time.min, self.zone),
@@ -372,7 +372,7 @@ class InboxConversationGroups(InboxGroups):
                 raise ObjectDoesNotExist("Conversation unavailable.")
             return self.bucket_rows([record.pk])
         if kind != "message":
-            raise ValueError("Unknown conversation selection.")
+            raise BadRequest("Unknown conversation selection.")
         record = self.inbox.messages.from_public_id(public_id)
         if record is None:
             raise ObjectDoesNotExist("Conversation unavailable.")

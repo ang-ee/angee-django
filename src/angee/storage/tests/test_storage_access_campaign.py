@@ -30,8 +30,8 @@ from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_platform_admin, create_user
 from angee.knowledge.testing import vault_for
-from angee.storage import views
 from angee.storage import schema as storage_schema
+from angee.storage import views
 from angee.storage.testing import PNG_BYTES
 from angee.storage.testing import drive as drive
 from angee.storage.testing import proxy_upload as _proxy_upload

@@ -55,6 +55,7 @@ from typing import Annotated, Any, cast
 import strawberry
 import strawberry_django
 from django.apps import apps
+from django.core.exceptions import BadRequest
 from django.db.models import Prefetch, QuerySet
 from django.db.models.expressions import BaseExpression
 from strawberry import auto
@@ -265,7 +266,7 @@ class MessageTemplateWriteBackend(AngeeHasuraWriteBackend):
 
         values, extensions = self._split_input(data)
         if extensions:
-            raise ValueError(f"A patch takes columns alone, not {', '.join(sorted(extensions))}.")
+            raise BadRequest(f"A patch takes columns alone, not {', '.join(sorted(extensions))}.")
         return self._decode_public_id_fields(values)
 
     def _create_row(self, info: strawberry.Info, data: dict[str, Any], *, claim: CreationClaim | None = None) -> Any:

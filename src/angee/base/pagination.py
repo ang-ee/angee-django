@@ -196,7 +196,7 @@ class KeysetQuerySet[Row: models.Model](RebacQuerySet[Row]):
         """
 
         if after_cursor is not None and (before_cursor is not None or through_cursor is not None):
-            raise ValueError("after_cursor cannot combine with before_cursor or through_cursor.")
+            raise BadRequest("after_cursor cannot combine with before_cursor or through_cursor.")
         limit = max(1, min(int(limit), 200))
         actor = self.actor() or current_actor()
         signer = keyset_signer(

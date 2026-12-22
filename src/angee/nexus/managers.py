@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Self
 
 from django.apps import apps
+from django.core.exceptions import BadRequest
 from django.db import models, transaction
 from django.utils import timezone
 from rebac import current_actor
@@ -134,11 +135,11 @@ class TieQuerySet[TieT: Tie](AngeeQuerySet[TieT]):
         """
 
         if (root is None) == (circle is None):
-            raise ValueError("party_graph requires exactly one root_id or circle_id")
+            raise BadRequest("party_graph requires exactly one root_id or circle_id")
         requested_lenses = {str(lens).strip().lower() for lens in (lenses or ("ego",))}
         unknown = requested_lenses - {"ego", "circle", "identity"}
         if unknown:
-            raise ValueError(f"unknown party graph lenses: {', '.join(sorted(unknown))}")
+            raise BadRequest(f"unknown party graph lenses: {', '.join(sorted(unknown))}")
         selected_lenses: set[str] = set()
         if "ego" in requested_lenses:
             selected_lenses.update(("ties", "relationships"))

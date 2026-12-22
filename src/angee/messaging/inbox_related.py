@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, cast
 
-from django.core.exceptions import ObjectDoesNotExist
+from django.core.exceptions import BadRequest, ObjectDoesNotExist
 from django.db import models
 from django.db.models import F, Prefetch, Q, Subquery, Value
 from django.db.models.functions import Cast
@@ -71,7 +71,7 @@ class InboxRelated:
             if self.party is None:
                 raise ObjectDoesNotExist("Identity unavailable.")
         else:
-            raise ValueError("Unknown Related target.")
+            raise BadRequest("Unknown Related target.")
 
     def handles(self) -> Any:
         """Confirmed readable handles; suggestions do not consolidate identity."""

@@ -7,8 +7,8 @@ from datetime import datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from django.core.exceptions import ObjectDoesNotExist
 from django.apps import apps
+from django.core.exceptions import BadRequest, ObjectDoesNotExist
 from django.db import models
 from django.db.models import (
     Case,
@@ -180,14 +180,14 @@ class InboxNavigator(MessageInbox):
             )
             activity = activity.filter(_party__isnull=True, _candidate__in=Subquery(candidates.order_by().values("pk")))
         elif link:
-            raise ValueError("Unknown identity link state.")
+            raise BadRequest("Unknown identity link state.")
         return activity
 
     def groups(self, axis: str) -> InboxGroups | InboxMembershipGroups:
         """Bind a navigator axis to its covered activity and readable identities."""
 
         if self.options.lens == "groups" and axis not in ("platform", "account", "recency"):
-            raise ValueError("This grouping does not apply to group chats.")
+            raise BadRequest("This grouping does not apply to group chats.")
         activity = self.activity()
         if axis in ("circle", "organization"):
             return InboxMembershipGroups(self, axis)
@@ -287,7 +287,7 @@ class InboxNavigator(MessageInbox):
                     ("older", "Older"),
                 ),
             )
-        raise ValueError("Unknown navigator grouping.")
+        raise BadRequest("Unknown navigator grouping.")
 
     def group_page(self, axis: str, *, page: int = 1, size: int = 25, leaf_size: int = 0) -> InboxGroupPage:
         """Page headers; with ``leaf_size`` each carries its first identity page.
@@ -310,7 +310,7 @@ class InboxNavigator(MessageInbox):
         if self.options.lens == "circles":
             return InboxMembershipGroups(self, "circle").circles(parent=parent, page=page, size=size)
         if self.options.lens not in ("senders", "recipients", "handles", "groups"):
-            raise ValueError("Unknown navigator lens.")
+            raise BadRequest("Unknown navigator lens.")
         is_group = self.options.lens == "groups"
         records = self.threads if is_group else self.handles
         activity = self.groups(scope.axis).scope(scope.value) if scope else self.activity()
@@ -328,7 +328,7 @@ class InboxNavigator(MessageInbox):
         )
         order = {"recent": "-latest", "name": "_name", "count": "-total", "first": "first"}.get(self.options.sort)
         if order is None:
-            raise ValueError("Unknown sender order.")
+            raise BadRequest("Unknown sender order.")
         name = F("thread__title__text") if is_group else self.handles.sender_name_expression("sender__")
         if self.options.recipient_activity:
             name = Case(
@@ -506,7 +506,7 @@ class InboxMembershipGroups:
             self.navigator.options.sort
         )
         if order is None:
-            raise ValueError("Unknown circle order.")
+            raise BadRequest("Unknown circle order.")
         objects = objects.annotate(_children=Exists(self.objects.filter(parent_id=OuterRef("pk"))))
         rows = list(
             objects.order_by(
