@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from inspect import getattr_static
+from typing import Any, cast
 
 from django.apps import AppConfig, apps
 from django.conf import settings
@@ -32,9 +33,11 @@ from rebac.schema.walker import find_permission
 from angee.base.fields.implementation import ImplClassField
 from angee.base.identity import public_data_id_field
 from angee.base.models.base import AngeeModel
+from angee.base.models.merge import MERGE_REASON, MergeableMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
+from angee.base.models.rules import PersistenceRulesMixin
 from angee.base.origins import public_origin
 from angee.base.permissions import (
     composed_rebac_schema,
@@ -70,6 +73,49 @@ def check_reference_permissions(
             except ValidationError as error:
                 findings.append(checks.Error(str(error), obj=model, id="angee.E058"))
     return findings
+
+
+def check_merge_moves(
+    app_configs: Sequence[AppConfig] | None = None, **kwargs: object,
+) -> list[checks.CheckMessage]:
+    """Require every column a record merge moves to admit the merge's write.
+
+    The moved references are the fold's own (:meth:`MergeableMixin.moved_references`),
+    and the pointing model's write rules answer (:meth:`PersistenceRulesMixin.change_refusal`),
+    so a binding or immutable key the merge would re-point fails here instead of
+    refusing every merge of a record it names. A pointing model with a
+    ``merge_contract`` answers for the writes it makes.
+    """
+
+    del kwargs
+    configs = apps.get_app_configs() if app_configs is None else app_configs
+    refused: dict[tuple[str, str], tuple[type, str, str]] = {}
+    for config in sorted(configs, key=lambda config: config.label):
+        for model in sorted(config.get_models(), key=lambda model: model._meta.label):
+            if not issubclass(model, MergeableMixin):
+                continue
+            for reference in model.moved_references():
+                pointing = reference.model
+                # A pointing model's merge_contract owns its own writes (a thread folds its chatter).
+                if reference.merge_contract is not None or not issubclass(pointing, PersistenceRulesMixin):
+                    continue
+                for name in reference.columns:
+                    attname = cast("models.Field[Any, Any]", pointing._meta.get_field(name)).attname
+                    refusal = pointing.change_refusal(attname, MERGE_REASON)
+                    if refusal is not None:
+                        refused.setdefault((pointing._meta.label, name), (pointing, model._meta.label, refusal))
+    return [
+        checks.Error(
+            f"{label}.{name} moves in {merger} merges, but its write rules refuse it: {refusal}",
+            hint=(
+                f"Admit {MERGE_REASON!r} (binding_move_reasons or immutable_write_reasons) when the row follows "
+                "its record's merge, or declare the key KEEP in merge_policies when it is history."
+            ),
+            obj=pointing,
+            id="angee.E061",
+        )
+        for (label, name), (pointing, merger, refusal) in sorted(refused.items())
+    ]
 
 
 def check_parent_record_refs(

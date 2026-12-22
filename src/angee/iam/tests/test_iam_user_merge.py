@@ -172,3 +172,31 @@ def test_an_account_merge_cannot_be_reverted(db: None, django_capture_on_commit_
         boundary.with_actor(admin).revert()
     assert apps.get_model("projects", "Project")._base_manager.get(pk=project.pk).owner_id == kept.pk
     assert boundary.pk not in project.revertable_changesets([boundary], actor=admin)
+
+
+def test_an_account_with_work_across_addons_merges(db: None) -> None:
+    """Owned rows follow the account; immutable attribution (a session's user, a turn's asker, a receipt) stays.
+
+    Storage's own account-merge test covers a drive's folders, files and Trash.
+    """
+
+    admin = create_platform_admin("merge-work-admin")
+    kept, merged = create_user("merge-work-kept"), create_user("merge-work-merged")
+    model = apps.get_model
+    with system_context(reason="fixtures.load"):
+        agent = model("agents", "Agent").objects.create(name="Helper", owner=merged, lifecycle="deprovisioned")
+        session = model("agents", "AgentSession").objects.create(agent=agent, user=merged, title="Planning")
+        turn = model("agents", "AgentTurn").objects.create(
+            session=session, index=1, prompt="Plan", status="completed", created_by=merged,
+        )
+        project = model("projects", "Project")._base_manager.create(title="Engine", owner=merged, created_by=merged)
+        milestone = model("projects", "Milestone").objects.create(project=project, name="Start", reached_by=merged)
+
+    with actor_context(admin):
+        kept.with_actor(admin).merge(records=[merged.public_id])
+
+    def stored(row: Any) -> Any:
+        return type(row)._base_manager.get(pk=row.pk)
+
+    assert (stored(agent).owner_id, stored(project).owner_id) == (kept.pk,) * 2
+    assert (stored(session).user_id, stored(turn).created_by_id, stored(milestone).reached_by_id) == (merged.pk,) * 3

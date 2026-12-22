@@ -600,7 +600,8 @@ class Folder(HierarchyMixin, OwnerMixin, HistoryMixin, AngeeDataModel, concrete=
     sqid_prefix = "fld_"
     hierarchy_scope_fields = ("drive",)
     binding_fields = ("drive_id", "parent_id", "owner_id")
-    binding_move_reasons = ("hierarchy.reparent", "ownership.transfer", "ownership.release")
+    # A merge moves an account's folders to the account it keeps, as an ownership transfer would.
+    binding_move_reasons = ("hierarchy.reparent", "ownership.transfer", "ownership.release", "merge")
     owner_container = "drive"
 
     objects = FolderManager()
@@ -1516,7 +1517,7 @@ class File(
     _upload_nonce: str | None = None
     binding_fields = ("drive_id", "folder_id", "owner_id", "parent_content_type_id", "parent_object_id")
     binding_move_reasons = (
-        "storage.file.move", "ownership.transfer", "ownership.release", _EXTERNAL_FILE_CONTENT_WRITE,
+        "storage.file.move", "ownership.transfer", "ownership.release", _EXTERNAL_FILE_CONTENT_WRITE, "merge",
     )
 
     rebac_grantable = {name: "share" for name in ("viewer", "commenter", "editor", "manager")}

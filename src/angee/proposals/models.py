@@ -1583,8 +1583,10 @@ class Proposal(
 ):
     """One responder's structured response; its private work lives on ``track``."""
 
-    # The response retains the immutable identity it was admitted for.
-    merge_policies = {"party": MergePolicy.KEEP}
+    # The response retains the immutable identity it was admitted for, and its receipts name who acted.
+    merge_policies = {
+        name: MergePolicy.KEEP for name in ("party", "responder", "submitted_by", "decided_by", "retired_by")
+    }
     sqid_prefix = "prp_"
     rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
     immutable_fields = (
@@ -2574,6 +2576,8 @@ class Review(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
 
     sqid_prefix = "rvw_"
     immutable_fields = ("proposal_id", "reviewer_id")
+    # An assessment stays its evaluator's: an account merge leaves it on the merged account.
+    merge_policies = {"reviewer": MergePolicy.KEEP}
 
     proposal = models.ForeignKey(
         "proposals.Proposal",

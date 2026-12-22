@@ -1447,7 +1447,12 @@ lifecycle claims). A merge of records whose model keeps no history (an account)
 cannot be reverted: `Changeset.revert` refuses it rather than leave the merged
 records retired. `Changeset.revert` undoes a merge by replaying history, so
 every model a revertible merge moves (`moved_references()`) keeps history,
-which `angee.E053` checks; a derived or high-volume row is `KEEP` instead, and
+which `angee.E053` checks. A moved column the pointing model's write rules guard
+(a binding or an immutable identity) admits the merge's `"merge"` reason in
+`binding_move_reasons` or `immutable_write_reasons` when its row follows the
+record (a file's owner), or is `KEEP` when it is history (who asked, who
+decided); `angee.E061` checks every moved column against those rules
+(`PersistenceRulesMixin.change_refusal`). A derived or high-volume row is `KEEP` instead, and
 its readers resolve the redirect through `MergeableQuerySet.survivor_id`,
 `survivor_field` and `redirect_groups`. Retained
 references include their historical versions. Redirects flatten in the same

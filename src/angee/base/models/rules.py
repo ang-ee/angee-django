@@ -170,6 +170,31 @@ class PersistenceRulesMixin(models.Model):
         return errors
 
     @classmethod
+    def change_refusal(
+        cls, attname: str, reason: str | None, *, allowed: Collection[str] = (), initialized: bool = True,
+    ) -> str | None:
+        """Why a write under ``reason`` may not change a stored ``attname``, or ``None`` when it may.
+
+        An immutable identity changes only under one of its ``immutable_write_reasons``
+        (or an instance's one-save ``allowed`` names), a binding only under one of
+        ``binding_move_reasons``, and an ``initialized`` field never. A record merge
+        moves its references under ``"merge"``, which ``angee.E061`` checks.
+        """
+
+        refusal = None
+        if (
+            attname in cls.persistence_fields("immutable_fields")
+            and attname not in allowed
+            and reason not in cls.persistence_reasons("immutable_write_reasons", attname)
+        ):
+            refusal = "This identity or receipt is immutable."
+        if attname in cls.persistence_fields("binding_fields") and reason not in cls.binding_move_reasons:
+            refusal = "This binding changes only through its declared move verb."
+        if attname in cls.persistence_fields("initialized_fields") and initialized:
+            refusal = "This binding is immutable after initialization."
+        return refusal
+
+    @classmethod
     def validate_persistence_operation(cls, operation: str, reason: str | None) -> None:
         """Refuse a protected operation without the model's audited system authority."""
 
@@ -215,26 +240,23 @@ class PersistenceRulesMixin(models.Model):
             if not system and (previous is not None or getattr(self, name) != field.get_default()):
                 raise PermissionDenied(f"{cls._meta.label}.{field.name} is system-written.")
         if previous is not None:
-            immutable = cls.persistence_fields("immutable_fields")
             allowed = getattr(self, "_allowed_immutable_fields", ())
-            binding = cls.persistence_fields("binding_fields")
-            initialized = cls.persistence_fields("initialized_fields")
-            for name in (immutable | binding | initialized) & fields:
+            guarded = (
+                cls.persistence_fields("immutable_fields")
+                | cls.persistence_fields("binding_fields")
+                | cls.persistence_fields("initialized_fields")
+            )
+            for name in guarded & fields:
                 if getattr(self, name) == getattr(previous, name):
                     continue
                 field = cast("models.Field[Any, Any]", cls._meta.get_field(name))
                 if retained_null(field, getattr(self, name), reason):
                     continue
-                if (
-                    name in immutable
-                    and name not in allowed
-                    and reason not in cls.persistence_reasons("immutable_write_reasons", name)
-                ):
-                    errors[field.name] = "This identity or receipt is immutable."
-                if name in binding and reason not in cls.binding_move_reasons:
-                    errors[field.name] = "This binding changes only through its declared move verb."
-                if name in initialized and getattr(previous, name) not in (None, ""):
-                    errors[field.name] = "This binding is immutable after initialization."
+                refusal = cls.change_refusal(
+                    name, reason, allowed=allowed, initialized=getattr(previous, name) not in (None, ""),
+                )
+                if refusal is not None:
+                    errors[field.name] = refusal
         if errors:
             raise ValidationError(errors)
 

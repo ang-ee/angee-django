@@ -10,6 +10,22 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A merge cannot meet a column its write rules refuse.** A new system check,
+  `angee.E061`, names every column a record merge moves (`moved_references()`)
+  that the pointing model guards as a binding or immutable identity without
+  admitting the merge's `"merge"` reason, which until now refused every merge
+  of a record it named at run time. The rule a write meets is one
+  implementation, `PersistenceRulesMixin.change_refusal`, which the persistence
+  validator and the check share. Its first findings, all for account merges:
+  a storage `File`'s and `Folder`'s `owner` now admit `merge` (an account's
+  files, folders and Trash follow it, as an ownership transfer would), and
+  attribution and receipts stay on the merged account as `KEEP` history: an
+  `AgentSession`'s `user`, an `AgentTurn`'s `created_by`, a `Message`'s
+  `original_author`, a `ThreadNotification`'s `user`, a `Milestone`'s
+  `reached_by`, a `Proposal`'s `responder`, `submitted_by`, `decided_by` and
+  `retired_by`, a `Review`'s `reviewer` and a `Workflow`'s service `user`.
+  A consumer model the check names declares one or the other. No migration.
+
 - **A record whose creation a keyed changeset recorded can be merged.**
   `Changeset.created_row` is history, like the changeset's `origin`: its
   `merge_policies` now declare it `KEEP`. Until now the pointer refused the

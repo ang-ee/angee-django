@@ -1678,6 +1678,8 @@ class Milestone(
 
     sqid_prefix = "mls_"
     immutable_fields = ("reached_at", "reached_by_id")
+    # Who reached the milestone is its receipt: an account merge leaves it in place.
+    merge_policies: ClassVar[Mapping[str, Any]] = {"reached_by": MergePolicy.KEEP}
     due_date_field = "target_date"
 
     objects = _MilestoneManager()

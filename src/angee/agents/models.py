@@ -124,6 +124,7 @@ from angee.base.models.base import AngeeDataModel
 from angee.base.models.identity import instance_from_public_id, public_id_for
 from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.locks import ImmutableFieldsMixin
+from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.roles import role_anchor
 from angee.base.models.rules import lock_binding_targets, system_write_reason
@@ -3451,6 +3452,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
     sqid_prefix = "ase_"
     immutable_write_reasons = {"user_id": ("delete.retain",)}
     immutable_fields = ("agent_id", "user_id")
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = {"user": MergePolicy.KEEP}
     rebac_grantable = {'viewer': 'share', 'commenter': 'share'}
     agent = models.ForeignKey("agents.Agent", on_delete=models.CASCADE, related_name="sessions")
     # Creator attribution outlives participation and does not transfer.
@@ -4147,6 +4149,8 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
 
     sqid_prefix = "atn_"
     immutable_fields = ("session_id", "index", "created_by_id", "prompt", "context", "output_schema", *ADMISSION_FIELDS)
+    # Who asked is the turn's receipt: an account merge leaves it on the merged account.
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = {"created_by": MergePolicy.KEEP}
     session = models.ForeignKey("agents.AgentSession", on_delete=models.CASCADE, related_name="turns")
     index = models.PositiveIntegerField()
     prompt = models.TextField()

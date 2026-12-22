@@ -1485,7 +1485,8 @@ class Message(
 
     tag_parent_field = "parent"
 
-    merge_policies: ClassVar[Mapping[str, Any]] = {"sender": MergePolicy.KEEP}
+    # The authenticated original author is attribution: an account merge leaves it in place.
+    merge_policies: ClassVar[Mapping[str, Any]] = {"sender": MergePolicy.KEEP, "original_author": MergePolicy.KEEP}
 
     def delete(self, using: str | None = None, keep_parents: bool = False) -> tuple[int, dict[str, int]]:
         """Authorize this message before removing derived edges at either endpoint.
@@ -2585,6 +2586,8 @@ class ThreadNotification(ThreadBindingMixin, AuditMixin, AngeeDataModel, concret
 
     immutable_fields = ("user", "message", "thread", "attachment")
     binding_fields = ("user", "message", "thread")
+    # A delivery receipt names who was told: an account merge leaves it on the merged account.
+    merge_policies: ClassVar[Mapping[str, Any]] = {"user": MergePolicy.KEEP}
     _angee_base = ThreadBindingUnscopedManager()
 
     def validate_persistence(

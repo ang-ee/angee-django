@@ -10,6 +10,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -30,6 +31,7 @@ from rebac import (
 from rebac.actors import to_subject_ref
 from rebac.roles import grant as grant_role
 
+from angee.base.checks import check_merge_moves
 from angee.base.hooks import resolve_hooks
 from angee.base.models import merge as merge_module
 from angee.base.models.base import AngeeDataModel
@@ -786,3 +788,22 @@ def test_redirect_groups_selects_what_the_disjunction_selects(survivors: int, da
         for shape in (ids, subquery, Subquery(subquery)):
             assert set(Handle._base_manager.redirect_groups(shape).values_list("pk", flat=True)) == expected
         transaction.set_rollback(True)
+
+
+def test_a_column_a_merge_moves_must_admit_the_merge_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``angee.E061`` names a moved binding or immutable key whose write rules refuse the merge reason.
+
+    A folder binds its owner and admits ``merge``, so an account merge moves it;
+    withdrawing that admission would refuse every merge of an account owning one.
+    """
+
+    folder = apps.get_model("storage", "Folder")
+
+    def probes() -> list[Any]:
+        return [error for error in check_merge_moves() if error.obj is folder]
+
+    assert probes() == []
+    monkeypatch.setattr(folder, "binding_move_reasons", ("ownership.transfer",))
+    [error] = probes()
+    assert error.id == "angee.E061"
+    assert "storage.Folder.owner moves in iam.User merges" in error.msg
