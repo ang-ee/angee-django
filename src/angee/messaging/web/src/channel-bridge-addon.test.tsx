@@ -141,9 +141,13 @@ describe("defineChannelBridgeAddon live bridges", () => {
     ]);
     expect(own.menu[0]?.variant).toEqual({ of: INTEGRATION_DISCONNECT_ACTION_ID, impl: "example" });
 
-    // Another backend's rows keep integrate's verbs untouched.
+    // Another backend's rows keep integrate's verbs untouched, its OAuth Connect included.
     const other = channelVerbs(manifest, "imap");
-    expect(other.toolbar.map((child) => child.id)).toEqual(["integrate.lifecycle.pause", INTEGRATION_RESUME_ACTION_ID]);
+    expect(other.toolbar.map((child) => child.id)).toEqual([
+      INTEGRATION_CONNECT_ACTION_ID,
+      "integrate.lifecycle.pause",
+      INTEGRATION_RESUME_ACTION_ID,
+    ]);
     expect(other.menu.map((child) => child.id)).toEqual([INTEGRATION_DISCONNECT_ACTION_ID, "integrate.connection.test", INTEGRATION_RETRY_DISCOVERY_ACTION_ID]);
 
     render(childContent(own.menu, `${VENDOR}.disconnect`) as React.ReactElement);
