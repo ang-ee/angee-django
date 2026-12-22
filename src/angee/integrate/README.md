@@ -360,6 +360,23 @@ metadata discovery resolves OAuth endpoints independently of connection
 discovery. Host
 settings are applied through `oauth_clients` after resources load.
 `Credential.is_reconnect_required` uses status, failed refresh or mint, and expiry.
+A refresh refusal `is_transient_failure` does not admit (an expired or revoked
+grant's `invalid_grant`) is recorded once as `last_refresh_status="failed"` and
+logged once; `Credential.ensure_fresh` then never exchanges that grant again, and
+`Bridge._queue_sync` admits no sync that needs it: a scheduled interval advances
+without a run, an error or a log line, and a requested sync is refused with
+"Reconnect this account before syncing." New consent (`upsert_for_user`) heals
+the credential and the next interval syncs; `Credential.refresh_now` still
+retries on request. A transient refusal is retried on the next use.
+A connect that renews a grant needing new consent
+(`CredentialManager.consent_lapsed`) asks the provider for consent up front, and
+a reconnect carries nothing forward from the refused grant, so a provider that
+remembers the earlier consent and issues no refresh token restarts the connect
+asking for consent (`ConsentRequired`). An account connect also asks for the
+scopes the integrations served by the user's grants at that client need
+(`CredentialManager.scopes_to_renew`), never requiring them of another account.
+A `scope_not_granted` refusal names what is missing by
+`OAuthClient.scope_label`, the provider preset's `scope_labels`.
 A `static_token` is stored without the whitespace a paste brings around it and
 otherwise as entered, since not every one becomes a header (a calendar feed
 subscription keeps its feed address as one). Where it becomes a bearer header,
@@ -619,9 +636,13 @@ projected. Live sessions require completed discovery in addition to healthy
 runtime status.
 `ConnectOAuthButton` accepts optional vendor-owned labels. Its optional `row`
 path consumes `CONNECT_RECORD_FIELDS`; existing callers may keep their own
-selection and supply `start({redirectUri, next})` without a row. A vendor addon
-whose saved record connects through an OAuth registration contributes
-`connectIntegrationAction()` at its own model's `#actions`.
+selection and supply `start({redirectUri, next})` without a row. integrate
+contributes the record's Connect verb (`INTEGRATION_CONNECT_ACTION_ID`) at the
+`integrate.Integration#actions` parent, so every subtype's record page offers
+it, read "Reconnect" once its grant needs new consent; the server's
+`can_connect` decides whether it shows, and the consent re-attaches the same
+record when it names the bound account. Resume reads "Reconnect" on a
+disconnected record that still holds a healthy grant.
 
 Integration capabilities use native Hasura resources with
 `IntegrationWriteBackend`. Its creation factory prepares implementation defaults

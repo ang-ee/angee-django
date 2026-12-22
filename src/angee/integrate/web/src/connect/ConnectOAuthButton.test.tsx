@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import * as React from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 
-import { CONNECT_RECORD_FIELDS, ConnectOAuthButton, connectIntegrationAction, type OAuthConnectPayload } from "./ConnectOAuthButton";
+import { ConnectIntegrationAction, ConnectOAuthButton, type OAuthConnectPayload } from "./ConnectOAuthButton";
 
 const mocks = vi.hoisted(() => ({
   complete: vi.fn(), prompt: vi.fn(), success: vi.fn(), danger: vi.fn(), record: null as Record<string, unknown> | null,
@@ -108,18 +108,36 @@ test("keeps caller-owned labels and selection without a row", async () => {
 });
 
 
-test("the contributed Connect child connects its record's resource and returns to the record page", async () => {
+test("the record's Connect verb connects its own resource and returns to the record page", async () => {
   mocks.record = { id: "int_1", can_connect: true };
   mocks.complete.mockResolvedValue({ connect_integration: {
     attached: true, authorize_url: "", error: null, mode: "redirect", state: "", redirect_uri: "",
   } });
-  const child = connectIntegrationAction();
-  expect(child.requiredFields).toEqual([...CONNECT_RECORD_FIELDS]);
-  render(<>{child.content}</>);
+  render(<ConnectIntegrationAction />);
   fireEvent.click(screen.getByRole("button", { name: "Connect" }));
   await waitFor(() => expect(mocks.success).toHaveBeenCalledOnce());
   expect(mocks.complete).toHaveBeenCalledWith({
     resource: "vendor.Connection", id: "int_1",
     redirectUri: `${window.location.origin}/integrate/oauth/callback`, next: "/vendor/connections/int_1?tab=streams",
   });
+});
+
+test.each([
+  ["a connected row whose grant was refused", "CONNECTED"],
+  ["a disconnected row whose grant was refused", "DISCONNECTED"],
+])("offers Reconnect in place on %s, restarting consent for the same record", async (_case, lifecycle) => {
+  mocks.record = { id: "int_expired", lifecycle, can_connect: true, is_reconnect_required: true };
+  mocks.complete.mockResolvedValue({ connect_integration: {
+    attached: true, authorize_url: "", error: null, mode: "redirect", state: "", redirect_uri: "",
+  } });
+  render(<ConnectIntegrationAction />);
+  fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+  await waitFor(() => expect(mocks.success).toHaveBeenCalledOnce());
+  expect(mocks.complete).toHaveBeenCalledWith(expect.objectContaining({ resource: "vendor.Connection", id: "int_expired" }));
+});
+
+test("the record's Connect verb stays hidden while the server admits no consent", () => {
+  mocks.record = { id: "int_1", lifecycle: "DISCONNECTED", can_connect: false, is_reconnect_required: false };
+  render(<ConnectIntegrationAction />);
+  expect(screen.queryByRole("button")).toBeNull();
 });

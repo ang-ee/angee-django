@@ -8,6 +8,7 @@ import {
   Webhook,
 } from "lucide-react";
 
+import { CONNECT_RECORD_FIELDS, ConnectIntegrationAction } from "./connect/ConnectOAuthButton";
 import { credentialCreateForm } from "./connect/credential-form";
 import { HTTP_API_CONNECTION_MODEL, httpApiConnectionForm } from "./views/http-api-connection-form";
 import {
@@ -24,6 +25,7 @@ import {
 } from "./IntegrationStreams";
 import {
   DisconnectIntegrationAction,
+  INTEGRATION_CONNECT_ACTION_ID,
   INTEGRATION_DISCONNECT_ACTION_ID,
   INTEGRATION_MODEL,
   INTEGRATION_PAUSE_ACTION_ID,
@@ -112,11 +114,11 @@ const integrate = defineBaseAddon({
     "integrate.Credential": credentialCreateForm,
     [HTTP_API_CONNECTION_MODEL]: httpApiConnectionForm,
   },
-  // Saved-record streams and lifecycle verbs target the MTI parent, so every
-  // integration subtype's form inherits them. Connecting means a real
-  // handshake wherever an integration has credentials, and the addon that owns
-  // the vendor contributes that against its own model (`connectIntegrationAction()`
-  // for an OAuth registration).
+  // Saved-record streams, lifecycle verbs and OAuth Connect/Reconnect target the
+  // MTI parent, so every integration subtype's record inherits them. Connect
+  // shows only where the server's `can_connect` admits an OAuth registration; a
+  // vendor whose connection is another handshake (a pairing, a password) owns
+  // that verb at its own model.
   containers: {
     "integrate.RecordLink#statement-references": {
       "integrate.source": { content: StatementRecordLinkReference },
@@ -139,9 +141,12 @@ const integrate = defineBaseAddon({
       },
     },
     [`${INTEGRATION_MODEL}#actions`]: {
+      [INTEGRATION_CONNECT_ACTION_ID]: {
+        sequence: 10, requiredFields: [...CONNECT_RECORD_FIELDS], content: <ConnectIntegrationAction />,
+      },
       [INTEGRATION_PAUSE_ACTION_ID]: { sequence: 11, requiredFields: ["can_pause", "can_disconnect"], content: <PauseIntegrationAction /> },
       [INTEGRATION_RESUME_ACTION_ID]: {
-        sequence: 12, requiredFields: ["can_resume"], content: <ResumeIntegrationAction />,
+        sequence: 12, requiredFields: ["can_resume", "lifecycle"], content: <ResumeIntegrationAction />,
       },
     },
     [`${INTEGRATION_MODEL}#actions-menu`]: {
@@ -165,7 +170,6 @@ export {
   ConnectOAuthButton,
   type ConnectOAuthButtonProps,
   type ConnectStartPayload,
-  connectIntegrationAction,
   parseManualCode,
   type OAuthConnectPayload,
 } from "./connect/ConnectOAuthButton";
@@ -199,6 +203,7 @@ export {
 } from "./ConditionalMutationButton";
 export {
   DisconnectIntegrationAction,
+  INTEGRATION_CONNECT_ACTION_ID,
   INTEGRATION_CONNECTION_FIELDS,
   INTEGRATION_DISCONNECT_ACTION_ID,
   INTEGRATION_MODEL,

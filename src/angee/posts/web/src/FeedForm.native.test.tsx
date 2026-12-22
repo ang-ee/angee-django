@@ -4,14 +4,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
 import { testDataResource } from "@angee/metadata/testing";
 import { OperationDocumentsProvider, refineFieldsFromPaths } from "@angee/refine";
-import { CONNECT_RECORD_FIELDS } from "@angee/integrate";
+import integrate, { CONNECT_RECORD_FIELDS, INTEGRATION_CONNECT_ACTION_ID, INTEGRATION_MODEL } from "@angee/integrate";
 import { containerChildren } from "@angee/app/testing";
 import { AppRuntimeProvider, FORM_CONTAINERS, ModalsHost, ToastProvider, containersFromChildren, defaultWidgets } from "@angee/ui";
 import { createUiTestProviders } from "@angee/ui/testing";
 import { afterEach, expect, test, vi } from "vitest";
 
 import { feedForm } from "./FeedForm";
-import posts from "./index";
 
 const names = ["id", "display_name", "backend_class", "feed_backend_class", "external_id", "handle", "lifecycle", "runtime_status",
   "reply_hold", "config", "sync_stage", "last_sync_completed_at", "last_sync_items", "sync_progress", "sync_error",
@@ -77,8 +76,10 @@ function fixture({ replyHold = null, connectable = false, create = false, retire
   render(<Provider dataProvider={{ getOne, custom, update }}><RouterContextProvider router={router}>
     <OperationDocumentsProvider documents={REPAIR_DOCUMENTS}>
     <AppRuntimeProvider runtime={{ widgets: defaultWidgets,
-      containers: containersFromChildren(FORM_CONTAINERS, Object.fromEntries(Object.keys(posts.containers ?? {})
-        .map((address) => [address, Object.fromEntries(containerChildren(posts, address))]))),
+      // The feed inherits integrate's record Connect from the Integration parent's `#actions`.
+      containers: containersFromChildren(FORM_CONTAINERS, { "posts.Feed#actions": Object.fromEntries(
+        containerChildren(integrate, `${INTEGRATION_MODEL}#actions`).filter(([id]) => id === INTEGRATION_CONNECT_ACTION_ID),
+      ) }),
     }}><ModalsHost><ToastProvider>
       <feedForm.Component resource="posts.Feed" {...(create ? {} : { id: "feed" })} />
     </ToastProvider></ModalsHost></AppRuntimeProvider>

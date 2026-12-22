@@ -42,6 +42,8 @@ class OAuthProviderType(ImplBase):
     """The OIDC ``prompt`` value a mailbox or account connect adds, such as ``select_account``; none by default."""
     consent_prompt: ClassVar[str] = ""
     """The ``prompt`` value that asks again for consent, for a provider that issues a refresh token only then."""
+    scope_labels: ClassVar[Mapping[str, str]] = {}
+    """What each catalogue scope lets this connection do, named as a person grants it on the consent screen."""
 
     @classmethod
     def authorize_params(cls, flow: StateFlow, configured: Mapping[str, str], *, consent: bool) -> dict[str, str]:

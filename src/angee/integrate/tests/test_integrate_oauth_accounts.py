@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -13,9 +14,15 @@ from django.db import connection, transaction
 from rebac import PermissionDenied, actor_context, system_context
 
 from angee.base.testing.locks import submit, wait_for_lock
-from angee.graphql.testing.documents import graphql_request
+from angee.graphql import records as graphql_records
+from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
+from angee.graphql.testing.documents import execute_schema, graphql_request
+from angee.graphql.testing.documents import result_data as _data
+from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.iam import schema as iam_schema
 from angee.iam.testing import create_platform_admin, create_user
 from angee.integrate import connect
+from angee.integrate import schema as integrate_schema
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.oauth import flow, state
 from angee.integrate.oauth.errors import (
@@ -505,6 +512,8 @@ def test_a_grant_that_drops_a_served_integrations_scope_is_refused(monkeypatch) 
         _connect(client, bridge.owner, "account-one", scope="openid email")
 
     assert refused.value.code == SCOPE_NOT_GRANTED
+    # A preset without a label for the scope names the scope itself.
+    assert refused.value.public_message.endswith("connect again and allow it. Not granted: calendar.")
     first.credential.refresh_from_db()
     assert first.credential.granted_scopes == ["openid", "email", "calendar"]
 
@@ -730,3 +739,91 @@ def test_an_account_disconnect_waits_for_the_account_before_locking_its_credenti
                 cursor.execute("SET LOCAL lock_timeout = '3s'")
             Credential.objects.lock_with_served_integrations(connected.credential.pk)
         assert contender.result(timeout=10) is True
+
+
+def test_an_account_connect_asks_again_for_what_the_users_grants_already_serve(monkeypatch) -> None:
+    """Providers' Connect account renews every connection on the account, yet requires nothing of another account."""
+
+    monkeypatch.setattr(ConnectionAdapter, "oauth_scopes", ("mail",))
+    bridge, client = _bridge("renewal-scopes")
+    first = _connect(client, bridge.owner, "account-one", scope="openid email mail")
+    bridge.attach_credential(first.credential)
+    assert Credential.objects.scopes_to_renew(bridge.owner, client) == {"mail"}
+    assert Credential.objects.scopes_to_renew(create_user("renewal-outsider"), client) == set()
+
+    started = _start_account_connect(client, bridge.owner)
+    assert _authorize_params(started)["scope"] == ["openid email mail"]
+
+    # Asked for, never required: another account the person picks may leave it unticked.
+    second = _connect(client, bridge.owner, "account-two", scope="openid email", state_token=started.state)
+    assert second.credential.granted_scopes == ["openid", "email"]
+
+
+def _start_account_connect(client: OAuthClient, user: Any) -> SimpleNamespace:
+    """Start an account connect through the public ``connect_account_start`` mutation (Providers' Connect account)."""
+
+    schema = GraphQLSchemas([
+        SchemaAddon({"public": {key: tuple(module.schemas["public"].get(key, ())) for key in SCHEMA_PART_KEYS}})
+        for module in (graphql_records, iam_schema, integrate_schema)
+    ]).build("public")
+    started = _data(execute_schema(schema, """
+        mutation Start($id: ID!) {
+          connect_account_start(id: $id, redirect_uri: "https://app.example/integrate/oauth/callback") {
+            authorize_url state error_code
+          }
+        }
+    """, {"id": str(client.sqid)}, user=user, session=True))["connect_account_start"]
+    assert started["error_code"] is None
+    return SimpleNamespace(authorize_url=started["authorize_url"], state=started["state"])
+
+
+def _remembering_google(started: Any) -> OidcProvider:
+    """A Google that remembers the app's consent: it issues a refresh token only when asked for consent again."""
+
+    asked = "consent" in _authorize_params(started).get("prompt", [""])[0].split()
+    token = {"access_token": "renewed", "expires_in": 3600, "scope": "openid email profile"}
+    if asked:
+        token["refresh_token"] = "renewed-refresh"
+    return OidcProvider(
+        issuer="https://accounts.google.com", client_id="google-client", token=token,
+        userinfo={"sub": "google-subject", "email": "subject@example.com"},
+    )
+
+
+def test_renewing_an_expired_or_revoked_grant_asks_for_consent_and_heals_it() -> None:
+    """After ``invalid_grant`` the renewal asks for consent, so the provider issues a refresh token again."""
+
+    user = create_user("expired-grant-renewal")
+    with system_context(reason="fixtures.load"):
+        client = OAuthClient.objects.create(
+            slug="google", provider_type="google", display_name="Google", client_id="google-client",
+            client_secret="fake", authorize_params={"access_type": "offline", "include_granted_scopes": "true"},
+        )
+    request = graphql_request(user, session=True)
+    first = flow.start(request, client, REDIRECT, user_id=str(user.pk), flow=state.StateFlow.CONNECT, consent=True)
+    with mock_transport(_remembering_google(first)):
+        connected = connect.complete_account_connect(
+            client, code="code", state_token=first.state, redirect_uri=REDIRECT,
+        )
+    credential = connected.credential
+    with system_context(reason="fixtures.load"):
+        Credential.objects.filter(pk=credential.pk).update(last_refresh_status="failed")
+
+    # A renewal that skipped consent brings no refresh token, and the refused one is never carried forward.
+    skipped = flow.start(request, client, REDIRECT, user_id=str(user.pk), flow=state.StateFlow.CONNECT)
+    with mock_transport(_remembering_google(skipped)), pytest.raises(ConsentRequired):
+        connect.complete_account_connect(client, code="code", state_token=skipped.state, redirect_uri=REDIRECT)
+    credential.refresh_from_db()
+    assert credential.last_refresh_status == "failed"
+
+    # Connect account asks for consent up front, so one round trip heals the grant.
+    renewal = _start_account_connect(client, user)
+    assert _authorize_params(renewal)["prompt"] == ["select_account consent"]
+    with mock_transport(_remembering_google(renewal)):
+        healed = connect.complete_account_connect(
+            client, code="code", state_token=renewal.state, redirect_uri=REDIRECT,
+        )
+    assert healed.credential.pk == credential.pk
+    assert healed.credential.reveal()["refresh_token"] == "renewed-refresh"
+    assert not healed.credential.is_reconnect_required
+    assert not Credential.objects.consent_lapsed(user, client)

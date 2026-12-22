@@ -1,5 +1,5 @@
 import type { Row } from "@angee/metadata";
-import { optionToken } from "@angee/ui";
+import { optionToken, useRecordChromeContext } from "@angee/ui";
 import * as React from "react";
 
 import {
@@ -15,6 +15,7 @@ import { useIntegrateT } from "./i18n";
  */
 export const INTEGRATION_MODEL = "integrate.Integration";
 
+export const INTEGRATION_CONNECT_ACTION_ID = "integrate.connection.connect";
 export const INTEGRATION_RETRY_DISCOVERY_ACTION_ID = "integrate.connection.retryDiscovery";
 export const INTEGRATION_TEST_CONNECTION_ACTION_ID = "integrate.connection.test";
 export const INTEGRATION_PAUSE_ACTION_ID = "integrate.lifecycle.pause";
@@ -83,13 +84,18 @@ export function PauseIntegrationAction(): React.ReactElement {
   );
 }
 
-/** Resume a paused — or credentialed but disconnected — integration. */
+/**
+ * Resume a paused integration, or reconnect a disconnected one on the grant it
+ * still holds: the same verb, read as the person sees the row.
+ */
 export function ResumeIntegrationAction(): React.ReactElement {
   const t = useIntegrateT();
+  const { record } = useRecordChromeContext();
+  const disconnected = record != null && integrationLifecycle(record) === "disconnected";
   return (
     <ConditionalMutationButton
       field="mark_integration_connected"
-      label={t("lifecycle.resume")}
+      label={t(disconnected ? "lifecycle.reconnect" : "lifecycle.resume")}
       when={({ record }) => record.can_resume === true}
       variant="primary"
     />

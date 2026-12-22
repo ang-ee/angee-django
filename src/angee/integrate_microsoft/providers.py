@@ -36,6 +36,13 @@ class MicrosoftType(OAuthProviderType):
     icon = "microsoft"
     connect_prompt = "select_account"
     imap_access = ImapAccess(host="outlook.office365.com", scopes=(OUTLOOK_IMAP,))
+    scope_labels = {
+        "openid": "Microsoft sign-in",
+        "email": "your Microsoft email address",
+        "profile": "your Microsoft profile",
+        "offline_access": "staying connected (offline access)",
+        OUTLOOK_IMAP: "Outlook mail access (read mail over IMAP)",
+    }
 
     defaults = {
         "discovery_url": f"{CONSUMERS}/v2.0/.well-known/openid-configuration",

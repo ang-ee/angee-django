@@ -10,6 +10,32 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[An expired or revoked OAuth grant waits for reconnect instead of failing every cycle](src/angee/integrate/README.md).**
+  A refresh refusal `is_transient_failure` does not admit (`invalid_grant`) was
+  already recorded as `last_refresh_status="failed"`, yet `Credential.ensure_fresh`
+  exchanged the dead grant on every use and every bridge kept syncing and logging
+  per-stream tracebacks. Now the lazy refresh leaves a credential that
+  `is_reconnect_required` alone (one refusal, one log line), and `Bridge._queue_sync`
+  admits no sync that needs it: the interval advances quietly and a requested sync
+  is refused with "Reconnect this account before syncing." New consent heals the
+  credential and the next interval syncs; `refresh_now` still retries on request.
+  Renewing such a grant asks the provider for consent up front
+  (`CredentialManager.consent_lapsed`), and a reconnect carries nothing forward
+  from the refused grant, so a provider that skips its consent screen and issues
+  no refresh token restarts the connect with consent instead of storing a dead
+  one. An account connect asks again for the scopes the user's grants at that
+  client serve (`CredentialManager.scopes_to_renew`) without requiring them of
+  another account, and a `scope_not_granted` refusal names the missing access
+  from the provider preset's new `OAuthProviderType.scope_labels`
+  (`OAuthClient.scope_label`; Google and Microsoft label theirs) through
+  `OAuthFlowError.detail`. Account-connect refusals are logged once by code.
+  The record Connect/Reconnect verb is contributed once at
+  `integrate.Integration#actions` (`INTEGRATION_CONNECT_ACTION_ID`), so every
+  OAuth subtype's record, a Google Calendar source or an IMAP channel included,
+  offers Reconnect in place; `connectIntegrationAction()` and the posts and
+  Notion copies of it are removed. Resume reads "Reconnect" on a disconnected
+  record. No migration.
+
 - **A create-only implementation selector holds on every model.**
   `ImplClassField(create_only=True)` owns its rule
   (`ImplClassField.refuses_change`, enforced by its `pre_save`): a save writing

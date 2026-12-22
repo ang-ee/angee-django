@@ -70,17 +70,21 @@ class OAuthFlowError(IntegrationError):
         message: str | None = None,
         *,
         body: Any = None,
+        detail: str = "",
     ) -> None:
+        """Keep ``detail``: a sentence the raiser composed from facts it owns, never from a provider payload."""
+
         self.code = code
         self.http_status = http_status
         self.body = body
+        self.detail = detail
         super().__init__(message or code, transient=is_transient_status(http_status))
 
     @property
     def public_message(self) -> str:
-        """Return framework-owned text safe for callers to show to users (:func:`public_message`)."""
+        """Return the code's framework-owned text (:func:`public_message`), followed by the raiser's ``detail``."""
 
-        return public_message(self.code)
+        return " ".join(filter(None, (public_message(self.code), self.detail)))
 
 
 class ConsentRequired(OAuthFlowError):

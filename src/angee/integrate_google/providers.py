@@ -26,6 +26,18 @@ class GoogleType(OAuthProviderType):
     connect_prompt = "select_account"
     consent_prompt = "consent"
     imap_access = ImapAccess(host="imap.gmail.com", scopes=(GMAIL,))
+    scope_labels = {
+        "openid": "Google sign-in",
+        "email": "your Google email address",
+        "profile": "your Google profile",
+        GMAIL: "Gmail access (read and send mail)",
+        "https://www.googleapis.com/auth/calendar.readonly": "Google Calendar access (view calendars)",
+        "https://www.googleapis.com/auth/calendar.events": "Google Calendar access (view and edit events)",
+        "https://www.googleapis.com/auth/drive.readonly": "Google Drive access (view files)",
+        "https://www.googleapis.com/auth/drive.file": "Google Drive access (files this app uses)",
+        "https://www.googleapis.com/auth/youtube.force-ssl": "YouTube access (manage your account)",
+        "https://www.googleapis.com/auth/cloud-platform": "Google Cloud access",
+    }
 
     @classmethod
     def issuers(cls, issuer: str) -> tuple[str, ...]:

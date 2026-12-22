@@ -1410,3 +1410,39 @@ def test_bridge_inventory_overflow(bridge_inventory):
 
 def test_integrate_owns_its_periodic_celery_schedule(settings):
     assert settings.CELERY_BEAT_SCHEDULE["integrate.sync_due_bridges"]["task"] == "integrate.sync_due_bridges"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_grant_that_needs_reconnecting_waits_for_consent_then_syncs_again(capture_tasks):
+    """A refused grant stops its syncs quietly; new consent writes fresh material and the next interval syncs."""
+
+    now = timezone.now()
+    Credential = apps.get_model("integrate", "Credential")
+    with system_context(reason="fixtures.load"):
+        bridge = make_integration(
+            "reconnect-gate", model=SchedulerBridge, kind="oauth", poll_interval=60,
+            material={"access_token": "fake", "refresh_token": "fake-refresh"},
+            next_sync_at=now - timedelta(seconds=1),
+        )
+        credential = bridge.credential
+        Credential.objects.filter(pk=credential.pk).update(last_refresh_status="failed")
+
+    for minute in range(3):
+        tick = now + timedelta(minutes=minute)
+        assert enqueue_due_bridges(now=tick) == {"enqueued": 0, "skipped": 1}
+        bridge.refresh_from_db()
+        assert bridge.next_sync_at == tick + timedelta(seconds=60)
+        assert bridge.sync_stage == Bridge.SyncStage.IDLE and not bridge.sync_error
+        assert bridge.runtime_status == IntegrationRuntimeStatus.OK
+    assert capture_tasks == []
+    with system_context(reason="fixtures.load"), pytest.raises(IntegrationError, match="Reconnect this account"):
+        bridge.request_sync(now=now)
+
+    with system_context(reason="fixtures.load"):
+        Credential.objects.upsert_for_user(
+            credential.user, credential.oauth_client, "oauth",
+            {"access_token": "fresh", "refresh_token": "fresh-refresh", "expires_in": 3600},
+            external_account=credential.external_account,
+        )
+    assert enqueue_due_bridges(now=now + timedelta(minutes=3)) == {"enqueued": 1, "skipped": 0}
+    assert capture_tasks[-1][1]["kwargs"]["pk"] == bridge.pk

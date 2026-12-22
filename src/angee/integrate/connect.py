@@ -58,7 +58,9 @@ def connect_integration_target(
     flow, whose scopes keep what its grant already holds. ``oauth_client`` must
     serve the capability (``Integration.served_by``, the predicate its projection
     and ``Integration.require_connect`` read): another is refused
-    ``oauth_client_not_connectable``, never started asking for no scope. An integration not
+    ``oauth_client_not_connectable``, never started asking for no scope. A flow
+    renewing a grant that needs new consent (``CredentialManager.consent_lapsed``)
+    asks the provider for consent. An integration not
     yet connected as an account always starts the flow. None means attachment
     completed. OAuthStart is the existing native browser flow contract;
     transports own authentication/exposure and result projection.
@@ -71,6 +73,7 @@ def connect_integration_target(
         raise OAuthFlowError(OAUTH_CLIENT_NOT_CONNECTABLE, 409)
     account = integration.bound_account(oauth_client.pk)
     granted: tuple[str, ...] = ()
+    consent = False
     if account is not None:
         credential_model = cast("type[CredentialModel]", apps.get_model("integrate", "Credential"))
         credential = credential_model.objects.live_oauth_for_user(
@@ -83,6 +86,8 @@ def connect_integration_target(
         with system_context(reason="integrate.oauth.connect.granted_scopes"):
             bound_credential = account.credential
         granted = () if bound_credential is None else tuple(bound_credential.granted_scopes or ())
+        # A refused grant asks for consent up front, or the provider skips it and issues no refresh token.
+        consent = credential_model.objects.consent_lapsed(user, oauth_client, external_account=account)
     if not redirect_uri:
         raise OAuthFlowError(REDIRECT_URI_REQUIRED, 400, "OAuth redirect URI is required.")
     return flow.start(
@@ -96,6 +101,7 @@ def connect_integration_target(
         oauth_scopes=oauth_scopes,
         granted_scopes=granted,
         login_hint="" if account is None else account.email,
+        consent=consent,
     )
 
 
