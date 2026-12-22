@@ -595,6 +595,9 @@ importers:
       '@angee/refine':
         specifier: workspace:*
         version: link:../../../../packages/refine
+      '@angee/storage':
+        specifier: workspace:*
+        version: link:../../storage/web
       '@angee/ui':
         specifier: workspace:*
         version: link:../../../../packages/ui

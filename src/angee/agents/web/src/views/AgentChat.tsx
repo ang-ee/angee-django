@@ -373,7 +373,8 @@ function NewConversationAction({ sessions }: { sessions: AcpSessionNavigation })
 /** Native id scopes survive session replacement and message-id reconciliation. */
 const TranscriptLayout = React.createContext<"bubbles" | "conversation">("bubbles");
 
-function Transcript({ layout }: { layout: "bubbles" | "conversation" }): React.ReactElement {
+/** The runtime's messages, shared by live chat and recorded conversations. */
+export function Transcript({ layout }: { layout: "bubbles" | "conversation" }): React.ReactElement {
   const ids = unstable_useThreadMessageIds();
   return <TranscriptLayout.Provider value={layout}>{ids.map((id) => <ThreadPrimitive.Unstable_MessageById key={id} messageId={id}
     components={{ UserMessage, AssistantMessage }} />)}</TranscriptLayout.Provider>;
