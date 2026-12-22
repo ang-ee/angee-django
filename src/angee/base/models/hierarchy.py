@@ -14,8 +14,7 @@ from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import IntegrityError, NotSupportedError, connection, models, router, transaction
 from django.db.models import Case, F, Value, When
 from django.db.models.functions import Cast, Concat, Substr
-from rebac import PermissionDenied
-from rebac.actors import is_sudo
+from rebac import PermissionDenied, is_sudo
 from rebac.managers import RebacQuerySet
 
 from angee.base.fields.ordering import FractionalRankField
