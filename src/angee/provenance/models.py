@@ -153,6 +153,8 @@ class Changeset(Composable, RecordRefMixin, SqidMixin, RebacMixin, concrete=True
 
     sqid_prefix = "cst_"
     merge_policy: ClassVar[MergePolicy] = MergePolicy.KEEP
+    # What a keyed write created is history, like ``origin``: a merge leaves it naming the merged record.
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = {"created_row": MergePolicy.KEEP}
     objects = ChangesetManager()
     _angee_base = AngeeUnscopedManager()
 

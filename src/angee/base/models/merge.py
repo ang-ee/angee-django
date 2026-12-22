@@ -145,6 +145,18 @@ class MergeableMixin(AngeeModel):
             raise type(self).DoesNotExist("The merge survivor no longer exists.")
         return type(self)._base_manager.get(pk=pk)
 
+    def successor(self) -> Self:
+        """The record that now stands for this one: its survivor when merging moved its references, else itself.
+
+        A merge that moves references makes one identity of its records, so a
+        pointer kept as history (what a keyed write created) answers as the
+        survivor. A record whose merge leaves references in place (a source copy)
+        keeps its own identity and answers as itself. As with :meth:`canonical`,
+        the caller gates what it then reads.
+        """
+
+        return self.canonical() if self.merge_moves_references else self
+
     @classmethod
     def canonical_ids(cls, ids: Iterable[Any]) -> dict[Any, Any]:
         """Resolve existing identities in batches, without loading record bodies.
@@ -266,6 +278,23 @@ class MergeableMixin(AngeeModel):
         system producers; user entrypoints use :meth:`merge`.
         """
 
+        return self._system_fold(merged, unite=False, **options)
+
+    def unite(self, merged: Self) -> Self:
+        """Fold ``merged``, the row a ``UNITE`` reference move paired with this one, as system work.
+
+        The pair shares every value of a unique set but the moved reference: one
+        record on each side of the merge it follows (one key in two owners'
+        trees). The fold is this model's own, with :meth:`validate_unite` in place
+        of :meth:`validate_merge`, so its contracts settle what pointed at
+        ``merged``.
+        """
+
+        return self._system_fold([merged], unite=True)
+
+    def _system_fold(self, merged: Sequence[Self], *, unite: bool, **options: Any) -> Self:
+        """Lock and fold ``merged`` into this record inside the caller's system boundary."""
+
         if not is_sudo():
             raise PermissionDenied("A system fold requires a system boundary.")
         if not merged or len(merged) > MERGE_LIMIT:
@@ -286,18 +315,21 @@ class MergeableMixin(AngeeModel):
             survivor = locked[self.pk]
             duplicates = [locked[pk] for pk in ids]
 
-            survivor._fold(duplicates, join=True, **options)
+            survivor._fold(duplicates, join=True, unite=unite, **options)
         self.refresh_from_db()
         return self
 
-    def _fold(self, merged: Sequence[Self], *, join: bool, **options: Any) -> None:
+    def _fold(self, merged: Sequence[Self], *, join: bool, unite: bool = False, **options: Any) -> None:
         """Fold already locked rows through this model's guards, carry and retirement."""
 
         survivor = self
         model = type(survivor)
         with ExitStack() as contexts:
             pre_merge.send(sender=model, survivor=survivor, join=join, contexts=contexts)
-            self.validate_merge(merged)
+            if unite:
+                self.validate_unite(merged)
+            else:
+                self.validate_merge(merged)
             self.merge_fields(merged, **options)
             moving = model.moved_references()
             with system_context(reason=MERGE_REASON), _maintaining():
@@ -326,15 +358,18 @@ class MergeableMixin(AngeeModel):
         """Return the references a fold of this model re-points at the survivor.
 
         The one list the fold moves and the history contract checks
-        (``angee.E053``): every ``MOVE`` reference, unless the model keeps
-        references on the retired record (:attr:`merge_moves_references`).
+        (``angee.E053``): every ``MOVE`` and ``UNITE`` reference, unless the
+        model keeps references on the retired record (:attr:`merge_moves_references`).
         """
 
         if not cls.merge_moves_references:
             return ()
         # Owners can re-project a moved fact; generic moves handle references still pointing at the retired record.
         return tuple(sorted(
-            (reference for reference in references(cast(Any, cls)) if reference.policy == MergePolicy.MOVE),
+            (
+                reference for reference in references(cast(Any, cls))
+                if reference.policy in (MergePolicy.MOVE, MergePolicy.UNITE)
+            ),
             key=lambda reference: (reference.merge_contract is None, reference.model._meta.label, reference.name),
         ))
 
@@ -348,7 +383,51 @@ class MergeableMixin(AngeeModel):
     def lock_for_merge(self) -> None:
         """Acquire domain locks that must precede the core record locks."""
 
+    @classmethod
+    def move_refusals(cls, reference: Reference) -> dict[str, str]:
+        """Why this model's merges cannot move ``reference``, by the column it names.
+
+        The reference's own write rules under the merge's reason
+        (:meth:`Reference.move_refusals`), and for a ``UNITE``, what needs both
+        sides: the pointing model folds its pairs (it is mergeable), and a pair's
+        retired row, which stays on the merged record, keeps a record this merge
+        keeps. ``angee.E061`` asks it for every moved reference.
+        """
+
+        refusals = reference.move_refusals(MERGE_REASON)
+        if reference.policy != MergePolicy.UNITE:
+            return refusals
+        pointing = reference.model
+        if not issubclass(pointing, MergeableMixin):
+            return dict.fromkeys(reference.columns, "A UNITE move folds pairs: the model is mergeable.")
+        if pointing.keeps_merged() and not cls.keeps_merged():
+            return dict.fromkeys(
+                reference.columns, "A UNITE pair's retired row stays with the merged record, which this merge drops.",
+            )
+        return refusals
+
+    @classmethod
+    def keeps_merged(cls) -> bool:
+        """Whether every merged record of this model stays, retired, rather than being deleted (:meth:`retains`)."""
+
+        return cls.retains_merged or issubclass(cls, TrashMixin)
+
     def validate_merge(self, merged: Sequence[Self]) -> None:
+        """Refuse a merge: every fold's refusals (:meth:`validate_fold`) and the model's own, added by overrides."""
+
+        self.validate_fold(merged)
+
+    def validate_unite(self, merged: Sequence[Self]) -> None:
+        """Refuse a fold a ``UNITE`` move pairs (:meth:`unite`); by default, as a merge (:meth:`validate_merge`).
+
+        A model whose merge refuses what a pair may be (two owners' rows, rows
+        its rule keeps) overrides this with the refusals a pair still meets,
+        calling :meth:`validate_fold`.
+        """
+
+        self.validate_merge(merged)
+
+    def validate_fold(self, merged: Sequence[Self]) -> None:
         """Read canonical, reference and addon refusals without mutating records."""
 
         if any(

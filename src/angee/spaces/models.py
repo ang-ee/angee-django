@@ -144,7 +144,8 @@ class Membership(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
         "merge",
     )
     binding_fields = ("group_id", "party_id")
-    binding_move_reasons = ("merge", "changeset.revert")
+    # A party merge moves its memberships; groups never merge.
+    binding_move_reasons = {"group_id": ("changeset.revert",), "party_id": ("merge", "changeset.revert")}
 
     sqid_prefix = "mbr_"
 

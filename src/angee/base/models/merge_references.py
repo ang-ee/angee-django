@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from functools import cache
 from itertools import chain
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
@@ -28,8 +28,11 @@ from rebac.resources import model_resource_type
 from angee.base.lineage import concrete_lineage
 from angee.base.models.append_only import AppendOnlyModel
 from angee.base.models.audit import AuditMixin
+from angee.base.models.hierarchy import HierarchyMixin
 from angee.base.models.persistence import PersistenceMixin
+from angee.base.models.rules import PersistenceRulesMixin
 from angee.base.models.timestamps import auto_now_stamps
+from angee.base.querysets import ClosedUpdateQuerySet
 from angee.base.refs import generic_pointer_model, generic_pointer_target
 
 
@@ -39,6 +42,13 @@ class MergePolicy(StrEnum):
     MOVE = "move"
     KEEP = "keep"
     BLOCK = "block"
+    UNITE = "unite"
+    """Move the rows, folding each into the row the kept record already holds with the same other values.
+
+    For a reference inside a unique set (an owner's key): the two sides' rows
+    of one key become one record through the pointing model's own merge, and
+    the rest move (:meth:`Reference.unite`). The model is mergeable.
+    """
 
 
 def unique_field_sets(model: type[models.Model]) -> Iterator[tuple[tuple[str, ...], Q]]:
@@ -65,11 +75,22 @@ class MergeContractMixin(models.Model):
     ``merge_identity`` set drops the merged record's copy as the same fact,
     asking :meth:`merge_collapse` first when the two differ beyond it; any other
     unique collision refuses the merge. ``merge_contract`` replaces the whole move
-    for a model that retains collisions instead (statements). A hook returns
-    ``NotImplemented`` for a reference the default mover should handle.
+    for a model that retains collisions instead (statements). A hook that takes
+    every reference returns ``NotImplemented`` for one the default mover should
+    handle.
     """
 
     merge_contract: ClassVar[Callable[..., Any] | None] = None
+
+    merge_contract_references: ClassVar[frozenset[str] | None] = None
+    """The references, by name, whose moves ``merge_contract`` owns; ``None``: it is offered every one.
+
+    Only a named reference reaches the contract, which must move it (through
+    its owner, or :meth:`Reference.reassign` when the default move is right)
+    rather than return ``NotImplemented``, so ``angee.E061`` leaves it to the
+    contract. With ``None`` every reference is offered, any may be handed back,
+    and E061 checks them all.
+    """
 
     merge_identity: ClassVar[tuple[tuple[str, ...], ...]] = ()
     """Unique field sets whose equal rows state one fact."""
@@ -82,7 +103,7 @@ class MergeContractMixin(models.Model):
     ``merge_policies`` entry (``MOVE`` when undeclared). An undeclared column
     is history a merge leaves on the retired principal (a changeset's actor).
     Declarations merge along the MRO (:meth:`declared_merge_subject_fields`); a
-    name that is no text column fails ``angee.E060``.
+    name that is no text column fails ``angee.E063``.
     """
 
     merge_policies: ClassVar[Mapping[str, Any]] = {}
@@ -169,7 +190,22 @@ class MergeContractMixin(models.Model):
                         f"{cls._meta.label}.merge_subject_fields names {name!r}, which is no text column.",
                         hint="Name the column storing the principal's subject reference.",
                         obj=cls,
-                        id="angee.E060",
+                        id="angee.E063",
+                    )
+                )
+        for name in sorted(cls.merge_contract_references or ()):
+            try:
+                named = cls._meta.get_field(name).is_relation and cls.merge_contract is not None
+            except FieldDoesNotExist:
+                named = False
+            if not named:
+                errors.append(
+                    checks.Error(
+                        f"{cls._meta.label}.merge_contract_references names {name!r}, which is no reference field "
+                        "of the model, or the model declares no merge_contract.",
+                        hint="Name the model's reference fields its merge_contract moves, or declare that contract.",
+                        obj=cls,
+                        id="angee.E064",
                     )
                 )
         return errors
@@ -294,10 +330,19 @@ class Reference:
 
     @property
     def merge_contract(self) -> Callable[..., Any] | None:
-        """Return the pointing model's owner callback, if declared."""
+        """Return the pointing model's owner callback for this reference, if it is offered it."""
         if issubclass(self.model, MergeContractMixin):
-            return self.model.merge_contract
+            names = self.model.merge_contract_references
+            if names is None or self.name in names:
+                return self.model.merge_contract
         return None
+
+    @property
+    def contract_owned(self) -> bool:
+        """Whether the pointing model's ``merge_contract`` owns this reference's move by name."""
+        return issubclass(self.model, MergeContractMixin) and self.name in (
+            self.model.merge_contract_references or ()
+        )
 
     def move(self, rows: models.QuerySet[Any], *, survivor: models.Model) -> None:
         """Re-point ``rows`` to ``survivor``, dropping copies of identity rows it already holds.
@@ -311,8 +356,123 @@ class Reference:
         if not self.holds(survivor):
             raise ValidationError(f"The record that is kept cannot hold {self.label}.")
         merge_contract = self.merge_contract
-        if merge_contract is not None and merge_contract(self, rows, survivor=survivor) is not NotImplemented:
-            return
+        if merge_contract is not None:
+            if merge_contract(self, rows, survivor=survivor) is not NotImplemented:
+                return
+            if self.contract_owned:
+                raise TypeError(
+                    f"{self.model._meta.label}.merge_contract owns {self.name!r} by name and cannot hand it back; "
+                    "call reference.reassign() for the default move."
+                )
+        if self.policy == MergePolicy.UNITE:
+            self.unite(rows, survivor=survivor)
+        else:
+            self.reassign(rows, survivor=survivor)
+
+    def unite_set(self) -> tuple[tuple[str, ...], Q] | None:
+        """The one unique field set a ``UNITE`` move pairs on: this reference's columns and others; else ``None``."""
+
+        sets = [
+            (fields, condition) for fields, condition in unique_field_sets(self.model)
+            if set(self.columns) < set(fields)
+        ]
+        return sets[0] if len(sets) == 1 else None
+
+    def unite(self, rows: models.QuerySet[Any], *, survivor: models.Model) -> None:
+        """Move ``rows`` to ``survivor``, folding each into the row it collides with there (``UNITE``).
+
+        A row equal to one ``survivor`` holds on every other column of the
+        :meth:`unite_set` pairs with that row's canonical record (a retired one,
+        which keeps its values, stands for the record it merged into) and folds
+        into it through the model's own merge (:meth:`MergeableMixin.unite`), so
+        the model's contracts settle what pointed at it; a colliding row already
+        retired (a redirect) stays with the merged record. Every other row moves
+        (:meth:`reassign`). Both sides' domain locks (``lock_merge_records``) come
+        first.
+
+        In a tree scoped by this reference the move is the hierarchy's own
+        (:meth:`HierarchyMixin.unite_branches`), and pairs fold children first, so
+        a folding row holds only retired children, which the ``parent`` contract
+        leaves on its side. The kept tree's place for a shared key stands; the
+        hierarchy refuses a cycle or a parent of the other side.
+        """
+
+        found = self.unite_set()
+        if found is None:
+            raise ValidationError(f"{self.label} name no unique set to unite on.")
+        fields, condition = found
+        model = cast(Any, self.model)
+        others = [model._meta.get_field(name).attname for name in fields if name not in self.columns]
+        held = model._base_manager.filter(**self.lookup(survivor)).filter(condition)
+        model.lock_merge_records([*held.order_by("pk"), *rows.order_by("pk")])
+        slots = {tuple(values[1:]): values[0] for values in held.values_list("pk", *others)}
+        colliding = {
+            values[0]: (slots[key], values[1])
+            for values in rows.filter(condition).values_list("pk", "merged_into_id", *others)
+            if (key := tuple(values[2:])) in slots
+        }
+        canonical = model.canonical_ids({slot for slot, _retired in colliding.values()})
+        partners = {pk: canonical[slot] for pk, (slot, retired) in colliding.items() if retired is None}
+        survivors = model._base_manager.in_bulk(set(partners.values()))
+        tree = issubclass(model, HierarchyMixin) and set(self.columns) <= set(model.hierarchy_scope_fields)
+        if tree:
+            model.unite_branches(
+                rows, staying=set(colliding), partners={pk: survivors[slot] for pk, slot in partners.items()},
+                **dict.fromkeys(self.columns, survivor),
+            )
+        else:
+            self.reassign(rows.exclude(pk__in=list(colliding)), survivor=survivor)
+        order = ("-path", "pk") if tree else ("pk",)
+        for row in model._base_manager.filter(pk__in=list(partners)).order_by(*order):
+            survivors[partners[row.pk]].unite(row)
+
+    def move_refusals(self, reason: str) -> dict[str, str]:
+        """Why this reference's move under ``reason`` is refused, by the column it names.
+
+        A ``UNITE`` move needs one unique set holding its columns
+        (:meth:`unite_set`); where it re-scopes a tree, the hierarchy's
+        transplant writes the columns. Any other move is :meth:`reassign`'s
+        update: the pointing collection's closed-edit owner answers for its whole
+        field set, its columns and ``auto_now`` stamps
+        (``validate_collection_update``), and a tree's scope and parent move only
+        through the hierarchy. Then the model's write rules answer for each column
+        (:meth:`PersistenceRulesMixin.update_refusal`); a row-value validator is
+        not asked. The merging model adds what needs both sides
+        (:meth:`MergeableMixin.move_refusals`), which ``angee.E061`` asks for
+        every reference a merge moves.
+        """
+
+        model = self.model
+        tree_owned = (
+            {"parent", *model.hierarchy_scope_fields} if issubclass(model, HierarchyMixin) else set()
+        )
+        if self.policy == MergePolicy.UNITE and self.unite_set() is None:
+            return dict.fromkeys(self.columns, "A UNITE move needs one unique set holding its columns.")
+        if self.policy == MergePolicy.UNITE and set(self.columns) <= tree_owned - {"parent"}:
+            tree_owned = set()
+        else:
+            rows = model._base_manager.none()
+            if isinstance(rows, ClosedUpdateQuerySet):
+                try:
+                    rows.validate_collection_update(
+                        (*self.columns, *auto_now_stamps(model, timezone.now())), operation="update",
+                    )
+                except ValidationError as error:
+                    return dict.fromkeys(self.columns, " ".join(error.messages))
+        refusals: dict[str, str] = {
+            name: "A tree's scope and parent move only through the hierarchy."
+            for name in self.columns if name in tree_owned
+        }
+        if issubclass(model, PersistenceRulesMixin):
+            for name in self.columns:
+                field = cast("models.Field[Any, Any]", model._meta.get_field(name))
+                if name not in refusals and (refusal := model.update_refusal(field.attname, reason)) is not None:
+                    refusals[name] = refusal
+        return refusals
+
+    def reassign(self, rows: models.QuerySet[Any], *, survivor: models.Model) -> None:
+        """The default move: re-point ``rows`` to ``survivor`` through the model's guarded collection update."""
+
         target = self.lookup(survivor)
         held = self.model._base_manager.filter(**target)
         identity = _merge_identity(self.model)

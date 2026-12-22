@@ -127,8 +127,14 @@ class EvidenceReference(BaseModel):
     def of(cls, record: models.Model, *, pointer: str = "") -> Self:
         """Name a saved record by the model its generic pointers resolve to and its public id."""
 
-        pointer_model = generic_pointer_model(type(record))
-        return cls(model=pointer_model._meta.label, id=public_id_for(pointer_model, record.pk), pointer=pointer)
+        return cls.of_pk(type(record), record.pk, pointer=pointer)
+
+    @classmethod
+    def of_pk(cls, model: type[models.Model], pk: Any, *, pointer: str = "") -> Self:
+        """Name the record of ``model`` with primary key ``pk`` as :meth:`of` does, without loading it."""
+
+        pointer_model = generic_pointer_model(model)
+        return cls(model=pointer_model._meta.label, id=public_id_for(pointer_model, pk), pointer=pointer)
 
     @property
     def named_record(self) -> tuple[str, str]:

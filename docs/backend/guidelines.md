@@ -1438,7 +1438,7 @@ hooks; pointing rows declare `MergePolicy` (an edge's `merge_policy`, a key's
 entry in `merge_policies` where its `on_delete` implies the wrong one) and their
 collision contract. A text column storing a principal's REBAC subject reference
 (a statement's `asserted_by`) is a reference when its model names it in
-`merge_subject_fields` (checked by `angee.E060`); an undeclared one (a
+`merge_subject_fields` (checked by `angee.E063`); an undeclared one (a
 changeset's actor) is history left on the retired principal. Like every
 reference, a declared column also retains the principal it names. A model whose
 records hold grants as subjects moves them in `move_merged_grants` (an account,
@@ -1447,7 +1447,33 @@ lifecycle claims). A merge of records whose model keeps no history (an account)
 cannot be reverted: `Changeset.revert` refuses it rather than leave the merged
 records retired. `Changeset.revert` undoes a merge by replaying history, so
 every model a revertible merge moves (`moved_references()`) keeps history,
-which `angee.E053` checks; a derived or high-volume row is `KEEP` instead, and
+which `angee.E053` checks. The default
+mover (`Reference.reassign`) is a guarded collection update under the merge's
+`"merge"` reason, and every owner of a moved column decides whether it admits
+that write. A row that follows the record (a file's owner) admits `"merge"` for
+its column in `binding_move_reasons` (per binding attname),
+`immutable_write_reasons`, or, on a `system_written` model, its
+`system_write_reasons`; a row whose owner must make the move (a session past its
+closed collection) names the reference in `merge_contract_references` and moves
+it in `merge_contract`, by its own write or `reference.reassign`; a receipt (who
+asked, who decided, who wrote) is `KEEP`; and a column whose owner's invariants
+no merge re-runs (a round's facilitator) is `BLOCK`. A column inside a unique
+set whose rows of one key on both sides are one record (an owner's key in a
+taxonomy) is `UNITE`: `Reference.unite` folds each merged-side row into the
+kept side's row of the same other values (or the record a retired one merged
+into) through the pointing model's own merge (`MergeableMixin.unite`, refused
+by `validate_unite`) and moves the rest; in a tree scoped by the column the
+hierarchy moves the branches (`HierarchyMixin.unite_branches`, through
+`transplant`), parents first under their partners, and pairs fold children
+first, so the kept tree's place for a shared key stands. A tree's `parent`
+moves through the hierarchy's default contract, which keeps children of
+another scope in place. `angee.E061` asks the merging model what each moved
+column a contract does not own by name would meet
+(`MergeableMixin.move_refusals`: the reference's closed collection, a tree's
+scope and parent and `PersistenceRulesMixin.update_refusal`, through
+`Reference.move_refusals`, and for `UNITE` a mergeable model, one unique set and
+retired pair rows left only on a merged record the merge keeps); row-value
+validators run at merge time. A derived or high-volume row is `KEEP` instead, and
 its readers resolve the redirect through `MergeableQuerySet.survivor_id`,
 `survivor_field` and `redirect_groups`. Retained
 references include their historical versions. Redirects flatten in the same
@@ -1532,7 +1558,11 @@ those models ([shared test graph](../../tests/models.py)).
 - **Idempotent creation:** the concrete changeset manager owns
   `Changeset.objects.claim(scope, key, *, fingerprint)`. A new claim returns
   `None`; a matching replay returns its changeset and `created_row`; reusing the
-  key for different content raises `CreationKeyConflict`. Product rows carry no
+  key for different content raises `CreationKeyConflict`. `created_row` is
+  history a record merge keeps; `claim_created` and `replay_created` return a
+  created record merged since as its `MergeableMixin.successor()` (the survivor
+  when the merge made one identity, a source copy itself), so their callers
+  gate that row's read like any other. Product rows carry no
   client-key or fingerprint columns. A keyed operation opens a fresh changeset
   inside its transaction and claims before writing; nested keyed operations
   therefore receive distinct claim rows without leaving the enclosing boundary.
@@ -2050,7 +2080,8 @@ open fresh evaluator scopes for authorization and change-feed reads.
   `expected_revision: Int`; a stale value fails with `STALE_REVISION`.
   With the [provenance write adapter](../../src/angee/provenance/graphql.py) installed,
   `insert_<resource>_one` also accepts `idempotency_key: String`; replaying the same
-  actor/resource-scoped key and content returns the readable original, looked up
+  actor/resource-scoped key and content returns the readable original (its
+  successor once merged; see idempotent creation), looked up
   before the create is decided again, and changed content fails with
   `CREATION_KEY_CONFLICT`. Content is the request's input as sent, whatever the
   backend fills in before inserting; an anonymous caller's key is refused, since

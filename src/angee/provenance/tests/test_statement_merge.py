@@ -184,9 +184,9 @@ def test_a_merged_principal_s_stances_become_the_kept_principal_s() -> None:
 
 
 def test_a_subject_field_must_name_a_text_column(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``merge_subject_fields`` fails ``angee.E060`` on a name that is no text column."""
+    """``merge_subject_fields`` fails ``angee.E063`` on a name that is no text column."""
 
     assert "asserted_by" in Statement.declared_merge_subject_fields()
-    assert not [error for error in Statement.check() if error.id == "angee.E060"]
+    assert not [error for error in Statement.check() if error.id == "angee.E063"]
     monkeypatch.setattr(Statement, "merge_subject_fields", ("subject",))
-    assert [error.id for error in Statement.check() if error.id == "angee.E060"] == ["angee.E060"]
+    assert [error.id for error in Statement.check() if error.id == "angee.E063"] == ["angee.E063"]

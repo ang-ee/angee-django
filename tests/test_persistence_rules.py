@@ -44,7 +44,7 @@ class RuleRow(PersistenceRulesMixin):
     system_fields = ("runtime",)
     system_write_reasons = ("test.runtime",)
     binding_fields = ("binding",)
-    binding_move_reasons = ("test.move",)
+    binding_move_reasons = {"binding": ("test.move",)}
     initialized_fields = ("home", "other_home")
     objects = AngeeUnscopedManager()
 

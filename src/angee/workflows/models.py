@@ -236,6 +236,8 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
     sqid_prefix = "wfl_"
     service_user_prefix = "workflow"
     initialized_fields = ("user_id",)
+    # The workflow's own service principal; account merges refuse service accounts, so it never moves.
+    merge_policies = {"user": MergePolicy.KEEP}
     system_fields = ("reference_admission",)
     system_field_reasons = {"reference_admission": ("workflows.install_definition declaration",)}
 

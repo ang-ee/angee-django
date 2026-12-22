@@ -26,7 +26,7 @@ from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.models.transitions import StateTransitions
-from angee.base.querysets import ClosedUpdateQuerySet
+from angee.base.querysets import owner_write
 from angee.base.serialization import ASCII_JSON, canonical_json_sha256, json_safe
 from angee.resources.entries import ResourceEntry, ResourceGroup, resolve_model
 from angee.resources.exceptions import ResourceLoadError
@@ -896,10 +896,7 @@ class AngeeResource(resources.ModelResource):
             return
         rows = type(instance)._default_manager.filter(pk=instance.pk)
         # A model that closes collection edits still takes the loader's stamp, an owner write.
-        if isinstance(rows, ClosedUpdateQuerySet):
-            rows.owner_update(**updates)
-        else:
-            rows.update(**updates)
+        owner_write(rows, **updates)
         instance.refresh_from_db(fields=list(updates))
 
 

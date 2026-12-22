@@ -575,7 +575,9 @@ class TagAssignment(ParentAccessMixin, HistoryMixin, AuditMixin, RecordRefMixin,
 
     record_ref_name = "target"
     binding_fields = ("content_type", "object_id", "parent_content_type", "parent_object_id")
-    binding_move_reasons = ("merge",)
+    binding_move_reasons = dict.fromkeys(
+        ("content_type_id", "object_id", "parent_content_type_id", "parent_object_id"), ("merge",),
+    )
 
     @classmethod
     def parent_copy_source(cls) -> str:
