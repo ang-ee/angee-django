@@ -102,6 +102,7 @@ class PartyWorkflowTests(TransactionTestCase):
         self.assertTrue(self.decisions(run), list(traces))
         decision = self.decisions(run)[0]
         self.assertEqual(decision.kind, "review-party-identity")
+        self.assertEqual(decision.kind_label, "Review a contact's details")
         self.assertIsNone(decision.requester_id)
         self.assertEqual(decision.context["facts"][0]["value"]["name"], "Original name")
         for alternative in decision.proposal["alternatives"]:

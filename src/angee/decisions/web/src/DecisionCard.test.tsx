@@ -344,7 +344,7 @@ test.each([{ detail: false, is_open: true }, { detail: true, is_open: false }])(
 test("a decision the reader cannot read renders as hidden, with no choices or records", () => {
   // The identity stub a redacting reference resolves to: its id, and null for every other field.
   const stub = decisionFixture({
-    kind: null, kind_label: null, revision: null, created_at: null, is_open: null, permissions: null, context: null,
+    kind: null, kind_label: null, kind_description: null, revision: null, created_at: null, is_open: null, permissions: null, context: null,
     proposal: null, verdict: null, verdict_values: null, verdict_label: null, answered_at: null, records: null,
     requester: null, assignees: null, answered_by: null,
   });
@@ -353,4 +353,43 @@ test("a decision the reader cannot read renders as hidden, with no choices or re
   expect(container.querySelector(`[data-decision="${stub.id}"]`)).toBeTruthy();
   expect(screen.queryByRole("radiogroup")).toBeNull();
   expect(screen.queryByRole("button")).toBeNull();
+});
+
+const createDecision = () => decisionFixture({ kind_description: "Name the note before it is made.", proposal: { alternatives: [
+  { key: "create", label: "Create a note", outcome: "created", creates: { note: { model: "notes.Note", fields: {
+    title: { choose: { initial: "Proposed title" } }, contact: { choose: { initial: null, filter: where } }, enabled: { set: true },
+  } } } },
+  { key: "reject", label: "Reject", outcome: "rejected" },
+] } });
+
+test("a record to create starts from its initial values, which the answer sends, edited or not", async () => {
+  decide.mockResolvedValue({ decide: { ok: true, message: "" } });
+  render(<ChooseHarness initial={createDecision()} />);
+  expect(screen.getByText("Name the note before it is made.")).toBeTruthy();
+  expect(screen.getByText("Proposed title")).toBeTruthy();
+  expect(screen.getByText(/^New /).textContent).toBe("New Note");
+  fireEvent.click(screen.getByRole("radio", { name: /^Create a note/ }));
+  const title = screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement;
+  expect(title.value).toBe("Proposed title");
+  expect(confirmDisabled()).toBe(false);
+  fireEvent.change(title, { target: { value: "Edited title" } });
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  await waitFor(() => expect(decide).toHaveBeenCalledExactlyOnceWith({ id: "dcn_review", revision: 3, chosen: ["create"],
+    values: { note: { title: "Edited title", contact: null } } }));
+});
+
+test("a new revision starts a record to create from its initial values again", () => {
+  render(<ChooseHarness initial={createDecision()} />);
+  fireEvent.click(screen.getByRole("radio", { name: /^Create a note/ }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Edited title" } });
+  fireEvent.click(screen.getByRole("button", { name: "Revise" }));
+  expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: /^Create a note/ }));
+  expect((screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe("Proposed title");
+});
+
+test("a closed card names the values its answer gave the record it created", () => {
+  render(<ChooseHarness initial={{ ...createDecision(), is_open: false, verdict: ["create"], verdict_label: "Create a note",
+    verdict_values: { note: { title: "Edited title", contact: null } } }} />);
+  expect(screen.getByText(/^Chose:/).textContent).toContain("Create a note: Edited title");
 });

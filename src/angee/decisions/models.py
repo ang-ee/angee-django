@@ -38,6 +38,7 @@ from angee.base.signals import publish_change
 from angee.decisions.contracts import (
     DecisionContext,
     DecisionFact,
+    DecisionKind,
     DecisionProposal,
     DecisionRecordReference,
     DecisionRequest,
@@ -305,7 +306,17 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
 
     @property
     def kind_label(self) -> str:
-        return capfirst(self.kind.replace("_", " ").replace("-", " "))
+        """How this question's kind reads: its declared label (``DecisionKind``), else its key in words."""
+
+        declared = DecisionKind.declared(self.kind)
+        return declared.label if declared is not None else capfirst(self.kind.replace("_", " ").replace("-", " "))
+
+    @property
+    def kind_description(self) -> str:
+        """What this question's kind asks, in a short sentence its asker declared (``DecisionKind``); ``""`` else."""
+
+        declared = DecisionKind.declared(self.kind)
+        return declared.description if declared is not None else ""
 
     @property
     def verdict_label(self) -> str:
@@ -677,7 +688,8 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
     ) -> Self:
         """Record one final verdict on this question. Proposal actions belong to the asker.
 
-        ``values`` maps a concern's public id to its field values; it is validated here.
+        ``values`` maps a concern's public id, or the key of a record a chosen alternative
+        ``creates``, to its field values; it is validated here.
         ``items`` maps each chosen alternative that offers items to the keys of those
         the answerer selects, none included (``DecisionProposal.choose``); it is kept
         as ``verdict_items``. The answerer must read every record a selected item names
@@ -739,6 +751,8 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
                     )
                 except ValueError as error:
                     raise ValidationError({"chosen": str(error)}) from error
+                # A chosen field the answer leaves out takes the value its answerer was offered to start from.
+                validated = DecisionProposal.answered(selected, validated)
                 if named := [reference for alternative in selected for item in alternative.items
                              for reference in item.records()]:
                     readable_records(named, (answering,))
@@ -750,6 +764,14 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
                             record = row.action_record(links.get(identity), actions, actor=answering)
                             with actor_context(answering):
                                 actions.resolve(record, context={"actor": answering}, values=validated[identity])
+                        # A record the answer would create: its values decode as its owner's create would take them.
+                        for key, actions in alternative.creates.items():
+                            if key not in validated:
+                                continue
+                            with actor_context(answering):
+                                actions.resolve(
+                                    actions.new_record(), context={"actor": answering}, values=validated[key],
+                                )
                 except (ValueError, ObjectDoesNotExist) as error:
                     raise ValidationError({"values": str(error)}) from error
                 row.validate_verdict(selected, actor=answering)

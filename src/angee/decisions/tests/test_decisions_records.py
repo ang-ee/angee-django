@@ -107,6 +107,19 @@ def test_many_to_many_proposals_replace_or_clear_after_the_scalar_save(many_to_m
     ctx.record.assert_called_once_with(line, operation="changed")
 
 
+def test_a_many_to_many_choose_left_out_of_an_answer_takes_its_initial_value(many_to_many):
+    _actor, line, tags = many_to_many
+    offered = [tags[1].public_id]
+    proposal = DecisionProposal(alternatives=[{
+        "key": "apply", "label": "Apply", "outcome": "done", "actions": {line.public_id: {"fields": {
+            "label": {"choose": {}}, "tags": {"choose": {"initial": offered}},
+        }}},
+    }])
+    values = {line.public_id: {"label": "After"}}
+    selected = proposal.choose(["apply"], values=values, record_models={line.public_id: DocumentLine})
+    assert DecisionProposal.answered(selected, values) == {line.public_id: {"tags": offered, "label": "After"}}
+
+
 @pytest.mark.parametrize("value", [None, "tag_single", [1], ["tag_one", None], {"id": "tag_one"}])
 def test_many_to_many_set_and_choose_require_string_lists(many_to_many, value):
     actor, line, _tags = many_to_many

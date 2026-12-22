@@ -6915,6 +6915,15 @@
   },
   {
     "package": "@angee/ui",
+    "name": "modelDisplayLabel",
+    "source": "packages/ui/src/lib/labels.ts",
+    "kind": null,
+    "reason": "Format utility: converts data to display or storage text.",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
     "name": "moveDashboardRect",
     "source": "packages/ui/src/dashboard/layout.ts",
     "kind": null,
