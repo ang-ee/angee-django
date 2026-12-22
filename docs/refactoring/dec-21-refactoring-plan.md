@@ -479,7 +479,7 @@ graphql/data/hasura.py is now 79 lines (was 3040 in graphql.old): the backend do
 
 #### GQ-02 · Node identity and scalars: AngeeNode public id, register_field_type (L)
 
-graphql/node.py is 14 lines (AngeeNode.id = public_id) and field_types.py registers five scalars. Removed and still imported widely: angee.graphql.ids (PublicID in 30 addons, require_instance_for_id, optional_public_id), NODE_DISPLAY_NAME_DESCRIPTION, ReferenceDisplayRead. Define the single id-argument pattern on top of BS-02 (instance_from_public_id, with_public_id) and repoint every resolver to it.
+graphql/node.py is 14 lines (AngeeNode.id = public_id) and field_types.py registers five scalars. Removed and still imported widely: angee.graphql.ids (PublicID in 30 addons, require_instance_for_id, optional_public_id), NODE_DISPLAY_NAME_DESCRIPTION, ReferenceDisplayRead. Define the single id-argument pattern on top of BS-02 (instance_from_public_id, with_public_id) and repoint every resolver to it. A required id that resolves to nothing raises ObjectDoesNotExist (BS-23), not the old ValidationError(code="not_found"); the per-call `not_found=` wording then reaches no one, so drop it.
 
 #### GQ-03 · Action outcomes: ActionResult, validation errors, ActionQuery selection limit (L)
 

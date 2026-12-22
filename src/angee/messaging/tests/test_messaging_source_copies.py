@@ -5,7 +5,7 @@ import logging
 import pytest
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ValidationError
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.core.mail import send_mail
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
@@ -115,7 +115,7 @@ def test_copy_anchor_cannot_widen_current_search_thread_or_read_scope(retained_f
     search = "does-not-match" if change == "search" else ""
     with actor_context(actor):
         query = Message.objects.inbox().untrashed().for_thread(left.thread)
-        with pytest.raises(ValueError, match="Message unavailable in this conversation"):
+        with pytest.raises(ObjectDoesNotExist, match="Message unavailable in this conversation"):
             query.feed_page(search=search, **options)
         assert query.feed_revalidate(ids, search=search, anchor=anchor)["absent_ids"] == ids
         if change == "search":

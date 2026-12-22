@@ -11,6 +11,7 @@ from functools import reduce
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import models
 from django.db.models import Case, Count, Exists, F, Max, OuterRef, Q, Subquery, Value, When
 from django.db.models.functions import Cast, TruncDate
@@ -368,13 +369,13 @@ class InboxConversationGroups(InboxGroups):
                 record.merged_into_id is not None
                 and self.inbox.threads.filter(pk=record.merged_into_id).exists()
             ):
-                raise ValueError("Conversation unavailable.")
+                raise ObjectDoesNotExist("Conversation unavailable.")
             return self.bucket_rows([record.pk])
         if kind != "message":
             raise ValueError("Unknown conversation selection.")
         record = self.inbox.messages.from_public_id(public_id)
         if record is None:
-            raise ValueError("Conversation unavailable.")
+            raise ObjectDoesNotExist("Conversation unavailable.")
         return self.bucket_rows([-record.pk]).filter(_bucket=-record.pk)
 
     def bucket_rows(self, keys: Sequence[Any]) -> Any:

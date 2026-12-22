@@ -14,7 +14,7 @@ from typing import Any, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.apps import apps
-from django.core.exceptions import BadRequest
+from django.core.exceptions import BadRequest, ObjectDoesNotExist, ValidationError
 from django.db import connection
 from django.db.models import Count, Exists, OuterRef, Q, Subquery, TextField, Value
 from django.db.models.functions import Cast
@@ -95,7 +95,7 @@ class InboxSearch(BaseModel):
         try:
             return shlex.split(self.text.replace("\x00", ""))
         except ValueError as error:
-            raise ValueError("Close the quotation mark to search for a phrase.") from error
+            raise ValidationError({"text": "Close the quotation mark to search for a phrase."}) from error
 
 
 @dataclass(frozen=True)
@@ -263,7 +263,7 @@ class MessageInbox:
         if circle:
             selected = self.collection("parties", "Circle").from_public_id(circle)
             if selected is None:
-                raise ValueError("Circle unavailable.")
+                raise ObjectDoesNotExist("Circle unavailable.")
             return InboxSelection(id=f"circle:{selected.public_id}", label=selected.name, circle=selected)
         if not sender:
             return None
@@ -278,7 +278,7 @@ class MessageInbox:
                 return InboxSelection(id=sender, label=handle._sender_name, handle=handle)
         else:
             raise ValueError("Unknown sender selection.")
-        raise ValueError("Sender unavailable.")
+        raise ObjectDoesNotExist("Sender unavailable.")
 
     def scoped(self, rows: Any, *, sender: str = "", circle: str = "") -> Any:
         """Restrict messages to an independently readable navigator selection."""
@@ -305,7 +305,7 @@ class MessageInbox:
         if search.handle:
             handle = self.handles.from_public_id(search.handle)
             if handle is None:
-                raise ValueError("Handle unavailable.")
+                raise ObjectDoesNotExist("Handle unavailable.")
             rows = self.involving_handles(rows, self.handles.filter(pk=handle.pk))
         if search.starred:
             if self.user_id is None:
@@ -389,7 +389,7 @@ class MessageInbox:
 
         message = self.messages.from_public_id(public_id)
         if message is None:
-            raise ValueError("Message unavailable.")
+            raise ObjectDoesNotExist("Message unavailable.")
         return message
 
     def target_parts(self, target: str) -> Any:
@@ -404,14 +404,14 @@ class MessageInbox:
             files = self.collection("storage", "File")
             file = files.from_public_id(public_id)
             if file is None:
-                raise ValueError("Related content unavailable.")
+                raise ObjectDoesNotExist("Related content unavailable.")
             parts = self.parts.filter(file__in=files.with_same_content(files.filter(pk=file.pk)))
         elif kind == "fragment":
             parts = self.parts.filter(fragment__sqid=public_id)
         else:
             raise ValueError("Unknown Related target.")
         if kind == "fragment" and not parts.exists():
-            raise ValueError("Related content unavailable.")
+            raise ObjectDoesNotExist("Related content unavailable.")
         return parts
 
     def part_uses(self, message: Any) -> list[InboxPartUse]:

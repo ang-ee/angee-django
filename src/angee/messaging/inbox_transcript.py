@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from django.core.exceptions import ObjectDoesNotExist
+
 from angee.messaging.inbox import MessageInbox
 from angee.messaging.managers import MESSAGE_ORDER
 
@@ -28,7 +30,7 @@ class InboxTranscript:
         self.inbox = inbox
         self.thread = inbox.threads.from_public_id(thread)
         if self.thread is None:
-            raise ValueError("Conversation unavailable.")
+            raise ObjectDoesNotExist("Conversation unavailable.")
         self.messages = inbox.collection("messaging", "Message").inbox().for_thread(self.thread).untrashed()
         self.matching = matching.for_thread(self.thread)
 
@@ -40,7 +42,7 @@ class InboxTranscript:
         messages = self.messages.for_feed(anchor=f"message:{at}" if at else "")
         anchor = messages.from_public_id(at) if at else None
         if at and anchor is None:
-            raise ValueError("Message unavailable in this conversation.")
+            raise ObjectDoesNotExist("Message unavailable in this conversation.")
         before, after = self.matching, self.matching
         if anchor is not None:
             before = before.filter(MESSAGE_ORDER.before(anchor.chronological_key))

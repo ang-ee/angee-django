@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, cast
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import models
 from django.db.models import F, Prefetch, Q, Subquery, Value
 from django.db.models.functions import Cast
@@ -68,7 +69,7 @@ class InboxRelated:
         elif self.kind == "handles":
             self.party = inbox.parties.from_public_id(public_id)
             if self.party is None:
-                raise ValueError("Identity unavailable.")
+                raise ObjectDoesNotExist("Identity unavailable.")
         else:
             raise ValueError("Unknown Related target.")
 
@@ -138,7 +139,7 @@ class InboxRelated:
             source_parts = self.parts.filter(message=self.source) if self.source is not None else self.parts.none()
             part = source_parts.order_by("position", "pk").first() or self.parts.order_by("pk").first()
             if part is None:
-                raise ValueError("Related source unavailable.")
+                raise ObjectDoesNotExist("Related source unavailable.")
             file = (
                 self.inbox.collection("storage", "File").filter(pk=part.file_id).first()
                 if self.kind == "file"

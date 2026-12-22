@@ -46,6 +46,7 @@ from time import monotonic
 from typing import Any, ClassVar
 
 from django.apps import apps
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -722,7 +723,7 @@ class HubSpotDirectoryBackend(DirectoryBackend):
         )
         try:
             target = mapping.apply_record(neutral, link=link)
-        except ValueError as error:
+        except (ObjectDoesNotExist, ValueError) as error:
             raise SemanticError(MAPPING_REFUSED, details={"mapping": mapping.key}) from error
         if target is None:
             # An explicit ``None`` target would withdraw the link: a record on no row of its own binds nothing.

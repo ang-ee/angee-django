@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from django.apps import apps
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from rebac import system_context
 from slack_sdk.errors import SlackApiError
@@ -24,7 +25,7 @@ def create_slack_channel(user: Any, *, name: str, token: str) -> Any:
 
     clean_token = str(token).strip()
     if not clean_token:
-        raise ValueError("A Slack User OAuth token is required.")
+        raise ValidationError({"token": "A Slack User OAuth token is required."})
     requested_name = str(name).strip()
 
     # The SDK call is deliberately outside both system_context and transaction:
@@ -38,7 +39,7 @@ def create_slack_channel(user: Any, *, name: str, token: str) -> Any:
     try:
         response = SlackChannelBackend.client_class(token=probe_credential.secret_value()).auth_test()
     except SlackApiError as error:
-        raise ValueError("Slack rejected the token or it lacks the required scopes.") from error
+        raise ValidationError({"token": "Slack rejected the token or it lacks the required scopes."}) from error
     data = response_data(response)
     team_id = str(data.get("team_id") or "").strip()
     own_id = str(data.get("user_id") or "").strip()

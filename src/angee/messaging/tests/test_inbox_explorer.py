@@ -3,6 +3,7 @@
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+from django.core.exceptions import ObjectDoesNotExist
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.db import connection
@@ -98,7 +99,7 @@ def test_file_backlinks_allow_empty_files_and_deduplicate_authorized_messages(tm
         assert [row.part.file_id for row in [*first.rows, *second.rows]] == [second_file.pk, file.pk]
         assert {use.count for use in Message.objects.all().explorer().part_uses(messages[0])} == {2}
     with actor_context(other):
-        with pytest.raises(ValueError, match="Related content unavailable"):
+        with pytest.raises(ObjectDoesNotExist, match="Related content unavailable"):
             InboxRelated(Message.objects.all().explorer(), target).page()
         related = InboxRelated(Message.objects.all().explorer(), f"file:{hidden_file.sqid}", str(messages[2].sqid))
         assert related.summary().count == 1
@@ -109,7 +110,7 @@ def test_file_backlinks_allow_empty_files_and_deduplicate_authorized_messages(tm
         assert all(row.part.file_id == hidden_file.pk for row in page.rows)
     stranger = User.objects.create_user(audience="member", username="explorer-file-stranger")
     with actor_context(stranger):
-        with pytest.raises(ValueError, match="Related content unavailable"):
+        with pytest.raises(ObjectDoesNotExist, match="Related content unavailable"):
             InboxRelated(Message.objects.all().explorer(), target).page()
 
 
@@ -751,7 +752,7 @@ def test_unreadable_thread_is_not_exposed_as_a_group():
         assert not groups.rows
         assert results.page().count == 0
         assert not inbox.messages.filter(pk=message.pk).exists()
-        with pytest.raises(ValueError, match="Conversation unavailable"):
+        with pytest.raises(ObjectDoesNotExist, match="Conversation unavailable"):
             results.page(scope=InboxGroupScope(axis="conversation", value=f"thread:{thread.sqid}"))
 
 
@@ -787,7 +788,7 @@ def test_merged_threads_group_under_their_readable_survivor():
         assert results.page(scope=stranded_scope).count == 1
         # A redirect under a readable survivor is not a conversation key of its own.
         for redirect in (hidden, visible):
-            with pytest.raises(ValueError, match="Conversation unavailable"):
+            with pytest.raises(ObjectDoesNotExist, match="Conversation unavailable"):
                 results.page(scope=InboxGroupScope(axis="conversation", value=f"thread:{redirect.sqid}"))
 
 
@@ -945,7 +946,7 @@ def test_transcript_anchor_is_bounded_and_can_continue_both_directions():
         older = queryset.feed_page(before_cursor=page.older_cursor, **options)
         assert [row.pk for row in newer.rows] == [row.pk for row in rows[46:56][::-1]]
         assert [row.pk for row in older.rows] == [row.pk for row in rows[26:36][::-1]]
-        with pytest.raises(ValueError, match="unavailable"):
+        with pytest.raises(ObjectDoesNotExist, match="unavailable"):
             queryset.feed_page(anchor="message:msg_invalid", **options)
 
 
@@ -983,7 +984,7 @@ def test_transcript_matches_navigate_without_filtering_full_context():
         outside = transcript.matches(visible=[], at=messages[1].public_id)
         assert outside.previous == messages[0].public_id
         assert outside.next == messages[2].public_id
-        with pytest.raises(ValueError, match="unavailable"):
+        with pytest.raises(ObjectDoesNotExist, match="unavailable"):
             transcript.matches(visible=[], at=hidden.public_id)
 
 
@@ -1000,7 +1001,7 @@ def test_navigator_selection_label_is_independent_of_finder_and_read_gated():
         selected = inbox.selection(sender=f"handle:{handle.public_id}")
         assert selected.label == "Ada"
         assert selected.handle == handle
-        with pytest.raises(ValueError, match="unavailable"):
+        with pytest.raises(ObjectDoesNotExist, match="unavailable"):
             inbox.selection(sender=f"handle:{hidden.public_id}")
 
 

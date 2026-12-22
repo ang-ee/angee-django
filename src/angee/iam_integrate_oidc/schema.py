@@ -94,10 +94,7 @@ def _enabled_oidc_oauth_client(oauth_client_sqid: str) -> Any:
     payload) when the client is disabled or not login-enabled.
     """
 
-    try:
-        oauth_client = oauth_flow.enabled_oauth_client(oauth_client_sqid)
-    except ValueError as error:
-        raise OAuthFlowError(CLIENT_NOT_CONFIGURED, 400, "OAuth client is not enabled for OIDC.") from error
+    oauth_client = oauth_flow.enabled_oauth_client(oauth_client_sqid)
     if not oauth_client.login_enabled:
         raise OAuthFlowError(CLIENT_NOT_CONFIGURED, 400, "OAuth client is not enabled for OIDC.")
     return oauth_client

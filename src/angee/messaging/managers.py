@@ -47,7 +47,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.postgres.search import SearchQuery
-from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, ValidationError
 from django.core.mail import DNS_NAME, make_msgid
 from django.db import IntegrityError, NotSupportedError, connections, models, transaction
 from django.db.models.deletion import ProtectedError
@@ -3016,7 +3016,7 @@ class MessageQuerySet[MessageT: Message](
             else:
                 raise ValueError("Unknown transcript anchor.")
             if around is None and kind == "message":
-                raise ValueError("Message unavailable in this conversation.")
+                raise ObjectDoesNotExist("Message unavailable in this conversation.")
         try:
             page = queryset.keyset_page(
                 order=MESSAGE_ORDER,

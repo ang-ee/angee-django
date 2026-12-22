@@ -21,7 +21,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 
 from angee.integrate.oauth import state
 from angee.integrate.oauth.client import OAuthClientProtocol
-from angee.integrate.oauth.errors import INVALID_STATE, OAuthFlowError
+from angee.integrate.oauth.errors import CLIENT_NOT_CONFIGURED, INVALID_STATE, OAuthFlowError
 
 if TYPE_CHECKING:
     from angee.integrate.models import OAuthClient
@@ -192,13 +192,13 @@ def consume_validated_state(
 
 
 def enabled_oauth_client(oauth_client_sqid: str) -> OAuthClient:
-    """Return one enabled OAuth client addressed by sqid, or raise."""
+    """Return one enabled OAuth client addressed by sqid, or raise ``CLIENT_NOT_CONFIGURED``."""
 
     model = _oauth_client_model()
     queryset = model.objects.system_context(reason="integrate.oauth.flow.oauth_client")
     oauth_client = queryset.from_public_id(oauth_client_sqid)
     if oauth_client is None or not oauth_client.is_enabled:
-        raise ValueError("OAuth client is not enabled.")
+        raise OAuthFlowError(CLIENT_NOT_CONFIGURED, 400, "OAuth client is not enabled.")
     return oauth_client
 
 

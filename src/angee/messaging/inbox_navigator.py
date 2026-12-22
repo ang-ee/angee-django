@@ -7,6 +7,7 @@ from datetime import datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.apps import apps
 from django.db import models
 from django.db.models import (
@@ -434,7 +435,7 @@ class InboxMembershipGroups:
             return self.activity.exclude(_party__in=Subquery(self.memberships.order_by().values("party_id")))
         record = self.objects.from_public_id(value)
         if record is None:
-            raise ValueError("Group unavailable.")
+            raise ObjectDoesNotExist("Group unavailable.")
         return self.activity.filter(_party__in=Subquery(self.members(record).order_by().values("party_id")))
 
     def annotated(self) -> Any:
@@ -497,7 +498,7 @@ class InboxMembershipGroups:
         elif parent:
             selected = self.objects.from_public_id(parent)
             if selected is None:
-                raise ValueError("Circle unavailable.")
+                raise ObjectDoesNotExist("Circle unavailable.")
             objects = objects.filter(parent=selected)
         else:
             objects = objects.exclude(parent_id__in=Subquery(self.objects.order_by().values("pk")))

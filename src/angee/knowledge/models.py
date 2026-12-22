@@ -198,7 +198,7 @@ class VaultManager[VaultT: Vault](_VaultManagerBase[VaultT]):
         target = ledger.objects.resolve(reference, model=self.model)
         vault = self.untrashed().filter(pk=target.pk).first()
         if vault is None:
-            raise ValueError("The notes vault is unavailable.")
+            raise self.model.DoesNotExist("The notes vault is unavailable.")
         return vault
 
     def create_for(self, owner: Any, **fields: Any) -> VaultT:
@@ -557,7 +557,7 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
 
         parent = fields.get("parent")
         if parent is not None and parent.vault_id != vault.pk:
-            raise ValueError("Page parent must belong to the same vault.")
+            raise ValidationError({"parent": "Page parent must belong to the same vault."})
         actor = current_actor()
         if actor is None and not is_sudo():
             raise MissingActorError("Creating a knowledge page requires an actor.")
@@ -565,7 +565,7 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         page_model: type[Page] = self.model
         if kind != self.model.PageKind.FOLDER:
             if kind not in (self.model.PageKind.NOTE, self.model.PageKind.TEMPLATE):
-                raise ValueError(f"Unsupported page kind: {kind!r}")
+                raise ValidationError({"kind": f"Unsupported page kind: {kind!r}"})
             page_model = self.model._meta.apps.get_model("knowledge", "MarkdownPage")
             fields["kind"] = kind
         if copied_from is not None:
