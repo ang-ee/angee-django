@@ -1,0 +1,93 @@
+"""GraphQL answers each refusal with the code clients match on and hides every other error."""
+
+import logging
+
+import pytest
+import strawberry
+from django.core.exceptions import BadRequest, ObjectDoesNotExist, PermissionDenied, ValidationError
+from rebac import MissingActorError
+
+from angee.base.exceptions import DomainError, StaleRevisionError, TransitionNotAllowed
+from angee.graphql.schema import AngeeSchema
+
+
+class QuotaExceeded(DomainError):
+    code = "QUOTA_EXCEEDED"
+
+
+def answer(error: BaseException) -> dict:
+    @strawberry.type
+    class Query:
+        @strawberry.field
+        def fail(self) -> str:
+            raise error
+
+    result = AngeeSchema(query=Query).execute_sync("{ fail }")
+    (only,) = result.errors
+    return only.formatted
+
+
+@pytest.mark.parametrize("error,message,extensions", [
+    (MissingActorError(), "Authentication required.", {"code": "UNAUTHENTICATED"}),
+    (PermissionDenied("actor 7 lacks note:edit"), "Permission denied.", {"code": "PERMISSION_DENIED"}),
+    (QuotaExceeded(), "QUOTA_EXCEEDED", {"code": "QUOTA_EXCEEDED"}),
+    (StaleRevisionError(expected=3, current=4), "STALE_REVISION", {"code": "STALE_REVISION", "current_revision": 4}),
+    (StaleRevisionError(expected=3, current=None), "STALE_REVISION",
+     {"code": "STALE_REVISION", "current_revision": None}),
+    (TransitionNotAllowed("draft -> archived"), "The requested operation was refused.", {"code": "BAD_USER_INPUT"}),
+    (ObjectDoesNotExist("Note 9"), "The requested operation was refused.", {"code": "BAD_USER_INPUT"}),
+    (BadRequest("Pass either id or key."), "Pass either id or key.", {"code": "BAD_USER_INPUT"}),
+])
+def test_refusals_carry_their_code(error, message, extensions):
+    formatted = answer(error)
+    assert formatted["message"] == message
+    assert formatted["extensions"] == extensions
+
+
+def test_validation_messages_sit_under_schema_field_names():
+    formatted = answer(ValidationError({
+        "due_date": ["Must be in the future."],
+        "lines.0.amount": ["Required."],
+        "__all__": ["Pick a project first."],
+    }))
+    assert formatted["extensions"]["code"] == "VALIDATION"
+    assert formatted["extensions"]["validationErrors"] == {
+        "dueDate": ["Must be in the future."],
+        "lines.0.amount": ["Required."],
+    }
+    assert formatted["extensions"]["formErrors"] == ["Pick a project first."]
+
+
+def test_validation_without_fields_is_a_form_error():
+    assert answer(ValidationError("Not ready."))["extensions"] == {
+        "code": "VALIDATION", "validationErrors": {}, "formErrors": ["Not ready."],
+    }
+
+
+def test_validation_wrapped_in_another_error_is_still_found():
+    try:
+        try:
+            raise ValidationError({"name": "Required."})
+        except ValidationError as cause:
+            raise RuntimeError("save failed") from cause
+    except RuntimeError as error:
+        wrapped = error
+    assert answer(wrapped)["extensions"]["validationErrors"] == {"name": ["Required."]}
+
+
+def test_bug_is_hidden_from_client_and_logged_without_its_value(caplog):
+    with caplog.at_level(logging.ERROR, logger="angee.graphql.schema"):
+        formatted = answer(RuntimeError("token=s3cret"))
+    assert formatted["message"] == "An unexpected error occurred."
+    assert formatted["extensions"] == {"code": "INTERNAL"}
+    assert "RuntimeError" in caplog.text
+    assert "s3cret" not in caplog.text
+
+
+def test_query_errors_pass_through_unchanged():
+    @strawberry.type
+    class Query:
+        ok: str = "yes"
+
+    (error,) = AngeeSchema(query=Query).execute_sync("{ missing }").errors
+    assert "missing" in error.message
