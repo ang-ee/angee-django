@@ -1,7 +1,7 @@
 import { rowPublicId, useResourceInvalidates, type Row } from "@angee/metadata";
 import { type DocumentType } from "@angee/gql/console";
 import { useAuthoredMutation } from "@angee/refine";
-import { Button, Glyph, errorMessage, useRecordChromeContext, useToast, type ContainerChild } from "@angee/ui";
+import { Button, Glyph, errorMessage, useRecordChromeContext, useToast } from "@angee/ui";
 import { useRouterState } from "@tanstack/react-router";
 import * as React from "react";
 
@@ -82,11 +82,20 @@ export function useConnectReturnHref(): string {
   return useRouterState({ select: (state) => state.location.href });
 }
 
+/** The record Connect verb's container child id at the Integration parent's `#actions`. */
+export const INTEGRATION_CONNECT_ACTION_ID = "integrate.connection.connect";
+
 /** Public facts used by record-based connect and lifecycle actions. */
 export const CONNECT_RECORD_FIELDS = [...INTEGRATION_CONNECTION_FIELDS, "can_connect"] as const;
 
-/** The saved integration record's OAuth Connect verb; the server's `can_connect` decides whether it shows. */
-function ConnectIntegrationAction(): React.ReactElement | null {
+/**
+ * The saved integration record's OAuth Connect verb, read "Reconnect" once its
+ * grant needs new consent. integrate contributes it at the MTI parent's
+ * `#actions`, so every subtype's record page offers it; the server's
+ * `can_connect` decides whether it shows, and the consent re-attaches the same
+ * record when it names the account the record is bound to.
+ */
+export function ConnectIntegrationAction(): React.ReactElement | null {
   const context = useRecordChromeContext();
   const here = useConnectReturnHref();
   const models = React.useMemo(() => [context.resource, INTEGRATION_MODEL], [context.resource]);
@@ -97,14 +106,6 @@ function ConnectIntegrationAction(): React.ReactElement | null {
     start={async ({ id, redirectUri, next }) =>
       (await connect({ resource: context.resource, id, redirectUri, next }))?.connect_integration}
   />;
-}
-
-/**
- * The Connect child a vendor addon contributes at its own model's `#actions`
- * for an OAuth registration; the provider returns to the record's page.
- */
-export function connectIntegrationAction(): ContainerChild<React.ReactElement> {
-  return { sequence: 10, requiredFields: [...CONNECT_RECORD_FIELDS], content: <ConnectIntegrationAction /> };
 }
 
 export { parseManualCode } from "./use-oauth-authorization";

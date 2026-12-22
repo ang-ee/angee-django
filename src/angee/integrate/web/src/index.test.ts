@@ -6,6 +6,7 @@ import { describe, expect, test } from "vitest";
 import integrate from "./index";
 import provenance from "@angee/provenance";
 import timeline from "@angee/timeline";
+import { CONNECT_RECORD_FIELDS, INTEGRATION_CONNECT_ACTION_ID } from "./connect/ConnectOAuthButton";
 import { INTEGRATION_MODEL, INTEGRATION_RESUME_ACTION_ID } from "./IntegrationLifecycleActions";
 import { INTEGRATION_STREAMS_TAB_ID } from "./IntegrationStreams";
 
@@ -58,6 +59,7 @@ describe("integrate addon manifest", () => {
     // specializes one with a `variant` without this addon naming the subtype.
     const subtype = [INTEGRATION_MODEL, "messaging.Channel"];
     expect(childIds("form#actions", subtype)).toEqual([
+      "integrate.connection.connect",
       "integrate.lifecycle.pause",
       "integrate.lifecycle.resume",
     ]);
@@ -73,15 +75,16 @@ describe("integrate addon manifest", () => {
   test("projects model admission for inherited Resume without private form fields", () => {
     const actions = resolveContainer(composed, "form#actions", { models: [INTEGRATION_MODEL, "messaging.Channel"] });
     expect(actions.find(({ id }) => id === INTEGRATION_RESUME_ACTION_ID)?.requiredFields)
-      .toEqual(["can_resume"]);
+      .toEqual(["can_resume", "lifecycle"]);
   });
 
-  test("ships no Connect verb — a handshake belongs to the addon that owns the vendor", () => {
-    // The model-owned Resume repeats discovery for an existing connection.
-    // A vendor still owns the UX that selects a new account.
-    const ids = ["form#actions", "form#actions-menu"].flatMap((address) => childIds(address, [INTEGRATION_MODEL]));
-    expect(ids).not.toContain("integrate.lifecycle.connect");
-    expect(integrate.i18n?.integrate?.["lifecycle.connect"]).toBeUndefined();
+  test("contributes OAuth Connect/Reconnect once at the parent, admitted by the server's can_connect", () => {
+    // Every OAuth subtype's record offers it, a disconnected or reconnect-required
+    // one included; a vendor whose handshake is not OAuth leaves can_connect false.
+    const actions = resolveContainer(composed, "form#actions", { models: [INTEGRATION_MODEL, "calendar.CalendarSource"] });
+    const connect = actions.filter(({ id }) => id === INTEGRATION_CONNECT_ACTION_ID);
+    expect(connect).toHaveLength(1);
+    expect(connect[0]?.requiredFields).toEqual([...CONNECT_RECORD_FIELDS]);
   });
 
   test("contributes one Streams section to the Integration parent without a new route", () => {

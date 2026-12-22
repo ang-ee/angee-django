@@ -1,5 +1,4 @@
 import { defineBaseAddon, resourcePageRoutes } from "@angee/app";
-import { connectIntegrationAction } from "@angee/integrate";
 import { lazyRouteComponent } from "@tanstack/react-router";
 
 import { NOTION_CONNECTION_MODEL, notionConnectionForm } from "./NotionConnectionForm";
@@ -22,9 +21,6 @@ export default defineBaseAddon({
   containers: {
     "knowledge.Page#page-content": {
       "knowledge_integrate_notion.page": { content: NotionPageContent },
-    },
-    [`${NOTION_CONNECTION_MODEL}#actions`]: {
-      "knowledge_integrate_notion.connect": connectIntegrationAction(),
     },
   },
 });

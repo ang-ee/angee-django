@@ -42,16 +42,23 @@ describe("ResumeIntegrationAction", () => {
     expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
   });
 
-  test("stays hidden on a disconnected row that holds no credential", () => {
-    mocks.chrome.record = { can_resume: false };
+  test("reads Reconnect on a disconnected row that still holds a healthy grant", () => {
+    mocks.chrome.record = { can_resume: true, lifecycle: "DISCONNECTED" };
     render(<ResumeIntegrationAction />);
+    expect(screen.getByRole("button", { name: "Reconnect" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
+  test("stays hidden on a disconnected row that holds no credential", () => {
+    mocks.chrome.record = { can_resume: false, lifecycle: "DISCONNECTED" };
+    render(<ResumeIntegrationAction />);
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   test("requires OAuth reconnect instead of resuming revoked material", () => {
     mocks.chrome.record = { can_resume: false, lifecycle: "PAUSED", credential_status: "revoked", is_reconnect_required: true };
     render(<ResumeIntegrationAction />);
-    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   test("reads only the shared health projection", () => {

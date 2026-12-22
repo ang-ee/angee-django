@@ -10,6 +10,38 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[An expired or revoked OAuth grant waits for reconnect instead of failing every cycle](src/angee/integrate/README.md).**
+  A refresh the provider refuses with `invalid_grant` (`OAuthFlowError.refuses_grant`)
+  now marks the credential `EXPIRED` beside `last_refresh_status="failed"`, so it is
+  exchanged and logged once instead of on every use. `Integration.credential_inactive`
+  keeps every sync that needs it out (`Bridge._queue_sync`, `mark_sync_started`):
+  the interval advances quietly, a lost queue claim is settled, and a requested
+  sync is refused with "Reconnect this account before syncing." New consent
+  reactivates it. Other permanent refusals stay active and retry, so fixing a
+  deployment-side `invalid_client` still heals every grant. Reconnecting a grant
+  that `is_reconnect_required` asks the provider for consent up front
+  (`connect_integration_target`, the new `connect.start_account_connect` behind
+  `connect_account_start`), and a reconnect over an inactive grant carries
+  nothing forward, so a provider that skips its consent screen and issues no
+  refresh token restarts the connect with consent instead of storing a dead one.
+  An account connect asks again for the scopes the user's grants at that client
+  serve (`CredentialManager.scopes_to_renew`) without requiring them of another
+  account, and a `scope_not_granted` refusal names the missing access from the
+  provider preset's new `OAuthProviderType.scope_labels` (`OAuthClient.scope_label`;
+  Google's and Microsoft's catalogues derive from theirs) through
+  `OAuthFlowError.detail`. Account-link refusals are logged once by code at
+  `complete_external_account_link`. Resume is no longer offered beside Connect on
+  a grant that lacks scopes. The record Connect/Reconnect verb is contributed once at
+  `integrate.Integration#actions` (`INTEGRATION_CONNECT_ACTION_ID`), so every
+  OAuth subtype's record, a Google Calendar source or an IMAP channel included,
+  offers Reconnect in place; `connectIntegrationAction()` and the posts and
+  Notion copies of it are removed. Resume reads "Reconnect" on a disconnected
+  record. A credential that `is_reconnect_required` is listed refused in the
+  connect picker and refused on attach (`Integration.credential_blockers`,
+  `admit_credential`), so choosing an existing account never binds a dead grant
+  without new consent; a capability's own refusal keeps its wording, and otherwise
+  the kind's new `CredentialKindHandler.reconnect_refusal` words it. Channel rows
+  inherit integrate's Connect too. No migration.
 - **A merge can unite two owners' keyed rows.** `MergePolicy.UNITE` declares a
   reference inside a unique set (an owner's key) whose rows of one key on both
   sides of a merge are one record: `Reference.unite` folds each merged-side row
