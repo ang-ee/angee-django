@@ -3576,8 +3576,9 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
             return sum(self._ingest_one(recorder, recorded) for recorded in self._news(recorder, sessions))
 
     def _news(self, recorder: SessionRecorder, sessions: Iterable[RecordedSession]) -> Iterator[RecordedSession]:
-        """Drop the conversations of a prompt history that end no later than what is stored.
+        """Drop the conversations of a prompt history whose last prompt is no later than the last turn stored.
 
+        A session can hold a subagent's place with no turn yet, so turns are compared, not its activity.
         A history names every session ever held and gains a line with each prompt,
         so its unchanged majority is settled by one read per batch.
         """
@@ -3587,7 +3588,7 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
             known = dict(
                 self.filter(
                     recorder_id=recorder.pk, external_id__in=[item.external_id for item in batch if item.prompts_only],
-                ).values_list("external_id", "last_activity_at")
+                ).values_list("external_id", models.Max("turns__started_at"))
             )
             for item in batch:
                 stored = known.get(item.external_id)
@@ -3835,9 +3836,15 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
                 prompts.append(stored)
         if not incoming:
             return changed
-        replaced = [stored for stored in prompts if any(stored._is_prompt_of(turn) for turn in incoming.values())]
+        # A prompt can be repeated word for word, so each turn replaces only the nearest entry it matches.
+        unmatched = {stored.pk: stored for stored in prompts}
+        for turn in incoming.values():
+            matches = [stored for stored in unmatched.values() if stored._is_prompt_of(turn)]
+            if matches:
+                del unmatched[min(matches, key=lambda stored: stored._distance_to(turn)).pk]
+        replaced = [stored.pk for stored in prompts if stored.pk not in unmatched]
         if replaced:
-            self.turns.filter(pk__in=[stored.pk for stored in replaced]).delete()
+            self.turns.filter(pk__in=replaced).delete()
         model = self.turn_model()
         self.turns.bulk_create([
             model(
@@ -4631,12 +4638,14 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
 
         if turn.kind != TurnKind.EXCHANGE:
             return False
-        if self.prompt.strip() == turn.prompt.strip():
-            return True
-        return (
-            self.started_at is not None and turn.started_at is not None
-            and abs(self.started_at - turn.started_at) <= HISTORY_MATCH_WINDOW
-        )
+        return self.prompt.strip() == turn.prompt.strip() or self._distance_to(turn) <= HISTORY_MATCH_WINDOW
+
+    def _distance_to(self, turn: RecordedTurn) -> timedelta:
+        """How far apart this turn and a source turn were prompted; the maximum when either time is unknown."""
+
+        if self.started_at is None or turn.started_at is None:
+            return timedelta.max
+        return abs(self.started_at - turn.started_at)
 
     def _extend_recording(self, turn: RecordedTurn) -> bool:
         """Take a source turn that continues this one; keep the stored turn when it does not."""

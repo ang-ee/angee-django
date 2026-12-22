@@ -126,6 +126,26 @@ def test_a_transcript_replaces_the_prompts_it_contains(recorder: Any) -> None:
     assert ingest(recorder, history) == 0 and ingest(recorder, transcript) == 0
 
 
+def test_a_history_fills_a_parent_known_only_from_its_subagent(recorder: Any) -> None:
+    late = START + timedelta(hours=1)
+    child = recording(turn("c", "Look"), key="one/agent", parent_external_id="one", last_activity_at=late)
+    asked = RecordedTurn("history:1", "Hello", TurnKind.PROMPT, START)
+    ingest(recorder, child)
+    assert ingest(recorder, recording(asked, last_activity_at=START)) == 1
+    assert prompts(sessions().get(external_id="one")) == ["Hello"]
+
+
+def test_a_repeated_prompt_replaces_only_its_own_history_entry(recorder: Any) -> None:
+    times = [START + timedelta(minutes=minutes) for minutes in (0, 5, 10)]
+    ingest(recorder, recording(*(
+        RecordedTurn(f"history:{index}", "continue", TurnKind.PROMPT, at) for index, at in enumerate(times)
+    )))
+    ingest(recorder, recording(turn("c", "continue", "Done", at=times[2])))
+    with system_context(reason="tests.recordings.read"):
+        stored = list(sessions().get().turns.order_by("index").values_list("external_id", flat=True))
+    assert stored == ["history:0", "history:1", "c"]
+
+
 def test_a_deleted_recording_stays_deleted(recorder: Any) -> None:
     child = recording(turn("c", "Look"), key="one/agent", parent_external_id="one")
     ingest(recorder, recording(turn("a")), child)
