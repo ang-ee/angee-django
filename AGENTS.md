@@ -146,6 +146,7 @@ rules for editing the template source.
 | [Composer](docs/composer.md) | Composition flow and links to implementing owners | Changing composition or generated artifacts |
 | [Agent methodology](.agents/README.md) | Reusable workflows and their tool adapters | Using or changing an agent workflow |
 | [Constitution map](.agents/CONSTITUTION.md) | Which skill, check or reviewer enforces each constitution rule | Before structural work; when adding a skill or check |
+| [Base refactor rules](docs/refactoring/how-we-work.md) and [plan](docs/refactoring/dec-21-refactoring-plan.md) | How the base refactor is done: one pattern per task, porting and decision rules | Any task on `feature/base-refactor` |
 
 These links route reading; they do not imply every guide or tool definition has
 already been loaded. Read the relevant owner before acting.
