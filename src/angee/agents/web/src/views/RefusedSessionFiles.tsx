@@ -14,7 +14,7 @@ export function RefusedSessionFiles(): React.ReactElement | null {
     models: [SESSION_RECORDER_MODEL], errorNotification: false,
   });
   const files = (query.data?.session_recorders ?? []).flatMap((recorder) =>
-    recorder.refused_files.map((file, index) => ({ ...file, key: `${recorder.id}:${index}` })));
+    (recorder.refused_files ?? []).map((file, index) => ({ ...file, key: `${recorder.id}:${index}` })));
   if (files.length === 0) return null;
   return (
     <Alert tone="warning" title={t("recorded.refused")}>
