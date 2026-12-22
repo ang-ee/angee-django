@@ -2949,7 +2949,17 @@ class Part(ThreadParentMixin, AuditMixin, AngeeDataModel, concrete=True):
                 name="uq_part_message_title",
             ),
         )
-        indexes = (models.Index(fields=("parent_content_type", "parent_object_id")),)
+        indexes = (
+            models.Index(fields=("parent_content_type", "parent_object_id")),
+            # A message's headers by name, small beside its body parts: a per-message header
+            # test (``MessageQuerySet.automated_sender_ids``) stays off the body parts.
+            models.Index(
+                fields=("message", "name"),
+                include=("fragment",),
+                condition=models.Q(role="header"),
+                name="messaging_part_header_idx",
+            ),
+        )
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         if self._state.adding and self.file_id is None and is_new_message_content(self.message_id):
