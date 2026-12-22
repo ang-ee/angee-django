@@ -419,6 +419,31 @@ class ChannelManager[ChannelT: Channel](_ChannelManagerBase[ChannelT]):
     owner for both the destructive path and its forecast, so the preview cannot drift.
     """
 
+    def claim_own_addresses(self) -> tuple[int, int]:
+        """Claim each connected or paused, discovered channel's account handles for its owner; the repair.
+
+        It runs ``Channel.claim_own_addresses`` for the channels connected before
+        their committed discovery claimed them, admitted as their work is
+        (``IntegrationQuerySet.ready_for_work``): a disconnected channel or one
+        whose discovery has not succeeded claims nothing. Idempotent, so a rerun
+        changes nothing. Returns how many distinct handles their channel's owner
+        now controls and how many ``claim_control`` left for review instead.
+        """
+
+        controlled: set[int] = set()
+        contested: set[int] = set()
+        with system_context(reason="messaging.channel.claim_own_addresses"):
+            channels = (
+                self.filter(owner__isnull=False)
+                .exclude(lifecycle=IntegrationLifecycle.DISCONNECTED)
+                .ready_for_work()
+                .order_by("pk")
+            )
+            for channel in channels:
+                for handle in channel.claim_own_addresses():
+                    (controlled if handle.controller_id == channel.owner_id else contested).add(handle.pk)
+        return len(controlled), len(contested - controlled)
+
     def system_channel(self) -> ChannelT:
         """Return the system channel, messaging's install row, read as named system work; its one lookup.
 

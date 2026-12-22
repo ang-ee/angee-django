@@ -66,6 +66,20 @@ signed in with a password lacks nothing and is not offered it. A provider whose
 preset declares no IMAP access is refused at connect, never with a token the
 server would reject.
 
+## The owner's own addresses
+
+A mailbox's own addresses are the aliases its config lists (`own_addresses`)
+and the address it signs in as: the configured login, the signed-in account's
+email and the credential's username, one spelling each
+(`ImapChannelBackend.account_handles`). Direction reads them, so mail from any of
+them is outbound. Once a connection's discovery commits, each is claimed as the
+channel owner's own (`Channel.claim_own_addresses`, through
+`HandleManager.claim_control`): the owner controls it and it resolves to the
+owner's person, unless someone else already holds it, when the claim is left for
+review. The senders of the mailbox's mail are never claimed, so a shared inbox
+makes no one's address its owner's. Channels connected before this ran claim
+theirs with `manage.py claim_channel_addresses`; a rerun claims nothing new.
+
 ## Historical imports
 
 ### Mbox files

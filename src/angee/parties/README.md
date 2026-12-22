@@ -250,7 +250,8 @@ resolves to, a lapsed holder, and an account's person when it is an account's
 sign-in address. An account takes its own sign-in address whoever holds it, and
 nobody may while the account has no person. The refusal is one message whoever
 holds the address. Taking control itself never refuses: signing in (OIDC),
-connecting a directory and attributing a user's own message all call
+connecting a directory or a mail channel (its account's own addresses) and
+attributing a user's own message all call
 `claim_control`, which, where the rule would refuse, states the address for the
 user's person as a claim for review at `Party.CLAIM_CONFIDENCE` and leaves control
 and the holding as they are. A claim lends the directory's contact

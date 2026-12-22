@@ -257,6 +257,34 @@ class Channel(Bridge, inherits="integrate.Integration"):
 
         return self.backend.test_connection()
 
+    def claim_own_addresses(self) -> list[Any]:
+        """Claim the handles this channel's account is configured as for its owner, and return them.
+
+        Only the backend's configured identity counts (``ChannelBackend.account_handles``:
+        a sign-in and the aliases its owner configured), never the senders of its
+        outbound mail, so a shared inbox claims no one's address. Each goes through
+        the control verb (``HandleManager.claim_control``), with this channel as
+        evidence: the owner controls it and it resolves to the owner's person, unless
+        someone else already holds it, when the owner's claim is recorded for review
+        instead. A system channel and an ownerless one claim nothing. Idempotent.
+        Messaging runs it once a channel's connection discovery commits
+        (``events.claim_channel_addresses``).
+        """
+
+        if self.owner_id is None or self.system_only:
+            return []
+        handles = apps.get_model("parties", "Handle").objects
+        return [
+            handles.claim_control(
+                self.owner,
+                platform=handle.platform,
+                value=handle.value,
+                asserted_by=self.owner,
+                evidence=[self],
+            )
+            for handle in self.backend.account_handles()
+        ]
+
     def purge_blockers(self) -> list[models.Model]:
         """Let model extensions contribute rows protecting this channel from purge.
 

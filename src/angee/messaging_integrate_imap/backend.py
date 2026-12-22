@@ -70,7 +70,7 @@ from angee.integrate.oauth.providers import ImapAccess
 from angee.integrate.states import StreamDefinition
 from angee.integrate.streams import CursorInvalid, StreamPage
 from angee.integrate.sync import current_progress_bridge
-from angee.messaging.backends import ParsedMessage
+from angee.messaging.backends import ParsedHandle, ParsedMessage
 from angee.messaging.email import AnymailEmailChannelBackend
 from angee.messaging_integrate_imap.parser import parse_message_or_fallback
 from angee.parties.models import Handle
@@ -1102,14 +1102,14 @@ class ImapChannelBackend(AnymailEmailChannelBackend):
             return ""
         return str(account.email or "").strip()
 
-    def own_addresses(self) -> frozenset[str]:
-        """Return the account's own addresses by spelling key, as direction compares them (``parse_message``).
+    def account_handles(self) -> tuple[ParsedHandle, ...]:
+        """Return the configured aliases and the address the mailbox signs in as, one spelling each, in order.
 
-        Live sync and the offline mbox import classify direction alike, so this
-        loads the credentials itself and never connects. Whether an address is
-        the account's own is a same-address question, so any spelling of it
-        counts (``Handle.spelling_key_of``); a configured address may carry a
-        display name, and a username that is no address counts for nothing.
+        The configured ``own_addresses`` come first, then the configured login,
+        the signed-in account's email and the credential's username. It loads the
+        credentials itself and never connects. A configured address may carry a
+        display name; a username that is no address counts for nothing. Two
+        spellings of one address (``Handle.spelling_key_of``) count once.
         """
 
         self._load_credentials()
@@ -1118,7 +1118,22 @@ class ImapChannelBackend(AnymailEmailChannelBackend):
         candidates = [str(value) for value in (self.bridge.config.get("own_addresses") or [])]
         candidates += (self._configured_username(), self._account_email(), str(material.get("username", "")))
         email = Handle.Platform.EMAIL
-        return frozenset(key for value in candidates if (key := Handle.spelling_key_of(email, parseaddr(value)[1])))
+        handles: dict[str, ParsedHandle] = {}
+        for value in candidates:
+            address = parseaddr(value)[1]
+            if key := Handle.spelling_key_of(email, address):
+                handles.setdefault(key, ParsedHandle(platform=email, value=address))
+        return tuple(handles.values())
+
+    def own_addresses(self) -> frozenset[str]:
+        """Return :meth:`account_handles` by spelling key, as direction compares them (``parse_message``).
+
+        Live sync and the offline mbox import classify direction alike. Whether an
+        address is the account's own is a same-address question, so any spelling
+        of it counts (``Handle.spelling_key_of``).
+        """
+
+        return frozenset(Handle.spelling_key_of(handle.platform, handle.value) for handle in self.account_handles())
 
     def _batch_size(self) -> int:
         """Return the per-call fetch batch size (bounded below by one)."""
