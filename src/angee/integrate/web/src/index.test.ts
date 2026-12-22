@@ -6,12 +6,8 @@ import { describe, expect, test } from "vitest";
 import integrate from "./index";
 import provenance from "@angee/provenance";
 import timeline from "@angee/timeline";
-import { CONNECT_RECORD_FIELDS } from "./connect/ConnectOAuthButton";
-import {
-  INTEGRATION_CONNECT_ACTION_ID,
-  INTEGRATION_MODEL,
-  INTEGRATION_RESUME_ACTION_ID,
-} from "./IntegrationLifecycleActions";
+import { CONNECT_RECORD_FIELDS, INTEGRATION_CONNECT_ACTION_ID } from "./connect/ConnectOAuthButton";
+import { INTEGRATION_MODEL, INTEGRATION_RESUME_ACTION_ID } from "./IntegrationLifecycleActions";
 import { INTEGRATION_STREAMS_TAB_ID } from "./IntegrationStreams";
 
 const composed = composeAddons([timeline, provenance, integrate], { canonicalModelLabel: (model) => model }).containers;

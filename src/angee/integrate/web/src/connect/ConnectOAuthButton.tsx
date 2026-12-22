@@ -82,6 +82,9 @@ export function useConnectReturnHref(): string {
   return useRouterState({ select: (state) => state.location.href });
 }
 
+/** The record Connect verb's container child id at the Integration parent's `#actions`. */
+export const INTEGRATION_CONNECT_ACTION_ID = "integrate.connection.connect";
+
 /** Public facts used by record-based connect and lifecycle actions. */
 export const CONNECT_RECORD_FIELDS = [...INTEGRATION_CONNECTION_FIELDS, "can_connect"] as const;
 

@@ -8,6 +8,7 @@ adds its own identity-resolution codes on top.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from angee.integrate.errors import IntegrationError, is_transient_status
@@ -79,6 +80,16 @@ class OAuthFlowError(IntegrationError):
         self.body = body
         self.detail = detail
         super().__init__(message or code, transient=is_transient_status(http_status))
+
+    @property
+    def refuses_grant(self) -> bool:
+        """Whether the provider refused the grant itself (RFC 6749 §5.2 ``invalid_grant``).
+
+        The authorization grant or refresh token is invalid, expired or revoked: only
+        new consent renews it. Its transience is still ``is_transient_failure``'s.
+        """
+
+        return isinstance(self.body, Mapping) and self.body.get("error") == "invalid_grant"
 
     @property
     def public_message(self) -> str:

@@ -76,7 +76,8 @@ function fixture({ replyHold = null, connectable = false, create = false, retire
   render(<Provider dataProvider={{ getOne, custom, update }}><RouterContextProvider router={router}>
     <OperationDocumentsProvider documents={REPAIR_DOCUMENTS}>
     <AppRuntimeProvider runtime={{ widgets: defaultWidgets,
-      // The feed inherits integrate's record Connect from the Integration parent's `#actions`.
+      // integrate's record Connect, mounted where a feed's record page resolves it from the
+      // Integration parent (integrate's index.test proves that inheritance).
       containers: containersFromChildren(FORM_CONTAINERS, { "posts.Feed#actions": Object.fromEntries(
         containerChildren(integrate, `${INTEGRATION_MODEL}#actions`).filter(([id]) => id === INTEGRATION_CONNECT_ACTION_ID),
       ) }),

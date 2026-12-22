@@ -360,23 +360,30 @@ metadata discovery resolves OAuth endpoints independently of connection
 discovery. Host
 settings are applied through `oauth_clients` after resources load.
 `Credential.is_reconnect_required` uses status, failed refresh or mint, and expiry.
-A refresh refusal `is_transient_failure` does not admit (an expired or revoked
-grant's `invalid_grant`) is recorded once as `last_refresh_status="failed"` and
-logged once; `Credential.ensure_fresh` then never exchanges that grant again, and
-`Bridge._queue_sync` admits no sync that needs it: a scheduled interval advances
-without a run, an error or a log line, and a requested sync is refused with
-"Reconnect this account before syncing." New consent (`upsert_for_user`) heals
-the credential and the next interval syncs; `Credential.refresh_now` still
-retries on request. A transient refusal is retried on the next use.
-A connect that renews a grant needing new consent
-(`CredentialManager.consent_lapsed`) asks the provider for consent up front, and
-a reconnect carries nothing forward from the refused grant, so a provider that
-remembers the earlier consent and issues no refresh token restarts the connect
-asking for consent (`ConsentRequired`). An account connect also asks for the
-scopes the integrations served by the user's grants at that client need
+A refresh refusal `is_transient_failure` does not admit is recorded as
+`last_refresh_status="failed"`; an active credential still retries at its next
+refresh, so fixing a deployment-side refusal (`invalid_client`) heals every grant.
+A refusal of the grant itself (`OAuthFlowError.refuses_grant`, an expired or
+revoked `invalid_grant`) also marks the credential `EXPIRED`: it is exchanged and
+logged once, and `Integration.credential_inactive` keeps every sync that needs it
+out (`Bridge._queue_sync`, `mark_sync_started`): a scheduled interval advances
+without a run, an error or a log line, a lost queue claim is settled, and a
+requested sync is refused with "Reconnect this account before syncing." New
+consent (`upsert_for_user`) reactivates the credential and the next interval
+syncs. A transient refusal is retried on the next use.
+A grant that `is_reconnect_required` is never chosen as it is: the connect
+picker lists it refused (`Integration.credential_blockers`) and attaching it is
+refused (`Integration.admit_credential`), so the person connects the account
+again. Reconnecting such a grant asks the provider for consent
+up front (`connect_integration_target`, `start_account_connect`), and a
+reconnect over an inactive grant carries nothing forward from it, so a provider
+that remembers the earlier consent and issues no refresh token restarts the
+connect asking for consent (`ConsentRequired`). An account connect also asks for
+the scopes the integrations served by the user's grants at that client need
 (`CredentialManager.scopes_to_renew`), never requiring them of another account.
 A `scope_not_granted` refusal names what is missing by
-`OAuthClient.scope_label`, the provider preset's `scope_labels`.
+`OAuthClient.scope_label`, the provider preset's `scope_labels`, and every
+account-link refusal is logged once by its code at `complete_external_account_link`.
 A `static_token` is stored without the whitespace a paste brings around it and
 otherwise as entered, since not every one becomes a header (a calendar feed
 subscription keeps its feed address as one). Where it becomes a bearer header,

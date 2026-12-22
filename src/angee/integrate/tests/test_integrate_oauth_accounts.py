@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from django.apps import apps
+from django.core.exceptions import ValidationError
 from django.db import connection, transaction
 from rebac import PermissionDenied, actor_context, system_context
 
@@ -499,6 +500,14 @@ def test_connect_is_offered_again_when_the_grant_lacks_a_declared_scope(monkeypa
         assert not bridge.can_connect(bridge.owner)
         monkeypatch.setattr(ConnectionAdapter, "oauth_scopes", ("mail",))
         assert bridge.can_connect(bridge.owner)
+    # A disconnected row on that grant offers Connect, never Resume beside it.
+    with system_context(reason="fixtures.load"):
+        ConnectionBridge.objects.filter(pk=bridge.pk).update(lifecycle="disconnected")
+    bridge.refresh_from_db()
+    with actor_context(bridge.owner):
+        assert bridge.can_connect(bridge.owner) and not bridge.can_resume()
+        monkeypatch.setattr(ConnectionAdapter, "oauth_scopes", ("calendar",))
+        assert bridge.can_resume() and not bridge.can_connect(bridge.owner)
 
 
 def test_a_grant_that_drops_a_served_integrations_scope_is_refused(monkeypatch) -> None:
@@ -807,14 +816,15 @@ def test_renewing_an_expired_or_revoked_grant_asks_for_consent_and_heals_it() ->
         )
     credential = connected.credential
     with system_context(reason="fixtures.load"):
-        Credential.objects.filter(pk=credential.pk).update(last_refresh_status="failed")
+        # What a refresh the provider refuses with ``invalid_grant`` records.
+        Credential.objects.filter(pk=credential.pk).update(status="expired", last_refresh_status="failed")
 
     # A renewal that skipped consent brings no refresh token, and the refused one is never carried forward.
     skipped = flow.start(request, client, REDIRECT, user_id=str(user.pk), flow=state.StateFlow.CONNECT)
     with mock_transport(_remembering_google(skipped)), pytest.raises(ConsentRequired):
         connect.complete_account_connect(client, code="code", state_token=skipped.state, redirect_uri=REDIRECT)
     credential.refresh_from_db()
-    assert credential.last_refresh_status == "failed"
+    assert credential.status == "expired"
 
     # Connect account asks for consent up front, so one round trip heals the grant.
     renewal = _start_account_connect(client, user)
@@ -826,4 +836,19 @@ def test_renewing_an_expired_or_revoked_grant_asks_for_consent_and_heals_it() ->
     assert healed.credential.pk == credential.pk
     assert healed.credential.reveal()["refresh_token"] == "renewed-refresh"
     assert not healed.credential.is_reconnect_required
-    assert not Credential.objects.consent_lapsed(user, client)
+    assert not Credential.objects.any_reconnect_required(user, client)
+
+
+def test_an_account_whose_grant_expired_is_listed_to_connect_again_not_to_choose() -> None:
+    """The picker never offers a dead grant as ready: choosing it would sign in with an expired refresh token."""
+
+    bridge, client = _bridge("expired-choice")
+    first = _connect(client, bridge.owner, "account-one")
+    assert bridge.credential_blockers([first.credential]) == [None]
+    with system_context(reason="fixtures.load"):
+        Credential.objects.filter(pk=first.credential.pk).update(status="expired", last_refresh_status="failed")
+    first.credential.refresh_from_db()
+
+    assert bridge.credential_blockers([first.credential]) == ["This account's sign-in has expired; connect it again."]
+    with pytest.raises(ValidationError):
+        bridge.admit_credential(first.credential)

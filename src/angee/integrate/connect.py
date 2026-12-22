@@ -10,7 +10,8 @@ Works for any ``OAuthClient`` (an OIDC login refinement is not required).
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import logging
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
@@ -40,6 +41,8 @@ if TYPE_CHECKING:
     from angee.integrate.models import Credential as CredentialModel
     from angee.integrate.models import Integration, OAuthClient
 
+logger = logging.getLogger(__name__)
+
 
 def connect_integration_target(
     integration: Integration,
@@ -59,8 +62,8 @@ def connect_integration_target(
     serve the capability (``Integration.served_by``, the predicate its projection
     and ``Integration.require_connect`` read): another is refused
     ``oauth_client_not_connectable``, never started asking for no scope. A flow
-    renewing a grant that needs new consent (``CredentialManager.consent_lapsed``)
-    asks the provider for consent. An integration not
+    renewing a bound grant that ``Credential.is_reconnect_required`` asks the
+    provider for consent. An integration not
     yet connected as an account always starts the flow. None means attachment
     completed. OAuthStart is the existing native browser flow contract;
     transports own authentication/exposure and result projection.
@@ -86,8 +89,8 @@ def connect_integration_target(
         with system_context(reason="integrate.oauth.connect.granted_scopes"):
             bound_credential = account.credential
         granted = () if bound_credential is None else tuple(bound_credential.granted_scopes or ())
-        # A refused grant asks for consent up front, or the provider skips it and issues no refresh token.
-        consent = credential_model.objects.consent_lapsed(user, oauth_client, external_account=account)
+        # A grant needing reconnect asks for consent, or the provider skips it and issues no refresh token.
+        consent = bound_credential is not None and bound_credential.is_reconnect_required
     if not redirect_uri:
         raise OAuthFlowError(REDIRECT_URI_REQUIRED, 400, "OAuth redirect URI is required.")
     return flow.start(
@@ -102,6 +105,39 @@ def connect_integration_target(
         granted_scopes=granted,
         login_hint="" if account is None else account.email,
         consent=consent,
+    )
+
+
+def start_account_connect(
+    oauth_client: OAuthClient,
+    *,
+    user: AbstractBaseUser,
+    request: HttpRequest,
+    redirect_uri: str,
+    next_path: str,
+    oauth_scopes: Sequence[str] = (),
+) -> flow.OAuthStart:
+    """Start ``user``'s account connect at ``oauth_client``, renewing the grants they hold there.
+
+    ``oauth_scopes`` are the consumer's, required of the grant. The person picks
+    the account at the provider, so the flow also asks for, without requiring,
+    the scopes the integrations served by ``user``'s grants at this client need
+    (``CredentialManager.scopes_to_renew``), and for consent when one of those
+    grants ``is_reconnect_required``: a provider that remembers the earlier
+    consent otherwise skips it and issues no new refresh token.
+    """
+
+    credentials = cast("type[CredentialModel]", apps.get_model("integrate", "Credential")).objects
+    return flow.start(
+        request,
+        oauth_client,
+        redirect_uri,
+        user_id=str(user.pk),
+        next_path=flow.coerce_next_path(next_path, request),
+        flow=StateFlow.CONNECT,
+        oauth_scopes=tuple(oauth_scopes),
+        granted_scopes=tuple(sorted(credentials.scopes_to_renew(user, oauth_client))),
+        consent=credentials.any_reconnect_required(user, oauth_client),
     )
 
 
@@ -162,6 +198,7 @@ def complete_account_connect(
         claims = protocol.verified_claims(id_token, claims)
         external_id = oauth_client.external_id_from_claims(claims)
     if not external_id:
+        logger.warning("Account connect at %s could not identify the account.", oauth_client.slug)
         raise OAuthFlowError(EXTERNAL_ACCOUNT_RESOLUTION_FAILED, 400)
     return complete_external_account_link(
         oauth_client,
@@ -217,7 +254,10 @@ def complete_external_account_link(
         )
     except OAuthFlowError as error:
         if flow_record is not None and error.code == CONSENT_REQUIRED:
+            logger.info("Account link at %s asks for consent again.", oauth_client.slug)
             raise ConsentRequired(flow_record) from error
+        # Framework-composed text only (the code, its message, its detail): never a provider payload or a token.
+        logger.warning("Account link at %s refused: %s (%s) %s", oauth_client.slug, error.code, error, error.detail)
         raise
     except ValidationError as error:
         if error.code == ACCOUNT_ALREADY_LINKED:

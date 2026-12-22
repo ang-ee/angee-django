@@ -15,7 +15,6 @@ import { useIntegrateT } from "./i18n";
  */
 export const INTEGRATION_MODEL = "integrate.Integration";
 
-export const INTEGRATION_CONNECT_ACTION_ID = "integrate.connection.connect";
 export const INTEGRATION_RETRY_DISCOVERY_ACTION_ID = "integrate.connection.retryDiscovery";
 export const INTEGRATION_TEST_CONNECTION_ACTION_ID = "integrate.connection.test";
 export const INTEGRATION_PAUSE_ACTION_ID = "integrate.lifecycle.pause";
@@ -68,10 +67,10 @@ export function TestConnectionAction(): React.ReactElement {
 /**
  * Pause a connected integration while retaining its configuration.
  *
- * Connecting is deliberately absent: it means a real handshake for every subtype
- * that has credentials (an OAuth exchange, a CardDAV login, a WhatsApp pairing),
- * and the addon that owns the vendor owns that UX. `mark_integration_connected`
- * resumes the existing connection and repeats discovery through its model owner.
+ * OAuth Connect is integrate's `ConnectIntegrationAction`; any other handshake
+ * (a CardDAV login, a WhatsApp pairing) belongs to the addon that owns the
+ * vendor. `mark_integration_connected` resumes the existing connection and
+ * repeats discovery through its model owner.
  */
 export function PauseIntegrationAction(): React.ReactElement {
   const t = useIntegrateT();

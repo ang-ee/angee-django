@@ -36,7 +36,8 @@ class GoogleType(OAuthProviderType):
         "https://www.googleapis.com/auth/drive.readonly": "Google Drive access (view files)",
         "https://www.googleapis.com/auth/drive.file": "Google Drive access (files this app uses)",
         "https://www.googleapis.com/auth/youtube.force-ssl": "YouTube access (manage your account)",
-        "https://www.googleapis.com/auth/cloud-platform": "Google Cloud access",
+        # Gemini through the Google Cloud APIs.
+        "https://www.googleapis.com/auth/cloud-platform": "Google Cloud access (Gemini)",
     }
 
     @classmethod
@@ -60,18 +61,7 @@ class GoogleType(OAuthProviderType):
         "email_claim": "email",
         "display_name_claim": "name",
         "avatar_url_claim": "picture",
-        "scopes_catalogue": [
-            "openid",
-            "email",
-            "profile",
-            GMAIL,
-            "https://www.googleapis.com/auth/calendar.readonly",
-            "https://www.googleapis.com/auth/calendar.events",
-            "https://www.googleapis.com/auth/drive.readonly",
-            "https://www.googleapis.com/auth/drive.file",
-            "https://www.googleapis.com/auth/youtube.force-ssl",
-            # Gemini through the Google Cloud APIs.
-            "https://www.googleapis.com/auth/cloud-platform",
-        ],
+        # Every scope a Google consumer may request, each one a person grants by its label.
+        "scopes_catalogue": [*scope_labels],
         "default_scopes": ["openid", "email", "profile"],
     }

@@ -8,7 +8,11 @@ import {
   Webhook,
 } from "lucide-react";
 
-import { CONNECT_RECORD_FIELDS, ConnectIntegrationAction } from "./connect/ConnectOAuthButton";
+import {
+  CONNECT_RECORD_FIELDS,
+  ConnectIntegrationAction,
+  INTEGRATION_CONNECT_ACTION_ID,
+} from "./connect/ConnectOAuthButton";
 import { credentialCreateForm } from "./connect/credential-form";
 import { HTTP_API_CONNECTION_MODEL, httpApiConnectionForm } from "./views/http-api-connection-form";
 import {
@@ -25,7 +29,6 @@ import {
 } from "./IntegrationStreams";
 import {
   DisconnectIntegrationAction,
-  INTEGRATION_CONNECT_ACTION_ID,
   INTEGRATION_DISCONNECT_ACTION_ID,
   INTEGRATION_MODEL,
   INTEGRATION_PAUSE_ACTION_ID,
@@ -170,6 +173,7 @@ export {
   ConnectOAuthButton,
   type ConnectOAuthButtonProps,
   type ConnectStartPayload,
+  INTEGRATION_CONNECT_ACTION_ID,
   parseManualCode,
   type OAuthConnectPayload,
 } from "./connect/ConnectOAuthButton";
@@ -203,7 +207,6 @@ export {
 } from "./ConditionalMutationButton";
 export {
   DisconnectIntegrationAction,
-  INTEGRATION_CONNECT_ACTION_ID,
   INTEGRATION_CONNECTION_FIELDS,
   INTEGRATION_DISCONNECT_ACTION_ID,
   INTEGRATION_MODEL,

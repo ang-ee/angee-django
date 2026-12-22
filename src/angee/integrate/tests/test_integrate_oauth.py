@@ -467,7 +467,7 @@ def test_refresh_grant_parameters_are_selected_by_provider(request_format, provi
 
 @pytest.mark.django_db(transaction=True)
 def test_an_expired_or_revoked_grant_is_refused_once_and_heals_on_new_consent(caplog):
-    """``invalid_grant`` is permanent: recorded and logged once, never exchanged again until new consent."""
+    """``invalid_grant`` refuses the grant itself: it expires the credential, exchanged and logged once."""
 
     with system_context(reason="fixtures.load"):
         credential = make_integration(
@@ -488,8 +488,9 @@ def test_an_expired_or_revoked_grant_is_refused_once_and_heals_on_new_consent(ca
             type(credential).objects.get(pk=credential.pk).ensure_fresh()
     credential.refresh_from_db()
     assert len(requests) == 1
-    assert credential.last_refresh_status == "failed" and credential.is_reconnect_required
-    assert len([record for record in caplog.records if "needs reconnecting" in record.getMessage()]) == 1
+    assert (credential.status, credential.last_refresh_status) == ("expired", "failed")
+    assert credential.is_reconnect_required
+    assert len([record for record in caplog.records if "refresh failed" in record.getMessage()]) == 1
 
     with system_context(reason="fixtures.load"):
         healed = Credential.objects.upsert_for_user(
@@ -497,7 +498,7 @@ def test_an_expired_or_revoked_grant_is_refused_once_and_heals_on_new_consent(ca
             {"access_token": "fresh", "refresh_token": "fresh-refresh", "expires_in": -60},
             external_account=credential.external_account,
         )
-    assert healed.pk == credential.pk and not healed.is_reconnect_required
+    assert healed.pk == credential.pk and healed.status == "active" and not healed.is_reconnect_required
     with (
         mock_transport(lambda request: httpx2.Response(200, json={"access_token": "renewed", "expires_in": 3600}))
         as requests,
@@ -508,24 +509,29 @@ def test_an_expired_or_revoked_grant_is_refused_once_and_heals_on_new_consent(ca
 
 
 @pytest.mark.django_db(transaction=True)
-def test_a_refused_grant_still_refreshes_when_asked_explicitly():
-    """The console's Refresh retries a refused grant, so a fixed client registration heals without consent."""
+def test_a_refusal_of_the_deployment_not_the_grant_heals_at_the_next_refresh():
+    """``invalid_client`` is permanent but not the grant's: the credential stays active and retries once fixed."""
 
     with system_context(reason="fixtures.load"):
         credential = make_integration(
-            "explicit-retry", kind="oauth", material={"access_token": "fake", "refresh_token": "fake-refresh"},
+            "client-refusal", kind="oauth", material={"access_token": "fake", "refresh_token": "fake-refresh"},
         ).credential
         credential.oauth_client.token_endpoint = "https://provider.example/token"
         credential.oauth_client.save(update_fields=["token_endpoint"])
-        Credential.objects.filter(pk=credential.pk).update(last_refresh_status="failed")
-        credential.refresh_from_db()
+        credential.expires_at = timezone.now() + timedelta(minutes=2)
+        credential.save(update_fields=["expires_at"])
 
+    with mock_transport(lambda request: httpx2.Response(401, json={"error": "invalid_client"})), \
+            system_context(reason="fixtures.load"):
+        credential.ensure_fresh()
+    credential.refresh_from_db()
+    assert (credential.status, credential.last_refresh_status) == ("active", "failed")
     with (
         mock_transport(lambda request: httpx2.Response(200, json={"access_token": "renewed", "expires_in": 3600}))
         as requests,
         system_context(reason="fixtures.load"),
     ):
-        credential.refresh_now()
+        credential.ensure_fresh()
     assert len(requests) == 1 and not credential.is_reconnect_required
 
 

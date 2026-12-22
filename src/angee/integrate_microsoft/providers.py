@@ -53,6 +53,6 @@ class MicrosoftType(OAuthProviderType):
         "external_id_claim": "sub",
         "email_claim": "email",
         "display_name_claim": "name",
-        "scopes_catalogue": ["openid", "email", "profile", "offline_access", OUTLOOK_IMAP],
+        "scopes_catalogue": [*scope_labels],
         "default_scopes": ["openid", "email", "profile", "offline_access"],
     }

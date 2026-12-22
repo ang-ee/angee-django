@@ -198,6 +198,7 @@ _WEBHOOK_FAILURE_MESSAGE = "Webhook delivery failed."
 _DISCOVERY_RETRY_EXHAUSTED_MESSAGE = "Connection discovery exhausted its retries; retry discovery to continue."
 _DISCOVERY_REQUIRED_MESSAGE = "Connection discovery must finish before syncing."
 _RECONNECT_REQUIRED_MESSAGE = "Reconnect this account before syncing."
+_CREDENTIAL_RECONNECT_MESSAGE = "This account's sign-in has expired; connect it again."
 _DISCOVERY_FAILED_MESSAGE = "Connection discovery did not succeed; retry discovery to continue."
 _DISCOVERY_ON_RECONNECT_MESSAGE = "Connection discovery runs when this integration is connected again."
 # Times the served integrations and their credential are locked again before the set must settle.
@@ -616,8 +617,10 @@ class OAuthClient(ImplementationChoicesMixin, ImplDefaultsMixin, AuditMixin, Ang
         One registration serves every consumer of a provider (``OAuthConnectIntent``).
         A consumer may ask only for scopes the registration offers in
         ``scopes_catalogue``; anything else is refused before the provider redirect.
-        ``granted`` are the scopes the account's current grant holds; the offered
-        ones are asked for again, so one consumer never narrows another's grant.
+        ``granted`` are scopes to keep asking for without requiring them: those the
+        account's current grant holds, or for an account connect those the user's
+        grants at this client serve; the offered ones are asked for again, so one
+        consumer never narrows another's grant.
         """
 
         defaults = self.default_scope_values
@@ -1078,6 +1081,12 @@ def _records_permanent_refusal(error: Exception) -> bool:
     return not is_transient_failure(error)
 
 
+def _refuses_grant(error: Exception) -> bool:
+    """Return whether a refresh refusal refuses the grant itself (:attr:`OAuthFlowError.refuses_grant`)."""
+
+    return isinstance(error, OAuthFlowError) and error.refuses_grant
+
+
 class CredentialQuerySet[CredentialT: Credential](AngeeHistoryQuerySet[CredentialT]):
     """REBAC-scoped reads for credential health and connected accounts."""
 
@@ -1313,20 +1322,12 @@ class CredentialManager[CredentialT: Credential](_CredentialManagerBase[Credenti
 
         return set().union(*(integration.oauth_scopes_for(oauth_client) or () for integration in integrations))
 
-    def consent_lapsed(self, user: Any, oauth_client: Any, *, external_account: Any | None = None) -> bool:
-        """Whether a grant ``user`` holds at ``oauth_client`` (``external_account``'s, when named) needs new consent.
+    def any_reconnect_required(self, user: Any, oauth_client: Any) -> bool:
+        """Whether a grant ``user`` holds at ``oauth_client`` :attr:`Credential.is_reconnect_required`."""
 
-        Its refresh was refused or it is inactive (:attr:`Credential.is_reconnect_required`),
-        so a connect asks the provider for consent up front: a provider that remembers
-        the earlier consent otherwise skips its consent screen and issues no new
-        refresh token.
-        """
-
-        with system_context(reason="integrate.connections.consent_lapsed"):
-            rows = self.filter(user=user, oauth_client=oauth_client, kind=CredentialKind.OAUTH)
-            if external_account is not None:
-                rows = rows.filter(external_account=external_account)
-            return any(row.is_reconnect_required for row in rows.select_related("oauth_client"))
+        with system_context(reason="integrate.connections.reconnect_required"):
+            rows = self.filter(user=user, oauth_client=oauth_client).select_related("oauth_client")
+            return any(row.is_reconnect_required for row in rows)
 
     def scopes_to_renew(self, user: Any, oauth_client: Any) -> set[str]:
         """Return what a new consent at ``oauth_client`` asks for so ``user``'s grants there keep serving.
@@ -1462,8 +1463,8 @@ class CredentialManager[CredentialT: Credential](_CredentialManagerBase[Credenti
         connects, never orphaned beside a new one. The row is updated under its own
         lock with what the kind carries forward over its stored material
         (:meth:`CredentialKindHandler.carry_forward`: an OAuth grant without a
-        refresh token keeps the stored one, except a reconnect over a grant that
-        :attr:`Credential.is_reconnect_required`, which keeps nothing of it). ``require_refresh_token`` refuses
+        refresh token keeps the stored one, except a reconnect over an inactive
+        grant, which keeps nothing of it). ``require_refresh_token`` refuses
         (``consent_required``) a grant that would leave a refreshable client's
         credential without one. A grant that reports its scopes must cover
         ``required_scopes`` and those of every integration the credential serves
@@ -1503,10 +1504,10 @@ class CredentialManager[CredentialT: Credential](_CredentialManagerBase[Credenti
                     instance, integrations = self.lock_with_served_integrations(instance.pk)
                 else:
                     instance = self.lock_if_supported().get(pk=instance.pk)
-                # A grant whose refresh was refused carries nothing forward into its
-                # re-consent: its refresh token is dead, so the new grant must bring one.
-                refused = reconnect and instance.is_reconnect_required
-                stored = handler.carry_forward(material, {} if refused else instance.reveal())
+                # An inactive grant (its refresh token expired or was revoked) carries
+                # nothing forward into its re-consent: the new grant must bring its own.
+                lapsed = reconnect and instance.status != CredentialStatus.ACTIVE
+                stored = handler.carry_forward(material, {} if lapsed else instance.reveal())
                 values = {"kind": handler.kind, "material": self.model.encode_material(stored), **update_values}
                 for name, value in values.items():
                     setattr(instance, name, value)
@@ -2112,13 +2113,12 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
         non-expiring local token, a still-valid token, or a credential with no refresh
         grant — is a no-op. Concurrent consumers serialize in :meth:`_refresh_locked`:
         one exchanges the grant and the others adopt its persisted token. A permanent
-        refresh refusal (any refusal :func:`~angee.integrate.errors.is_transient_failure`
-        does not admit, such as an expired or revoked ``invalid_grant``) records
-        ``last_refresh_status="failed"``, is logged once, and leaves the existing token for
-        the consumer to try. The grant is then not exchanged again: a credential that
-        :attr:`is_reconnect_required` is a no-op here until new consent
-        (:meth:`CredentialManager.upsert_for_user`) or an explicit :meth:`refresh_now`
-        replaces that record. Transient refusals propagate so its retry owner can
+        refresh refusal records ``last_refresh_status="failed"`` and leaves the existing
+        token for the consumer to try; a refusal of the grant itself
+        (:attr:`OAuthFlowError.refuses_grant`, an expired or revoked ``invalid_grant``)
+        also marks the credential ``EXPIRED``, so it is exchanged and logged once and
+        waits for new consent (:meth:`CredentialManager.upsert_for_user`), which
+        reactivates it. Transient refusals propagate so its retry owner can
         reschedule without prompting for consent once the access token has expired.
         Before expiry the existing token remains usable. Unexpected errors also propagate.
         A refresh it must run inside ``transaction.atomic`` raises ``RuntimeError``: the
@@ -2127,7 +2127,7 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
 
         if self.expires_at is None or self.expires_at > timezone.now() + _TOKEN_RENEWAL_MARGIN:
             return
-        if not self.refreshable or self.is_reconnect_required:
+        if not self.refreshable:
             return
         try:
             self._refresh_locked()
@@ -2140,7 +2140,7 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
             ):
                 raise
             logger.warning(
-                "Credential %s refresh failed (%s); it needs reconnecting, using the existing token until then.",
+                "Credential %s refresh failed (%s); using the existing token.",
                 self.pk,
                 type(error).__name__,
             )
@@ -2181,14 +2181,14 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
 
         ``force`` renews regardless of expiry for an explicit refresh, and raises
         ``ValueError`` when the row it reads is inactive or cannot refresh; the lazy
-        path leaves alone a row that :attr:`is_reconnect_required` (inactive, or its
-        grant already refused), so a dead grant is exchanged once, not on every use.
+        path leaves an inactive row's token alone, so a grant the provider refused
+        (marked ``EXPIRED``) is exchanged once, not on every use.
         """
 
         def due(current: Self) -> bool:
             stale = current.expires_at is not None and current.expires_at <= timezone.now() + _TOKEN_RENEWAL_MARGIN
             active = current.status == CredentialStatus.ACTIVE
-            if not force and (not stale or current.is_reconnect_required):
+            if not (force or (active and stale)):
                 return False
             if not (active and current.refreshable):
                 raise ValueError("This credential cannot be refreshed; reconnect the account.")
@@ -2216,7 +2216,7 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
                 reconnect=False,
             )
 
-        self._renew_locked(due=due, exchange=exchange, apply=apply)
+        self._renew_locked(due=due, exchange=exchange, apply=apply, expires_grant=_refuses_grant)
 
     def _renew_locked[T](
         self,
@@ -2225,6 +2225,7 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
         exchange: Callable[[Self], T],
         apply: Callable[[Self, T], None],
         records_failure: Callable[[Exception], bool] = _records_permanent_refusal,
+        expires_grant: Callable[[Exception], bool] = lambda error: False,
     ) -> T | None:
         """Run one grant exchange outside any transaction, then persist it under a fence.
 
@@ -2237,7 +2238,8 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
         admits (by default every refusal that is not transient) as
         ``last_refresh_status="failed"``, only while :attr:`refresh_fence` still
         names the material that was exchanged, so a reconnect, revocation or
-        material edit during the exchange wins. Every refusal propagates. The
+        material edit during the exchange wins. A recorded refusal ``expires_grant``
+        admits also marks the credential ``EXPIRED``. Every refusal propagates. The
         instance reloads the persisted row either way. Returns the exchange
         result, or ``None`` when the re-read row was no longer due.
         """
@@ -2264,7 +2266,11 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
                         locked = rows.lock_if_supported().get(pk=self.pk)
                         if locked.refresh_fence == fence:
                             locked.last_refresh_status = "failed"
-                            locked.save(update_fields=["last_refresh_status", "updated_at"])
+                            fields = ["last_refresh_status", "updated_at"]
+                            if expires_grant(error):
+                                locked.status = CredentialStatus.EXPIRED
+                                fields.append("status")
+                            locked.save(update_fields=fields)
                 self.refresh_from_db()
                 raise
             with transaction.atomic():
@@ -3157,7 +3163,11 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         return self.lifecycle_transitions.can_run(self, "disconnect")
 
     def can_resume(self) -> bool:
-        """Operator Resume reuses an attached grant and never substitutes for consent."""
+        """Operator Resume reuses an attached grant and never substitutes for consent.
+
+        A grant that needs reconnecting or lacks scopes the capability needs is
+        offered Connect instead (:meth:`can_connect`), so a row never offers both.
+        """
 
         return (
             "write"
@@ -3167,6 +3177,7 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
                 model=apps.get_model("integrate", "Integration"),
             )
             and not self.is_reconnect_required
+            and not self.lacks_oauth_scopes
             and (
                 self.lifecycle == IntegrationLifecycle.PAUSED
                 or (self.lifecycle == IntegrationLifecycle.DISCONNECTED and self.credential_id is not None)
@@ -3310,6 +3321,17 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
             return str(self.__dict__["_connection_status"] or "")
         credential = self._credential_health()
         return "" if credential is None else str(credential.status)
+
+    @property
+    def credential_inactive(self) -> bool:
+        """Whether the attached credential is no longer active: its grant expired or was revoked.
+
+        Nothing that needs the grant runs until new consent reactivates it; an
+        active credential whose last refresh failed for another reason keeps
+        retrying, since fixing the deployment heals it.
+        """
+
+        return self.credential_status not in ("", CredentialStatus.ACTIVE)
 
     def load_connection_credential(self) -> Credential | None:
         """Load the attached credential with its OAuth client in one query, keeping Django's relation cache."""
@@ -3766,12 +3788,14 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
     def credential_blockers(self, credentials: Sequence[Credential]) -> list[str | None]:
         """Return the refusal of each of ``credentials`` to sign this row in, in order, or ``None`` where admitted.
 
-        The row's account binding first (:meth:`account_binding_blocker`), then the
-        capability's admission (``OAuthConnectIntent.credential_blockers``, in one
-        pass): the connect picker shows it beside each account the user could
+        The row's account binding first (:meth:`account_binding_blocker`), then a
+        grant that :attr:`Credential.is_reconnect_required` (chosen as it is, it
+        would sign in with a dead grant; connecting the account again renews it),
+        then the capability's admission (``OAuthConnectIntent.credential_blockers``,
+        in one pass): the connect picker shows it beside each account the user could
         choose (``ConnectWithAccount``), so an account that cannot be chosen is
         listed as refused rather than refused only once picked. A row without a
-        capability admits any credential.
+        capability admits any other credential.
         """
 
         admitted = (
@@ -3780,7 +3804,9 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         )
         bound = self.bound_identity()
         return [
-            self._binding_refusal(credential.external_account, bound) or reason
+            self._binding_refusal(credential.external_account, bound)
+            or (_CREDENTIAL_RECONNECT_MESSAGE if credential.is_reconnect_required else None)
+            or reason
             for credential, reason in zip(credentials, admitted, strict=True)
         ]
 
@@ -3791,9 +3817,13 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         no path (connect, the console's credential patch, a reconnect) skips it.
         The implementation raises its admission answer, under a lock where its
         rule needs one (``IntegrationImpl.admit_credential``); the account binding is
-        :meth:`attach_connection`'s own.
+        :meth:`attach_connection`'s own. A grant that :attr:`Credential.is_reconnect_required`
+        is refused first, as the picker lists it (:meth:`credential_blockers`): new
+        consent renews it before it attaches.
         """
 
+        if credential.is_reconnect_required:
+            raise ValidationError({"credential": _CREDENTIAL_RECONNECT_MESSAGE})
         if not self.has_capability:
             return
         self.capability_impl.admit_credential(credential)
@@ -4940,13 +4970,18 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
         return {**kept, **values}
 
     def mark_sync_started(self, *, now: datetime) -> bool:
-        """Admit one attempt under the connection gate, preserving repeated starts."""
+        """Admit one attempt under the connection gate, preserving repeated starts.
+
+        A task queued before its credential became inactive is refused here.
+        """
 
         fields = ["last_sync_started_at", "sync_error", "sync_progress", "sync_stage"]
         with system_context(reason="integrate.bridge.start"), transaction.atomic():
             row = self.lock_capability()
             if not row.discovery_ready:
                 return False
+            if row.credential_inactive:
+                raise IntegrationError(_RECONNECT_REQUIRED_MESSAGE)
             if row.sync_stage == row.SyncStage.SYNCING and row.last_sync_started_at == now:
                 return True
             row.last_sync_started_at = now
@@ -5004,20 +5039,18 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
     def _queue_sync(self, *, now: datetime, scheduled: bool = False) -> datetime | None:
         """Return the occurrence to publish from this locked row, or None if owned or waiting for consent.
 
-        A sync needs the attached grant: while it :attr:`is_reconnect_required`, a
-        requested sync is refused and a scheduled one is not admitted, its interval
-        advancing without a run, a failure or a log line. New consent heals the
-        credential (:meth:`CredentialManager.upsert_for_user`) and the next interval
-        syncs again.
+        A sync needs the attached grant: while it is :attr:`credential_inactive`, a
+        requested sync is refused and a scheduled one is not admitted
+        (:meth:`_await_consent`). New consent reactivates the credential
+        (:meth:`CredentialManager.upsert_for_user`) and the next interval syncs again.
         """
 
         if not self.discovery_ready:
             raise IntegrationError(_DISCOVERY_REQUIRED_MESSAGE)
-        if self.is_reconnect_required:
+        if self.credential_inactive:
             if not scheduled:
                 raise IntegrationError(_RECONNECT_REQUIRED_MESSAGE)
-            self.next_sync_at = self._next_sync_at(now=now)
-            self.save(update_fields=["next_sync_at", "updated_at"])
+            self._await_consent(now=now)
             return None
         resend = scheduled and self.sync_stage == self.SyncStage.QUEUED
         interrupted = scheduled and self.sync_stage == self.SyncStage.SYNCING
@@ -5054,6 +5087,29 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
             self.sync_progress["interrupted_at"] = now.isoformat()
         self.save(update_fields=[*fields, "sync_error", "sync_run_id", "sync_progress", "sync_stage", "updated_at"])
         return now
+
+    def _await_consent(self, *, now: datetime) -> None:
+        """Keep a scheduled sync off this locked row's inactive credential, quietly.
+
+        Its interval advances without a run, a failure or a log line (a paused row
+        keeps its unscheduled interval), and a queue claim no worker holds is
+        settled, so stale-queue recovery does not keep selecting it.
+        """
+
+        fields: list[str] = []
+        if self.lifecycle != IntegrationLifecycle.PAUSED:
+            self.next_sync_at = self._next_sync_at(now=now)
+            fields.append("next_sync_at")
+        claimed = self.sync_stage in (self.SyncStage.QUEUED, self.SyncStage.SYNCING)
+        if claimed and not (self.sync_is_dispatched or self.is_syncing):
+            self.sync_stage = self.SyncStage.COMPLETED if self.last_sync_completed_at else self.SyncStage.IDLE
+            self.sync_progress = {
+                key: value for key, value in self._sync_marker().items()
+                if key not in ("queued_at", "started_at", "requested", "continuation")
+            }
+            fields += ["sync_stage", "sync_progress"]
+        if fields:
+            self.save(update_fields=[*fields, "updated_at"])
 
     def admit_due_sync(self, *, now: datetime) -> datetime | None:
         """Admit from the scheduler's locked row, preserving the interval on recovery."""

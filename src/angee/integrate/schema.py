@@ -72,7 +72,7 @@ from angee.integrate.credentials import CredentialKind
 from angee.integrate.errors import IntegrationError
 from angee.integrate.mixins import SyncStateMixin
 from angee.integrate.models import Bridge, IntegrationCreateMode, IntegrationManager
-from angee.integrate.oauth import flow, state
+from angee.integrate.oauth import flow
 from angee.integrate.oauth.errors import PROVIDER_UNAVAILABLE, ConsentRequired, OAuthFlowError
 from angee.integrate.oauth.registrations import OAuthRegistrationExtension, operation_registrations
 from angee.integrate.states import ConflictKeep, SyncFailure, SyncFailureKind, SyncFailureStatus
@@ -937,17 +937,9 @@ class ConnectionMutation:
         request = get_request(info)
         try:
             oauth_client = _enabled_oauth_client_from_id(id)
-            started = flow.start(
-                request,
-                oauth_client,
-                redirect_uri,
-                user_id=str(user.pk),
-                next_path=flow.coerce_next_path(next, request),
-                flow=state.StateFlow.CONNECT,
-                oauth_scopes=tuple(scopes or ()),
-                # Asked for, not required: the scopes the user's grants at this client already serve.
-                granted_scopes=tuple(sorted(Credential.objects.scopes_to_renew(user, oauth_client))),
-                consent=Credential.objects.consent_lapsed(user, oauth_client),
+            started = _connect.start_account_connect(
+                oauth_client, user=user, request=request, redirect_uri=redirect_uri, next_path=next,
+                oauth_scopes=scopes or (),
             )
         except OAuthFlowError as error:
             return OAuthStartPayload(error=error.public_message, error_code=error.code)
@@ -999,23 +991,18 @@ class ConnectionMutation:
                 exposed_model_labels=_exposed_model_labels(info),
             )
         except ConsentRequired as refused:
-            logger.info("Account connect asked for consent again: %s", refused.code)
             try:
                 restart = flow.restart_with_consent(request, oauth_client, refused.record)
             except OAuthFlowError as error:
-                logger.warning("Account connect refused: %s", error.code)
                 return ConnectAccountResult(error=error.public_message, error_code=error.code)
             return ConnectAccountResult(
                 error=refused.public_message, error_code=refused.code, restart=OAuthStartPayload.from_start(restart),
             )
         except OAuthFlowError as error:
-            # The code and its bounded detail only: never the provider body or a token.
-            logger.warning("Account connect refused: %s %s", error.code, error.detail)
             if error.transient:
                 error = OAuthFlowError(PROVIDER_UNAVAILABLE, 503)
             return ConnectAccountResult(error=error.public_message, error_code=error.code)
         except IntegrationError as error:
-            logger.warning("Account connect refused: %s", type(error).__name__)
             if error.transient:
                 outage = OAuthFlowError(PROVIDER_UNAVAILABLE, 503)
                 return ConnectAccountResult(error=outage.public_message, error_code=outage.code)

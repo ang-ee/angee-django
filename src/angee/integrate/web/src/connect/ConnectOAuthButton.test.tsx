@@ -122,11 +122,8 @@ test("the record's Connect verb connects its own resource and returns to the rec
   });
 });
 
-test.each([
-  ["a connected row whose grant was refused", "CONNECTED"],
-  ["a disconnected row whose grant was refused", "DISCONNECTED"],
-])("offers Reconnect in place on %s, restarting consent for the same record", async (_case, lifecycle) => {
-  mocks.record = { id: "int_expired", lifecycle, can_connect: true, is_reconnect_required: true };
+test("offers Reconnect in place on a record whose grant needs new consent, for that same record", async () => {
+  mocks.record = { id: "int_expired", can_connect: true, is_reconnect_required: true };
   mocks.complete.mockResolvedValue({ connect_integration: {
     attached: true, authorize_url: "", error: null, mode: "redirect", state: "", redirect_uri: "",
   } });
@@ -137,7 +134,7 @@ test.each([
 });
 
 test("the record's Connect verb stays hidden while the server admits no consent", () => {
-  mocks.record = { id: "int_1", lifecycle: "DISCONNECTED", can_connect: false, is_reconnect_required: false };
+  mocks.record = { id: "int_1", can_connect: false, is_reconnect_required: false };
   render(<ConnectIntegrationAction />);
   expect(screen.queryByRole("button")).toBeNull();
 });
