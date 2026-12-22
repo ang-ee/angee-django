@@ -385,7 +385,7 @@ def test_claim_stamps_started_and_deadline_in_database_time(session, transport):
     assert turn.deadline_at - turn.started_at == min(models.TURN_LEASE, models.task_claim_lease())
     assert str(claim.token) not in repr(claim)
     change = transport[-1]
-    assert set(change.changed_values) == {"status", "error", "updated_at"}
+    assert set(change.changed_values) == {"status", "error", "started_at", "updated_at"}
     assert str(claim.token) not in repr(change.as_message())
 
 

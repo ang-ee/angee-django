@@ -59,7 +59,7 @@ def session_access_evidence(
     # access to the agent definition or its service account fields.
     with system_context(reason="agents.session.access_principal"):
         agent = session.agent
-        if agent.user_id is None:
+        if agent is None or agent.user_id is None:
             return None
         principal = agent.principal_subject()
     current_view = _view_access_status(session, view, viewer=viewer, principal=principal) if view is not None else None

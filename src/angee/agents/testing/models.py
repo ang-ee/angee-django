@@ -7,6 +7,7 @@ from angee.agents.models import InferenceModel as AbstractInferenceModel
 from angee.agents.models import InferenceProvider as AbstractInferenceProvider
 from angee.agents.models import MCPServer as AbstractMCPServer
 from angee.agents.models import MCPTool as AbstractMCPTool
+from angee.agents.models import SessionRecorder as AbstractSessionRecorder
 from angee.agents.models import Skill as AbstractSkill
 from angee.agents.models import ToolRole as AbstractToolRole
 from angee.integrate.testing.integration import Integration
@@ -20,6 +21,16 @@ class InferenceProvider(AbstractInferenceProvider, Integration):
         app_label = "agents"
         db_table = "test_agents_inference_provider"
         rebac_resource_type = "agents/inference_provider"
+
+
+class SessionRecorder(AbstractSessionRecorder, Integration):
+    """Concrete session recorder over the shared integration."""
+
+    class Meta(AbstractSessionRecorder.Meta):
+        abstract = False
+        app_label = "agents"
+        db_table = "test_agents_session_recorder"
+        rebac_resource_type = "agents/session_recorder"
 
 
 class InferenceModel(AbstractInferenceModel):

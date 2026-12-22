@@ -70,6 +70,8 @@ def session_tool_catalogue(session: Any) -> Any:
 
     tool_model = apps.get_model("agents", "MCPTool")
     agent = session.agent
+    if agent is None:
+        return tool_model.objects.none()
     restricted = agent.runtime_backend.native_read_tools_only
     rows = tool_model.objects.system_context(reason="agents.session.tool_choices").filter(
         _agent_tool_rule(agent, selected_only=restricted),

@@ -65,7 +65,7 @@ def _state_4a() -> ProjectState:
         *(
             constraint
             for constraint in turn.options["constraints"]
-            if constraint.name == "uniq_agents_turn_session_index"
+            if constraint.name in ("uniq_agents_turn_session_index", "uniq_agents_turn_session_external_id")
         ),
         models.UniqueConstraint(
             fields=("session",), name=UNIQUE, condition=models.Q(status__in=("running", "awaiting_approval"))

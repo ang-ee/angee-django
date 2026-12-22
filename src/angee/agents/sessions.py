@@ -50,6 +50,8 @@ from angee.agents.protocol import (
     TOOL_OUTCOME_UNKNOWN,
     TOOL_PAYLOAD_OMITTED,
     TURN_INTERRUPTED_MESSAGE,
+    TURN_JOURNAL_MAX_BYTES,
+    TURN_PAYLOAD_MAX_BYTES,
     TURN_RUNTIME_FAILURE_MESSAGE,
     minimal_tool_update,
 )
@@ -78,12 +80,8 @@ RUNNER_EXIT_SECONDS = 15
 SESSION_UPDATE_FLUSH_SECONDS = 1.0
 """Minimum interval for ordinary progress. Admission, tool results and capacity can force earlier saves."""
 
-TURN_JOURNAL_MAX_BYTES = 4 * 1024 * 1024
-"""PostgreSQL text bytes for stored updates, pending updates and reserved results."""
 TURN_PROGRESS_MAX_BYTES = 2 * 1024 * 1024
 """Progress may use the journal up to this point. The rest is for tool records."""
-TURN_PAYLOAD_MAX_BYTES = 3 * 1024 * 1024
-"""Keep optional payloads up to this journal size, leaving the last MiB for evidence."""
 TURN_EVENT_MAX_DEPTH = 256
 """Keep the existing 200-level tool output contract with headroom for storage and observation."""
 TURN_EVENT_MAX_BYTES = 64 * 1024

@@ -11,6 +11,7 @@ from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models.signals import post_delete, pre_delete
 from django.dispatch import Signal
+from rebac import system_context
 
 from angee.agents.keeper import keeper
 from angee.agents.models import ACTIVE_TURN_DELETE_MESSAGE, Agent, AgentSession, AgentTurn
@@ -59,6 +60,10 @@ def connect() -> None:
         dispatch_uid="angee.agents.session.delete_blocker",
     )
     connect_for_models(
+        pre_delete, forget_recorded_session, applies=lambda model: issubclass(model, AgentSession),
+        dispatch_uid="angee.agents.session.forget_recorded",
+    )
+    connect_for_models(
         pre_delete, refuse_active_turn_delete, applies=lambda model: issubclass(model, AgentTurn),
         dispatch_uid="angee.agents.turn.delete_blocker",
     )
@@ -98,6 +103,17 @@ def refuse_session_delete(sender: Any, instance: AgentSession, **kwargs: Any) ->
     turn_model = type(locked).turn_model()
     if turn_model.objects.system_context(reason="agents.session.delete").active().filter(session_id=locked.pk).exists():
         raise ValidationError(ACTIVE_TURN_DELETE_MESSAGE)
+
+
+def forget_recorded_session(sender: Any, instance: AgentSession, *, origin: Any, **kwargs: Any) -> None:
+    """Record a deleted import on its recorder, unless the recorder itself is being deleted."""
+
+    model = origin.model if isinstance(origin, models.QuerySet) else type(origin)
+    if instance.recorder_id is None or not (origin is None or issubclass(model, AgentSession)):
+        return
+    with system_context(reason="agents.recorder.forget"):
+        if instance.recorder is not None:
+            instance.recorder.forget_session(instance.external_id)
 
 
 def refuse_active_turn_delete(sender: Any, instance: AgentTurn, *, origin: Any, **kwargs: Any) -> None:

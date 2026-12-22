@@ -19,6 +19,7 @@ _Settings = TypedDict(
         "ANGEE_INFERENCE_BACKEND_CLASSES": dict[str, str],
         "ANGEE_INFERENCE_APPROVED_DEPLOYMENTS": Mapping[str, Sequence[InferenceDeploymentApproval]] | None,
         "ANGEE_AGENT_RUNTIME_CLASSES": dict[str, str],
+        "ANGEE_SESSION_RECORDER_BACKEND_CLASSES": dict[str, str],
         "ANGEE_AGENT_PROTECTED_VIEW_RESOURCES": list[str],
         "ANGEE_MCP_TOOL_ACCESS": str,
         "ANGEE_OPENCODE_OAUTH_ENABLED": bool,
@@ -59,6 +60,9 @@ SETTINGS: _Settings = {
         "claude_code": "angee.agents.runtimes.ClaudeCodeRuntime",
         "opencode": "angee.agents.runtimes.OpenCodeRuntime",
     },
+    # The tools whose conversations a ``SessionRecorder`` can import. Each vendor
+    # addon adds its transcript format; ``none`` reads nothing.
+    "ANGEE_SESSION_RECORDER_BACKEND_CLASSES": {"none": "angee.agents.recorders.RecorderBackend"},
     # OpenCode + Anthropic Personal-Plans OAuth is off by default: it needs a community
     # auth plugin in the opencode image (see its Dockerfile) and using a Pro/Max token in
     # OpenCode is against Anthropic's terms. Enable only on an image built with the plugin.

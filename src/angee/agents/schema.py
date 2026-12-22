@@ -17,6 +17,7 @@ import strawberry
 import strawberry_django
 from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.db.models import BooleanField, CharField, ExpressionWrapper, F, Q
 from rebac import current_actor
 from strawberry import auto
 from strawberry.permission import BasePermission
@@ -37,6 +38,7 @@ from angee.graphql.actions import (
     ActionTargetUnavailable,
     action_guard,
     action_target,
+    authorized_action_target,
     authorized_permission_target,
     resolve_action_target,
     session_user,
@@ -53,6 +55,7 @@ from angee.iam.schema import IAMPrincipalGrantType, UserType
 from angee.integrate.connect import connect_integration_target
 from angee.integrate.oauth.errors import OAuthFlowError
 from angee.integrate.schema import (
+    BridgeTypeMixin,
     ConnectIntegrationResult,
     CredentialType,
     ExternalAccountType,
@@ -63,9 +66,12 @@ from angee.integrate.schema import (
     integration_input_extensions,
 )
 from angee.integrate_vcs.schema import SourceType, TemplateType
+from angee.storage.schema import DriveType
 
 InferenceProvider = apps.get_model("agents", "InferenceProvider")
 InferenceModel = apps.get_model("agents", "InferenceModel")
+SessionRecorder = apps.get_model("agents", "SessionRecorder")
+Drive = apps.get_model("storage", "Drive")
 Skill = apps.get_model("agents", "Skill")
 MCPServer = apps.get_model("agents", "MCPServer")
 MCPTool = apps.get_model("agents", "MCPTool")
@@ -101,11 +107,21 @@ class InferenceProviderType(IntegrationLabelMixin, IntegrationOAuthMixin, AngeeN
     updated_at: auto
 
 
+@strawberry_django.type(SessionRecorder)
+class SessionRecorderType(BridgeTypeMixin, AngeeNode):
+    """Projection of one importer of recorded conversations, with its sync health."""
+
+    vendor: VendorType
+    drive: DriveType | None = actor_scoped_to_one("drive")
+    last_error: auto
+
+
 @strawberry_django.type(Integration, name="IntegrationType", extend=True)
-class IntegrationInferenceProviderExtension:
-    """Contributes the inference provider child onto integrate's IntegrationType."""
+class IntegrationCapabilitiesExtension:
+    """Contributes the inference provider and session recorder children onto integrate's IntegrationType."""
 
     inference_provider: InferenceProviderType | None = actor_scoped_to_one("inferenceprovider")
+    session_recorder: SessionRecorderType | None = actor_scoped_to_one("sessionrecorder")
 
 
 @strawberry_django.type(InferenceModel)
@@ -249,10 +265,16 @@ class AgentSessionType(AngeeNode):
 
     permissions = permissions_field(('comment', 'write', 'manage', *AgentSessionModel.get_rebac_grantable().values()))
 
-    agent: AgentType
+    agent: AgentType | None
     user: UserType | None
+    recorder: SessionRecorderType | None = actor_scoped_to_one("recorder")
+    parent: AgentSessionType | None = actor_scoped_to_one("parent")
     title: auto
     context: JSON | None
+    started_at: auto
+    last_activity_at: auto
+    workspace_path: auto
+    vcs_ref: auto
     status: auto
     usage: JSON
     last_error: str | None
@@ -260,10 +282,17 @@ class AgentSessionType(AngeeNode):
     updated_at: auto
 
     @strawberry_django.field(only=["agent_id"])
-    def agent_id(self) -> PublicID:
-        """Identify the session host without loading the Agent record."""
+    def agent_id(self) -> PublicID | None:
+        """Identify the session host without loading the Agent record; an imported conversation has none."""
 
-        return PublicID(public_id_for(Agent, cast(Any, self).agent_id))
+        agent_id = cast(Any, self).agent_id
+        return PublicID(public_id_for(Agent, agent_id)) if agent_id is not None else None
+
+    @strawberry_django.field(only=["agent_id"])
+    def recorded(self) -> bool:
+        """Whether this conversation was imported and is read-only."""
+
+        return cast(AgentSessionBase, self).recorded
 
 
 @strawberry_django.type(AgentTurn)
@@ -272,7 +301,10 @@ class AgentTurnType(AngeeNode):
 
     session: AgentSessionType
     index: auto
+    kind: auto
     prompt: auto
+    model_name: auto
+    started_at: auto
     context: JSON | None
     status: auto
     text: auto
@@ -475,16 +507,24 @@ _AGENT_SESSION_RESOURCE = hasura_model_resource(
     AgentSessionType,
     model=AgentSessionModel,
     name="agent_sessions",
-    filterable=["id", "title", "agent", "user", "status", "updated_at"],
+    filterable=[
+        "id", "title", "agent", "user", "status", "updated_at", "recorded", "tool", "parent", "workspace_path",
+        "vcs_ref", "started_at", "last_activity_at",
+    ],
+    filter_expressions={
+        "recorded": ExpressionWrapper(Q(recorder__isnull=False), output_field=BooleanField()),
+        "tool": ExpressionWrapper(F("recorder__backend_class"), output_field=CharField(null=True)),
+    },
     record_search_fields=("title",),
-    sortable=["title", "status", "created_at", "updated_at"],
+    sortable=["title", "status", "created_at", "updated_at", "started_at", "last_activity_at", "workspace_path"],
     aggregatable=["id"],
-    groupable=["agent", "user", "status"],
+    groupable=["agent", "user", "status", "workspace_path", "last_activity_at"],
     insert=False,
     update=False,
     write_backend=AngeeHasuraWriteBackend(AgentSessionModel),
     field_id_decode={
         "agent": public_pk_decoder(Agent),
+        "parent": public_pk_decoder(AgentSessionModel),
         "user": public_pk_decoder(User),
     },
 )
@@ -492,7 +532,7 @@ _AGENT_TURN_RESOURCE = hasura_model_resource(
     AgentTurnType,
     model=AgentTurn,
     name="agent_turns",
-    filterable=["id", "prompt", "text", "session", "index", "status", "updated_at"],
+    filterable=["id", "prompt", "text", "session", "index", "kind", "status", "updated_at"],
     record_search_fields=("prompt", "text"),
     sortable=["session", "index", "status", "created_at", "updated_at"],
     aggregatable=["id", "index"],
@@ -818,6 +858,38 @@ class InferenceActionMutation:
         return ActionResult(ok=True, message=f"Synced {count} model(s).")
 
 
+@strawberry.type
+class SessionUploadTarget:
+    """Where a person's transcripts go before their recorder imports them."""
+
+    recorder_id: PublicID
+    drive_id: PublicID
+
+
+@strawberry.type
+class SessionRecorderMutation:
+    """Import a person's own recorded conversations."""
+
+    @strawberry.mutation
+    def ensure_session_upload_target(self, info: strawberry.Info, backend_class: str) -> SessionUploadTarget:
+        """Return the caller's own recorder and its private drive, created at first use."""
+
+        recorder = SessionRecorder.objects.ensure_own(session_user(info), backend_class)
+        return SessionUploadTarget(
+            recorder_id=PublicID(recorder.public_id), drive_id=PublicID(public_id_for(Drive, recorder.drive_id)),
+        )
+
+    @strawberry.mutation
+    @action_guard("Unable to import conversations.")
+    def import_recorded_sessions(self, info: strawberry.Info, id: PublicID) -> ActionResult:
+        """Read what changed in a recorder's drive now."""
+
+        recorder = authorized_action_target(info, SessionRecorder, id, "write")
+        queued = recorder.request_sync()
+        message = "Import started." if queued else "An import is already running. The next one reads files added since."
+        return ActionResult(ok=True, message=message)
+
+
 class AgentChatPermission(BasePermission):
     """Require chat connection access and the runtime’s transport policy."""
 
@@ -943,8 +1015,26 @@ class AgentActionMutation:
         agent = resolve_action_target(Agent, id, reason="agents.graphql.deprovision_agent")
         return _provisioning_result(lambda: provisioning.deprovision_agent(agent))
 
+_SESSION_RECORDER_RESOURCE = hasura_model_resource(
+    SessionRecorderType,
+    model=SessionRecorder,
+    name="session_recorders",
+    filterable=["id", "display_name", "owner", "backend_class", "drive", "lifecycle", "runtime_status", "updated_at"],
+    sortable=["display_name", "backend_class", "lifecycle", "runtime_status", "created_at", "updated_at"],
+    aggregatable=["id"],
+    groupable=["backend_class", "lifecycle", "runtime_status"],
+    delete=True,
+    insertable=["display_name", "backend_class", "drive", "vendor", "lifecycle"],
+    updatable=["display_name", "drive", "lifecycle"],
+    field_id_decode={"drive": public_pk_decoder(Drive), "owner": public_pk_decoder(User)},
+    write_backend=IntegrationWriteBackend(SessionRecorder, public_id_fields=("drive", "vendor", "owner")),
+    write_permission_classes=_ADMIN_PERMISSION_CLASSES,
+)
 
 _CONSOLE_TYPES: list[object] = [
+    SessionRecorderType,
+    SessionUploadTarget,
+    *_SESSION_RECORDER_RESOURCE.types,
     InferenceProviderType,
     InferenceModelType,
     SkillType,
@@ -968,7 +1058,10 @@ _CONSOLE_TYPES: list[object] = [
 
 schemas = {
     "console": {
-        "input_extensions": integration_input_extensions(_INFERENCE_PROVIDER_RESOURCE),
+        "input_extensions": [
+            *integration_input_extensions(_INFERENCE_PROVIDER_RESOURCE),
+            *integration_input_extensions(_SESSION_RECORDER_RESOURCE),
+        ],
         "query": [
             AgentSessionQuery,
             _AGENT_RESOURCE.query,
@@ -979,6 +1072,7 @@ schemas = {
             _MCP_TOOL_RESOURCE.query,
             _INFERENCE_PROVIDER_RESOURCE.query,
             _INFERENCE_MODEL_RESOURCE.query,
+            _SESSION_RECORDER_RESOURCE.query,
         ],
         "mutation": [
             _AGENT_RESOURCE.mutation,
@@ -990,6 +1084,8 @@ schemas = {
             _MCP_TOOL_RESOURCE.mutation,
             _INFERENCE_PROVIDER_RESOURCE.mutation,
             _INFERENCE_MODEL_RESOURCE.mutation,
+            _SESSION_RECORDER_RESOURCE.mutation,
+            SessionRecorderMutation,
             InferenceActionMutation,
             AgentActionMutation,
         ],
@@ -997,9 +1093,10 @@ schemas = {
             changes(Agent, field="agentChanged"),
             changes(AgentSessionModel, field="agentSessionChanged"),
             changes(AgentTurn, field="agentTurnChanged"),
+            changes(SessionRecorder, field="sessionRecorderChanged"),
         ],
         "types": _CONSOLE_TYPES,
-        "type_extensions": [IntegrationInferenceProviderExtension],
+        "type_extensions": [IntegrationCapabilitiesExtension],
     },
 }
 """GraphQL contributions installed by the agents addon."""
