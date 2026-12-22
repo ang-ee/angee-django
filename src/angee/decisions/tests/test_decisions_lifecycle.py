@@ -21,7 +21,7 @@ from rebac import (
 from rebac.actors import is_sudo
 
 import angee.decisions
-from angee.base.models.locks import StaleRevisionError
+from angee.base.exceptions import StaleRevisionError
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.decisions.signals import decision_answered, decision_asked
 from angee.iam.testing import create_platform_admin, create_user

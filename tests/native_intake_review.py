@@ -13,7 +13,7 @@ from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
 from rebac import PermissionDenied, actor_context, system_context
 
-from angee.base.models.locks import StaleRevisionError
+from angee.base.exceptions import StaleRevisionError
 from angee.graphql.schema import GraphQLSchemas
 from angee.messaging.backends import ParsedHandle, ParsedMessage, ParsedPart
 from angee.messaging.tasks import deliver_message

@@ -11,7 +11,8 @@ from django.db.models.signals import post_save, pre_save
 from django.test.utils import CaptureQueriesContext
 from django.utils.connection import ConnectionDoesNotExist
 
-from angee.base.models.locks import StaleRevisionError, require_revision
+from angee.base.exceptions import StaleRevisionError
+from angee.base.models.locks import require_revision
 from angee.base.testing.queries import statement_startswith
 from tests.core_persistence import RenamedRevisionRow, RevisionChild, RevisionRow
 

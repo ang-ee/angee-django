@@ -41,7 +41,8 @@ from angee.base.locks import AdvisoryLock
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.identity import RecordRef, actor_user_id, public_id_of
-from angee.base.models.locks import StaleRevisionError, require_revision
+from angee.base.exceptions import StaleRevisionError
+from angee.base.models.locks import require_revision
 from angee.base.querysets import (
     AngeeQuerySet,
     by_key,

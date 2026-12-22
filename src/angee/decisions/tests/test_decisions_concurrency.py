@@ -10,7 +10,7 @@ from django.db import connection, transaction
 from django.utils import timezone
 from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
 
-from angee.base.models.locks import StaleRevisionError
+from angee.base.exceptions import StaleRevisionError
 from angee.base.testing.locks import submit, wait_for_lock
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.decisions.signals import decision_reminder_due

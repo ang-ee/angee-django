@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field, field_serializer, field_validator
 from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
 from rebac.roles import grant as grant_role
 
-from angee.base.models.locks import StaleRevisionError
+from angee.base.exceptions import StaleRevisionError
 from angee.iam.testing import create_user
 from angee.workflows import models as models_module
 from angee.workflows import transactions as transactions_module

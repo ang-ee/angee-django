@@ -16,7 +16,7 @@ from rebac import PermissionDenied, actor_context, current_actor, sudo, system_c
 from rebac.models import PermissionAuditEvent, active_relationship_model
 from strawberry import Schema
 
-from angee.base.models.locks import StaleRevisionError
+from angee.base.exceptions import StaleRevisionError
 from angee.base.testing.queries import statement_startswith
 from angee.graphql.deletion import DeletePreview
 from angee.proposals.testing.campaign import ProposalCampaign, as_actor, grant

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 
 from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
@@ -10,7 +10,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 
 @contextmanager
-def django_validation_errors(field: str) -> Iterator[None]:
+def django_validation_errors(field: str) -> Generator[None]:
     """Expose Pydantic failures under a Django field, preserving aliases and list indexes."""
     try:
         yield
@@ -58,6 +58,19 @@ class StaleRevisionError(DomainError):
         self.expected = expected
         self.current = current
         Exception.__init__(self, f"Expected revision {expected}; current revision is {current}.")
+
+
+def exception_chain(error: BaseException | None) -> Iterator[BaseException]:
+    """Walk an error and its causes the way a Python traceback shows them.
+
+    ``raise ... from None`` ends the chain; a cycle is walked once.
+    """
+
+    seen: set[int] = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        yield error
+        error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
 
 
 def exception_text(error: BaseException) -> str:

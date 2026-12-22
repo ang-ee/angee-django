@@ -15,9 +15,9 @@ from strawberry import auto
 from strawberry.scalars import JSON
 from strawberry_django.utils.requests import get_request
 
+from angee.base.exceptions import StaleRevisionError
 from angee.base.json import canonical_json_sha256
 from angee.base.models.identity import instance_from_public_id
-from angee.base.models.locks import StaleRevisionError
 from angee.dashboards.models import Dashboard as DashboardModel
 from angee.dashboards.models import DashboardConflictError, widget_visibility_answers
 from angee.graphql.actions import session_user

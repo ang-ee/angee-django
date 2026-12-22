@@ -297,7 +297,11 @@ exclude = [
 ]
 
 [tool.ruff.lint]
-select = ["E", "F", "I"]
+select = ["E", "F", "I", "TID251"]
+
+# Paths removed by the base refactor; addons can't import-test yet, so lint catches them.
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"angee.base.models.locks.StaleRevisionError".msg = "Import it from angee.base.exceptions."
 
 # Import boundaries, checked by `lint-imports`. Imports inside functions and
 # TYPE_CHECKING blocks count; `ignore_imports` names each admitted importer.

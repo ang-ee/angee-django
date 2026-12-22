@@ -20,7 +20,7 @@ from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_r
 from rebac.relationships import delete_relationship, delete_relationships
 from rebac.types import RelationshipFilter
 
-from angee.base.models.locks import StaleRevisionError
+from angee.base.exceptions import StaleRevisionError
 from angee.decisions.signals import decision_answered
 from angee.workflows.states import RunStatus
 from angee.workflows.testing.concurrency import in_connection

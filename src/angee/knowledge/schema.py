@@ -21,9 +21,9 @@ from strawberry_django.auth.utils import get_current_user
 from strawberry_django.optimizer import _generate_selection_resolve_info, _get_selections, optimize
 from strawberry_django.utils.requests import get_request
 
+from angee.base.exceptions import StaleRevisionError
 from angee.base.fields.identity import SqidField
 from angee.base.models.identity import instance_from_public_id
-from angee.base.models.locks import StaleRevisionError
 from angee.base.querysets import prefetched
 from angee.graphql.actions import ActionResult, action_guard, session_user
 from angee.graphql.capabilities import permission_expression, permissions_field

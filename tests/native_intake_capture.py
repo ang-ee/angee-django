@@ -21,8 +21,7 @@ from rebac import PermissionDenied, actor_context, generic_target, system_contex
 from rebac.actors import to_subject_ref
 from rebac.roles import grant as grant_role
 
-from angee.base.exceptions import RecordAccessSubjectRefused
-from angee.base.models.locks import StaleRevisionError
+from angee.base.exceptions import RecordAccessSubjectRefused, StaleRevisionError
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import authored_documents, graphql_request
 from angee.jobs.enqueue import celery_app

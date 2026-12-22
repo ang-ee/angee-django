@@ -18,7 +18,7 @@ from rebac import (
     system_context,
 )
 
-from angee.base.models.locks import StaleRevisionError
+from angee.base.exceptions import StaleRevisionError
 from angee.base.preflight import require_save_allowed
 from angee.base.testing.permissions import grant_test_relation as _grant
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
