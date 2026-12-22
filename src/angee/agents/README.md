@@ -89,14 +89,18 @@ others continue.
   storage are not changed.
 - A longer transcript extends its last turn and adds the following ones. A shorter or
   rewritten one removes and rewrites nothing.
+- `SessionRecorder.reimport`, or a backend's raised `mapping_version`, starts a new pass that
+  reads every file again and rebuilds its turns. Turns from before or after what the files
+  still hold stay.
 - A session known only from a prompt history holds `prompt` turns until its
   transcript arrives.
 - A deleted recorded session is remembered on its recorder and not imported again.
 
 To read another tool, register a `RecorderBackend` under
 `ANGEE_SESSION_RECORDER_BACKEND_CLASSES`, declare the paths it `admits` and `parse`
-one file into `RecordedSession` values. `angee.agents_integrate_claude_code` is the
-example.
+one file into `RecordedSession` values. `angee.agents_integrate_claude_code` and
+`angee.agents_integrate_codex` are the examples; [transcript_json.py](transcript_json.py)
+reads JSON-lines formats.
 
 ## Turn execution and recovery
 

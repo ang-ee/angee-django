@@ -13,6 +13,7 @@ dependencies = [
     "angee-agents==3.0.0",
     "angee-agents-integrate-anthropic==3.0.0",
     "angee-agents-integrate-claude-code==3.0.0",
+    "angee-agents-integrate-codex==3.0.0",
     "angee-agents-integrate-ollama==3.0.0",
     "angee-agents-integrate-openai==3.0.0",
     "angee-agents-runtime-pydantic==3.0.0",
@@ -160,6 +161,7 @@ members = ["src/angee/*", "examples/src/example/*", "tests/blankchoices"]
 angee-agents = {workspace = true}
 angee-agents-integrate-anthropic = {workspace = true}
 angee-agents-integrate-claude-code = {workspace = true}
+angee-agents-integrate-codex = {workspace = true}
 angee-agents-integrate-ollama = {workspace = true}
 angee-agents-integrate-openai = {workspace = true}
 angee-agents-runtime-pydantic = {workspace = true}

@@ -7,15 +7,22 @@ the visible conversation, once to read it.
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from angee.agents.recorders import Opener, iter_lines
+from angee.agents.recorders import Opener
 from angee.agents.recordings import RecordedSession, RecordedTurn, TurnBuilder, TurnKind, recorded_text
+from angee.agents.transcript_json import (
+    as_dict,
+    as_text,
+    as_time,
+    content_blocks,
+    flatten_content,
+    iter_records,
+)
 from angee.integrate.streams import SemanticError
 
 _MESSAGES = frozenset({"user", "assistant"})
@@ -31,57 +38,10 @@ _NOTICES = (
 )
 
 
-def _records(open_stream: Opener) -> Iterator[dict[str, Any]]:
-    """Yield each decodable record. The last line of a session still being written is often partial."""
-
-    with open_stream() as stream:
-        for line in iter_lines(stream):
-            if _REQUEST_CAPTURE.match(line):
-                continue
-            try:
-                record = json.loads(line)
-            except ValueError, RecursionError:
-                continue
-            if isinstance(record, dict):
-                yield record
-
-
-def _text(value: Any) -> str:
-    return value if isinstance(value, str) else ""
-
-
-def _dict(value: Any) -> dict[str, Any]:
-    return value if isinstance(value, dict) else {}
-
-
-def _blocks(content: Any) -> list[dict[str, Any]]:
-    if isinstance(content, str):
-        return [{"type": "text", "text": content}]
-    return [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
-
-
-def _flatten(content: Any) -> str:
-    """Join a content value's text, naming what is not text instead of inlining it."""
-
-    parts = []
-    for block in _blocks(content):
-        text = _text(block.get("text"))
-        parts.append(text if block.get("type") == "text" else f"[{_text(block.get('type')) or 'attachment'}]")
-    return "\n".join(part for part in parts if part)
-
-
-def _time(value: Any) -> datetime | None:
-    try:
-        moment = datetime.fromisoformat(value) if isinstance(value, str) else None
-    except ValueError:
-        return None
-    return moment.replace(tzinfo=UTC) if moment is not None and moment.tzinfo is None else moment
-
-
 def _usage(message: dict[str, Any]) -> dict[str, int]:
     """One model request in the session usage vocabulary, where input counts cached tokens too."""
 
-    usage = _dict(message.get("usage"))
+    usage = as_dict(message.get("usage"))
 
     def count(name: str) -> int:
         value = usage.get(name)
@@ -119,27 +79,27 @@ class _Outline:
             self.known = True
         if kind in ("custom-title", "ai-title", "summary"):
             title = record.get({"custom-title": "customTitle", "ai-title": "aiTitle"}.get(kind, "summary"))
-            self.titles[kind] = _text(title) or self.titles.get(kind, "")
-        elif kind == "last-prompt" and _text(record.get("leafUuid")) in self.positions:
+            self.titles[kind] = as_text(title) or self.titles.get(kind, "")
+        elif kind == "last-prompt" and as_text(record.get("leafUuid")) in self.positions:
             self.leaf = record["leafUuid"]
-        uuid = _text(record.get("uuid"))
+        uuid = as_text(record.get("uuid"))
         if kind not in _CHAINED or not uuid or (record.get("isSidechain") is True and not self.subagent):
             return
-        self.session_id = _text(record.get("sessionId")) or self.session_id
+        self.session_id = as_text(record.get("sessionId")) or self.session_id
         if uuid not in self.positions:
             self.positions[uuid] = len(self.order)
             self.order.append(uuid)
-        self.parents[uuid] = _text(record.get("parentUuid")) or _text(record.get("logicalParentUuid"))
+        self.parents[uuid] = as_text(record.get("parentUuid")) or as_text(record.get("logicalParentUuid"))
         self.leaf = uuid
-        message = _dict(record.get("message"))
-        blocks = _blocks(message.get("content"))
-        if kind == "assistant" and (message_id := _text(message.get("id"))):
+        message = as_dict(record.get("message"))
+        blocks = content_blocks(message.get("content"))
+        if kind == "assistant" and (message_id := as_text(message.get("id"))):
             self.messages[uuid] = message_id
             self.usage[message_id] = _usage(message) or self.usage.get(message_id, {})
         for block in blocks:
-            if call := _text(block.get("id")) if kind == "assistant" else "":
+            if call := as_text(block.get("id")) if kind == "assistant" else "":
                 self.calls.setdefault(uuid, set()).add(call)
-            if call := _text(block.get("tool_use_id")):
+            if call := as_text(block.get("tool_use_id")):
                 self.results.setdefault(uuid, set()).add(call)
 
     def visible(self) -> set[str]:
@@ -176,7 +136,7 @@ class _Reader:
 
     def open(self, record: dict[str, Any], prompt: str, kind: TurnKind = TurnKind.EXCHANGE) -> TurnBuilder:
         turn = TurnBuilder(
-            external_id=record["uuid"], prompt=prompt, kind=kind, started_at=_time(record.get("timestamp")),
+            external_id=record["uuid"], prompt=prompt, kind=kind, started_at=as_time(record.get("timestamp")),
         )
         self.turns.append(turn)
         return turn
@@ -191,51 +151,51 @@ class _Reader:
             case "user":
                 self.input(record)
             case "attachment":
-                attachment = _dict(record.get("attachment"))
+                attachment = as_dict(record.get("attachment"))
                 if attachment.get("type") == "queued_command" and attachment.get("isMeta") is not True:
                     notice = attachment.get("commandMode") == "task-notification"
-                    self.prompt(record, _flatten(attachment.get("prompt")), notice=notice)
+                    self.prompt(record, flatten_content(attachment.get("prompt")), notice=notice)
 
     def answer(self, record: dict[str, Any]) -> None:
-        message = _dict(record.get("message"))
+        message = as_dict(record.get("message"))
         turn = self.current(record)
-        model = _text(message.get("model"))
+        model = as_text(message.get("model"))
         if model and not model.startswith("<"):
             turn.model_name = model
         # Every record of one answer repeats its usage: count it at the first.
-        turn.add_usage(self.usage.pop(_text(message.get("id")), {}))
-        for block in _blocks(message.get("content")):
-            kind = _text(block.get("type"))
+        turn.add_usage(self.usage.pop(as_text(message.get("id")), {}))
+        for block in content_blocks(message.get("content")):
+            kind = as_text(block.get("type"))
             if kind == "text":
-                turn.message(_text(block.get("text")))
+                turn.message(as_text(block.get("text")))
             elif kind == "thinking":
-                turn.thought(_text(block.get("thinking")))
-            elif kind.endswith("tool_use") and (call := _text(block.get("id"))):
+                turn.thought(as_text(block.get("thinking")))
+            elif kind.endswith("tool_use") and (call := as_text(block.get("id"))):
                 if call not in self.calls:
                     self.calls[call] = turn
                     turn.add_usage({"tool_calls": 1})
-                    turn.tool_call(call, _text(block.get("name")), block.get("input"))
+                    turn.tool_call(call, as_text(block.get("name")), block.get("input"))
             elif kind.endswith("tool_result"):
                 self.result(block)
 
     def result(self, block: dict[str, Any]) -> None:
-        call = _text(block.get("tool_use_id"))
+        call = as_text(block.get("tool_use_id"))
         if (turn := self.calls.get(call)) is not None:
-            turn.tool_result(call, _flatten(block.get("content")), failed=block.get("is_error") is True)
+            turn.tool_result(call, flatten_content(block.get("content")), failed=block.get("is_error") is True)
 
     def input(self, record: dict[str, Any]) -> None:
-        content = _dict(record.get("message")).get("content")
-        blocks = _blocks(content)
+        content = as_dict(record.get("message")).get("content")
+        blocks = content_blocks(content)
         results = [block for block in blocks if block.get("type") == "tool_result"]
         if results:
             for block in results:
                 self.result(block)
             return
-        text = _flatten(content)
+        text = flatten_content(content)
         if record.get("isCompactSummary") is True:
             self.open(record, text, TurnKind.COMPACTION)
         elif record.get("isMeta") is not True:
-            origin = _dict(record.get("origin")).get("kind")
+            origin = as_dict(record.get("origin")).get("kind")
             self.prompt(record, text, notice=origin == "task-notification")
 
     def prompt(self, record: dict[str, Any], text: str, *, notice: bool) -> None:
@@ -256,7 +216,7 @@ def read_transcript(open_stream: Opener, *, session_id: str, agent_id: str = "")
     """Read one session file, or one subagent's file when ``agent_id`` names it."""
 
     outline = _Outline(subagent=bool(agent_id))
-    for record in _records(open_stream):
+    for record in iter_records(open_stream, skip=_REQUEST_CAPTURE.match):
         outline.add(record)
     if outline.seen and not outline.known:
         raise SemanticError("not_transcript", details={"message": "This file is not a Claude Code transcript."})
@@ -267,14 +227,14 @@ def read_transcript(open_stream: Opener, *, session_id: str, agent_id: str = "")
     reader = _Reader(outline.usage)
     facts = {"cwd": "", "gitBranch": ""}
     times: list[datetime] = []
-    for record in _records(open_stream):
+    for record in iter_records(open_stream, skip=_REQUEST_CAPTURE.match):
         uuid = record.get("uuid")
         if not isinstance(uuid, str) or uuid not in visible or record.get("type") not in _CHAINED:
             continue
         visible.discard(uuid)
         for name in facts:
-            facts[name] = _text(record.get(name)) or facts[name]
-        if (moment := _time(record.get("timestamp"))) is not None:
+            facts[name] = as_text(record.get(name)) or facts[name]
+        if (moment := as_time(record.get("timestamp"))) is not None:
             times = [min((*times, moment)), max((*times, moment))]
         reader.read(record)
     titles = outline.titles
@@ -295,8 +255,8 @@ def read_history(open_stream: Opener) -> Iterator[RecordedSession]:
 
     sessions: dict[str, dict[str, RecordedTurn]] = {}
     projects: dict[str, str] = {}
-    for record in _records(open_stream):
-        session_id, prompt = _text(record.get("sessionId")), _text(record.get("display"))
+    for record in iter_records(open_stream, skip=_REQUEST_CAPTURE.match):
+        session_id, prompt = as_text(record.get("sessionId")), as_text(record.get("display"))
         stamp = record.get("timestamp")
         if not session_id or not prompt.strip() or not isinstance(stamp, int):
             continue
@@ -308,7 +268,7 @@ def read_history(open_stream: Opener) -> Iterator[RecordedSession]:
         sessions.setdefault(session_id, {})[external_id] = RecordedTurn(
             external_id=external_id, prompt=recorded_text(prompt), kind=TurnKind.PROMPT, started_at=moment,
         )
-        projects[session_id] = _text(record.get("project")) or projects.get(session_id, "")
+        projects[session_id] = as_text(record.get("project")) or projects.get(session_id, "")
     for session_id, prompts in sessions.items():
         turns = tuple(prompts.values())
         times = [turn.started_at for turn in turns if turn.started_at is not None]
