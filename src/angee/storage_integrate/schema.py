@@ -160,6 +160,7 @@ class StorageIntegrateMutation:
         mode: MountMode,
         credential_id: PublicID | None = None,
         copy_backend_id: PublicID | None = None,
+        include: list[str] | None = None,
     ) -> MountType:
         """Connect a mount of any configured backend and queue its first sync; the Mount manager admits every input."""
 
@@ -171,6 +172,7 @@ class StorageIntegrateMutation:
             mode=mode,
             credential=_by_public_id(Credential, credential_id, reason="storage_integrate.graphql.connect.credential"),
             copy_backend=_by_public_id(Backend, copy_backend_id, reason="storage_integrate.graphql.connect.backend"),
+            include=include or (),
         )
         return cast(MountType, mount)
 

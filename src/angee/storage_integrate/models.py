@@ -138,6 +138,7 @@ class MountManager[MountT: Mount](_MountManagerBase[MountT]):
         mode: MountMode,
         credential: Credential | None = None,
         copy_backend: Backend | None = None,
+        include: Iterable[str] = (),
     ) -> MountT:
         """Provision one external-source Mount and its drive, then queue its first sync.
 
@@ -152,7 +153,8 @@ class MountManager[MountT: Mount](_MountManagerBase[MountT]):
         backend's vendor. A reference mount gets its own storage backend serving
         the source in place; a copy mount stores under a key prefix of
         ``copy_backend``, a writable backend ``user`` may read, or else of the
-        configured default drive's backend.
+        configured default drive's backend. ``include`` names the only entries at
+        the top of the source to read; without it the whole source is read.
         """
 
         display_name = str(name).strip()
@@ -163,11 +165,12 @@ class MountManager[MountT: Mount](_MountManagerBase[MountT]):
         drive_model = apps.get_model("storage", "Drive")
         self._check_connection(user, backend_class, impl=impl, credential=credential)
         self._check_copy_backend(user, mode=mode, copy_backend=copy_backend, backend_model=backend_model)
+        included = self._check_include(impl, include)
         source = self.build(backend_class=backend_class, config={"root": str(root)}, credential=credential, mode=mode)
         storage_backend_spec: tuple[str, dict[str, Any]] | None = None
         try:
             with contextlib.closing(source.backend) as backend:
-                mount_config = {"root": backend.source_root()}
+                mount_config: dict[str, Any] = {"root": backend.source_root()}
                 if mode == MountMode.REFERENCE:
                     storage_backend_spec = backend.storage_backend_spec()
         except IntegrationError as error:
@@ -178,6 +181,8 @@ class MountManager[MountT: Mount](_MountManagerBase[MountT]):
                 raise
             raise ValidationError({"root": error.messages}) from error
 
+        if included:
+            mount_config["include"] = included
         with system_context(reason="storage_integrate.mount.provision"), transaction.atomic():
             if self.for_roots((mount_config["root"],)).exists():
                 raise ValidationError({"root": impl.already_mounted_message()})
@@ -254,6 +259,17 @@ class MountManager[MountT: Mount](_MountManagerBase[MountT]):
         usable = any(account.pk == credential.pk for account in readable)
         if not usable:
             raise ValidationError({"credential": f"This account cannot read a {impl.label} for you."})
+
+    @staticmethod
+    def _check_include(impl: type[MountBackend], include: Iterable[str]) -> list[str]:
+        """Return the named top entries, sorted; each is one plain name, for a backend that can narrow its source."""
+
+        names = sorted(set(include))
+        if names and not impl.supports_include:
+            raise ValidationError({"include": f"A {impl.label} mount reads its whole source."})
+        if any(name in {"", ".", ".."} or "/" in name for name in names):
+            raise ValidationError({"include": "Name files or folders at the top of the source."})
+        return names
 
     @staticmethod
     def _check_copy_backend(

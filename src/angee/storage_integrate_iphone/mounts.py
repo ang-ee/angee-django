@@ -29,6 +29,7 @@ class IphoneBackupMountBackend(LocalFolderMountBackend):
 
     key = "iphone_backup"
     label = "iPhone backup"
+    supports_include = False
 
     @classmethod
     def browse(

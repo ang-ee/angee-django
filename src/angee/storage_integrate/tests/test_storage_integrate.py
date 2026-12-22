@@ -196,6 +196,35 @@ def test_connect_reference_provisions_read_only_backend_and_owned_drive(
     assert queued_mounts == [(mount, {})]
 
 
+def test_a_mount_reads_only_the_top_entries_it_includes(mount_env: SimpleNamespace, queued_mounts: list[Any]) -> None:
+    """Everything else at the top of the source stays out, including a nested name that matches."""
+
+    root = mount_env.tmp_path / "home"
+    included = ["history.jsonl", "projects/keys/b.key", "projects/one/a.jsonl"]
+    for path in (*included, "keys/c.key", "keys/projects/d", ".env"):
+        _write(root / path, path.encode(), mtime_ns=1_000)
+    mount = _provision(
+        mount_env, str(root), mode=MountMode.REFERENCE, name="Home", include=["projects", "history.jsonl"],
+    )
+    _run_sync(mount)
+
+    assert mount.config["include"] == ["history.jsonl", "projects"]
+    assert sorted(_file_map(mount.drive)) == included
+    with system_context(reason="test mount folder read"):
+        folders = set(Folder.objects.filter(drive=mount.drive).values_list("name", flat=True))
+    assert folders == {"projects", "one", "keys"}
+
+
+@pytest.mark.parametrize("name", ["", "..", "projects/one"])
+def test_an_included_entry_is_one_plain_name(mount_env: SimpleNamespace, name: str) -> None:
+    """A path is refused before anything is created."""
+
+    with pytest.raises(ValidationError) as error:
+        _provision(mount_env, str(mount_env.tmp_path), mode=MountMode.REFERENCE, name="Refused", include=[name])
+    assert set(error.value.message_dict) == {"include"}
+    assert not Mount._base_manager.exists()
+
+
 def test_connect_copy_reuses_managed_backend_and_stamps_drive_owner(
     mount_env: SimpleNamespace,
     queued_mounts: list[Any],
