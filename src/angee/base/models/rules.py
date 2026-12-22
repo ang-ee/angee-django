@@ -125,7 +125,8 @@ class PersistenceRulesMixin(models.Model):
     system_field_reasons: ClassVar[Mapping[str, tuple[str, ...]]] = {}
     immutable_write_reasons: ClassVar[Mapping[str, tuple[str, ...]]] = {}
     binding_fields: ClassVar[tuple[str, ...]] = ()
-    binding_move_reasons: ClassVar[tuple[str, ...]] = ()
+    binding_move_reasons: ClassVar[Mapping[str, tuple[str, ...]]] = {}
+    """The verbs that may rebind each binding column, by attname; each donor's mapping adds to its bases'."""
     initialized_fields: ClassVar[tuple[str, ...]] = ()
     raw_save_reasons: ClassVar[tuple[str, ...]] = ("fixtures.load", "resources.import")
 
@@ -164,9 +165,21 @@ class PersistenceRulesMixin(models.Model):
                         checks.Error(
                             f"{cls._meta.label}.{manager.name} must preserve persistence rules.",
                             obj=cls,
-                            id="angee.E053",
+                            id="angee.E062",
                         )
                     )
+        bindings = cls.persistence_fields("binding_fields")
+        moves = cls.binding_move_reasons
+        if not isinstance(moves, Mapping) or not set(moves) <= bindings:
+            errors.append(
+                checks.Error(
+                    f"{cls._meta.label}.binding_move_reasons must map binding columns by attname to the verbs "
+                    "that may rebind them.",
+                    hint=f"Key it by these binding attnames: {', '.join(sorted(bindings)) or 'none declared'}.",
+                    obj=cls,
+                    id="angee.E065",
+                )
+            )
         return errors
 
     @classmethod
@@ -177,8 +190,7 @@ class PersistenceRulesMixin(models.Model):
 
         An immutable identity changes only under one of its ``immutable_write_reasons``
         (or an instance's one-save ``allowed`` names), a binding only under one of
-        ``binding_move_reasons``, and an ``initialized`` field never. A record merge
-        moves its references under ``"merge"``, which ``angee.E061`` checks.
+        its ``binding_move_reasons``, and an ``initialized`` field never.
         """
 
         refusal = None
@@ -188,7 +200,10 @@ class PersistenceRulesMixin(models.Model):
             and reason not in cls.persistence_reasons("immutable_write_reasons", attname)
         ):
             refusal = "This identity or receipt is immutable."
-        if attname in cls.persistence_fields("binding_fields") and reason not in cls.binding_move_reasons:
+        if (
+            attname in cls.persistence_fields("binding_fields")
+            and reason not in cls.persistence_reasons("binding_move_reasons", attname)
+        ):
             refusal = "This binding changes only through its declared move verb."
         if attname in cls.persistence_fields("initialized_fields") and initialized:
             refusal = "This binding is immutable after initialization."
@@ -198,8 +213,36 @@ class PersistenceRulesMixin(models.Model):
     def validate_persistence_operation(cls, operation: str, reason: str | None) -> None:
         """Refuse a protected operation without the model's audited system authority."""
 
-        if operation in cls.system_written and not cls.accepts_system_reason(reason):
+        if cls.operation_refused(operation, reason):
             raise PermissionDenied(f"{cls._meta.label} {operation} requires an audited system scope.")
+
+    @classmethod
+    def operation_refused(cls, operation: str, reason: str | None) -> bool:
+        """Whether a ``system_written`` operation lacks the model's audited system reason."""
+
+        return operation in cls.system_written and not cls.accepts_system_reason(reason)
+
+    @classmethod
+    def system_field_refused(cls, attname: str, reason: str | None) -> bool:
+        """Whether ``reason`` is no trusted writer of the system field ``attname``."""
+
+        allowed = cls.persistence_reasons("system_field_reasons", attname)
+        return not (reason in allowed if allowed else cls.accepts_system_reason(reason))
+
+    @classmethod
+    def update_refusal(cls, attname: str, reason: str | None) -> str | None:
+        """Why an update under ``reason`` may not change a stored ``attname``: every rule it meets, or ``None``.
+
+        The operation's audited scope (``system_written``), a system field's
+        trusted writers, then :meth:`change_refusal`. ``angee.E061`` asks it for
+        every column a record merge moves, under the merge's ``"merge"`` reason.
+        """
+
+        if cls.operation_refused("update", reason):
+            return "Its updates require an audited system scope."
+        if attname in cls.persistence_fields("system_fields") and cls.system_field_refused(attname, reason):
+            return "This column is system-written."
+        return cls.change_refusal(attname, reason)
 
     @classmethod
     def accepts_system_reason(cls, reason: str | None) -> bool:
@@ -235,9 +278,9 @@ class PersistenceRulesMixin(models.Model):
         errors = {}
         for name in cls.persistence_fields("system_fields") & fields:
             field = cast("models.Field[Any, Any]", cls._meta.get_field(name))
-            allowed = cls.persistence_reasons("system_field_reasons", name)
-            system = reason in allowed if allowed else cls.accepts_system_reason(reason)
-            if not system and (previous is not None or getattr(self, name) != field.get_default()):
+            if cls.system_field_refused(name, reason) and (
+                previous is not None or getattr(self, name) != field.get_default()
+            ):
                 raise PermissionDenied(f"{cls._meta.label}.{field.name} is system-written.")
         if previous is not None:
             allowed = getattr(self, "_allowed_immutable_fields", ())

@@ -483,12 +483,12 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
             models.Index(fields=("task", "created_at", "id")),
         )
 
+    merge_contract_references = frozenset({"task"})
+
     @classmethod
     def merge_contract(cls, reference: Any, rows: Any, *, survivor: Any) -> NotImplementedType | None:
         """Retarget requests through their assignment owner."""
 
-        if reference.name != "task":
-            return NotImplemented
         for need in rows.order_by("pk"):
             need.task = survivor
             try:

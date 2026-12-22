@@ -67,6 +67,7 @@ from angee.base.locks import task_locks_are_cross_process
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
+from angee.base.models.merge import MERGE_REASON
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.parent_access import ParentAccessMixin
@@ -596,12 +597,12 @@ class Thread(
 
         cls.objects.teardown_for_target(target)
 
+    merge_contract_references = frozenset({record_ref_name})
+
     @classmethod
     def merge_contract(cls, reference: Any, rows: Any, *, survivor: Any) -> Any:
         """Fold chatter into the survivor's chatter; conversations retain their original parent."""
 
-        if reference is not None and reference.name != cls.record_ref_name:
-            return NotImplemented
         chatter = rows.filter(kind=cls.Kind.CHATTER)
         if chatter.exists():
             target = cls.objects.ensure_chatter(survivor, title=str(survivor))
@@ -740,7 +741,7 @@ class Thread(
             return  # Source copies retain their own conversation audiences.
         members = type(self)._base_manager.redirect_groups(keys)
         parent = self.access_parent()
-        with system_context(reason="merge"):
+        with system_context(reason=MERGE_REASON):
             for name, path in (
                 ("Message", "thread"), ("Part", "message__thread"),
                 ("Reaction", "message__thread"), ("Recipient", "message__thread"),
@@ -1031,13 +1032,19 @@ class ThreadBindingMixin(PersistenceRulesMixin):
         return [thread(pk=pk) for pk in sorted(keys)]
 
 
+THREAD_PARENT_REBINDS = ("merge", "messaging.message.correct_source_thread")
+"""The verbs that may move a thread-parented row: a merge and a source-thread correction."""
+
+
 class ThreadParentMixin(ParentAccessMixin, ThreadBindingMixin):
     """One thread-access parent rule, shared by instance, raw and collection writes."""
 
     # Thread.merge_fields rebinds these copies when it folds the owning chatter.
     merge_policies: ClassVar[Mapping[str, Any]] = {"parent": MergePolicy.KEEP}
     binding_fields: ClassVar[tuple[str, ...]] = ("parent_content_type", "parent_object_id")
-    binding_move_reasons: ClassVar[tuple[str, ...]] = ("merge", "messaging.message.correct_source_thread")
+    binding_move_reasons: ClassVar[Mapping[str, tuple[str, ...]]] = dict.fromkeys(
+        ("parent_content_type_id", "parent_object_id"), THREAD_PARENT_REBINDS,
+    )
     objects: ClassVar[RebacManager[Self]] = ThreadBindingManager()
     _angee_base: ClassVar[models.Manager[Self]] = ThreadBindingUnscopedManager()
 
@@ -1135,7 +1142,8 @@ class ThreadAttachment(ThreadParentMixin, HistoryMixin, AuditMixin, RecordRefMix
     history = ChatterHistory(inherit=True)
     _angee_base = ThreadBindingHistoryUnscopedManager()
     binding_fields = ("thread_id", "content_type_id", "object_id", "role")
-    binding_move_reasons = ("merge",)
+    # Merges of the thread and of the attached record move the link; its role never changes.
+    binding_move_reasons = dict.fromkeys(("thread_id", "content_type_id", "object_id"), ("merge",))
     merge_policy = MergePolicy.MOVE
     on_target_delete = models.CASCADE
     merge_identity = (("thread", "content_type", "object_id", "role"),)
@@ -1221,6 +1229,7 @@ class ThreadFollower(ThreadParentMixin, AuditMixin, HistoryMixin, AngeeDataModel
     NotificationPolicy = NotificationPolicy
     _angee_base = ThreadBindingHistoryUnscopedManager()
     binding_fields = ("thread",)
+    binding_move_reasons = dict.fromkeys(("thread_id",), THREAD_PARENT_REBINDS)
 
     history = ModelHistory(inherit=True, excluded_fields=("last_read_message",))
     sqid_prefix = "tfl_"
@@ -1440,6 +1449,10 @@ class WebformSubmission:
     unverified_submitter_email: str | None
 
 
+_MESSAGE_REBINDS = ("messaging.message.correct_source_thread", "messaging.message.rethread")
+"""The verbs that may move a message to another conversation."""
+
+
 class Message(
     ThreadParentMixin,
     ChangeBroadcastMixin,
@@ -1634,7 +1647,11 @@ class Message(
     """A retained message whose previous attempt may reconcile but cannot send again."""
     immutable_fields = ("delivery_admission_kind", "delivery_admission", "original_author_id")
     binding_fields = ("thread_id", "channel_id")
-    binding_move_reasons = (*ThreadParentMixin.binding_move_reasons, "messaging.message.rethread")
+    # Adds to ThreadParentMixin's parent verbs; a thread merge moves its messages, and channels never merge.
+    binding_move_reasons = {
+        **dict.fromkeys(("parent_content_type_id", "parent_object_id", "channel_id"), _MESSAGE_REBINDS),
+        "thread_id": (*_MESSAGE_REBINDS, "merge"),
+    }
     system_fields = ("original_author_id",)
     system_field_reasons = {"original_author_id": (ORIGINAL_AUTHOR_WRITE_REASON,)}
     immutable_write_reasons = system_field_reasons
@@ -2586,8 +2603,11 @@ class ThreadNotification(ThreadBindingMixin, AuditMixin, AngeeDataModel, concret
 
     immutable_fields = ("user", "message", "thread", "attachment")
     binding_fields = ("user", "message", "thread")
-    # A delivery receipt names who was told: an account merge leaves it on the merged account.
-    merge_policies: ClassVar[Mapping[str, Any]] = {"user": MergePolicy.KEEP}
+    # The recipient owns its inbox item: an account merge moves it to the account kept, and one
+    # message told to both accounts is one item.
+    immutable_write_reasons = {"user_id": ("merge",)}
+    binding_move_reasons = {"user_id": ("merge",)}
+    merge_identity = (("message", "user"),)
     _angee_base = ThreadBindingUnscopedManager()
 
     def validate_persistence(
@@ -2684,6 +2704,17 @@ class ThreadNotification(ThreadBindingMixin, AuditMixin, AngeeDataModel, concret
         """Return a readable notification label."""
 
         return f"{self.user_id} notified for {self.message_id}"
+
+    def merge_collapse(self, duplicate: Any) -> bool:
+        """Keep this item for one message told to both merged accounts; either acknowledgement reads it.
+
+        The kept item's delivery type, follower and metadata stand: they
+        describe how the account kept was told, and the duplicate is dropped.
+        """
+
+        if self.read_at is None and duplicate.read_at is not None:
+            type(self)._base_manager.filter(pk=self.pk).update(read_at=duplicate.read_at)
+        return True
 
     @classmethod
     def message_pointers_prefetch(cls, actor: Any) -> models.Prefetch:
@@ -2822,6 +2853,7 @@ class Part(ThreadParentMixin, AuditMixin, AngeeDataModel, concrete=True):
     )
     parent_message_field = "message"
     binding_fields = ("message",)
+    binding_move_reasons = dict.fromkeys(("message_id",), THREAD_PARENT_REBINDS)
 
     def validate_persistence(
         self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
@@ -2972,6 +3004,7 @@ class MessageEdge(ThreadParentMixin, AuditMixin, AngeeDataModel, concrete=True):
     system_write_reasons = (*Part.system_write_reasons, "messaging.message.delete_edges")
     parent_message_field = "src"
     binding_fields = ("src", "dst")
+    binding_move_reasons = dict.fromkeys(("src_id", "dst_id"), THREAD_PARENT_REBINDS)
 
     class EdgeKind(models.TextChoices):
         """The type of cross-message relation.
@@ -3055,6 +3088,7 @@ class Recipient(ThreadParentMixin, AuditMixin, AngeeDataModel, concrete=True):
     system_write_reasons = Part.system_write_reasons
     parent_message_field = "message"
     binding_fields = ("message", "thread")
+    binding_move_reasons = dict.fromkeys(("message_id", "thread_id"), THREAD_PARENT_REBINDS)
 
     def validate_persistence(
         self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
@@ -3229,6 +3263,7 @@ class Reaction(ThreadParentMixin, AuditMixin, HistoryMixin, AngeeDataModel, conc
     _angee_base = ThreadBindingHistoryUnscopedManager()
     parent_message_field = "message"
     binding_fields = ("message",)
+    binding_move_reasons = dict.fromkeys(("message_id",), THREAD_PARENT_REBINDS)
 
     sqid_prefix = "rxn_"
     message = models.ForeignKey(

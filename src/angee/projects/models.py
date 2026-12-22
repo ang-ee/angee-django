@@ -2583,12 +2583,12 @@ class Task(
         with cls.ordering_write(rows=affected, parent_ids=keys):
             super().lock_merge_records(records)
 
+    merge_contract_references = frozenset({"parent"})
+
     @classmethod
     def merge_contract(cls, reference: Any, rows: Any, *, survivor: Any) -> Any:
         """Append reparented children through the rank and hierarchy owners."""
 
-        if reference.name != "parent":
-            return NotImplemented
         list(cls.system_queryset(lock=("self",)).filter(parent=survivor).order_by("pk"))
         for child in rows.order_by("sub_sort_order", "pk"):
             child.parent = survivor
@@ -3137,7 +3137,8 @@ class ProjectBinding(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, c
     system_written = ("create", "update", "delete")
     system_write_reasons = ("projects.binding.bind", "projects.binding.unbind", "merge")
     binding_fields = ("project_id", "content_type_id", "object_id")
-    binding_move_reasons = ("merge",)
+    # A bound record's merge moves its binding; projects never merge.
+    binding_move_reasons = dict.fromkeys(("content_type_id", "object_id"), ("merge",))
     history_revert_permission = "delete"
     merge_policy = MergePolicy.MOVE
     merge_identity = (("project", "content_type", "object_id"),)

@@ -866,7 +866,7 @@ class Page(
     Not stored: ``PageManager.create_in`` and ``create_or_replace_titled`` set it on the page they
     return, so their caller reports the operation the write performed."""
     binding_fields = ("vault_id", "parent_id")
-    binding_move_reasons = ("hierarchy.reparent",)
+    binding_move_reasons = dict.fromkeys(("vault_id", "parent_id"), ("hierarchy.reparent",))
 
     class PageKind(models.TextChoices):
         """Built-in page kinds.

@@ -1438,7 +1438,7 @@ hooks; pointing rows declare `MergePolicy` (an edge's `merge_policy`, a key's
 entry in `merge_policies` where its `on_delete` implies the wrong one) and their
 collision contract. A text column storing a principal's REBAC subject reference
 (a statement's `asserted_by`) is a reference when its model names it in
-`merge_subject_fields` (checked by `angee.E060`); an undeclared one (a
+`merge_subject_fields` (checked by `angee.E063`); an undeclared one (a
 changeset's actor) is history left on the retired principal. Like every
 reference, a declared column also retains the principal it names. A model whose
 records hold grants as subjects moves them in `move_merged_grants` (an account,
@@ -1447,12 +1447,21 @@ lifecycle claims). A merge of records whose model keeps no history (an account)
 cannot be reverted: `Changeset.revert` refuses it rather than leave the merged
 records retired. `Changeset.revert` undoes a merge by replaying history, so
 every model a revertible merge moves (`moved_references()`) keeps history,
-which `angee.E053` checks. A moved column the pointing model's write rules guard
-(a binding or an immutable identity) admits the merge's `"merge"` reason in
-`binding_move_reasons` or `immutable_write_reasons` when its row follows the
-record (a file's owner), or is `KEEP` when it is history (who asked, who
-decided); `angee.E061` checks every moved column against those rules
-(`PersistenceRulesMixin.change_refusal`). A derived or high-volume row is `KEEP` instead, and
+which `angee.E053` checks. The default
+mover (`Reference.reassign`) is a guarded collection update under the merge's
+`"merge"` reason, and every owner of a moved column decides whether it admits
+that write. A row that follows the record (a file's owner) admits `"merge"` for
+its column in `binding_move_reasons` (per binding attname),
+`immutable_write_reasons`, or, on a `system_written` model, its
+`system_write_reasons`; a row whose owner must make the move (a session past its
+closed collection) names the reference in `merge_contract_references` and moves
+it in `merge_contract`, by its own write or `reference.reassign`; a receipt (who
+asked, who decided, who wrote) is `KEEP`; and a column whose owner's invariants
+no merge re-runs (a round's facilitator) is `BLOCK`. `angee.E061` checks every
+moved column a contract does not own by name against what its default move
+would meet (`Reference.reassign_refusals`: the closed collection, then
+`PersistenceRulesMixin.update_refusal`); row-value validators run at merge
+time. A derived or high-volume row is `KEEP` instead, and
 its readers resolve the redirect through `MergeableQuerySet.survivor_id`,
 `survivor_field` and `redirect_groups`. Retained
 references include their historical versions. Redirects flatten in the same

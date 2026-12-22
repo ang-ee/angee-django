@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from inspect import getattr_static
-from typing import Any, cast
 
 from django.apps import AppConfig, apps
 from django.conf import settings
@@ -37,7 +36,6 @@ from angee.base.models.merge import MERGE_REASON, MergeableMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
-from angee.base.models.rules import PersistenceRulesMixin
 from angee.base.origins import public_origin
 from angee.base.permissions import (
     composed_rebac_schema,
@@ -81,10 +79,12 @@ def check_merge_moves(
     """Require every column a record merge moves to admit the merge's write.
 
     The moved references are the fold's own (:meth:`MergeableMixin.moved_references`),
-    and the pointing model's write rules answer (:meth:`PersistenceRulesMixin.change_refusal`),
-    so a binding or immutable key the merge would re-point fails here instead of
-    refusing every merge of a record it names. A pointing model with a
-    ``merge_contract`` answers for the writes it makes.
+    and each answers for its default move (:meth:`Reference.reassign_refusals`), so
+    a column the merge would re-point against its owners' declared rules (a closed
+    collection, an audited system update, a system field, a binding or an
+    immutable identity) fails here instead of refusing every merge of a record
+    it names. A reference its model's ``merge_contract`` owns by name
+    (``merge_contract_references``) is that contract's to move.
     """
 
     del kwargs
@@ -96,20 +96,19 @@ def check_merge_moves(
                 continue
             for reference in model.moved_references():
                 pointing = reference.model
-                # A pointing model's merge_contract owns its own writes (a thread folds its chatter).
-                if reference.merge_contract is not None or not issubclass(pointing, PersistenceRulesMixin):
+                # A reference its model's contract owns by name is moved by that owner.
+                if reference.contract_owned:
                     continue
-                for name in reference.columns:
-                    attname = cast("models.Field[Any, Any]", pointing._meta.get_field(name)).attname
-                    refusal = pointing.change_refusal(attname, MERGE_REASON)
-                    if refusal is not None:
-                        refused.setdefault((pointing._meta.label, name), (pointing, model._meta.label, refusal))
+                for name, refusal in reference.reassign_refusals(MERGE_REASON).items():
+                    refused.setdefault((pointing._meta.label, name), (pointing, model._meta.label, refusal))
     return [
         checks.Error(
             f"{label}.{name} moves in {merger} merges, but its write rules refuse it: {refusal}",
             hint=(
-                f"Admit {MERGE_REASON!r} (binding_move_reasons or immutable_write_reasons) when the row follows "
-                "its record's merge, or declare the key KEEP in merge_policies when it is history."
+                f"When the row follows its record, admit {MERGE_REASON!r} for the column (binding_move_reasons, "
+                "immutable_write_reasons, system_write_reasons or system_field_reasons) or move it through "
+                "the model's merge_contract (merge_contract_references); declare it KEEP in merge_policies "
+                "when it is history, or BLOCK when its owner must decide first."
             ),
             obj=pointing,
             id="angee.E061",

@@ -175,9 +175,11 @@ def test_an_account_merge_cannot_be_reverted(db: None, django_capture_on_commit_
 
 
 def test_an_account_with_work_across_addons_merges(db: None) -> None:
-    """Owned rows follow the account; immutable attribution (a session's user, a turn's asker, a receipt) stays.
+    """Owned rows follow the account, the session it owns among them; receipts (a turn's audit stamps) stay.
 
-    Storage's own account-merge test covers a drive's folders, files and Trash.
+    The turn carries the audit stamps a real post writes. Storage's own
+    account-merge test covers a drive's folders, files and Trash; messaging's,
+    the inbox.
     """
 
     admin = create_platform_admin("merge-work-admin")
@@ -187,7 +189,7 @@ def test_an_account_with_work_across_addons_merges(db: None) -> None:
         agent = model("agents", "Agent").objects.create(name="Helper", owner=merged, lifecycle="deprovisioned")
         session = model("agents", "AgentSession").objects.create(agent=agent, user=merged, title="Planning")
         turn = model("agents", "AgentTurn").objects.create(
-            session=session, index=1, prompt="Plan", status="completed", created_by=merged,
+            session=session, index=1, prompt="Plan", status="completed", created_by=merged, updated_by=merged,
         )
         project = model("projects", "Project")._base_manager.create(title="Engine", owner=merged, created_by=merged)
         milestone = model("projects", "Milestone").objects.create(project=project, name="Start", reached_by=merged)
@@ -198,5 +200,6 @@ def test_an_account_with_work_across_addons_merges(db: None) -> None:
     def stored(row: Any) -> Any:
         return type(row)._base_manager.get(pk=row.pk)
 
-    assert (stored(agent).owner_id, stored(project).owner_id) == (kept.pk,) * 2
-    assert (stored(session).user_id, stored(turn).created_by_id, stored(milestone).reached_by_id) == (merged.pk,) * 3
+    assert (stored(agent).owner_id, stored(project).owner_id, stored(session).user_id) == (kept.pk,) * 3
+    receipts = (stored(turn).created_by_id, stored(turn).updated_by_id, stored(milestone).reached_by_id)
+    assert receipts == (merged.pk,) * 3
