@@ -421,7 +421,7 @@ dev = [
     { name = "angee-mypy", specifier = "==2.1.0" },
     { name = "angee-server", extras = ["profiling"], editable = "src/angee/server" },
     { name = "daphne", specifier = ">=4.0" },
-    { name = "django-zed-rebac", extras = ["caveats"], specifier = ">=0.50.4,<0.51" },
+    { name = "django-zed-rebac", extras = ["caveats"], specifier = ">=0.50.7,<0.51" },
     { name = "example-notes", editable = "examples/src/example/notes" },
     { name = "example-theme", editable = "examples/src/example/theme" },
     { name = "faker", specifier = ">=30.0" },
@@ -643,7 +643,7 @@ requires-dist = [
     { name = "django-environ", specifier = ">=0.12" },
     { name = "django-sqids", specifier = ">=0.1" },
     { name = "django-yamlconf", specifier = ">=1.5.0" },
-    { name = "django-zed-rebac", specifier = ">=0.50.4,<0.51" },
+    { name = "django-zed-rebac", specifier = ">=0.50.7,<0.51" },
     { name = "iniconfig", marker = "extra == 'testing'", specifier = ">=2.3" },
     { name = "jsonschema", extras = ["format-nongpl"], specifier = ">=4.26" },
     { name = "packaging", marker = "extra == 'testing'", specifier = ">=24" },
@@ -1037,7 +1037,7 @@ requires-dist = [
     { name = "channels", specifier = ">=4.0" },
     { name = "channels-redis", specifier = ">=4.2" },
     { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
-    { name = "django-zed-rebac", extras = ["strawberry-django"], specifier = ">=0.50.4,<0.51" },
+    { name = "django-zed-rebac", extras = ["strawberry-django"], specifier = ">=0.50.7,<0.51" },
     { name = "graphql-core", specifier = ">=3.3.1,<3.4" },
     { name = "pydantic", specifier = ">=2.14" },
     { name = "sentry-sdk", specifier = ">=3.1,<4" },
@@ -3558,15 +3558,15 @@ wheels = [
 
 [[package]]
 name = "django-zed-rebac"
-version = "0.50.4"
+version = "0.50.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
     { name = "django-cte" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/31/7f/abd546c6b655035c8abc1026d2e00ec7cde742689f7d323386abe74a6c08/django_zed_rebac-0.50.4.tar.gz", hash = "sha256:4212ad3a2bb0e8904c9aa99efe60693303168c31a00810794477af093238300f", size = 494512, upload-time = "2026-12-11T03:04:48.761Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ff/9b/e500464ca774e5c1183325a6aaf1cc8812680932803ce4d339a5e6526ec6/django_zed_rebac-0.50.7.tar.gz", hash = "sha256:9b3a1708128ab5984754c02de44bef1c213127a1035cef60e1f24e9deaf73ef3", size = 550873, upload-time = "2026-12-22T23:55:06.452Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3d/12/730ba38cb8a7f4a4092810f55f541d02c5dee8876b6acaa9b5ab94bd6268/django_zed_rebac-0.50.4-py3-none-any.whl", hash = "sha256:2a19b7c55c23549178c5b32f4753af417f76bbb150d96755d45bf09b17db7895", size = 514045, upload-time = "2026-12-11T03:04:46.993Z" },
+    { url = "https://files.pythonhosted.org/packages/21/20/eca3aeeda80272bccbd9dadb070a4338cc50d6bc67c9fd4882a4c01ecb54/django_zed_rebac-0.50.7-py3-none-any.whl", hash = "sha256:9d6f1f42f1000f6f1a78d7193d47ba1cfae44f9d4cff7208732951a1dc891bd8", size = 571500, upload-time = "2026-12-22T23:55:05.217Z" },
 ]
 
 [package.optional-dependencies]
