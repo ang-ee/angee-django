@@ -5,13 +5,21 @@ import { holdsPermission, useSchemaFieldMetadata, modelMetadataForLabel } from "
 import {
   Button, Card, Checkbox, ErrorBanner, FieldDescriptorControl, FieldValue, Glyph, JsonValueSchema, MetaGrid, RadioGroup, RecordReference,
   RelativeTime, StatusIcon, cn, radioGroupVariants, textRoleVariants,
-  actionFormSubmitResult, formSubmitError, titleCase, useAuthoredResourceMutation, useRevealedRecordField,
+  actionFormSubmitResult, formSubmitError, modelDisplayLabel, titleCase, useAuthoredResourceMutation, useRevealedRecordField,
 } from "@angee/ui";
 import { contextRecords, DecisionContext, parseDecisionContext } from "./DecisionContext";
 import { DECISION_MODELS, DecideDocument, DecisionDocument, type Decision } from "./documents.console";
 import { useDecisionsT } from "./i18n";
-import { isShownItem, ProposalSchema, VerdictItemsSchema, VerdictValuesSchema, type OfferedItem } from "./proposal";
+import { alternativeTargets, isShownItem, ProposalSchema, VerdictItemsSchema, VerdictValuesSchema, type Alternative, type AlternativeTarget, type OfferedItem } from "./proposal";
 import { DecisionProvider, DecisionOriginOutlet } from "./origin";
+
+interface Choice {
+  revision: number | null;
+  keys: string[];
+  values: v.InferOutput<typeof VerdictValuesSchema>;
+  items: v.InferOutput<typeof VerdictItemsSchema>;
+}
+const freshChoice = (revision: number | null): Choice => ({ revision, keys: [], values: {}, items: {} });
 
 export interface DecisionCardProps {
   decision: Decision;
@@ -51,28 +59,32 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
   }, [highlighted]);
   const open = decision.is_open;
   const verdict = v.safeParse(v.array(v.string()), decision.verdict);
-  const [choice, setChoice] = useState({ revision: decision.revision, keys: [] as string[], values: {} as v.InferOutput<typeof VerdictValuesSchema>,
-    items: {} as v.InferOutput<typeof VerdictItemsSchema> });
-  const chosen = choice.revision === decision.revision ? choice.keys : [];
+  // The answer in progress belongs to the revision it was made on: a new revision starts from nothing, read here.
+  const [stored, setStored] = useState<Choice>(() => freshChoice(decision.revision));
+  const choice = stored.revision === decision.revision ? stored : freshChoice(decision.revision);
+  const updateChoice = (change: (current: Choice) => Partial<Choice>) => setStored((saved) => {
+    const current = saved.revision === decision.revision ? saved : freshChoice(decision.revision);
+    return { ...current, ...change(current) };
+  });
+  const chosen = choice.keys;
   const alternatives = proposal.success ? proposal.output.alternatives : [];
   // Each chosen alternative that offers items answers with the keys selected from them, none included.
   const offering = alternatives.filter((alternative) => chosen.includes(alternative.key) && alternative.items.length);
   const items = Object.fromEntries(offering.map(({ key }) => [key, choice.items[key] ?? []]));
   const chooseFields = alternatives.filter((alternative) => chosen.includes(alternative.key)).flatMap((alternative) =>
-    Object.entries(alternative.actions).flatMap(([id, action]) => Object.entries(action.fields)
-      .flatMap(([field, operation]) => operation.choose ? [{ id, field }] : [])));
+    alternativeTargets(alternative).flatMap(({ id, action }) => Object.entries(action.fields)
+      .flatMap(([field, operation]) => operation.choose ? [{ id, field, initial: operation.choose.initial }] : [])));
   const values: v.InferOutput<typeof VerdictValuesSchema> = {};
-  for (const { id, field } of chooseFields) {
-    const value = choice.values[id]?.[field];
+  // A value the answerer has not touched is the one the asker offered them to start from, if any.
+  for (const { id, field, initial } of chooseFields) {
+    const touched = choice.values[id];
+    const value = touched && Object.hasOwn(touched, field) ? touched[field] : initial;
     if (value !== undefined) (values[id] ??= {})[field] = value;
   }
   const complete = chosen.length > 0 && chooseFields.every(({ id, field }) => Object.hasOwn(values[id] ?? {}, field));
-  const setChosen = (keys: string[]) => setChoice((current) => ({ ...current, revision: decision.revision, keys }));
-  const [error, setError] = useState<string>();
-  useEffect(() => {
-    setChoice((current) => current.revision === decision.revision ? current : { revision: decision.revision, keys: [], values: {}, items: {} });
-    setError(undefined);
-  }, [decision.revision]);
+  const setChosen = (keys: string[]) => updateChoice(() => ({ keys }));
+  const [failure, setFailure] = useState<{ revision: number | null; message: string }>();
+  const error = failure?.revision === decision.revision ? failure.message : undefined;
   const [busy, setBusy] = useState(false);
   const [acceptedRevision, setAcceptedRevision] = useState<number>();
   const locked = busy || acceptedRevision === decision.revision;
@@ -86,8 +98,8 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
   const [decide] = useAuthoredResourceMutation(DecideDocument, {
     dataProviderName: "console", shouldInvalidate: (data) => data?.decide.ok === true, invalidateModels: [...new Set([...DECISION_MODELS,
       ...records.flatMap((record) => record.record_model ? [record.record_model] : []),
-      ...(proposal.success ? proposal.output.alternatives.flatMap((alternative) => Object.values(alternative.actions)
-        .flatMap((action) => action.model ? [action.model] : [])) : []),
+      ...(proposal.success ? proposal.output.alternatives.flatMap((alternative) => alternativeTargets(alternative)
+        .flatMap(({ action }) => action.model ? [action.model] : [])) : []),
     ])],
     acceptResponse: (data) => {
       const answered = data?.decide.decision;
@@ -101,17 +113,23 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
   const submit = async () => {
     const revision = decision.revision;
     if (locked || !complete || revision === null) return;
-    setBusy(true); setError(undefined);
+    setBusy(true); setFailure(undefined);
     try {
       const result = await decide({ id: decision.id, revision, chosen, values, ...(offering.length ? { items } : {}) })
         .then((data) => actionFormSubmitResult(data, "decide")).catch(formSubmitError);
       if (result.status === "ok") {
         focusAfterLocalAnswer.current = true;
         setAcceptedRevision(revision);
-      } else setError(result.status === "conflict" ? t("decision.conflict")
-        : [...new Set([...result.issues.formErrors, ...Object.values(result.issues.fieldErrors).flat()])].join(" "));
+      } else setFailure({ revision, message: result.status === "conflict" ? t("decision.conflict")
+        : [...new Set([...result.issues.formErrors, ...Object.values(result.issues.fieldErrors).flat()])].join(" ") });
     } finally { setBusy(false); }
   };
+  /** What a target's changes are about: the concerned record's link, or the kind of record the alternative would create. */
+  const targetHeading = (target: AlternativeTarget) => target.created
+    ? <span className={textRoleVariants({ role: "caption" })}>{t("decision.newRecord", {
+      model: modelDisplayLabel(modelMetadataForLabel(metadata, target.action.model), target.action.model) })}</span>
+    : target.id !== selfId ? recordLink(target.id) : null;
+  const targetKey = ({ id, created }: AlternativeTarget) => `${created ? "new" : "record"}:${id}`;
   const recordLink = (id: string) => {
     const record = records.find((record) => record.record_id === id);
     const reference = references.find((reference) => reference.id === id);
@@ -139,7 +157,7 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
       {!withdrawn && decision.answered_by ? <><span>{decision.answered_by.display_name}</span>{" · "}</> : null}<span>{withdrawn
       ? t("decision.withdrawn", { name: decision.answered_by?.display_name ?? t("decision.operator") })
       : (supplied.success || selected.success) && verdict.success && proposal.success ? <>{t("decision.chose", { labels: "" })}{alternatives.filter((alternative) => verdict.output.includes(alternative.key)).map((alternative, index) =>
-        <span key={alternative.key}>{index ? "; " : ""}{alternative.label}{Object.entries(alternative.actions).flatMap(([id, action]) => Object.entries(action.fields)
+        <span key={alternative.key}>{index ? "; " : ""}{alternative.label}{alternativeTargets(alternative).flatMap(({ id, action }) => Object.entries(action.fields)
           .filter(([field, operation]) => operation.choose && Object.hasOwn(suppliedValues[id] ?? {}, field))
           .map(([field]) => <span key={`${id}:${field}`}>: {fieldValue(id, field, suppliedValues[id]![field]!, action.model)}</span>))}
           {Object.hasOwn(selectedItems, alternative.key) ? <span>: {t("decision.itemsSelected", { count: selectedItems[alternative.key]!.length })}</span> : null}</span>)}</>
@@ -151,6 +169,7 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
     const chosenKeys = verdict.success ? verdict.output : [];
     return <DecisionProvider value={{ decision }}><section aria-label={decision.kind_label ?? undefined} data-decision={decision.id} className="grid min-w-0 gap-3">
       {summary}
+      {decision.kind_description ? <p className={textRoleVariants({ role: "caption" })}>{decision.kind_description}</p> : null}
       {!inStep ? <div className={textRoleVariants({ role: "caption" })}><DecisionOriginOutlet />
         {decision.requester ? <>{" · "}{t("decision.requestedBy", { name: decision.requester.display_name })}</> : null}</div> : null}
       <DecisionContext context={context} reasonOnly />
@@ -160,9 +179,10 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
           return <li key={alternative.key} className={cn("flex items-start gap-2 rounded-6 border px-2.5 py-2", picked ? "border-brand bg-brand-tint" : "border-border-subtle text-fg-muted")}>
             <StatusIcon tone={picked ? "success" : "muted"} icon={picked ? "circle-check" : "minus"} size="sm" className="mt-0.5" />
             <span className="min-w-0 flex-1"><span className={picked ? "font-medium" : undefined}>{alternative.label}</span>
-              {picked ? <span className="mt-1 grid gap-1.5">{Object.entries(alternative.actions).map(([id, actions]) =>
-                <span key={id} className="grid gap-1">
-                  {id !== selfId ? recordLink(id) : null}
+              {picked ? <span className="mt-1 grid gap-1.5">{alternativeTargets(alternative).map((target) => {
+                const { id, action: actions } = target;
+                return <span key={targetKey(target)} className="grid gap-1">
+                  {targetHeading(target)}
                   <MetaGrid rows={Object.entries(actions.fields).map(([field, operation]) => ({
                     id: field,
                     label: fieldLabel(id, field, actions.model),
@@ -170,7 +190,8 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
                       ? fieldValue(id, field, suppliedValues[id]?.[field] ?? null, actions.model)
                       : operation.set === undefined ? t("decision.currentValue") : fieldValue(id, field, operation.set, actions.model),
                   }))} />
-                </span>)}
+                </span>;
+              })}
                 {alternative.items.length ? <DecidedItems items={alternative.items} selected={selectedItems[alternative.key] ?? []} /> : null}</span> : null}
             </span>
           </li>;
@@ -183,10 +204,11 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
       </div>
     </section></DecisionProvider>;
   }
-  const changes = (alternative: v.InferOutput<typeof ProposalSchema>["alternatives"][number]) =>
-    <span className="mt-1 grid gap-1.5">{Object.entries(alternative.actions).map(([id, actions]) =>
-      <span key={id} className="grid gap-1">
-        {id !== selfId ? recordLink(id) : null}
+  const changes = (alternative: Alternative) =>
+    <span className="mt-1 grid gap-1.5">{alternativeTargets(alternative).map((target) => {
+      const { id, action: actions } = target;
+      return <span key={targetKey(target)} className="grid gap-1">
+        {targetHeading(target)}
         <MetaGrid rows={Object.entries(actions.fields).map(([field, operation]) => ({
           id: field,
           label: fieldLabel(id, field, actions.model),
@@ -194,19 +216,23 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
             if (operation.choose) return chosen.includes(alternative.key) ? <FieldDescriptorControl
               key={`${decision.revision}:${id}:${field}`} resource={actions.model ?? records.find((record) => record.record_id === id)?.record_model ?? ""}
               field={{ name: field }} where={operation.choose.filter} value={values[id]?.[field]} disabled={locked || !canAnswer}
-              onChange={(next) => setChoice((current) => ({ ...current, values: { ...current.values,
-                [id]: { ...current.values[id], [field]: v.parse(JsonValueSchema, next) } } }))} /> : t("decision.chooseValue");
+              onChange={(next) => updateChoice((current) => ({ values: { ...current.values,
+                [id]: { ...current.values[id], [field]: v.parse(JsonValueSchema, next) } } }))} />
+              : operation.choose.initial !== undefined ? fieldValue(id, field, operation.choose.initial, actions.model) : t("decision.chooseValue");
             if (operation.set === undefined) return t("decision.currentValue");
             return fieldValue(id, field, operation.set, actions.model);
           })(),
         }))} />
-      </span>)}
+      </span>;
+    })}
       {alternative.items.length ? <span>{t("decision.itemsOffered", { count: alternative.items.length })}</span> : null}</span>;
   const editField = alternatives.flatMap((alternative) => Object.keys(alternative.actions[selfId ?? ""]?.fields ?? {}))[0];
   return <DecisionProvider value={{ decision }}><Card asChild className={cn("min-w-0 p-3 shadow-none", highlighted && "border-brand ring-2 ring-brand/30")}>
-    <section ref={ref} aria-label={decision.kind_label ?? undefined} data-decision={decision.id}>
+    <section ref={ref} aria-label={decision.kind_label ?? undefined} aria-describedby={decision.kind_description ? `${domId}-kind` : undefined}
+      data-decision={decision.id}>
       <div className="flex min-w-0 items-start gap-2"><StatusIcon tone="warning" size="sm" icon="help" className="mt-0.5" />
         <div className="min-w-0 flex-1"><h2 className={cn(textRoleVariants({ role: "value" }), "font-semibold [overflow-wrap:anywhere]")}>{decision.kind_label}</h2>
+          {decision.kind_description ? <p id={`${domId}-kind`} className={textRoleVariants({ role: "caption" })}>{decision.kind_description}</p> : null}
           {!inStep ? <div className={cn(textRoleVariants({ role: "caption" }), "mt-0.5")}><DecisionOriginOutlet />
             {decision.requester ? t("decision.requestedBy", { name: decision.requester.display_name }) : null}{" · "}<RelativeTime value={decision.created_at} /></div> : null}
         </div>
@@ -237,7 +263,7 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
         {/* A chosen alternative's offered items are selected below the choices, outside its label. */}
         {offering.map((alternative) => <OfferedItems key={`${decision.revision}:${alternative.key}`} label={alternative.label}
           items={alternative.items} selected={items[alternative.key] ?? []} disabled={locked || !canAnswer}
-          onChange={(keys) => setChoice((current) => ({ ...current, items: { ...current.items, [alternative.key]: keys } }))} />)}
+          onChange={(keys) => updateChoice((current) => ({ items: { ...current.items, [alternative.key]: keys } }))} />)}
       </> : <ErrorBanner description={t("decision.invalidProposal")} />}
       {error ? <ErrorBanner description={error} /> : null}
       <div className="mt-2 flex flex-wrap gap-2">

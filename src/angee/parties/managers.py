@@ -362,16 +362,24 @@ class HandleQuerySet[HandleT: Handle](MergeableQuerySet[HandleT], AngeeHistoryQu
         )
         return self.filter(merged_into__isnull=True, party__isnull=False).exclude(Exists(named))
 
+    @staticmethod
+    def _identity_of(user_id: Any) -> Q:
+        """The user's own handles: controlled by them or confirmed on their Person."""
+        own = Q(controller_id=user_id)
+        identity = apps.get_model("parties", "Party").objects.identity_for_user_id(user_id)
+        if identity is not None:
+            own |= Q(party=identity, party_link_confirmed=True)
+        return own
+
+    def identity_of(self, user_id: Any) -> Self:
+        """Keep only the user's own handles: controlled by them or confirmed on their Person."""
+
+        return self.none() if user_id is None else self.filter(self._identity_of(user_id))
+
     def excluding_identity_of(self, user_id: Any) -> Self:
         """Drop the user's own handles: controlled by them or confirmed on their Person."""
 
-        if user_id is None:
-            return self
-        handles = self.exclude(controller_id=user_id)
-        identity = apps.get_model("parties", "Party").objects.identity_for_user_id(user_id)
-        if identity is not None:
-            handles = handles.exclude(party=identity, party_link_confirmed=True)
-        return handles
+        return self if user_id is None else self.exclude(self._identity_of(user_id))
 
 
 _HandleManagerBase = AngeeHistoryManager.from_queryset(HandleQuerySet)

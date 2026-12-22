@@ -10,6 +10,7 @@ export const enDecisionsMessages = {
   "decision.none": "None",
   "decision.currentValue": "Keep the current value",
   "decision.chooseValue": "Choose a value",
+  "decision.newRecord": "New {model}",
   "decision.requestedBy": "Asked by {name}",
   "decision.multipleAlternatives": "Alternatives, choose one or more",
   "decision.alternatives": "Alternatives, choose one",

@@ -125,6 +125,30 @@ a method with required parameters (a strict `cancel(reason)`) is a valid call
 when the proposal names them and refused when it does not. `delete` is
 never permitted. JSON null values are retained.
 
+A `choose` field may name the `initial` value its answerer starts from
+(`{"choose": {"initial": "Proposed name"}}`); the card offers it, an answer that
+leaves the field out takes it, and `verdict_values` keeps the value as answered. An alternative may also describe records it would
+create, in `creates`, each under a key of the asker's choosing, keyed apart from
+the concerned records, with the `model` it creates and its fields set or left to
+the answerer:
+
+```json
+{"key": "create", "label": "Create the area", "outcome": "accepted",
+ "creates": {"concept": {"model": "nexus.concept", "fields": {
+   "label": {"choose": {"initial": "Proposed name"}},
+   "parent": {"choose": {"initial": null, "filter": {"facet_type": {"_eq": "area"}}}}}}}}
+```
+
+Its fields are those the model's resource lets a create write, and a field whose
+write is gated per record is refused. The answer's values for it are keyed by its
+key (`decide(..., values={"concept": {...}})`) and validated as the answerer would
+write them. Decisions creates nothing: the asker reads them through
+`RecordActions.resolve(actions.new_record(), context={"actor": ...},
+values=verdict_values[key])` and creates the record through its own owner.
+Each is a `RecordCreate`: a concrete `model`, its fields, and no method call.
+Workflows' generic `apply_proposals` refuses an alternative that creates records,
+and a configured `ask_decision` step refuses one when its definition loads.
+
 An alternative may offer `items` and ask its answerer which of them to select, any
 subset, none or all included. Each is an [`OfferedItem`](contracts.py): a record
 (`record`, a `DecisionRecordReference`), or a typed item the asker names (`type`, in
@@ -289,3 +313,24 @@ The [web fragment](web/README.md) exports `DecisionCard`,
 changes, select radio buttons or checkboxes, and display the chosen verdict and
 answer attribution after closure. The `decisions#origin` seam is supplied by
 askers.
+
+## Kinds
+
+A question's `kind` is its asker's key for what it asks. How a kind reads on the
+card, in the inbox and on the timeline (`Decision.kind_label` and
+`kind_description`) is declared by the addon that asks it, in its autoconfig:
+
+```python
+SETTINGS = {
+    "ANGEE_DECISIONS_KINDS:append": {
+        "<kind>": {"label": "Short title", "description": "What the question asks, in one sentence."},
+    },
+}
+```
+
+A key is the kind exactly as the asker asks it. The value is a
+[`DecisionKind`](contracts.py), checked at start-up (`decisions.E005`). A kind
+nobody declares, such as one a workflow definition configures, reads as its key in
+words and has no description. Use `:append`, as for
+`ANGEE_DECISIONS_MESSAGING_AUDIENCES`: a second addon's plain mapping is ignored once
+one is set.

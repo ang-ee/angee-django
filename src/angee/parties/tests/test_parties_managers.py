@@ -503,3 +503,28 @@ def test_child_binds_parent_statements_without_a_query(owner: Any, deferred: boo
     assert all(subject.pk == organization.pk for subject in subjects)
     with system_context(reason="test parent provenance of a child"):
         assert list(reader.provenance("display_name").values_list("display_name", flat=True)) == ["Upcast Studio"]
+
+
+def test_a_users_own_handles_are_those_they_control_or_hold_confirmed_and_the_rest_are_not(db: None) -> None:
+    """``identity_of`` and ``excluding_identity_of`` split the handles on one rule."""
+
+    del db
+    User = get_user_model()
+    with system_context(reason="test a user's own handles"):
+        account = User.objects.create_user(audience="member", username="own-handles", email="ada@example.com")
+        controlled = Handle.objects.claim_control(
+            account, platform="email", value="ada@example.com", asserted_by=account,
+        )
+        person = Person.objects.for_user(account)
+        held = Handle.objects.upsert(platform="email", value="ada@work.example", created_by_id=account.pk)
+        Handle._base_manager.filter(pk=held.pk).update(party=person, party_link_confirmed=True)
+        unconfirmed = Handle.objects.upsert(platform="email", value="ada@old.example", created_by_id=account.pk)
+        Handle._base_manager.filter(pk=unconfirmed.pk).update(party=person, party_link_confirmed=False)
+        other = Handle.objects.upsert(platform="email", value="bob@example.com", created_by_id=account.pk)
+        handles = Handle.objects.filter(pk__in=[controlled.pk, held.pk, unconfirmed.pk, other.pk])
+        own = set(handles.identity_of(account.pk).values_list("pk", flat=True))
+        rest = set(handles.excluding_identity_of(account.pk).values_list("pk", flat=True))
+        nobody = set(handles.identity_of(None).values_list("pk", flat=True))
+    assert own == {controlled.pk, held.pk}
+    assert rest == {unconfirmed.pk, other.pk}
+    assert nobody == set()

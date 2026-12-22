@@ -10,6 +10,23 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[A decision kind reads by the label its asker declares, and an answer can edit a record it would create](src/angee/decisions/README.md#kinds).**
+  `ANGEE_DECISIONS_KINDS` maps a kind to `{"label", "description"}` (`DecisionKind`,
+  checked as `decisions.E005`); the asking addon contributes it with `:append`, and
+  `Decision.kind_label` and the new `kind_description` read it, falling back to the
+  key in words. intake, workflows_parties and workflows_integrate declare theirs. An
+  `Alternative` may describe records it would create (`creates`: `RecordCreate`s
+  keyed apart from the concerns, each a concrete `model` and its fields set or
+  chosen), and a `choose` may name the `initial` value its answerer starts from,
+  which an answer that leaves it out takes (`DecisionProposal.answered`). Decisions
+  validates an answer's values for a record to create as its create would take them
+  and creates nothing: the asker creates it through
+  `RecordActions.resolve(actions.new_record(), ...)`. The card renders it beside the
+  concerned records; workflows' generic `apply_proposals` refuses it, and a
+  configured `ask_decision` step refuses it when its definition loads.
+  `@angee/ui` exports `modelDisplayLabel`, which names the record to create, and
+  parties adds `HandleQuerySet.identity_of(user_id)`, the user's own handles on
+  the one rule `excluding_identity_of` drops.
 - **[An expired or revoked OAuth grant waits for reconnect instead of failing every cycle](src/angee/integrate/README.md).**
   A refresh the provider refuses with `invalid_grant` (`OAuthFlowError.refuses_grant`)
   now marks the credential `EXPIRED` beside `last_refresh_status="failed"`, so it is

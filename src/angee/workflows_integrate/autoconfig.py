@@ -14,6 +14,7 @@ _Settings = TypedDict(
         "ANGEE_WORKFLOW_STEP_CLASSES.archive_gate": str,
         "ANGEE_WORKFLOW_STEP_CLASSES.archive_execute": str,
         "ANGEE_WORKFLOW_STEP_CLASSES.archive_summary": str,
+        "ANGEE_DECISIONS_KINDS:append": dict[str, dict[str, str]],
     },
 )
 
@@ -27,4 +28,15 @@ SETTINGS: _Settings = {
     "ANGEE_WORKFLOW_STEP_CLASSES.archive_gate": "angee.workflows_integrate.archive_steps.ArchiveGate",
     "ANGEE_WORKFLOW_STEP_CLASSES.archive_execute": "angee.workflows_integrate.archive_steps.ArchiveExecute",
     "ANGEE_WORKFLOW_STEP_CLASSES.archive_summary": "angee.workflows_integrate.archive_steps.ArchiveSummary",
+    # How the questions these steps ask read on a card (decisions' ``DecisionKind``).
+    "ANGEE_DECISIONS_KINDS:append": {
+        "review-sync-conflict": {
+            "label": "Review sync conflicts",
+            "description": "Records changed on both sides of a sync: recheck each once it is settled.",
+        },
+        "map-archive": {
+            "label": "Map an archive import",
+            "description": "Choose where an archive's items are imported.",
+        },
+    },
 }

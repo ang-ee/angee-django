@@ -94,6 +94,7 @@ class DecisionType(AngeeNode):
 
     kind: auto
     kind_label: str = strawberry_django.field(only=["kind"])
+    kind_description: str = strawberry_django.field(only=["kind"])
     requester: UserType | None = actor_scoped_to_one("requester")
     records: list[DecisionRecordType] = actor_scoped_to_many("records")
     verdict: JSON | None
