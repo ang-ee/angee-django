@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from django.apps import apps
 from django.dispatch import Signal
+from rebac import system_context
 
 if TYPE_CHECKING:
     from angee.messaging.models import ThreadedModelMixin
@@ -27,3 +28,17 @@ def end_unreadable_follows(*, instance: ThreadedModelMixin, **_kwargs: object) -
     apps.get_model("messaging", "ThreadFollower").objects.end_unreadable_for_record(
         instance,
     )
+
+
+def claim_channel_addresses(*, instance: Any, **_kwargs: object) -> None:
+    """Claim a channel's account handles for its owner once its connection discovery commits.
+
+    Integrate sends ``discovery_finished`` after the discovery transaction commits,
+    so a parties failure never rolls back the connection; a non-channel
+    integration claims nothing (``Channel.claim_own_addresses``).
+    """
+
+    with system_context(reason="messaging.channel.discovery_finished"):
+        channel = apps.get_model("messaging", "Channel")._base_manager.filter(pk=instance.pk).first()
+        if channel is not None:
+            channel.claim_own_addresses()

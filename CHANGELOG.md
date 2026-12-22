@@ -10,6 +10,17 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[A mail channel's own addresses are its owner's](src/angee/messaging_integrate_imap/README.md#the-owners-own-addresses).**
+  `ChannelBackend.account_handles` names the handles a channel's account signs in
+  as and is configured to send as; the base names none, and IMAP names its
+  configured aliases and its login. Once a channel's connection discovery commits
+  (integrate's `discovery_finished`), `Channel.claim_own_addresses` claims each for
+  the channel's owner through `HandleManager.claim_control`, so the owner's own
+  addresses resolve to the owner, not to other parties; an address someone else
+  holds is left for review, and the senders of the channel's mail are never
+  claimed. Chat bridges expose no signed-in identity yet and claim nothing.
+  **Upgrade:** run `manage.py claim_channel_addresses` once to claim the addresses
+  of channels connected before this; a rerun claims nothing new.
 - **[Message family rows stored before R1 are bound to their access parent](src/angee/messaging/compose_migrations/messaging/parent_backfill.py).**
   Messaging's `r1_schema` added the access-parent columns empty and shipped no
   data step, so every message, part, recipient, reaction, message edge, follower
