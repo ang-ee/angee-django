@@ -60,6 +60,7 @@ tests/test_composed_workflows.py::test_composed_workflows[extraction]
 tests/test_composed_examples.py
 tests/test_composed_messaging.py
 tests/test_chatter_kind_migrations.py
+tests/test_parent_backfill_migrations.py
 tests/test_composed_intake.py::test_composed_intake[intake]
 src/angee/projects/tests/test_task_project_ordering.py
 src/angee/workflows_extraction/tests/test_extraction_steps.py
