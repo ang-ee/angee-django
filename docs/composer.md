@@ -240,6 +240,9 @@ after AddField or CreateModel; it retains the compiler's autodetector, adoption
 and drop guard. The addon keeps a template until the CHANGELOG's stated upgrade
 cutoff. Fresh installations need only their applicable
 initialization, not completed upgrades from older deployments.
+A data step over a large table may set `atomic = False` and write only rows still
+unconverted, in primary-key batches that each commit, so no table holds one long
+transaction and an interrupted run resumes (messaging's `parent_backfill`).
 
 A data step that writes rows leaves PostgreSQL's deferred foreign-key checks
 pending until its transaction commits, and PostgreSQL refuses to build an index or

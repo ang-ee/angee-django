@@ -10,6 +10,28 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[Message family rows stored before R1 are bound to their access parent](src/angee/messaging/compose_migrations/messaging/parent_backfill.py).**
+  Messaging's `r1_schema` added the access-parent columns empty and shipped no
+  data step, so every message, part, recipient, reaction, message edge, follower
+  and thread attachment stored before a host crossed R1 kept a `NULL` parent, and
+  the message read rule (`parent__messaging_thread->read`) admitted no one to them.
+  Rows stored since are bound at insertion; only the old rows needed this.
+  `parent_backfill` binds each unbound row to the parent the binding writer gives
+  it: a thread with no record or a channel's is its own access parent, a merged
+  thread takes its survivor's, any other its record, a message without a thread
+  its channel, rows naming a message their message's, and history rows their
+  live row's. It writes only rows without a parent, in primary-key batches that
+  each commit, so an interrupted run resumes; a row the rule cannot reach, such
+  as one whose thread's record no longer exists, is refused by name after the
+  rest are bound. Message files stay where storage's R1 cutover homed them.
+  **Upgrade:** a host that held messages before R1 copies
+  `src/angee/messaging/compose_migrations/messaging/parent_backfill.py` to
+  `runtime/messaging/migrations/<next>_parent_backfill.py`, replaces
+  `0000_messaging_parent_link_leaf` with its current messaging leaf, runs
+  `makemigrations --check`, migrates, then runs `VACUUM (ANALYZE)` on the seven
+  family tables: every bound row is a new tuple in each of their indexes, so a
+  large host writes WAL in proportion and should migrate in a quiet period.
+  Fresh hosts need nothing.
 - **[A decision kind reads by the label its asker declares, and an answer can edit a record it would create](src/angee/decisions/README.md#kinds).**
   `ANGEE_DECISIONS_KINDS` maps a kind to `{"label", "description"}` (`DecisionKind`,
   checked as `decisions.E005`); the asking addon contributes it with `:append`, and

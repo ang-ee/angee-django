@@ -99,6 +99,7 @@ locked dependencies from `pyproject.toml`/`uv.lock`:
 | Parent access point/scope/full-policy equivalence for every declared verb and the SQLite production SQL width budget | `python -m angee.base.testing.host angee.extraction ./tests/test_parent_reads.py` |
 | Populated parent-link upgrade across all eight templates, migration drift, lineage and deterministic policy output in an isolated composed host | `python -m pytest -q tests/test_parent_link_migrations.py` |
 | Populated chatter-kind upgrade and reversal, preserving source links and thread identity in native project history | `python -m pytest -q tests/test_chatter_kind_migrations.py` |
+| Populated message-family access-parent backfill, its refusal and resumption in native project history | `python -m pytest -q tests/test_parent_backfill_migrations.py` |
 | Declaration pre-flight in a lane: the addon host's system checks only, with no database and no tests, including the `resources` check of every declared row (workflows among them) as its load would refuse it; an addon without tests may run it, and `--app` adds roots | `uv run --locked python -m angee.base.testing.host <addon> [--app <root>] --checks-only` |
 | Framework test plan for an exact checkout comparison | `uv run --locked python scripts/changed_path_selection.py framework --base <base-sha> --head <checkout-sha>` |
 | Full framework test plan, including every declared addon host | `uv run --locked python scripts/changed_path_selection.py framework` |
