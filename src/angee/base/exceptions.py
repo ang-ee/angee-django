@@ -9,17 +9,23 @@ from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
 from pydantic import ValidationError as PydanticValidationError
 
 
+def pydantic_validation_error(error: PydanticValidationError, field: str = "") -> ValidationError:
+    """The Django error for a Pydantic failure, keyed by field path, preserving aliases and list indexes."""
+
+    messages: dict[str, list[str]] = {}
+    for issue in error.errors(include_url=False, include_context=False, include_input=False):
+        path = ".".join((field, *map(str, issue["loc"])) if field else map(str, issue["loc"]))
+        messages.setdefault(path, []).append(issue["msg"])
+    return ValidationError(messages)
+
+
 @contextmanager
 def django_validation_errors(field: str) -> Generator[None]:
     """Expose Pydantic failures under a Django field, preserving aliases and list indexes."""
     try:
         yield
     except PydanticValidationError as error:
-        messages: dict[str, list[str]] = {}
-        for issue in error.errors(include_url=False, include_context=False, include_input=False):
-            path = ".".join((field, *map(str, issue["loc"])))
-            messages.setdefault(path, []).append(issue["msg"])
-        raise ValidationError(messages) from None
+        raise pydantic_validation_error(error, field) from None
 
 
 class TransitionNotAllowed(Exception):

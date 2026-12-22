@@ -26,12 +26,19 @@ from django.core.exceptions import (
 )
 from django.utils.module_loading import module_has_submodule
 from django_compose.components import installed_components
-from rebac import MissingActorError
+from pydantic import ValidationError as PydanticValidationError
+from rebac import NoActorError
 from strawberry.tools import merge_types
 from strawberry.types import ExecutionContext
 from strawberry_django_hasura import hasura_config
 
-from angee.base.exceptions import DomainError, StaleRevisionError, TransitionNotAllowed, exception_chain
+from angee.base.exceptions import (
+    DomainError,
+    StaleRevisionError,
+    TransitionNotAllowed,
+    exception_chain,
+    pydantic_validation_error,
+)
 from angee.graphql.actions import ActionQuery
 from angee.graphql.impl import ConsoleImplChoicesQuery
 from angee.graphql.related_counts import RelatedCountQuery
@@ -73,7 +80,7 @@ class AngeeSchema(strawberry.Schema):
     def _refusal(self, error: BaseException) -> tuple[str, dict[str, Any]] | None:
         """The message and extensions a client sees for an expected refusal, or ``None`` for a bug."""
 
-        if isinstance(error, MissingActorError):
+        if isinstance(error, NoActorError):
             return "Authentication required.", {"code": "UNAUTHENTICATED"}
         if isinstance(error, PermissionDenied):
             return "Permission denied.", {"code": "PERMISSION_DENIED"}
@@ -82,13 +89,18 @@ class AngeeSchema(strawberry.Schema):
             if isinstance(error, StaleRevisionError):
                 extensions["current_revision"] = error.current
             return error.code, extensions
-        validation = next((link for link in exception_chain(error) if isinstance(link, ValidationError)), None)
-        if validation is not None:
-            return " ".join(validation.messages), {"code": "VALIDATION", **self._validation_messages(validation)}
         if isinstance(error, TransitionNotAllowed | ObjectDoesNotExist):
             return "The requested operation was refused.", {"code": "BAD_USER_INPUT"}
         if isinstance(error, BadRequest):
             return str(error), {"code": "BAD_USER_INPUT"}
+        validation = next(
+            (link for link in exception_chain(error) if isinstance(link, ValidationError | PydanticValidationError)),
+            None,
+        )
+        if isinstance(validation, PydanticValidationError):
+            validation = pydantic_validation_error(validation)
+        if validation is not None:
+            return " ".join(validation.messages), {"code": "VALIDATION", **self._validation_messages(validation)}
         return None
 
     def _validation_messages(self, error: ValidationError) -> dict[str, Any]:

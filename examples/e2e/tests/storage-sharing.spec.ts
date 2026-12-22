@@ -31,7 +31,6 @@ interface StorageRows {
 interface UploadBegin {
   method: string;
   upload_url: string;
-  error: string | null;
   file: CreatedRecord | null;
 }
 
@@ -71,7 +70,6 @@ const BEGIN_UPLOAD = `
     file_upload_begin(input: $input) {
       method
       upload_url
-      error
       file { id }
     }
   }
@@ -79,7 +77,7 @@ const BEGIN_UPLOAD = `
 
 const FINALIZE_UPLOAD = `
   mutation FinalizeSharingUpload($input: FileUploadFinalizeInput!) {
-    file_upload_finalize(input: $input) { error file { id } }
+    file_upload_finalize(input: $input) { file { id } }
   }
 `;
 
@@ -165,7 +163,6 @@ test("Drive and File grants share storage between users", async ({ browser }) =>
         },
       }),
     ).file_upload_begin;
-    expect(begun.error).toBeNull();
     expect(begun.file).not.toBeNull();
     const fileId = begun.file!.id;
     fileIds.push(fileId);
@@ -176,7 +173,7 @@ test("Drive and File grants share storage between users", async ({ browser }) =>
     });
     expect(transferred.ok()).toBe(true);
     const finalized = requireGraphQLData<{
-      file_upload_finalize: { error: string | null; file: CreatedRecord | null };
+      file_upload_finalize: { file: CreatedRecord | null };
     }>(await client.query(FINALIZE_UPLOAD, {
       input: {
         file: fileId,
@@ -184,7 +181,6 @@ test("Drive and File grants share storage between users", async ({ browser }) =>
         size_bytes: sizeBytes,
       },
     })).file_upload_finalize;
-    expect(finalized.error).toBeNull();
     expect(finalized.file?.id).toBe(fileId);
     return fileId;
   };
