@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import copy
@@ -796,7 +796,7 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
             )
 
     @contextmanager
-    def lock_run(self, run_id: int, *, skip_locked: bool = False, timeout: timedelta | None = None) -> Iterator[Any]:
+    def lock_run(self, run_id: int, *, skip_locked: bool = False, timeout: timedelta | None = None) -> Generator[Any]:
         """Snapshot READY stamps under the run lock and deliver changes after commit.
 
         The outermost scope owns one dispatch for all its nested run locks.
@@ -839,7 +839,7 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
     @contextmanager
     def lock_owned_runs(
         self, run_id: int, *, skip_locked: bool = False, timeout: timedelta | None = None,
-    ) -> Iterator[Any]:
+    ) -> Generator[Any]:
         """Freeze a run and the owned descendants its terminal cleanup may close."""
         with self._lock_run_tree((run_id,), owned_only=True, skip_locked=skip_locked, timeout=timeout) as runs:
             yield runs
@@ -847,7 +847,7 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
     @contextmanager
     def lock_run_tree(
         self, run_ids: Iterable[int], *, skip_locked: bool = False, timeout: timedelta | None = None,
-    ) -> Iterator[list[T]]:
+    ) -> Generator[list[T]]:
         """Freeze admitted root runs and all descendants as named system work.
 
         The domain owner authorizes admission before it calls this complete
@@ -865,7 +865,7 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
     @contextmanager
     def _lock_run_tree(
         self, run_ids: Iterable[int], *, owned_only: bool, skip_locked: bool, timeout: timedelta | None,
-    ) -> Iterator[list[T]]:
+    ) -> Generator[list[T]]:
         pending = list(set(run_ids))
         heapify(pending)
         seen = set(pending)

@@ -9,7 +9,7 @@ drop guard judges a copy of the template in a project's own history
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -224,7 +224,7 @@ def _folder_columns() -> set[str]:
 
 
 @contextmanager
-def _folder_holding_an_href() -> Iterator[tuple[ProjectState, Any]]:
+def _folder_holding_an_href() -> Generator[tuple[ProjectState, Any]]:
     """A directory's folder whose ``source_href`` holds its address book's href; yield today's state and the folder.
 
     Whatever the block leaves of the column and its constraint is removed afterwards.

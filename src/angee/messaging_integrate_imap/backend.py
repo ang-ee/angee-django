@@ -45,7 +45,7 @@ from __future__ import annotations
 import logging
 import ssl
 from collections import deque
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -1157,7 +1157,7 @@ class ImapChannelBackend(AnymailEmailChannelBackend):
 
 
 @contextmanager
-def _server_step(mailbox: str, action: str) -> Iterator[None]:
+def _server_step(mailbox: str, action: str) -> Generator[None]:
     """Name the mailbox and step of a sync that the server failed, as an operator-safe ``ImapError``.
 
     The server's own reply stays in the worker log with the traceback: it is

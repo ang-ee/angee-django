@@ -7,7 +7,7 @@ restores what it replaced on exit.
 from __future__ import annotations
 
 import functools
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
 
@@ -19,7 +19,7 @@ from angee.messaging_templates.engine import register
 
 
 @contextmanager
-def failing_filter(name: str, error: BaseException) -> Iterator[None]:
+def failing_filter(name: str, error: BaseException) -> Generator[None]:
     """While inside, the message template filter ``name`` raises ``error`` whatever it reads (an engine failure
     whose words the test chooses, a value quoted in them among them); the filter is restored on exit."""
 
@@ -37,7 +37,7 @@ def failing_filter(name: str, error: BaseException) -> Iterator[None]:
 
 
 @contextmanager
-def failing_render(error: BaseException) -> Iterator[None]:
+def failing_render(error: BaseException) -> Generator[None]:
     """While inside, every Django template render raises ``error``, as an engine failing mid-render would; the render
     is restored on exit."""
 

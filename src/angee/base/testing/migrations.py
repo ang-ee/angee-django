@@ -18,7 +18,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
@@ -135,7 +135,7 @@ class ProjectHistory:
 
 
 @contextmanager
-def project_history(root: Path) -> Iterator[ProjectHistory]:
+def project_history(root: Path) -> Generator[ProjectHistory]:
     """Lay a project's histories over the run's migration modules for the block; forget them after it."""
 
     history = ProjectHistory(root)

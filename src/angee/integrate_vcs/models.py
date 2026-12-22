@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -348,7 +348,7 @@ class Source(AuditMixin, AngeeDataModel, concrete=True):
         return manager.sync_from_source(self)
 
     @contextmanager
-    def materialized(self, *, checkout: Checkout) -> Iterator[tuple[Path, str]]:
+    def materialized(self, *, checkout: Checkout) -> Generator[tuple[Path, str]]:
         """Hold the selected backend's source view while a consumer prepares facts."""
 
         repository = self.repository

@@ -1,6 +1,6 @@
 """Jobs dispatch to index owners; provider retries are explicitly classified."""
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 from celery import Task, shared_task
@@ -17,7 +17,7 @@ from angee.knowledge_graph_pgvector.sources import INDEX_TASK_RETRIES, IndexRetr
 
 
 @contextmanager
-def _retry_index_failure(task: Task) -> Iterator[None]:
+def _retry_index_failure(task: Task) -> Generator[None]:
     """Publish the persisted ETA after index locks release, without the initial expiry."""
 
     try:

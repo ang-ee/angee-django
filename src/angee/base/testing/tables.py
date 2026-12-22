@@ -1,6 +1,6 @@
 """Table lifecycle for model probes outside Django's native test app setup."""
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
 
@@ -8,7 +8,7 @@ from django.db import connection, models
 
 
 @contextmanager
-def model_tables(test_models: tuple[type[models.Model], ...]) -> Iterator[None]:
+def model_tables(test_models: tuple[type[models.Model], ...]) -> Generator[None]:
     """Create and drop only tables that Django's test setup cannot discover.
 
     Function-scoped models are declared after the session database is created;

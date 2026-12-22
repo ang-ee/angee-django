@@ -9,7 +9,7 @@ judge it.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
@@ -42,7 +42,7 @@ def _columns(model: str) -> set[str]:
 
 
 @contextmanager
-def _previous_release() -> Iterator[tuple[ProjectState, Task]]:
+def _previous_release() -> Generator[tuple[ProjectState, Task]]:
     """A task due on a Friday, repeating weekly, as the previous release stored it; yield its state and the task.
 
     The task and history tables hold ``recurrence`` without the due columns, and the

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from functools import partial
@@ -225,7 +225,7 @@ class ImapClient:
 
 
 @contextmanager
-def serve(server: ImapServer) -> Iterator[ImapServer]:
+def serve(server: ImapServer) -> Generator[ImapServer]:
     """Dial ``server`` from every IMAP channel backend built inside the block."""
 
     with patch.object(ImapChannelBackend, "client_class", staticmethod(partial(ImapClient, server))):

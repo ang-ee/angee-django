@@ -6,7 +6,7 @@ import shutil
 import stat
 import tempfile
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, cast
@@ -88,7 +88,7 @@ def archive_entries(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
 
 
 @contextmanager
-def probe_archive(file: Any) -> Iterator[tuple[zipfile.ZipFile, dict[str, zipfile.ZipInfo], BoundedReader]]:
+def probe_archive(file: Any) -> Generator[tuple[zipfile.ZipFile, dict[str, zipfile.ZipInfo], BoundedReader]]:
     """Open a validated ZIP under the recognition budget and close its stream.
 
     Consumers may call the yielded reader's ``reset_budget`` before each
@@ -157,7 +157,7 @@ def extract_archive(
 def stage_subtree(
     archive: zipfile.ZipFile,
     parent: PurePosixPath,
-) -> Iterator[Path]:
+) -> Generator[Path]:
     """Safely stage one archive subtree under the bridge's declared-size cap.
 
     The bridge owns the complete generic staging lifecycle: normalized member

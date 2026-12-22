@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import timedelta
 
@@ -33,7 +33,7 @@ def sqlstate(error: Exception) -> str | None:
 
 
 @contextmanager
-def database_timeout(timeout: timedelta, *, setting: str = "statement_timeout") -> Iterator[None]:
+def database_timeout(timeout: timedelta, *, setting: str = "statement_timeout") -> Generator[None]:
     """Bound each PostgreSQL statement, flooring sub-millisecond limits to 1 ms."""
     previous = None
     if connection.vendor == "postgresql":
@@ -53,7 +53,7 @@ def database_timeout(timeout: timedelta, *, setting: str = "statement_timeout") 
 
 
 @contextmanager
-def isolate_failure(operation: str) -> Iterator[None]:
+def isolate_failure(operation: str) -> Generator[None]:
     """Run a diagnostic write in its own savepoint and log its failure as ``operation``.
 
     A lost claim (``Superseded``) still propagates and aborts its execution transaction.

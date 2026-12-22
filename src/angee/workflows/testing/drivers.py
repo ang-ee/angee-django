@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -41,7 +41,7 @@ def replay_cancel(run_id: int, actor: str | None) -> None:
 
 
 @contextmanager
-def register_steps(*steps: type[Step[Any, Any, Any]]) -> Iterator[None]:
+def register_steps(*steps: type[Step[Any, Any, Any]]) -> Generator[None]:
     """Register temporary classes, restoring registry entries and module names on exit.
 
     Function-local classes use the same import-path registry as production

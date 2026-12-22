@@ -21,7 +21,7 @@ import json
 import logging
 import re
 import secrets
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from copy import copy, deepcopy
 from dataclasses import replace
@@ -1328,7 +1328,7 @@ class CredentialManager[CredentialT: Credential](_CredentialManagerBase[Credenti
         raise IntegrationError("The integrations using this credential kept changing; try again.", transient=True)
 
     @contextmanager
-    def reenter_secret(self, credential_pk: int) -> Iterator[Any]:
+    def reenter_secret(self, credential_pk: int) -> Generator[Any]:
         """Hold one re-entry of ``credential_pk``'s secret; yield the credential, locked, to write it.
 
         Runs inside the caller's transaction, the integrations the credential
@@ -3166,7 +3166,7 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         return self.advisory_lock("sync")
 
     @contextmanager
-    def sync_lock(self) -> Iterator[bool]:
+    def sync_lock(self) -> Generator[bool]:
         """Try to hold this capability's advisory lock for sync, discovery or a live session."""
 
         if self.pk is None:

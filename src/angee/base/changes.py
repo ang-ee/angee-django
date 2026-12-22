@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Generator, Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -149,7 +149,7 @@ def changes_muted() -> bool:
 
 
 @contextmanager
-def mute_changes() -> Iterator[None]:
+def mute_changes() -> Generator[None]:
     """Suppress observation while a writer prepares its own summary."""
 
     with _muted.set(False):
@@ -157,7 +157,7 @@ def mute_changes() -> Iterator[None]:
 
 
 @contextmanager
-def collect_changes() -> Iterator[None]:
+def collect_changes() -> Generator[None]:
     """On successful exit, publish each surviving committed row once as a full update.
 
     Django drops key callbacks on savepoint rollback. Each database drains after

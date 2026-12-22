@@ -10,7 +10,7 @@ project's own history (``angee.base.testing.migrations``), as ``migrate`` does.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -56,7 +56,7 @@ def _columns(model) -> set[str]:
 
 
 @contextmanager
-def _previous_release() -> Iterator[ProjectState]:
+def _previous_release() -> Generator[ProjectState]:
     state = _previous_release_state()
     with connection.schema_editor() as editor:
         editor.remove_field(StepAttempt, StepAttempt._meta.get_field("notes"))

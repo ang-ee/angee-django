@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from typing import Any
 
@@ -25,7 +25,7 @@ def management_context(
 
 
 @contextmanager
-def merge_context(survivor: models.Model, *, join: bool = False) -> Iterator[None]:
+def merge_context(survivor: models.Model, *, join: bool = False) -> Generator[None]:
     """Preserve a whole fold's attribution, including an unchanged survivor.
 
     A merge's own boundary is its survivor even when the fold changes none of its

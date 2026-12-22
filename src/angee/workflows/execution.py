@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import time
 import traceback
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -236,7 +236,7 @@ class WorkflowExecutor:
         return False
 
     @contextmanager
-    def _fenced(self, step_run: Any) -> Iterator[Any]:
+    def _fenced(self, step_run: Any) -> Generator[Any]:
         """Wait for run then step locks within the live claim's remaining time."""
         remaining = step_run.deadline_at - timezone.now()
         if remaining <= timedelta():

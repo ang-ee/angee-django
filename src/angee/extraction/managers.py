@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
@@ -844,7 +844,7 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
     @contextmanager
     def lock_current_for_attempt(
         self, anchor: ExtractionT, *, profile: str, schema: dict[str, Any], actor: Any,
-    ) -> Iterator[CurrentExtraction[ExtractionT]]:
+    ) -> Generator[CurrentExtraction[ExtractionT]]:
         """Yield the readable current attempt, preventing replacement until transaction exit.
 
         Take this lock before source File or Part locks, as retention does. A

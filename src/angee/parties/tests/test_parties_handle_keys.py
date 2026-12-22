@@ -7,7 +7,7 @@ import importlib
 import logging
 import re
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import timedelta
 from io import StringIO
@@ -87,7 +87,7 @@ def _behind() -> int:
 
 
 @contextmanager
-def _unsaveable(handle: Any) -> Iterator[None]:
+def _unsaveable(handle: Any) -> Generator[None]:
     """While it lasts, writing ``handle``'s keys meets an error of the row's own data (an integrity error); a second
     attempt at it fails the test instead of spinning."""
 

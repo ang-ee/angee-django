@@ -6,7 +6,7 @@ cycling back through model discovery.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -31,7 +31,7 @@ _discovery_exempt: ContextVar[bool] = ContextVar("angee_integrate_discovery_exem
 
 
 @contextmanager
-def exempt_from_discovery() -> Iterator[None]:
+def exempt_from_discovery() -> Generator[None]:
     """Let the stream commits inside commit while the stream's integration is not discovery-ready.
 
     The one way past ``SyncStreamManager.lock_current``'s discovery check, for a

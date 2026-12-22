@@ -9,7 +9,7 @@ was asked, never how the directory base builds its records.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -195,7 +195,7 @@ class HubSpot:
 
 
 @contextmanager
-def scripted_directory(*, discovered: bool) -> Iterator[HubSpot]:
+def scripted_directory(*, discovered: bool) -> Generator[HubSpot]:
     """A HubSpot directory connected to a scripted account, discovered (as connecting leaves it) or not yet."""
 
     with system_context(reason="test HubSpot directory"), serve(HubSpotServer()) as server:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from typing import Any
 from unittest.mock import patch
@@ -15,7 +15,7 @@ from angee.integrate.http import HttpClient
 
 
 @contextmanager
-def mock_transport(handler: Callable[[httpx2.Request], httpx2.Response]) -> Iterator[list[httpx2.Request]]:
+def mock_transport(handler: Callable[[httpx2.Request], httpx2.Response]) -> Generator[list[httpx2.Request]]:
     """Answer every outbound request with ``handler``; yield the requests it received, in order.
 
     ``httpx2.MockTransport`` replaces the network at ``HttpClient.transport_factory``,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -232,7 +232,7 @@ def test_session_model_binds_approved_provider_and_stays_reachable_after_default
     @asynccontextmanager
     async def native_model(
         _backend: OllamaInferenceBackend, handle: str, *, credential: Any = None,
-    ) -> AsyncIterator[FunctionModel]:
+    ) -> AsyncGenerator[FunctionModel]:
         bindings.append((handle, credential.pk if credential is not None else None))
 
         def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:

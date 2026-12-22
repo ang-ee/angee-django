@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
@@ -374,7 +374,7 @@ _current_write_group: ContextVar[_WriteGroup | None] = ContextVar("angee_write_g
 
 
 @contextmanager
-def write_group() -> Iterator[_WriteGroup]:
+def write_group() -> Generator[_WriteGroup]:
     """Share an identity during nested save/MTI/bulk dispatch, never across writes."""
 
     existing = _current_write_group.get()

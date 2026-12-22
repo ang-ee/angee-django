@@ -5,7 +5,7 @@ from __future__ import annotations
 import functools
 import json
 from collections import defaultdict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -63,7 +63,7 @@ _created_in_load: ContextVar[set[tuple[str, Any]] | None] = ContextVar("angee.re
 
 
 @contextmanager
-def load_scope() -> Iterator[None]:
+def load_scope() -> Generator[None]:
     """Scope one load, so a row any entry creates in it counts as created for every later entry.
 
     An entry's ``create_only`` fields then also reach a row another entry of the

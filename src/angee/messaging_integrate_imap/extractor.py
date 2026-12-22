@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import mailbox
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -69,7 +69,7 @@ def _signature(path: Path) -> list[int]:
 @contextmanager
 def _source_path(
     file: Any, state: dict[str, Any], reporter: ArchiveExecutionReporter,
-) -> Iterator[tuple[Path, list[int]]]:
+) -> Generator[tuple[Path, list[int]]]:
     """Use local bytes in place; spool remote bytes to one attempt-owned temporary file.
 
     Verify the Storage identity before the first write. A retained local stat

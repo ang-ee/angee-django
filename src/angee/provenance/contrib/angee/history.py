@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from itertools import groupby
 from typing import TYPE_CHECKING, Any, ClassVar, Self
@@ -507,7 +507,7 @@ class HistoryMixin(CaptureHistoryMixin, PersistenceMixin, RebacTrackedMixin, His
 
     @classmethod
     @contextmanager
-    def initialize_rows(cls, rows: Sequence[models.Model]) -> Iterator[bool]:
+    def initialize_rows(cls, rows: Sequence[models.Model]) -> Generator[bool]:
         """Capture one complete creation after all model-owned derived values land."""
 
         history = model_history(cls)

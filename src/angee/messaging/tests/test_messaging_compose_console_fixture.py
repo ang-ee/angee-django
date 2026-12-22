@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -141,7 +141,7 @@ def _page_documents() -> dict[str, str]:
 
 
 @contextmanager
-def _rolled_back() -> Iterator[None]:
+def _rolled_back() -> Generator[None]:
     """Run one recording against the conversations as they stand, then put them back."""
 
     with transaction.atomic():

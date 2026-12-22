@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Generator, Iterable, Mapping
 from contextlib import ExitStack, contextmanager
 from typing import TYPE_CHECKING, Any, Self, overload
 
@@ -69,7 +69,7 @@ def check_resource_declarations(
 
 
 @contextmanager
-def without_database() -> Iterator[None]:
+def without_database() -> Generator[None]:
     """Refuse every query on every connection with :class:`DatabaseRequired`.
 
     The ``resources`` declaration check runs its hooks inside it, since it runs

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from time import monotonic
@@ -672,7 +672,7 @@ def test_view_context_persists_in_native_history_at_its_turn(
         messages: list[ModelMessage],
         *args: Any,
         **kwargs: Any,
-    ) -> AsyncIterator[Any]:
+    ) -> AsyncGenerator[Any]:
         assert current_actor() == principal
         requests.append(deepcopy(messages))
         async with request_stream(model, messages, *args, **kwargs) as response:

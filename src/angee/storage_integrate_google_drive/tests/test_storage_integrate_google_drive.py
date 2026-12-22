@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
@@ -200,7 +200,7 @@ def _connect_account(oauth_client: Any, user: Any, external_id: str, **tokens: A
 
 
 @contextmanager
-def _drive_environment(tmp_path: Path) -> Iterator[SimpleNamespace]:
+def _drive_environment(tmp_path: Path) -> Generator[SimpleNamespace]:
     """Seed default storage, the google vendor and client, one connected account and a fake Drive."""
 
     Backend._storage_cache.clear()

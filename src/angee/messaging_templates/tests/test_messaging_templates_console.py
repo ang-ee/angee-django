@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import replace
@@ -527,7 +527,7 @@ def test_each_verb_is_projected_as_what_it_then_admits(installed: Any) -> None:
 
 
 @contextmanager
-def _narrowed(name: str) -> Iterator[None]:
+def _narrowed(name: str) -> Generator[None]:
     """A deployment whose message templates' permission ``name`` admits nobody, for the block's duration; a field gate
     the addon declares none of (``write__layout``) is added, as a deployment adds one."""
 
