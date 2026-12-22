@@ -28,6 +28,7 @@ from rebac.resources import model_resource_type
 from angee.base.lineage import concrete_lineage
 from angee.base.models.append_only import AppendOnlyModel
 from angee.base.models.audit import AuditMixin
+from angee.base.models.hierarchy import HierarchyMixin
 from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.rules import PersistenceRulesMixin
 from angee.base.models.timestamps import auto_now_stamps
@@ -41,6 +42,13 @@ class MergePolicy(StrEnum):
     MOVE = "move"
     KEEP = "keep"
     BLOCK = "block"
+    UNITE = "unite"
+    """Move the rows, folding each into the row the kept record already holds with the same other values.
+
+    For a reference inside a unique set (an owner's key): the two sides' rows
+    of one key become one record through the pointing model's own merge, and
+    the rest move (:meth:`Reference.unite`). The model is mergeable.
+    """
 
 
 def unique_field_sets(model: type[models.Model]) -> Iterator[tuple[tuple[str, ...], Q]]:
@@ -356,32 +364,109 @@ class Reference:
                     f"{self.model._meta.label}.merge_contract owns {self.name!r} by name and cannot hand it back; "
                     "call reference.reassign() for the default move."
                 )
-        self.reassign(rows, survivor=survivor)
+        if self.policy == MergePolicy.UNITE:
+            self.unite(rows, survivor=survivor)
+        else:
+            self.reassign(rows, survivor=survivor)
 
-    def reassign_refusals(self, reason: str) -> dict[str, str]:
-        """Why :meth:`reassign`'s update under ``reason`` is refused, by the column it names.
+    def unite_set(self) -> tuple[tuple[str, ...], Q] | None:
+        """The one unique field set a ``UNITE`` move pairs on: this reference's columns and others; else ``None``."""
 
-        The pointing collection's closed-edit owner answers for the update's
-        whole field set, its columns and ``auto_now`` stamps
-        (``validate_collection_update``), then the model's write rules for each
-        column (:meth:`PersistenceRulesMixin.update_refusal`); a row-value
-        validator is not asked. ``angee.E061`` asks it for every reference a
-        merge moves.
+        sets = [
+            (fields, condition) for fields, condition in unique_field_sets(self.model)
+            if set(self.columns) < set(fields)
+        ]
+        return sets[0] if len(sets) == 1 else None
+
+    def unite(self, rows: models.QuerySet[Any], *, survivor: models.Model) -> None:
+        """Move ``rows`` to ``survivor``, folding each into the row it collides with there (``UNITE``).
+
+        A row equal to one ``survivor`` holds on every other column of the
+        :meth:`unite_set` pairs with that row's canonical record (a retired one,
+        which keeps its values, stands for the record it merged into) and folds
+        into it through the model's own merge (:meth:`MergeableMixin.unite`), so
+        the model's contracts settle what pointed at it; a colliding row already
+        retired (a redirect) stays with the merged record. Every other row moves
+        (:meth:`reassign`). Both sides' domain locks (``lock_merge_records``) come
+        first.
+
+        In a tree scoped by this reference the move is the hierarchy's own
+        (:meth:`HierarchyMixin.unite_branches`), and pairs fold children first, so
+        a folding row holds only retired children, which the ``parent`` contract
+        leaves on its side. The kept tree's place for a shared key stands; the
+        hierarchy refuses a cycle or a parent of the other side.
         """
 
-        rows = self.model._base_manager.none()
-        if isinstance(rows, ClosedUpdateQuerySet):
-            try:
-                rows.validate_collection_update(
-                    (*self.columns, *auto_now_stamps(self.model, timezone.now())), operation="update",
-                )
-            except ValidationError as error:
-                return dict.fromkeys(self.columns, " ".join(error.messages))
-        refusals: dict[str, str] = {}
-        if issubclass(self.model, PersistenceRulesMixin):
+        found = self.unite_set()
+        if found is None:
+            raise ValidationError(f"{self.label} name no unique set to unite on.")
+        fields, condition = found
+        model = cast(Any, self.model)
+        others = [model._meta.get_field(name).attname for name in fields if name not in self.columns]
+        held = model._base_manager.filter(**self.lookup(survivor)).filter(condition)
+        model.lock_merge_records([*held.order_by("pk"), *rows.order_by("pk")])
+        slots = {tuple(values[1:]): values[0] for values in held.values_list("pk", *others)}
+        colliding = {
+            values[0]: (slots[key], values[1])
+            for values in rows.filter(condition).values_list("pk", "merged_into_id", *others)
+            if (key := tuple(values[2:])) in slots
+        }
+        canonical = model.canonical_ids({slot for slot, _retired in colliding.values()})
+        partners = {pk: canonical[slot] for pk, (slot, retired) in colliding.items() if retired is None}
+        survivors = model._base_manager.in_bulk(set(partners.values()))
+        tree = issubclass(model, HierarchyMixin) and set(self.columns) <= set(model.hierarchy_scope_fields)
+        if tree:
+            model.unite_branches(
+                rows, staying=set(colliding), partners={pk: survivors[slot] for pk, slot in partners.items()},
+                **dict.fromkeys(self.columns, survivor),
+            )
+        else:
+            self.reassign(rows.exclude(pk__in=list(colliding)), survivor=survivor)
+        order = ("-path", "pk") if tree else ("pk",)
+        for row in model._base_manager.filter(pk__in=list(partners)).order_by(*order):
+            survivors[partners[row.pk]].unite(row)
+
+    def move_refusals(self, reason: str) -> dict[str, str]:
+        """Why this reference's move under ``reason`` is refused, by the column it names.
+
+        A ``UNITE`` move needs one unique set holding its columns
+        (:meth:`unite_set`); where it re-scopes a tree, the hierarchy's
+        transplant writes the columns. Any other move is :meth:`reassign`'s
+        update: the pointing collection's closed-edit owner answers for its whole
+        field set, its columns and ``auto_now`` stamps
+        (``validate_collection_update``), and a tree's scope and parent move only
+        through the hierarchy. Then the model's write rules answer for each column
+        (:meth:`PersistenceRulesMixin.update_refusal`); a row-value validator is
+        not asked. The merging model adds what needs both sides
+        (:meth:`MergeableMixin.move_refusals`), which ``angee.E061`` asks for
+        every reference a merge moves.
+        """
+
+        model = self.model
+        tree_owned = (
+            {"parent", *model.hierarchy_scope_fields} if issubclass(model, HierarchyMixin) else set()
+        )
+        if self.policy == MergePolicy.UNITE and self.unite_set() is None:
+            return dict.fromkeys(self.columns, "A UNITE move needs one unique set holding its columns.")
+        if self.policy == MergePolicy.UNITE and set(self.columns) <= tree_owned - {"parent"}:
+            tree_owned = set()
+        else:
+            rows = model._base_manager.none()
+            if isinstance(rows, ClosedUpdateQuerySet):
+                try:
+                    rows.validate_collection_update(
+                        (*self.columns, *auto_now_stamps(model, timezone.now())), operation="update",
+                    )
+                except ValidationError as error:
+                    return dict.fromkeys(self.columns, " ".join(error.messages))
+        refusals: dict[str, str] = {
+            name: "A tree's scope and parent move only through the hierarchy."
+            for name in self.columns if name in tree_owned
+        }
+        if issubclass(model, PersistenceRulesMixin):
             for name in self.columns:
-                field = cast("models.Field[Any, Any]", self.model._meta.get_field(name))
-                if (refusal := self.model.update_refusal(field.attname, reason)) is not None:
+                field = cast("models.Field[Any, Any]", model._meta.get_field(name))
+                if name not in refusals and (refusal := model.update_refusal(field.attname, reason)) is not None:
                     refusals[name] = refusal
         return refusals
 

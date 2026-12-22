@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
-from typing import Any, Self, cast
+from typing import Any, ClassVar, Self, cast
 
 from django.apps import apps
 from django.conf import settings
@@ -24,11 +24,13 @@ from pydantic import JsonValue, TypeAdapter
 from rebac import actor_context, current_actor, generic_target, system_context, to_subject_ref
 from rebac.actors import is_sudo
 
-from angee.base.models.append_only import AppendOnlyModel
+from angee.base.models.append_only import AppendOnlyModel, AppendOnlyQuerySet
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.derived import DerivedFrom
 from angee.base.models.locks import OptimisticLockMixin
+from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
+from angee.base.models.timestamps import auto_now_stamps
 from angee.base.permissions import actor_user_id, reader_queryset, require_rebac_queryset
 from angee.base.prefetch import ReaderBatch, ReaderMemo
 from angee.base.refs import RecordRef, record_view_refs
@@ -79,6 +81,13 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
     """An immutable question; answering records choices without applying them."""
 
     rebac_grantable = {"viewer": "share", "commenter": "share", "editor": "share", "manager": "share"}
+    # An account merge hands its questions to the account kept (merge_contract);
+    # who asked, who answered and who wrote are receipts.
+    merge_contract_references = frozenset({"owner"})
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = {
+        "owner": MergePolicy.MOVE,
+        **dict.fromkeys(("requester", "answered_by", "created_by", "updated_by"), MergePolicy.KEEP),
+    }
 
     sqid_prefix = "dcn_"
     kind = models.CharField(max_length=200)
@@ -111,6 +120,19 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
     _reader_contexts = ReaderBatch("contexts_for")
     _reader_proposals = ReaderBatch("proposals_for")
     _reader_requesters = ReaderBatch("requester_names_for")
+
+    @classmethod
+    def merge_contract(cls, reference: Any, rows: models.QuerySet[Any], *, survivor: models.Model) -> None:
+        """Hand a merged account's questions to the account kept, as the question owner's write.
+
+        Questions close their collection to generic edits; the kept account
+        answers what stays open.
+        """
+
+        del reference
+        cast("AppendOnlyQuerySet[Any]", rows).owner_update(
+            owner=survivor, revision=F("revision") + 1, **auto_now_stamps(cls, timezone.now()),
+        )
 
     def discard_dependents(self, *, actor: Any) -> None:
         """Cooperative owner hook inside an authorized, locked exact-discard transaction.
