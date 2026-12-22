@@ -62,6 +62,7 @@ from django.db import (
 )
 from django.db.models.functions import Least, Now, TruncSecond
 from django.db.models.lookups import GreaterThan, LessThanOrEqual
+from django.utils import timezone
 from django.utils.timezone import is_aware
 from django_compose.models import Composable
 from fastmcp.tools import Tool
@@ -124,9 +125,11 @@ from angee.base.models.base import AngeeDataModel
 from angee.base.models.identity import instance_from_public_id, public_id_for
 from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.locks import ImmutableFieldsMixin
+from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.roles import role_anchor
 from angee.base.models.rules import lock_binding_targets, system_write_reason
+from angee.base.models.timestamps import auto_now_stamps
 from angee.base.models.transitions import StateTransitions, save_state, transition
 from angee.base.permissions import actor_user_id, instance_actor, reader_queryset, require_rebac_queryset
 from angee.base.querysets import AngeeUnscopedQuerySet, ClosedUpdateQuerySet
@@ -956,6 +959,8 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
     """
 
     system_written = ('create', 'update', 'delete')
+    # Who wrote a catalogue row is its audit receipt: an account merge leaves it on the merged account.
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = dict.fromkeys(("created_by", "updated_by"), MergePolicy.KEEP)
     system_write_reasons = (
         "agents.inference_model.sync",
         "agents.inference_model.embedding_dimensions",
@@ -1388,6 +1393,8 @@ class Skill(VcsOutput, AuditMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    # Who wrote a catalogue row is its audit receipt: an account merge leaves it on the merged account.
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = dict.fromkeys(("created_by", "updated_by"), MergePolicy.KEEP)
     system_write_reasons = (
         "agents.skill.sync",
     )
@@ -1877,6 +1884,8 @@ class MCPTool(AuditMixin, AngeeDataModel, concrete=True):
     """One tool an MCP server exposes; agents select the tools they may call."""
 
     system_written = ('create', 'update', 'delete')
+    # Who wrote a catalogue row is its audit receipt: an account merge leaves it on the merged account.
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = dict.fromkeys(("created_by", "updated_by"), MergePolicy.KEEP)
     system_write_reasons = (
         "agents.builtin_tools.sync",
     )
@@ -3449,8 +3458,12 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
     """
 
     sqid_prefix = "ase_"
-    immutable_write_reasons = {"user_id": ("delete.retain",)}
+    # The user is the session's owner: an account merge moves it to the account kept (merge_contract).
+    immutable_write_reasons = {"user_id": ("delete.retain", "merge")}
     immutable_fields = ("agent_id", "user_id")
+    merge_contract_references = frozenset({"user"})
+    # Who started and last wrote the session are its audit receipts.
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = dict.fromkeys(("created_by", "updated_by"), MergePolicy.KEEP)
     rebac_grantable = {'viewer': 'share', 'commenter': 'share'}
     agent = models.ForeignKey("agents.Agent", on_delete=models.CASCADE, related_name="sessions")
     # Creator attribution outlives participation and does not transfer.
@@ -3497,6 +3510,17 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
 
     objects = AgentSessionManager()
     _angee_base: ClassVar[models.Manager[Self]] = _TranscriptBaseManager()
+
+    @classmethod
+    def merge_contract(cls, reference: Any, rows: models.QuerySet[Any], *, survivor: models.Model) -> None:
+        """Hand a merged account's sessions to the account kept, as the session owner's write.
+
+        Sessions close their collection to generic edits; this owner write
+        still meets the ``user`` identity's admitted ``merge`` reason.
+        """
+
+        del reference
+        cast("ClosedUpdateQuerySet[Any]", rows).owner_update(user=survivor, **auto_now_stamps(cls, timezone.now()))
 
     @classmethod
     def turn_model(cls) -> type[AgentTurn]:
@@ -4147,6 +4171,8 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
 
     sqid_prefix = "atn_"
     immutable_fields = ("session_id", "index", "created_by_id", "prompt", "context", "output_schema", *ADMISSION_FIELDS)
+    # Who asked and who last wrote are the turn's receipts: an account merge leaves them on the merged account.
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = dict.fromkeys(("created_by", "updated_by"), MergePolicy.KEEP)
     session = models.ForeignKey("agents.AgentSession", on_delete=models.CASCADE, related_name="turns")
     index = models.PositiveIntegerField()
     prompt = models.TextField()

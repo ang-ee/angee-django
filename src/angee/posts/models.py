@@ -47,7 +47,7 @@ from angee.base.models.trash import TrashQuerySet
 from angee.base.querysets import MergeableQuerySet
 from angee.integrate.models import IntegrationCreateMode
 from angee.messaging.managers import MessageQuerySet
-from angee.messaging.models import ThreadParentMixin
+from angee.messaging.models import THREAD_PARENT_REBINDS, ThreadParentMixin
 from angee.posts.backends import FeedBackend, ParsedPost
 from angee.posts.managers import (
     FeedFollowManager,
@@ -257,6 +257,8 @@ class PostMetrics(ThreadParentMixin, AuditMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    # Who wrote a catalogue row is its audit receipt: an account merge leaves it on the merged account.
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = dict.fromkeys(("created_by", "updated_by"), MergePolicy.KEEP)
     system_write_reasons = (
         "integrate.run_bridge_session",
         "messaging.message.ingest",
@@ -268,6 +270,7 @@ class PostMetrics(ThreadParentMixin, AuditMixin, AngeeDataModel, concrete=True):
 
     parent_message_field = "message"
     binding_fields = ("message",)
+    binding_move_reasons = dict.fromkeys(("message_id",), THREAD_PARENT_REBINDS)
 
     message = models.OneToOneField(
         "messaging.Message",
@@ -307,6 +310,8 @@ class Quota(AuditMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    # Who wrote a catalogue row is its audit receipt: an account merge leaves it on the merged account.
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = dict.fromkeys(("created_by", "updated_by"), MergePolicy.KEEP)
     system_write_reasons = (
         "posts.quota",
     )

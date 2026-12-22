@@ -145,6 +145,18 @@ class MergeableMixin(AngeeModel):
             raise type(self).DoesNotExist("The merge survivor no longer exists.")
         return type(self)._base_manager.get(pk=pk)
 
+    def successor(self) -> Self:
+        """The record that now stands for this one: its survivor when merging moved its references, else itself.
+
+        A merge that moves references makes one identity of its records, so a
+        pointer kept as history (what a keyed write created) answers as the
+        survivor. A record whose merge leaves references in place (a source copy)
+        keeps its own identity and answers as itself. As with :meth:`canonical`,
+        the caller gates what it then reads.
+        """
+
+        return self.canonical() if self.merge_moves_references else self
+
     @classmethod
     def canonical_ids(cls, ids: Iterable[Any]) -> dict[Any, Any]:
         """Resolve existing identities in batches, without loading record bodies.

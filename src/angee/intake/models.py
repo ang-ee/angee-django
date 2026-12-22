@@ -139,7 +139,11 @@ class NeedManager[NeedT: Need](_NeedManagerBase[NeedT]):
                 ),
             )
             if created is not None:
-                return task_model.objects.with_actor(actor).get(pk=created.pk)
+                # A task merged since replays as its survivor, which the actor may not read.
+                task = task_model.objects.with_actor(actor).filter(pk=created.pk).first()
+                if task is None:
+                    raise PermissionDenied("The claimed task is not readable.")
+                return task
             task = task_model.objects.with_actor(actor).create(**values, created_by_id=scope)
             self.capture(target=task, party=party, body=body, importance=importance)
             require_changeset().record_created(task)
@@ -479,12 +483,12 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
             models.Index(fields=("task", "created_at", "id")),
         )
 
+    merge_contract_references = frozenset({"task"})
+
     @classmethod
     def merge_contract(cls, reference: Any, rows: Any, *, survivor: Any) -> NotImplementedType | None:
         """Retarget requests through their assignment owner."""
 
-        if reference.name != "task":
-            return NotImplemented
         for need in rows.order_by("pk"):
             need.task = survivor
             try:

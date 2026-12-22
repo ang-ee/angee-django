@@ -10,6 +10,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -30,6 +31,7 @@ from rebac import (
 from rebac.actors import to_subject_ref
 from rebac.roles import grant as grant_role
 
+from angee.base.checks import check_merge_moves
 from angee.base.hooks import resolve_hooks
 from angee.base.models import merge as merge_module
 from angee.base.models.base import AngeeDataModel
@@ -786,3 +788,66 @@ def test_redirect_groups_selects_what_the_disjunction_selects(survivors: int, da
         for shape in (ids, subquery, Subquery(subquery)):
             assert set(Handle._base_manager.redirect_groups(shape).values_list("pk", flat=True)) == expected
         transaction.set_rollback(True)
+
+
+@pytest.mark.parametrize(
+    ("label", "declaration", "value", "column", "refusal"),
+    [
+        pytest.param(
+            "storage.Folder", "binding_move_reasons", {}, "owner", "changes only through its declared move verb",
+            id="binding",
+        ),
+        pytest.param(
+            "messaging.ThreadNotification", "immutable_write_reasons", {}, "user",
+            "identity or receipt is immutable", id="immutable",
+        ),
+        pytest.param(
+            "projects.ProjectBinding", "system_write_reasons", (), "content_type",
+            "updates require an audited system scope", id="system-written",
+        ),
+        pytest.param(
+            "agents.AgentSession", "merge_contract_references", frozenset(), "user", "rows cannot be edited",
+            id="closed-collection",
+        ),
+        pytest.param(
+            "messaging.Thread", "merge_contract_references", frozenset(), "parent_content_type",
+            "changes only through its declared move verb", id="contract-releases-its-reference",
+        ),
+    ],
+)
+def test_a_column_a_merge_moves_must_admit_the_merge_write(
+    monkeypatch: pytest.MonkeyPatch, label: str, declaration: str, value: Any, column: str, refusal: str,
+) -> None:
+    """``angee.E061`` names a moved column whose write rules refuse the merge reason.
+
+    Each probe admits the merge's write today (a folder's owner, a
+    notification's recipient, a binding's system update) or moves it through
+    its own contract (a session's user past its closed collection, a thread's
+    parent); withdrawing that admission or contract fails the check.
+    """
+
+    model = apps.get_model(label)
+
+    def probes() -> list[Any]:
+        return [error for error in check_merge_moves() if error.obj is model]
+
+    assert probes() == []
+    # Withdraw the declaration where its class makes it (most accumulate along the MRO).
+    monkeypatch.setattr(next(owner for owner in model.__mro__ if declaration in owner.__dict__), declaration, value)
+    errors = probes()
+    assert {error.id for error in errors} == {"angee.E061"}
+    assert any(f"{label}.{column} moves in" in error.msg and refusal in error.msg for error in errors)
+
+
+def test_merge_declarations_name_what_they_govern(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A contract's named reference is a field it takes (E064); a binding's verbs are keyed by its columns (E065)."""
+
+    thread, folder = apps.get_model("messaging", "Thread"), apps.get_model("storage", "Folder")
+
+    def ids(model: Any) -> set[str]:
+        return {error.id for error in model.check() if error.id in {"angee.E064", "angee.E065"}}
+
+    assert ids(thread) == ids(folder) == set()
+    monkeypatch.setattr(thread, "merge_contract_references", frozenset({"no_such_reference"}))
+    monkeypatch.setattr(folder, "binding_move_reasons", ("merge",))
+    assert (ids(thread), ids(folder)) == ({"angee.E064"}, {"angee.E065"})

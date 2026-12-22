@@ -32,6 +32,7 @@ from rebac.schema.walker import find_permission
 from angee.base.fields.implementation import ImplClassField
 from angee.base.identity import public_data_id_field
 from angee.base.models.base import AngeeModel
+from angee.base.models.merge import MERGE_REASON, MergeableMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
@@ -70,6 +71,50 @@ def check_reference_permissions(
             except ValidationError as error:
                 findings.append(checks.Error(str(error), obj=model, id="angee.E058"))
     return findings
+
+
+def check_merge_moves(
+    app_configs: Sequence[AppConfig] | None = None, **kwargs: object,
+) -> list[checks.CheckMessage]:
+    """Require every column a record merge moves to admit the merge's write.
+
+    The moved references are the fold's own (:meth:`MergeableMixin.moved_references`),
+    and each answers for its default move (:meth:`Reference.reassign_refusals`), so
+    a column the merge would re-point against its owners' declared rules (a closed
+    collection, an audited system update, a system field, a binding or an
+    immutable identity) fails here instead of refusing every merge of a record
+    it names. A reference its model's ``merge_contract`` owns by name
+    (``merge_contract_references``) is that contract's to move.
+    """
+
+    del kwargs
+    configs = apps.get_app_configs() if app_configs is None else app_configs
+    refused: dict[tuple[str, str], tuple[type, str, str]] = {}
+    for config in sorted(configs, key=lambda config: config.label):
+        for model in sorted(config.get_models(), key=lambda model: model._meta.label):
+            if not issubclass(model, MergeableMixin):
+                continue
+            for reference in model.moved_references():
+                pointing = reference.model
+                # A reference its model's contract owns by name is moved by that owner.
+                if reference.contract_owned:
+                    continue
+                for name, refusal in reference.reassign_refusals(MERGE_REASON).items():
+                    refused.setdefault((pointing._meta.label, name), (pointing, model._meta.label, refusal))
+    return [
+        checks.Error(
+            f"{label}.{name} moves in {merger} merges, but its write rules refuse it: {refusal}",
+            hint=(
+                f"When the row follows its record, admit {MERGE_REASON!r} for the column (binding_move_reasons, "
+                "immutable_write_reasons, system_write_reasons or system_field_reasons) or move it through "
+                "the model's merge_contract (merge_contract_references); declare it KEEP in merge_policies "
+                "when it is history, or BLOCK when its owner must decide first."
+            ),
+            obj=pointing,
+            id="angee.E061",
+        )
+        for (label, name), (pointing, merger, refusal) in sorted(refused.items())
+    ]
 
 
 def check_parent_record_refs(

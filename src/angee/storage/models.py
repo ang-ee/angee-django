@@ -587,6 +587,10 @@ class FolderManager[FolderT: Folder](_FolderManagerBase[FolderT]):
         return parent
 
 
+_FOLDER_MOVES = ("hierarchy.reparent", "ownership.transfer", "ownership.release")
+"""The verbs that may rebind a folder."""
+
+
 class Folder(HierarchyMixin, OwnerMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """Tree node inside a drive, or a per-user smart folder.
 
@@ -600,7 +604,11 @@ class Folder(HierarchyMixin, OwnerMixin, HistoryMixin, AngeeDataModel, concrete=
     sqid_prefix = "fld_"
     hierarchy_scope_fields = ("drive",)
     binding_fields = ("drive_id", "parent_id", "owner_id")
-    binding_move_reasons = ("hierarchy.reparent", "ownership.transfer", "ownership.release")
+    # An account merge moves its folders to the account it keeps, as an ownership transfer would.
+    binding_move_reasons = {
+        **dict.fromkeys(("drive_id", "parent_id"), _FOLDER_MOVES),
+        "owner_id": (*_FOLDER_MOVES, "merge"),
+    }
     owner_container = "drive"
 
     objects = FolderManager()
@@ -739,6 +747,8 @@ class MimeType(ResourceLoadMixin, AngeeDataModel, concrete=True):
 
 
 _EXTERNAL_FILE_CONTENT_WRITE = "storage.file.index_external"
+_FILE_MOVES = ("storage.file.move", "ownership.transfer", "ownership.release", _EXTERNAL_FILE_CONTENT_WRITE)
+"""The verbs that may rebind a file."""
 _READY_CONTENT_FIELDS = {
     "content_hash": "content_hash", "size_bytes": "size_bytes", "storage_path": "storage_path",
     "drive": "drive_id", "drive_id": "drive_id", "upload_state": "upload_state",
@@ -1515,9 +1525,11 @@ class File(
 
     _upload_nonce: str | None = None
     binding_fields = ("drive_id", "folder_id", "owner_id", "parent_content_type_id", "parent_object_id")
-    binding_move_reasons = (
-        "storage.file.move", "ownership.transfer", "ownership.release", _EXTERNAL_FILE_CONTENT_WRITE,
-    )
+    # An account merge moves its files to the account it keeps, as an ownership transfer would.
+    binding_move_reasons = {
+        **dict.fromkeys(("drive_id", "folder_id", "parent_content_type_id", "parent_object_id"), _FILE_MOVES),
+        "owner_id": (*_FILE_MOVES, "merge"),
+    }
 
     rebac_grantable = {name: "share" for name in ("viewer", "commenter", "editor", "manager")}
     owner_container = "drive"

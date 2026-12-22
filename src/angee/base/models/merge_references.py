@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from functools import cache
 from itertools import chain
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
@@ -29,7 +29,9 @@ from angee.base.lineage import concrete_lineage
 from angee.base.models.append_only import AppendOnlyModel
 from angee.base.models.audit import AuditMixin
 from angee.base.models.persistence import PersistenceMixin
+from angee.base.models.rules import PersistenceRulesMixin
 from angee.base.models.timestamps import auto_now_stamps
+from angee.base.querysets import ClosedUpdateQuerySet
 from angee.base.refs import generic_pointer_model, generic_pointer_target
 
 
@@ -65,11 +67,22 @@ class MergeContractMixin(models.Model):
     ``merge_identity`` set drops the merged record's copy as the same fact,
     asking :meth:`merge_collapse` first when the two differ beyond it; any other
     unique collision refuses the merge. ``merge_contract`` replaces the whole move
-    for a model that retains collisions instead (statements). A hook returns
-    ``NotImplemented`` for a reference the default mover should handle.
+    for a model that retains collisions instead (statements). A hook that takes
+    every reference returns ``NotImplemented`` for one the default mover should
+    handle.
     """
 
     merge_contract: ClassVar[Callable[..., Any] | None] = None
+
+    merge_contract_references: ClassVar[frozenset[str] | None] = None
+    """The references, by name, whose moves ``merge_contract`` owns; ``None``: it is offered every one.
+
+    Only a named reference reaches the contract, which must move it (through
+    its owner, or :meth:`Reference.reassign` when the default move is right)
+    rather than return ``NotImplemented``, so ``angee.E061`` leaves it to the
+    contract. With ``None`` every reference is offered, any may be handed back,
+    and E061 checks them all.
+    """
 
     merge_identity: ClassVar[tuple[tuple[str, ...], ...]] = ()
     """Unique field sets whose equal rows state one fact."""
@@ -82,7 +95,7 @@ class MergeContractMixin(models.Model):
     ``merge_policies`` entry (``MOVE`` when undeclared). An undeclared column
     is history a merge leaves on the retired principal (a changeset's actor).
     Declarations merge along the MRO (:meth:`declared_merge_subject_fields`); a
-    name that is no text column fails ``angee.E060``.
+    name that is no text column fails ``angee.E063``.
     """
 
     merge_policies: ClassVar[Mapping[str, Any]] = {}
@@ -169,7 +182,22 @@ class MergeContractMixin(models.Model):
                         f"{cls._meta.label}.merge_subject_fields names {name!r}, which is no text column.",
                         hint="Name the column storing the principal's subject reference.",
                         obj=cls,
-                        id="angee.E060",
+                        id="angee.E063",
+                    )
+                )
+        for name in sorted(cls.merge_contract_references or ()):
+            try:
+                named = cls._meta.get_field(name).is_relation and cls.merge_contract is not None
+            except FieldDoesNotExist:
+                named = False
+            if not named:
+                errors.append(
+                    checks.Error(
+                        f"{cls._meta.label}.merge_contract_references names {name!r}, which is no reference field "
+                        "of the model, or the model declares no merge_contract.",
+                        hint="Name the model's reference fields its merge_contract moves, or declare that contract.",
+                        obj=cls,
+                        id="angee.E064",
                     )
                 )
         return errors
@@ -294,10 +322,19 @@ class Reference:
 
     @property
     def merge_contract(self) -> Callable[..., Any] | None:
-        """Return the pointing model's owner callback, if declared."""
+        """Return the pointing model's owner callback for this reference, if it is offered it."""
         if issubclass(self.model, MergeContractMixin):
-            return self.model.merge_contract
+            names = self.model.merge_contract_references
+            if names is None or self.name in names:
+                return self.model.merge_contract
         return None
+
+    @property
+    def contract_owned(self) -> bool:
+        """Whether the pointing model's ``merge_contract`` owns this reference's move by name."""
+        return issubclass(self.model, MergeContractMixin) and self.name in (
+            self.model.merge_contract_references or ()
+        )
 
     def move(self, rows: models.QuerySet[Any], *, survivor: models.Model) -> None:
         """Re-point ``rows`` to ``survivor``, dropping copies of identity rows it already holds.
@@ -311,8 +348,46 @@ class Reference:
         if not self.holds(survivor):
             raise ValidationError(f"The record that is kept cannot hold {self.label}.")
         merge_contract = self.merge_contract
-        if merge_contract is not None and merge_contract(self, rows, survivor=survivor) is not NotImplemented:
-            return
+        if merge_contract is not None:
+            if merge_contract(self, rows, survivor=survivor) is not NotImplemented:
+                return
+            if self.contract_owned:
+                raise TypeError(
+                    f"{self.model._meta.label}.merge_contract owns {self.name!r} by name and cannot hand it back; "
+                    "call reference.reassign() for the default move."
+                )
+        self.reassign(rows, survivor=survivor)
+
+    def reassign_refusals(self, reason: str) -> dict[str, str]:
+        """Why :meth:`reassign`'s update under ``reason`` is refused, by the column it names.
+
+        The pointing collection's closed-edit owner answers for the update's
+        whole field set, its columns and ``auto_now`` stamps
+        (``validate_collection_update``), then the model's write rules for each
+        column (:meth:`PersistenceRulesMixin.update_refusal`); a row-value
+        validator is not asked. ``angee.E061`` asks it for every reference a
+        merge moves.
+        """
+
+        rows = self.model._base_manager.none()
+        if isinstance(rows, ClosedUpdateQuerySet):
+            try:
+                rows.validate_collection_update(
+                    (*self.columns, *auto_now_stamps(self.model, timezone.now())), operation="update",
+                )
+            except ValidationError as error:
+                return dict.fromkeys(self.columns, " ".join(error.messages))
+        refusals: dict[str, str] = {}
+        if issubclass(self.model, PersistenceRulesMixin):
+            for name in self.columns:
+                field = cast("models.Field[Any, Any]", self.model._meta.get_field(name))
+                if (refusal := self.model.update_refusal(field.attname, reason)) is not None:
+                    refusals[name] = refusal
+        return refusals
+
+    def reassign(self, rows: models.QuerySet[Any], *, survivor: models.Model) -> None:
+        """The default move: re-point ``rows`` to ``survivor`` through the model's guarded collection update."""
+
         target = self.lookup(survivor)
         held = self.model._base_manager.filter(**target)
         identity = _merge_identity(self.model)

@@ -25,7 +25,6 @@ import unicodedata
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, replace
 from datetime import datetime
-from types import NotImplementedType
 from typing import Any, ClassVar, cast
 
 from django.apps import apps
@@ -847,22 +846,24 @@ class Person(Composable, metaclass=RebacModelBase, inherits="parties.Party"):
         ordering = ("-updated_at", "display_name", "sqid")
         rebac_resource_type = "parties/person"
 
+    merge_contract_references = frozenset({"user"})
+
     @classmethod
-    def merge_contract(cls, reference: Any, rows: Any, *, survivor: Any) -> NotImplementedType | None:
+    def merge_contract(cls, reference: Any, rows: Any, *, survivor: Any) -> None:
         """Fold a merged account's person into the kept account's: two accounts merged are one person.
 
         A kept account with no person takes the merged account's by the default
-        move; one whose person was merged away folds into that person's survivor.
+        move (``reference.reassign``); one whose person was merged away folds
+        into that person's survivor.
         A person already merged away stays linked to the retired account.
         The fold is the parties merge's own, with its refusals, as system work
         inside the account merge.
         """
 
-        if reference.name != "user":
-            return NotImplemented
         linked = cls._base_manager.filter(user=survivor).first()
         if linked is None:
-            return NotImplemented
+            reference.reassign(rows, survivor=survivor)
+            return None
         kept = linked.canonical()
         canonical = list(rows.filter(merged_into__isnull=True).order_by("pk"))
         if canonical:
@@ -2124,12 +2125,12 @@ class Address(TrashMixin, PartyAspectMixin, HistoryMixin, AuditMixin, AngeeDataM
             type(self).objects.demote_primaries(self)
             super().save(*args, **kwargs)
 
+    merge_contract_references = frozenset({"party"})
+
     @classmethod
     def merge_contract(cls, reference: Any, rows: Any, *, survivor: Any) -> Any:
         """Move a merged party's addresses through their owner (:meth:`AddressManager.merge`)."""
 
-        if reference.name != "party":
-            return NotImplemented
         cls.objects.merge(reference, rows, survivor=survivor)
         return None
 

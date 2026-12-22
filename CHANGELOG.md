@@ -10,6 +10,64 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A merge cannot meet a column its write rules refuse.** A new system check,
+  `angee.E061`, names every column a record merge moves (`moved_references()`)
+  whose default move would be refused under the merge's `"merge"` reason,
+  which until now refused every merge of a record it named at run time: a
+  collection closed to generic edits, an audited `system_written` update, a
+  system field, a binding or an immutable identity
+  (`Reference.reassign_refusals`, over the queryset's `validate_collection_update`
+  and the model's new `PersistenceRulesMixin.update_refusal`; row-value
+  validators still run at merge time). Each owner decides: it admits
+  `"merge"` for the column, moves the reference in its `merge_contract`, keeps
+  it as `KEEP` history, or refuses the merge with `BLOCK`.
+  - **`binding_move_reasons` is per column**: a mapping from binding attname
+    to the verbs that may rebind it, accumulated along the MRO like
+    `immutable_write_reasons`, replacing the model-wide tuple; a tuple, or
+    a key that is no binding column, fails `angee.E065`. A consumer declaring the
+    tuple maps it, e.g. `dict.fromkeys(("concept_id", ...), (...))`.
+  - **`merge_contract_references`** names the references a model's
+    `merge_contract` owns: only those reach it, it must move them (returning
+    `NotImplemented` raises), and E061 leaves them to it; `None`, the default,
+    offers it every reference as before, and E061 checks them all. A contract
+    takes the default move with the new `Reference.reassign`. The in-repo
+    contracts that guarded one reference by name declare it and drop the guard;
+    a name that is no field of the model fails `angee.E064`.
+  - Account-merge findings: a storage `File`'s and `Folder`'s `owner` and a
+    `ThreadNotification`'s `user` admit `merge` (one inbox item per message:
+    a notification both accounts had collapses into the kept one, read if
+    either read it); an `AgentSession`'s `user` moves through the session's
+    own merge contract; receipts stay as `KEEP` history (the audit stamps of
+    agent sessions and turns, inference models, MCP tools, skills, VCS
+    repositories and templates, post metrics and quotas, a `Message`'s
+    `original_author`, a `Milestone`'s `reached_by`, a `Proposal`'s
+    `submitted_by`, `decided_by` and `retired_by`, a `Round`'s `opened_by` and
+    `closed_by`, a `Workflow`'s service `user`); and a `Proposal`'s
+    `responder`, a `Review`'s `reviewer` and a `Round`'s `facilitator` and
+    `task` are `BLOCK`, so the merge refuses while such a row names the merged
+    record. A membership's `group` no longer admits `merge` (groups never
+    merge).
+  - Check ids: base's manager-preservation check is now `angee.E062` (it
+    shared `angee.E053` with provenance's merge-history check), and base's
+    `merge_subject_fields` check is now `angee.E063` (it shared `angee.E060`
+    with the public-id prefix check).
+  - `angee.base.querysets.owner_write` is the one owner write a retained
+    reference's removal and the resource loader's stamps share.
+  No migration.
+
+- **A record whose creation a keyed changeset recorded can be merged.**
+  `Changeset.created_row` is history, like the changeset's `origin`: its
+  `merge_policies` now declare it `KEEP`. Until now the pointer refused the
+  merge of any mergeable record created under an idempotency key
+  (`changesets (created_row) still refer to it.`): an account, an intake task,
+  any GraphQL `insert_*_one` given an `idempotency_key`. Replaying the key
+  (`claim_created`, `replay_created`) returns the created record's new
+  `MergeableMixin.successor()`: the survivor when the merge made one identity
+  (it moved the references), the record itself for a source copy, which keeps
+  its own. Callers gate that row's read as before; intake's task replay now
+  refuses an unreadable survivor with `PermissionDenied` instead of failing
+  with `DoesNotExist`. No migration.
+
 - **A create-only implementation selector holds on every model.**
   `ImplClassField(create_only=True)` owns its rule
   (`ImplClassField.refuses_change`, enforced by its `pre_save`): a save writing
@@ -211,7 +269,7 @@ live in code docstrings.
   `move_subject_grants` grant writer. A text column holding the account's
   subject reference is a merge reference when its model declares it in
   `MergeContractMixin.merge_subject_fields` (`SubjectReference`, checked by
-  `angee.E060`); provenance
+  `angee.E063`); provenance
   declares a statement's `asserted_by`, so the merged account's stances become
   the kept one's. Parties folds the merged account's person into the kept
   account's (`Person.merge_contract`), storage drops the duplicate Trash smart

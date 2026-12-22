@@ -119,6 +119,19 @@ _owner_deletes: ContextVar[frozenset[type[models.Model]]] = ContextVar("angee_ow
 """The models whose owner delete is running in this context."""
 
 
+def owner_write(rows: models.QuerySet[Any], **kwargs: Any) -> int:
+    """Update ``rows`` as an owner-validated framework write: a closed collection takes it as ``owner_update``.
+
+    For framework owners that write after their own admission (a retained
+    reference's removal, a loader's stamp); every downstream guard still
+    applies.
+    """
+
+    if isinstance(rows, ClosedUpdateQuerySet):
+        return rows.owner_update(**kwargs)
+    return rows.update(**kwargs)
+
+
 class OwnerDeleteQuerySet(models.QuerySet[_ModelT]):
     """Refuse Django's raw deletion path except inside the model's own owner delete.
 
