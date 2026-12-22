@@ -76,3 +76,17 @@ Typo safety (tested): Meta names, zed rules and tuple relation names fail loudly
 - Comment only code that would surprise a reader.
 - Exceptions subclass `Exception`; client-facing errors belong to GraphQL.
 - Django file names (`checks.py`, `db/functions.py`). Django patterns first, then Angee.
+
+## Which error to raise (first "yes" decides)
+
+| Case | Raise | Browser gets |
+|---|---|---|
+| Input the user can fix | `ValidationError` on the field | `VALIDATION` + the message |
+| Not signed in | rebac `MissingActorError` | `UNAUTHENTICATED` |
+| User may not | `PermissionDenied` | `PERMISSION_DENIED` |
+| Record missing or hidden | the model's `DoesNotExist` | `BAD_USER_INPUT` |
+| Argument the UI should never send | `BadRequest` | `BAD_USER_INPUT` |
+| State refuses, no Django type fits | `DomainError` subclass | its code |
+| A bug | anything else | `INTERNAL`, logged |
+
+Subclass only when a caller catches it by name. Messages users see are plain sentences; limits come from settings.

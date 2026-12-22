@@ -1499,7 +1499,7 @@ Record* inputs, payloads and mutations in schema.py (~921-1250, 2278-2500) carry
 
 #### MS-19 · GraphQL inbox API: message feed, compose, delivery verbs, source copies, pairing, related_counts (M)
 
-MessagingQuery (schema.py 1276-1810), _InboxWriteBackend and the compose/delivery/pairing mutations. Repoint ActionSelectionInput, many_actions and validate_action_selection (missing from graphql.actions; also imported by managers.py, which is the wrong layer) and move that selection handling out of the manager. related_counts() should use the current graphql.related_counts API unchanged. Make the inbox arguments that take fixed values (`lens`, `axis`, `sort`, `kinds`, `direction` and the like) GraphQL enums, so the schema refuses a bad value; today they are free strings that the inbox files check with `ValueError`.
+MessagingQuery (schema.py 1276-1810), _InboxWriteBackend and the compose/delivery/pairing mutations. Repoint ActionSelectionInput, many_actions and validate_action_selection (missing from graphql.actions; also imported by managers.py, which is the wrong layer) and move that selection handling out of the manager. related_counts() should use the current graphql.related_counts API unchanged. Make the inbox arguments that take fixed values (`lens`, `axis`, `sort`, `kinds`, `direction` and the like) GraphQL enums, so the schema refuses a bad value; today they are free strings that the inbox files check with `BadRequest`.
 
 #### MS-20 · Timeline, resources, migrations: Comment/ConversationKind, MessageResource, YAML, compose_migrations (M)
 
