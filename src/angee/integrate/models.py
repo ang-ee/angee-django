@@ -198,7 +198,6 @@ _WEBHOOK_FAILURE_MESSAGE = "Webhook delivery failed."
 _DISCOVERY_RETRY_EXHAUSTED_MESSAGE = "Connection discovery exhausted its retries; retry discovery to continue."
 _DISCOVERY_REQUIRED_MESSAGE = "Connection discovery must finish before syncing."
 _RECONNECT_REQUIRED_MESSAGE = "Reconnect this account before syncing."
-_CREDENTIAL_RECONNECT_MESSAGE = "This account's sign-in has expired; connect it again."
 _DISCOVERY_FAILED_MESSAGE = "Connection discovery did not succeed; retry discovery to continue."
 _DISCOVERY_ON_RECONNECT_MESSAGE = "Connection discovery runs when this integration is connected again."
 # Times the served integrations and their credential are locked again before the set must settle.
@@ -3788,14 +3787,14 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
     def credential_blockers(self, credentials: Sequence[Credential]) -> list[str | None]:
         """Return the refusal of each of ``credentials`` to sign this row in, in order, or ``None`` where admitted.
 
-        The row's account binding first (:meth:`account_binding_blocker`), then a
-        grant that :attr:`Credential.is_reconnect_required` (chosen as it is, it
-        would sign in with a dead grant; connecting the account again renews it),
-        then the capability's admission (``OAuthConnectIntent.credential_blockers``,
-        in one pass): the connect picker shows it beside each account the user could
-        choose (``ConnectWithAccount``), so an account that cannot be chosen is
-        listed as refused rather than refused only once picked. A row without a
-        capability admits any other credential.
+        The row's account binding first (:meth:`account_binding_blocker`), then the
+        capability's admission (``OAuthConnectIntent.credential_blockers``, in one
+        pass), then a credential that :attr:`Credential.is_reconnect_required`, in
+        its kind's words (``CredentialKindHandler.reconnect_refusal``): chosen as it
+        is it would sign in with dead material, so the person renews it. The connect
+        picker shows the refusal beside each account the user could choose
+        (``ConnectWithAccount``), so an account that cannot be chosen is listed as
+        refused rather than refused only once picked.
         """
 
         admitted = (
@@ -3805,8 +3804,8 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         bound = self.bound_identity()
         return [
             self._binding_refusal(credential.external_account, bound)
-            or (_CREDENTIAL_RECONNECT_MESSAGE if credential.is_reconnect_required else None)
             or reason
+            or (credential.handler.reconnect_refusal if credential.is_reconnect_required else None)
             for credential, reason in zip(credentials, admitted, strict=True)
         ]
 
@@ -3817,16 +3816,16 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         no path (connect, the console's credential patch, a reconnect) skips it.
         The implementation raises its admission answer, under a lock where its
         rule needs one (``IntegrationImpl.admit_credential``); the account binding is
-        :meth:`attach_connection`'s own. A grant that :attr:`Credential.is_reconnect_required`
-        is refused first, as the picker lists it (:meth:`credential_blockers`): new
-        consent renews it before it attaches.
+        :meth:`attach_connection`'s own. A credential that
+        :attr:`Credential.is_reconnect_required` is then refused in its kind's words,
+        as the picker lists it (:meth:`credential_blockers`): it is renewed before it
+        attaches.
         """
 
+        if self.has_capability:
+            self.capability_impl.admit_credential(credential)
         if credential.is_reconnect_required:
-            raise ValidationError({"credential": _CREDENTIAL_RECONNECT_MESSAGE})
-        if not self.has_capability:
-            return
-        self.capability_impl.admit_credential(credential)
+            raise ValidationError({"credential": credential.handler.reconnect_refusal})
 
     @transition(
         lifecycle,

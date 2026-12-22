@@ -371,10 +371,11 @@ without a run, an error or a log line, a lost queue claim is settled, and a
 requested sync is refused with "Reconnect this account before syncing." New
 consent (`upsert_for_user`) reactivates the credential and the next interval
 syncs. A transient refusal is retried on the next use.
-A grant that `is_reconnect_required` is never chosen as it is: the connect
+A credential that `is_reconnect_required` is never chosen as it is: the connect
 picker lists it refused (`Integration.credential_blockers`) and attaching it is
-refused (`Integration.admit_credential`), so the person connects the account
-again. Reconnecting such a grant asks the provider for consent
+refused (`Integration.admit_credential`), after the capability's own refusal and
+otherwise in its kind's words (`CredentialKindHandler.reconnect_refusal`: an
+OAuth account is connected again, a key is entered again). Reconnecting such a grant asks the provider for consent
 up front (`connect_integration_target`, `start_account_connect`), and a
 reconnect over an inactive grant carries nothing forward from it, so a provider
 that remembers the earlier consent and issues no refresh token restarts the

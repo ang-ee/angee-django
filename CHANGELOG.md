@@ -36,10 +36,12 @@ live in code docstrings.
   OAuth subtype's record, a Google Calendar source or an IMAP channel included,
   offers Reconnect in place; `connectIntegrationAction()` and the posts and
   Notion copies of it are removed. Resume reads "Reconnect" on a disconnected
-  record. A grant that `is_reconnect_required` is listed refused in the connect
-  picker and refused on attach (`Integration.credential_blockers`,
+  record. A credential that `is_reconnect_required` is listed refused in the
+  connect picker and refused on attach (`Integration.credential_blockers`,
   `admit_credential`), so choosing an existing account never binds a dead grant
-  without new consent. No migration.
+  without new consent; a capability's own refusal keeps its wording, and otherwise
+  the kind's new `CredentialKindHandler.reconnect_refusal` words it. Channel rows
+  inherit integrate's Connect too. No migration.
 
 - **A create-only implementation selector holds on every model.**
   `ImplClassField(create_only=True)` owns its rule

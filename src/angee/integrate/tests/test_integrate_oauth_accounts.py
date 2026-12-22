@@ -849,6 +849,6 @@ def test_an_account_whose_grant_expired_is_listed_to_connect_again_not_to_choose
         Credential.objects.filter(pk=first.credential.pk).update(status="expired", last_refresh_status="failed")
     first.credential.refresh_from_db()
 
-    assert bridge.credential_blockers([first.credential]) == ["This account's sign-in has expired; connect it again."]
+    assert bridge.credential_blockers([first.credential]) == ["This account's sign-in has expired: connect it again."]
     with pytest.raises(ValidationError):
         bridge.admit_credential(first.credential)
