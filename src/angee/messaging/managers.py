@@ -2917,7 +2917,9 @@ class MessageQuerySet[MessageT: Message](
         whoever triggered the mail; it may send a few messages unmarked
         (:data:`AUTOMATED_MAIL_UNMARKED`), so fewer than twenty must all be marked. A
         person who sends the odd vacation auto-reply still writes the rest by hand.
-        A merged handle's messages count for its survivor.
+        A list that keeps its posters' addresses marks their posts too, so a person
+        read almost only through lists counts as automated, as one read only
+        through them always did. A merged handle's messages count for its survivor.
         """
 
         part_model = apps.get_model("messaging", "Part")

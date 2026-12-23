@@ -16,7 +16,9 @@ live in code docstrings.
   transactional notice, and its oldest mail, without one, which made it a person
   to every consumer (parties' shared senders, nexus suggesters). At most one
   message in twenty (`AUTOMATED_MAIL_UNMARKED`) may be unmarked; an address with
-  fewer than twenty messages must still have them all marked. No migration.
+  fewer than twenty messages must still have them all marked. A person read almost
+  only through lists that keep posters' addresses now counts as automated too, as
+  one read only through them already did. No migration.
 - **[An administrator can merge a person's two accounts by procedure](src/angee/iam/skills/iam-account-merge/SKILL.md),
   and [the runtime skill covers data health on a populated stack](.agents/skills/angee-runtime/references/data-health.md).**
   Two operating guides over existing verbs; documentation only, no migration.

@@ -1956,10 +1956,15 @@ def test_automated_senders_may_send_one_message_in_twenty_unmarked(channel: Any)
 
     with system_context(reason="test automated senders"):
         send("alerts@example.test", marked=39, unmarked=1)
+        send("edge@example.test", marked=19, unmarked=1)
         send("digest@example.test", marked=37, unmarked=3)
         send("short@example.test", marked=18, unmarked=1)
         automated = set(Message.objects.automated_sender_ids())
-        expected = set(Handle._base_manager.filter(value="alerts@example.test").values_list("pk", flat=True))
+        expected = set(
+            Handle._base_manager.filter(value__in=("alerts@example.test", "edge@example.test")).values_list(
+                "pk", flat=True
+            )
+        )
 
     assert automated == expected
 
