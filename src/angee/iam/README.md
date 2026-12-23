@@ -187,6 +187,8 @@ Accounts keep no history, so an account merge cannot be reverted: the merge's
 changeset offers no revert and `Changeset.revert` refuses it.
 Adding the merge redirect gives the user table a `merged_into` column: a project
 runs `makemigrations iam` and migrates once.
+The [iam-account-merge](skills/iam-account-merge/SKILL.md) skill is the procedure
+for a running stack: unprotect, rehearse in a rolled-back transaction, apply.
 
 ## Chosen passwords
 
