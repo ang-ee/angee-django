@@ -411,6 +411,14 @@ def test_observing_already_failed_owned_child_preserves_its_open_rows(execution,
     assert parked.status == "waiting"
 
 
+def test_unpublishing_a_child_names_the_published_parents_awaiting_it(execution):
+    """A parent's frozen await expects the child; unpublishing the child reports that parent."""
+    actor, _ = execution
+    child = load_workflow(child_document(), key="withdrawn_child", actor=actor)
+    parent = load_workflow(parent_document(child.key), key="awaiting_parent", actor=actor)
+    assert Workflow.objects.unpublish(child, actor=actor).dependents == (parent.key,)
+
+
 def test_parent_retains_child_contract_and_reports_republish_dependency(execution, register_step):
     """A child change leaves the parent version fixed and names it for republishing."""
 

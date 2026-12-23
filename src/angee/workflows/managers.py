@@ -147,6 +147,15 @@ class PublishResult:
     dependents: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class Unpublication:
+    """What an unpublish changed: whether it withdrew a version, the triggers it disabled, readable dependents."""
+
+    withdrawn: bool
+    disabled_triggers: int
+    dependents: tuple[str, ...]
+
+
 class CancellationBusy(ValidationError):
     """The run tree is still in use. Deferred cancellation can retry with the same actor."""
 
@@ -588,7 +597,7 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
             require_revision(expected=expected_revision, current=current.draft_revision, minimum=0)
             published = current.published
             if extensions is None:
-                extensions = published.definition.retained_extensions() if published is not None else ()
+                extensions = current.retained_extensions()
             source = current.draft
             try:
                 source = (
@@ -637,6 +646,31 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
                     )
                     self.filter(pk=current.pk).update(published=version, updated_at=Now())
             return PublishResult(version, self._published_dependents(current, actor))
+
+    def unpublish(self, workflow: Any, *, actor: Any = None) -> Unpublication:
+        """Withdraw the published version so the workflow cannot start, and disable its triggers.
+
+        Needs ``publish``, as publishing does. The draft, every version, every run
+        and the history stay: runs already started finish on their own version, and
+        publishing again serves the draft with the extensions the withdrawn version
+        composed. Each enabled trigger is disabled with its reason and its grants
+        released (:meth:`TriggerManager.disable_unpublished`). A workflow already
+        unpublished is left as it is. A workflow an addon still declares is published
+        again when the load installs a change to its row. The result names the readable
+        published parents whose ``await_run`` expects this workflow; their runs cannot
+        start it until it is published again.
+        """
+
+        actor = workflow.require_access("publish", actor)
+        with transaction.atomic():
+            with system_context(reason="workflows.unpublish"):
+                current = self.filter(pk=workflow.pk).lock_if_supported(no_key=True).get()
+                withdrawn = current.published_id is not None
+                disabled = 0
+                if withdrawn:
+                    self.filter(pk=current.pk).update(published=None, updated_at=Now())
+                    disabled = apps.get_model("workflows", "Trigger").objects.disable_unpublished(current.pk)
+            return Unpublication(withdrawn, disabled, self._published_dependents(current, actor))
 
     def install_definition(
         self,

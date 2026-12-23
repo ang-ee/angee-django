@@ -10,6 +10,16 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[A workflow can be unpublished](src/angee/workflows/README.md).**
+  `WorkflowManager.unpublish` withdraws a workflow's published version under the
+  `publish` permission and disables its enabled triggers, keeping its draft,
+  versions, runs and history; `manage.py unpublish_workflow <key>...` runs it as a
+  trusted operator, all keys or none. A workflow a removed addon installed, whose
+  published version names unregistered steps, is retired this way, and
+  `workflows.W003` then lists it no more; its hint names the command for a
+  published version. Publishing and narrow resource loads now recover contributed
+  extensions from the newest version (`Workflow.retained_extensions`), so a
+  republish after an unpublish keeps them. No migration.
 - **[An administrator can merge a person's two accounts by procedure](src/angee/iam/skills/iam-account-merge/SKILL.md),
   and [the runtime skill covers data health on a populated stack](.agents/skills/angee-runtime/references/data-health.md).**
   Two operating guides over existing verbs; documentation only, no migration.

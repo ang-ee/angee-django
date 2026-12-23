@@ -101,18 +101,11 @@ class WorkflowDefinitionResource(AngeeResource):
     }
 
     def _extensions_for(self, key: str) -> tuple[SourcedWorkflowExtension, ...]:
-        """Return this load's contributions, retaining the published set for a narrow load."""
+        """Return this load's contributions, retaining the newest version's set for a narrow load."""
 
         if self.kind_declarations is None:
-            workflow = (
-                self._meta.model.system_queryset()
-                .filter(key=key).select_related("published").first()
-            )
-            return (
-                workflow.published.definition.retained_extensions()
-                if workflow is not None and workflow.published_id is not None
-                else ()
-            )
+            workflow = self._meta.model.system_queryset().filter(key=key).first()
+            return workflow.retained_extensions() if workflow is not None else ()
 
         return tuple(
             item
