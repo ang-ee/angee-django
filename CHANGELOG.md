@@ -176,7 +176,7 @@ live in code docstrings.
   its own. Callers gate that row's read as before; intake's task replay now
   refuses an unreadable survivor with `PermissionDenied` instead of failing
   with `DoesNotExist`. No migration.
-- **django-zed-rebac 0.50.8 is the floor.** A relation backed by a
+- **django-zed-rebac 0.50.9 is the floor.** A relation backed by a
   `GenericForeignKey` now compares its content type with the one id its
   natural key selects instead of an `IN` subquery, so PostgreSQL probes the type
   column's index; generic-parent permission reads (messages, message edges,
@@ -185,7 +185,11 @@ live in code docstrings.
   fixes, never published separately; 0.50.8 builds a compiled PostgreSQL read's
   readable set once per statement instead of once per outer row, so nested
   permission reads (message transcripts, conversation groups) no longer rebuild
-  it for every row.
+  it for every row. 0.50.9 compiles an admin's covered read to the policy fence
+  alone (rows with a dangling parent become visible to that actor, and a
+  revocation applies from the next request), keeps a read of up to 256 known ids
+  to those ids' readable union, and drops PostgreSQL 18's wrapped membership test
+  for restricted subqueries, so non-admin inbox pages no longer time out.
 
 - **A create-only implementation selector holds on every model.**
   `ImplClassField(create_only=True)` owns its rule
