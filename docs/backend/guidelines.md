@@ -1475,7 +1475,8 @@ scope and parent and `PersistenceRulesMixin.update_refusal`, through
 retired pair rows left only on a merged record the merge keeps); row-value
 validators run at merge time. A derived or high-volume row is `KEEP` instead, and
 its readers resolve the redirect through `MergeableQuerySet.survivor_id`,
-`survivor_field` and `redirect_groups`. Retained
+`survivor_field`, `redirect_groups` (a selection) and `redirect_groups_q` (a
+test of rows selected otherwise, such as an exclusion). Retained
 references include their historical versions. Redirects flatten in the same
 changeset and protect their survivor from deletion. `canonical()` selects
 operational identities; statement querysets use `applied()` for winning value

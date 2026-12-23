@@ -219,3 +219,4 @@ src/angee/integrate/tests/test_integrate_scheduler.py::test_bridge_inventory_res
 src/angee/integrate/tests/test_integrate_scheduler.py::test_bridge_inventory_unknown_token
 src/angee/integrate/tests/test_integrate_scheduler.py::test_bridge_inventory_overflow
 src/angee/messaging/tests/test_messaging_source_copies.py::test_an_actor_canonical_read_costs_the_survivor_probe_per_redirect_not_per_row
+tests/test_expressions.py

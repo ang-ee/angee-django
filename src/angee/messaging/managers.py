@@ -1056,19 +1056,20 @@ class ThreadQuerySet[ThreadT: Thread](
         ``MessageQuerySet.inbox_q`` selects through a message's thread; a row without
         a thread has no survivor id, so it matches no group.
 
-        PostgreSQL can hash this uncorrelated exclusion while its estimated thread
-        ids fit ``work_mem * hash_mem_multiplier``: roughly 32 bytes per id, or
-        260,000 ids at the defaults of 4 MB * 2. Above that memory bound, the plan
-        rescans the exclusion list for each outer row.
+        The key arm tests the row's thread key; the redirect arm joins the
+        thread (``MergeableQuerySet.redirect_groups_q``). Each is an uncorrelated
+        hashed test of the chatter survivor ids, so a statement selecting a few
+        rows by key still probes the key. PostgreSQL can hash each while its
+        estimated survivor ids fit ``work_mem * hash_mem_multiplier``: roughly 32
+        bytes per id, or 260,000 ids at the defaults of 4 MB * 2. Above that
+        memory bound, the plan rescans the survivor list for each outer row.
         """
 
-        # Uncorrelated membership permits hashing within the memory bound above.
-        # The base manager supplies every redirect group structurally, without
-        # opening a separately audited system read.
+        # The base manager supplies the survivors structurally, without opening
+        # a separately audited system read.
         thread_model = apps.get_model("messaging", "Thread")
         chatter = thread_model._base_manager.filter(kind=thread_model.Kind.CHATTER).survivor_ids()
-        attached = thread_model._base_manager.redirect_groups(chatter).order_by().values("pk")
-        return ~models.Q(**{f"{through}pk__in": attached})
+        return ~MergeableQuerySet.redirect_groups_q(chatter, through)
 
     def of_conversation_kinds(self, kinds: Collection[str]) -> Self:
         """Return the threads of the named conversation kinds (:meth:`of_conversation_kinds_q`)."""

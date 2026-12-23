@@ -296,22 +296,40 @@ class MergeableQuerySet(CanonicalQuerySet[_ModelT]):
 
         return self.filter(models.Q(pk=survivor.pk) | models.Q(merged_into_id=survivor.pk))
 
+    @staticmethod
+    def redirect_groups_q(survivors: Any, through: str = "") -> models.Q:
+        """Select the rows of the groups of ``survivors``, or rows reaching one through the relation path ``through``.
+
+        A row is in a survivor's group when its key or its redirect
+        (``merged_into_id``) is the survivor's; ``survivors`` holds canonical
+        primary keys, as for :meth:`redirect_groups`. The arms test rows a
+        statement selects otherwise, and negated they exclude the groups. Given a
+        subquery, each arm is one hashed test of ``survivors``, which PostgreSQL
+        costs into every probe of the row's key; the id union of
+        :meth:`redirect_groups` costs far more there, so a statement selecting a
+        few rows by key would scan the whole table instead.
+        """
+
+        return models.Q(**{f"{through}pk__in": survivors}) | models.Q(**{f"{through}merged_into_id__in": survivors})
+
     def redirect_groups(self, survivors: Any) -> Self:
         """Return every survivor in ``survivors`` and the one-hop redirects flattened into it.
 
         ``survivors`` holds canonical primary keys: values, or an uncorrelated
         queryset or ``Subquery`` selecting them. A reader of rows a merge kept on
         retired records selects them through the groups of the survivors it reads.
-        Values probe the primary key and redirect indexes, as :meth:`redirect_group`
-        does. A subquery selects ``pk IN`` the id union of the two indexed arms
+        Values probe the primary key and redirect indexes (:meth:`redirect_groups_q`).
+        A subquery selects ``pk IN`` the id union of the two indexed arms
         instead: PostgreSQL cannot estimate ``IN (subquery) OR IN (subquery)`` and
-        plans it as a scan of most of the table. A correlated input (an ``OuterRef``)
+        plans the selection as a scan of most of the table. A test of rows a
+        statement selects otherwise, such as an exclusion, uses the arms
+        (:meth:`redirect_groups_q`). A correlated input (an ``OuterRef``)
         is not supported: it sits one query deeper there, so its reference would
         name another query.
         """
 
         if not hasattr(survivors, "resolve_expression"):
-            return self.filter(models.Q(pk__in=survivors) | models.Q(merged_into_id__in=survivors))
+            return self.filter(self.redirect_groups_q(survivors))
         rows = self.model._base_manager.order_by()
         return self.filter(pk__in=rows.filter(pk__in=survivors).values("pk").union(
             rows.filter(merged_into_id__in=survivors).values("pk"), all=True,
