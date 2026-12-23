@@ -244,7 +244,7 @@ def prime_record_references(rows: Sequence[RecordRefMixin | None]) -> None:
         held = model._base_manager.filter(pk__in={row.pk for row in unchecked})
         readable = dict(with_record_reference_access(held).values_list("pk", "_angee_record_readable"))
         for row in unchecked:
-            row._angee_record_readable = bool(readable.get(row.pk))
+            row.__dict__["_angee_record_readable"] = bool(readable.get(row.pk))
     if untargeted := [row for row in pending if not hasattr(row, _REFERENCE_TARGET)]:
         prefetch = type(untargeted[0]).record_targets_prefetch(current_actor(), to_attr=_REFERENCE_TARGET)
         models.prefetch_related_objects(untargeted, prefetch)
