@@ -791,6 +791,19 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
             current.refresh_from_db()
             return current
 
+    def disable_unpublished(self, workflow_id: Any) -> int:
+        """Disable each enabled trigger of a workflow just unpublished; return how many.
+
+        The caller holds the workflow's row lock (:meth:`lock_stored` order) and the system
+        context. Each trigger is disabled with its reason, its grants released and its
+        pending occurrences skipped, as a revoked grant disables one.
+        """
+        enabled = self.model.system_queryset().filter(workflow_id=workflow_id, enabled=True)
+        triggers = list(enabled.order_by("pk").lock_if_supported(no_key=True))
+        for trigger in triggers:
+            self._disable(trigger, "The workflow was unpublished; publish it and enable this trigger again.")
+        return len(triggers)
+
     def _disable(self, trigger: Any, reason: str) -> None:
         """Stop admission, release grants and skip a schedule's pending occurrences."""
         self.model.system_queryset().filter(pk=trigger.pk).update(
