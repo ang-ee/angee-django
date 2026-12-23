@@ -13,7 +13,7 @@ receipts.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterator
+from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -2616,7 +2616,7 @@ def test_user_authored_post_still_denied_without_post_access(db: None) -> None:
 def _collecting_broadcasts(
     monkeypatch: pytest.MonkeyPatch,
     *models: type[models.Model],
-) -> Iterator[list[tuple[Any, dict[str, Any]]]]:
+) -> Generator[list[tuple[Any, dict[str, Any]]]]:
     """Yield the change payloads broadcast for ``models`` while their publishers are wired.
 
     Runs ``on_commit`` inline so a post's broadcast is observable now, and
@@ -2642,7 +2642,7 @@ def _collecting_broadcasts(
 @contextlib.contextmanager
 def _collecting_thread_broadcasts(
     monkeypatch: pytest.MonkeyPatch,
-) -> Iterator[list[tuple[Any, dict[str, Any]]]]:
+) -> Generator[list[tuple[Any, dict[str, Any]]]]:
     """Yield the ``Thread`` change payloads broadcast while its publisher is wired."""
 
     with _collecting_broadcasts(monkeypatch, Thread) as sent:

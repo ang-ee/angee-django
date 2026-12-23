@@ -1,6 +1,6 @@
 """Test helpers for committed Celery task transport."""
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any
 from unittest.mock import patch
@@ -9,7 +9,7 @@ import pytest
 
 
 @contextmanager
-def capture_task_sends(*, error: Exception | None = None) -> Iterator[list[tuple[str, dict[str, Any]]]]:
+def capture_task_sends(*, error: Exception | None = None) -> Generator[list[tuple[str, dict[str, Any]]]]:
     """Capture Celery sends after commit; optionally simulate a failed delivery.
 
     Each send is recorded as ``(name, envelope)``: the envelope holds the send's

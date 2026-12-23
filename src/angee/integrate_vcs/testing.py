@@ -1,7 +1,7 @@
 """Registry-backed VCS rows and an in-memory repository backend for tests."""
 
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -66,7 +66,7 @@ class StubVCSBackend(VCSBackend):
         return "stubsha"
 
     @contextmanager
-    def materialize(self, repository: Any, *, ref: str, checkout: Checkout) -> Iterator[tuple[Path, str]]:
+    def materialize(self, repository: Any, *, ref: str, checkout: Checkout) -> Generator[tuple[Path, str]]:
         """Provide the configured source files through the native ingestion seam."""
 
         del repository, ref, checkout

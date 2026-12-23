@@ -26,7 +26,7 @@ pruned, which bounds the independent late-reply rescan.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -75,7 +75,7 @@ class _RateLimitRetryHandler(RateLimitErrorRetryHandler):
     _deadline: float | None = None
 
     @contextmanager
-    def deadline(self, deadline: float | None) -> Iterator[None]:
+    def deadline(self, deadline: float | None) -> Generator[None]:
         """Scope one SDK request's deadline and translate exhausted rate limits."""
 
         previous = self._deadline

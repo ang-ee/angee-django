@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from typing import ClassVar, Self
 
@@ -63,7 +63,7 @@ class ParentAccessMixin(models.Model):
         )
 
     @contextmanager
-    def parent_write(self, permission: str, *, reason: str) -> Iterator[None]:
+    def parent_write(self, permission: str, *, reason: str) -> Generator[None]:
         """Authorize the owner's operation before its first mutation, then restore the actor."""
 
         actor, bypass = self.effective_actor(strict=True)

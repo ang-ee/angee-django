@@ -1,6 +1,6 @@
 """Native mailer settings and emitted MIME tree fixtures."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -85,7 +85,7 @@ def install_system_channel() -> Any:
 @contextmanager
 def refused_composition(
     expected: type[Exception] = ValidationError, *, key: str | None = None, code: str | None = None,
-) -> Iterator[pytest.ExceptionInfo[Any]]:
+) -> Generator[pytest.ExceptionInfo[Any]]:
     """Expect the call inside to be refused having written nothing, judged by what it executed.
 
     A write the refusal's rollback undoes leaves no row behind, so the statements
@@ -163,7 +163,7 @@ def reported_secret(
 
 
 @contextmanager
-def fail_matching_statement(statement: Callable[[str, Any], bool]) -> Iterator[None]:
+def fail_matching_statement(statement: Callable[[str, Any], bool]) -> Generator[None]:
     """Fail each statement ``statement`` matches with a database error, before the database runs it."""
 
     def execute(run: Any, sql: str, params: Any, many: bool, context: Any) -> Any:

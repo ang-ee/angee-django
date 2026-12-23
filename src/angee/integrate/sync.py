@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from enum import StrEnum
@@ -22,7 +22,7 @@ _progress_bridge: ContextVar[Bridge | None] = ContextVar("angee_progress_bridge"
 
 
 @contextmanager
-def progress_bridge_context(bridge: Bridge) -> Iterator[Bridge]:
+def progress_bridge_context(bridge: Bridge) -> Generator[Bridge]:
     """Make ``bridge`` the receiver of progress reports from nested sync code."""
 
     token = _progress_bridge.set(bridge)
@@ -42,7 +42,7 @@ _sync_deadline: ContextVar[float | None] = ContextVar("angee_sync_deadline", def
 
 
 @contextmanager
-def sync_deadline_context(deadline: float | None) -> Iterator[float | None]:
+def sync_deadline_context(deadline: float | None) -> Generator[float | None]:
     """Make ``deadline`` (a ``time.monotonic()`` instant) the one the sync running here must stop by.
 
     The bridge sync sets it once for its cycle; a partition drained on a pool

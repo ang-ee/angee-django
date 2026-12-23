@@ -32,7 +32,7 @@ same content type the write used (the placement invariant in
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from operator import attrgetter
 from typing import Any, ClassVar, Self
@@ -337,7 +337,7 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
         return deleted
 
     @contextmanager
-    def editing(self, record: models.Model) -> Iterator[Any]:
+    def editing(self, record: models.Model) -> Generator[Any]:
         """Admit one locked tagged parent for this owner's batch persistence."""
 
         candidate = self.model(**generic_target(record).lookups(self.model, "target"))
@@ -425,7 +425,7 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
         raise ValidationError({field: f"A record may hold at most {maximum} {noun} from {name}."})
 
     @contextmanager
-    def judging_fold(self, survivor: models.Model) -> Iterator[None]:
+    def judging_fold(self, survivor: models.Model) -> Generator[None]:
         """Judge what a merge moves onto ``survivor`` once its references have moved.
 
         Entered through ``pre_merge`` (:mod:`angee.tags.signals`), so it exits after

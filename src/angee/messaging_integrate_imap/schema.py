@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import date
 from typing import Annotated, Any, cast
@@ -47,7 +47,7 @@ Credential = apps.get_model("integrate", "Credential")
 
 
 @contextmanager
-def _imap_errors() -> Iterator[None]:
+def _imap_errors() -> Generator[None]:
     """Expose only addon-owned safe IMAP failures with one GraphQL error code."""
 
     try:
@@ -59,7 +59,7 @@ def _imap_errors() -> Iterator[None]:
 
 
 @contextmanager
-def _connect_errors() -> Iterator[None]:
+def _connect_errors() -> Generator[None]:
     """Expose a connect's safe failures: the IMAP ones, any integration refusal's public text, a missing vendor row.
 
     An integration refusal (integrate's connect refusal, a resolver failure that

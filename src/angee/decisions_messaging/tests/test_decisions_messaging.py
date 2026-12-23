@@ -6,7 +6,7 @@ import email.policy
 import logging
 import quopri
 import traceback
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from email import message_from_bytes
@@ -231,7 +231,7 @@ def break_in(language: str, key: str) -> None:
 
 
 @contextmanager
-def runs_of(task: Any) -> Iterator[list[Any]]:
+def runs_of(task: Any) -> Generator[list[Any]]:
     """Each run of ``task`` Celery starts inside the block, eager or not, retries included."""
 
     started: list[Any] = []

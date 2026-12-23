@@ -7,7 +7,7 @@ import email.policy
 import logging
 import logging.config
 import smtplib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from datetime import timedelta
 from email import message_from_bytes
@@ -153,7 +153,7 @@ def _rows() -> tuple[int, ...]:
 
 
 @contextmanager
-def _refused(expected: type[Exception], *, key: str | None = None, code: str | None = None) -> Iterator[Any]:
+def _refused(expected: type[Exception], *, key: str | None = None, code: str | None = None) -> Generator[Any]:
     """Expect a refusal that wrote no row and no permission audit row."""
 
     rows, audits = _rows(), PermissionAuditEvent.objects.count()

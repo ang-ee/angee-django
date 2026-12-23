@@ -19,7 +19,7 @@ verb destroys an instance another agent records.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass, field
@@ -123,7 +123,7 @@ class _CreatedInstances:
 
 
 @contextmanager
-def _locked_agent(agent: Agent, *, reason: str) -> Iterator[Agent]:
+def _locked_agent(agent: Agent, *, reason: str) -> Generator[Agent]:
     """Hold the agent's provisioning lock for one verb and yield the agent read under it.
 
     Every lifecycle verb runs inside this one owner, so two verbs never drive the

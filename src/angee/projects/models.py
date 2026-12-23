@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from enum import StrEnum
@@ -272,7 +272,7 @@ class RuleDatedMixin(models.Model):
         return changed
 
     @contextmanager
-    def due_rule_write(self) -> Iterator[None]:
+    def due_rule_write(self) -> Generator[None]:
         """Mark the saves inside as the rule's own: they move the date without holding it."""
 
         self._due_rule_write = True
@@ -684,7 +684,7 @@ class TaskOrderingQuerySet[TaskT: Task](models.QuerySet[TaskT]):
     def _ordering_write(
         self, fields: Iterable[str] | None = None, *,
         project_ids: Iterable[Any] = (), parent_ids: Iterable[Any] = (),
-    ) -> Iterator[Self]:
+    ) -> Generator[Self]:
         if fields is not None and not self.model.ORDERING_FIELDS.intersection(fields):
             yield self
             return
@@ -2058,7 +2058,7 @@ class Task(
     def ordering_write(
         cls, *, rows: models.QuerySet | None = None,
         project_ids: Iterable[Any] = (), parent_ids: Iterable[Any] = (),
-    ) -> Iterator[models.QuerySet]:
+    ) -> Generator[models.QuerySet]:
         """Lock project order and non-root sibling order before target-row locks.
 
         Cross-project children still share their parent's sibling context.
@@ -2096,7 +2096,7 @@ class Task(
     @contextmanager
     def replica_ordering_write(
         cls, records: Iterable[tuple[Self | None, Mapping[str, Any] | None]],
-    ) -> Iterator[None]:
+    ) -> Generator[None]:
         """Fence a replica batch before any statement locks its task.
 
         Survivorship can restore another source's structure when the imported

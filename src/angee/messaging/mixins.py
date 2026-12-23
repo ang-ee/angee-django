@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Generator, Iterable, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -287,7 +287,7 @@ class ThreadedModelMixin(models.Model):
                 self._message_after_create()
 
     @contextmanager
-    def _own_write_scope(self) -> Iterator[None]:
+    def _own_write_scope(self) -> Generator[None]:
         """Carry this saved row's actor into its chatter bookkeeping."""
 
         scope: AbstractContextManager[None] = nullcontext()

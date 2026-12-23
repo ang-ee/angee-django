@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 import zoneinfo
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from decimal import Decimal
 from email.message import EmailMessage
@@ -218,7 +218,7 @@ def _scaled(seconds: float) -> float:
 
 
 @contextmanager
-def _within(seconds: float, case: object = None) -> Iterator[None]:
+def _within(seconds: float, case: object = None) -> Generator[None]:
     """Time the block in CPU seconds against :func:`_scaled` ``seconds``; the bound is asserted only when
     ``ANGEE_TIMED_TESTS=1``, as every CPU bound is."""
 

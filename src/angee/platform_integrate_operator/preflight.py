@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal
@@ -23,7 +23,7 @@ from django_compose.artifacts import atomic_write
 
 
 @contextmanager
-def project_view(project: Path) -> Iterator[Path]:
+def project_view(project: Path) -> Generator[Path]:
     """Copy writable host metadata; mirror other paths as read-only uv inputs.
 
     Recreate each ancestor's directory entries so both child and sibling relative

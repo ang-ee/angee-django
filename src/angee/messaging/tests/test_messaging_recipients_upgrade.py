@@ -12,7 +12,7 @@ template in a project's own history (``angee.base.testing.migrations``), as ``mi
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -101,7 +101,7 @@ def _tables() -> set[str]:
 
 
 @contextmanager
-def _previous_release() -> Iterator[ProjectState]:
+def _previous_release() -> Generator[ProjectState]:
     """Use the actual historical table names, restoring the empty native table after migration."""
 
     state = _previous_release_state()

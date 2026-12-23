@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any, ClassVar
 
@@ -66,7 +66,7 @@ class SDKInferenceBackend(InferenceBackend):
         handle = self.native_model_handle(handle)
 
         @asynccontextmanager
-        async def binding() -> AsyncIterator[ModelT]:
+        async def binding() -> AsyncGenerator[ModelT]:
             async with client_class(**kwargs) as client:
                 yield build(handle, client)
 

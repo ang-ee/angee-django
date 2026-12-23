@@ -45,7 +45,7 @@ system verb that folds a duplicate has no actor to authorize and calls it direct
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any, ClassVar, Self, TypeVar, cast
@@ -99,7 +99,7 @@ def merge_maintenance() -> bool:
 
 
 @contextmanager
-def _maintaining() -> Iterator[None]:
+def _maintaining() -> Generator[None]:
     token = _MAINTENANCE.set(True)
     try:
         yield

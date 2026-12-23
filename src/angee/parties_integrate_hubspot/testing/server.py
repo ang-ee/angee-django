@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import operator
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Generator, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
@@ -510,7 +510,7 @@ class HubSpotServer:
 
 
 @contextmanager
-def serve(server: HubSpotServer) -> Iterator[HubSpotServer]:
+def serve(server: HubSpotServer) -> Generator[HubSpotServer]:
     """Answer every outbound request from ``server`` while the context is open."""
 
     with mock_transport(server.answer):

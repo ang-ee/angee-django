@@ -6,7 +6,7 @@ Settings overlays add allow edges before removing deny edges at call time.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import wraps
@@ -412,7 +412,7 @@ class StateTransitions:
 
     @classmethod
     @contextmanager
-    def _reload_state(cls, instance: models.Model) -> Iterator[None]:
+    def _reload_state(cls, instance: models.Model) -> Generator[None]:
         """Authorize guarded hydration inside the transition model capability."""
 
         fields = {declaration.field.attname for declaration in cls._iter_declarations(type(instance))}
@@ -450,7 +450,7 @@ class StateTransitions:
 
     @staticmethod
     @contextmanager
-    def _allow_write(instance: models.Model, fields: set[str]) -> Iterator[None]:
+    def _allow_write(instance: models.Model, fields: set[str]) -> Generator[None]:
         """Authorize an owner write while preserving any enclosing context."""
 
         if not fields:
@@ -501,7 +501,7 @@ def _as_values(value: Any) -> tuple[Any, ...]:
 
 
 @contextmanager
-def _transition_scope(instance: models.Model) -> Iterator[None]:
+def _transition_scope(instance: models.Model) -> Generator[None]:
     """Keep a nested hook's companion fields separate from its caller's."""
     guarded = cast(StateTransitionsMixin, instance)
     if get_transition_save_field(instance) is None:
@@ -516,7 +516,7 @@ def _transition_scope(instance: models.Model) -> Iterator[None]:
 
 
 @contextmanager
-def _transition_save_context(instance: models.Model, field_name: str) -> Iterator[None]:
+def _transition_save_context(instance: models.Model, field_name: str) -> Generator[None]:
     """Expose this save's field and restore any enclosing transition context."""
 
     guarded = cast(StateTransitionsMixin, instance)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import asdict
 from email import policy
@@ -76,7 +76,7 @@ class AcquisitionFailure(StrEnum):
 @contextmanager
 def _acquisition_error(
     code: AcquisitionFailure, message: str, expected: tuple[type[Exception], ...],
-) -> Iterator[None]:
+) -> Generator[None]:
     try:
         yield
     except expected as error:

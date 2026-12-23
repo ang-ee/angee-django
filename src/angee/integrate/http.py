@@ -35,7 +35,7 @@ from __future__ import annotations
 import logging
 import ssl
 import time
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -581,7 +581,7 @@ class HttpClient:
         body: bytes | None = None,
         allow_private: bool = False,
         timeout: int | httpx2.Timeout = HTTP_TIMEOUT_SECONDS,
-    ) -> Iterator[httpx2.Response]:
+    ) -> Generator[httpx2.Response]:
         """Keep one pinned response open for its caller's context lifetime.
 
         Native httpx2 owns streaming and closure. The shared URL, transport and

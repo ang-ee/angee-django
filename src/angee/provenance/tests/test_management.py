@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager, nullcontext
 from types import MappingProxyType
 
@@ -32,7 +32,7 @@ def test_management_attribution_uses_native_selected_options_and_unwinds(
     events = []
 
     @contextmanager
-    def changeset(**options) -> Iterator[None]:
+    def changeset(**options) -> Generator[None]:
         events.append(options)
         try:
             yield

@@ -13,7 +13,7 @@ imports no models, so it breaks no import cycle.
 from __future__ import annotations
 
 import pathlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -149,7 +149,7 @@ class VCSBackend(BridgeImpl, HttpClientMixin):
         raise NotImplementedError("VCSBackend subclasses must implement rev_parse().")
 
     @contextmanager
-    def materialize(self, repository: Any, *, ref: str, checkout: Checkout) -> Iterator[tuple[pathlib.Path, str]]:
+    def materialize(self, repository: Any, *, ref: str, checkout: Checkout) -> Generator[tuple[pathlib.Path, str]]:
         """Resolve once and ask the supplied transport for a complete pinned checkout."""
 
         revision = self.rev_parse(repository, ref)
@@ -241,7 +241,7 @@ class LocalVCSBackend(VCSBackend):
             raise FileNotFoundError(path) from None
 
     @contextmanager
-    def materialize(self, repository: Any, *, ref: str, checkout: Checkout) -> Iterator[tuple[pathlib.Path, str]]:
+    def materialize(self, repository: Any, *, ref: str, checkout: Checkout) -> Generator[tuple[pathlib.Path, str]]:
         """Use current local files directly; a working tree has no immutable commit."""
 
         del repository, ref, checkout

@@ -6,7 +6,7 @@ exceed the parser's grouping limits. This module imports before Django setup.
 """
 
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -142,7 +142,7 @@ def supports_planner_memory() -> bool:
 
 
 @contextmanager
-def capture_planner_memory(match: Callable[[str], bool]) -> Iterator[list[PlannerMemory]]:
+def capture_planner_memory(match: Callable[[str], bool]) -> Generator[list[PlannerMemory]]:
     """EXPLAIN matching read statements after the read; populate measurements on context exit.
 
     Capture SQL and parameters together through Django's execute wrapper. EXPLAIN

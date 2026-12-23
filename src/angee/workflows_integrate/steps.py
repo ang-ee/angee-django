@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta
 from typing import Any
@@ -304,7 +304,7 @@ def _bridge_subject(ctx: StepContext) -> Bridge:
 
 
 @contextmanager
-def bridge_io(ctx: StepContext, bridge: Bridge) -> Iterator[BridgeImpl | Wait]:
+def bridge_io(ctx: StepContext, bridge: Bridge) -> Generator[BridgeImpl | Wait]:
     """Serialize single-partition adapters and fence one bounded IO operation.
 
     A cap of exactly one uses the bridge's existing sync/webhook lock across

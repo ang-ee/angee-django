@@ -32,7 +32,7 @@ type Rows = tuple[tuple[str, str, list[tuple[Any, ...]]], ...]
 
 
 @contextmanager
-def installed_app_registry_restored() -> Iterator[None]:
+def installed_app_registry_restored() -> Generator[None]:
     """Return Django's installed app registry to its state before the block.
 
     Django cannot unregister a model, so a model class a test creates on an installed
@@ -110,7 +110,7 @@ def monkeypatch(installed_app_registry: None) -> Iterator[pytest.MonkeyPatch]:
 
 
 @contextmanager
-def relationship_storage(mode: str) -> Iterator[None]:
+def relationship_storage(mode: str) -> Generator[None]:
     """Run the block on REBAC's ``mode`` relationship storage, the session baseline carried there.
 
     ``mode`` is ``"denormalized"`` or ``"registry"``. The baseline's relationships
@@ -279,7 +279,7 @@ def pytest_fixture_setup(
 
 
 @contextmanager
-def _preserve_permission_inputs() -> Iterator[None]:
+def _preserve_permission_inputs() -> Generator[None]:
     """Restore app-local schema paths, including inherited and absent declarations."""
 
     missing = object()

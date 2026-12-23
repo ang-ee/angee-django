@@ -26,7 +26,7 @@ from __future__ import annotations
 import functools
 import re
 import unicodedata
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from enum import StrEnum
@@ -328,7 +328,7 @@ class RenderBudget:
             )
 
     @contextmanager
-    def spend(self) -> Iterator[RenderBudget]:
+    def spend(self) -> Generator[RenderBudget]:
         """Make this the budget of the pass rendered inside the block, and check it again at its end."""
 
         token = RENDER_BUDGET.set(self)

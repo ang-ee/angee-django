@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -262,7 +262,7 @@ def _row_alias(row: Any) -> str:
 
 
 @contextmanager
-def _rolled_back() -> Iterator[None]:
+def _rolled_back() -> Generator[None]:
     """Run one recording against the library as it stands, then put it back."""
 
     with transaction.atomic():

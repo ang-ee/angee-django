@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -38,7 +38,7 @@ _new_message: ContextVar[Any] = ContextVar("messaging_new_content", default=None
 
 
 @contextmanager
-def _assemble_new_content(message_id: Any) -> Iterator[None]:
+def _assemble_new_content(message_id: Any) -> Generator[None]:
     """Mark an envelope being assembled in its initial insert transaction."""
     token = _new_message.set(message_id)
     try:

@@ -1,7 +1,7 @@
 """Resources-owned retirement policy composes native migration guards."""
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 import pytest
@@ -22,7 +22,7 @@ from angee.resources.entries import resource_manifest_for, retired_models_for
 
 
 @contextmanager
-def _default_database(name: str, wrapper: type[BaseDatabaseWrapper] = DatabaseWrapper) -> Iterator[None]:
+def _default_database(name: str, wrapper: type[BaseDatabaseWrapper] = DatabaseWrapper) -> Generator[None]:
     """Swap the default alias to a separate SQLite (or dummy) database."""
 
     original = connections["default"]
