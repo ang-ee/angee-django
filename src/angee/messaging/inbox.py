@@ -16,12 +16,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from django.apps import apps
 from django.core.exceptions import BadRequest
 from django.db import connection
-from django.db.models import Count, Exists, OuterRef, Q, Subquery, TextField, Value
+from django.db.models import Count, Exists, F, OuterRef, Q, Subquery, TextField, Value
 from django.db.models.functions import Cast
 from django.utils import timezone
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from rebac import current_actor
 
+from angee.base.expressions import InArray
 from angee.base.pagination import valid_page_size
 from angee.base.permissions import actor_user_id
 from angee.messaging.managers import MessageQuerySet
@@ -356,9 +357,12 @@ class MessageInbox:
     def relation_kinds(self) -> list[str]:
         """Expose the kinds of available readable connections, including reply pointers."""
 
-        edges = self.edges()
         # Availability needs one match per declared kind, not a distinct scan of
-        # the entire quote graph and both authorized endpoint populations.
+        # the entire quote graph and both authorized endpoint populations. The
+        # corpus drives each probe through the edges' source index (InArray):
+        # REBAC estimates a reader's ids as large as the table, so ``src_id IN``
+        # alone streams every edge for a reader of few messages.
+        edges = self.edges().filter(InArray(F("src_id"), self.messages.order_by().values("pk")))
         kinds = {kind for kind in edges.model.EdgeKind.values if edges.filter(kind=kind).exists()}
         if self.messages.filter(reply_to_id__in=Subquery(self.messages.order_by().values("pk"))).exists():
             kinds.add("reply")
