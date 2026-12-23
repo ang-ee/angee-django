@@ -16,9 +16,10 @@ RECORD_DENIED = "Record is unavailable or access is denied."
 
 
 class UploadConflict(DomainError):
-    """The upload contradicts persisted state (read-only or archived drive, dedup race, bad bytes, replay).
+    """The upload contradicts state that can change (read-only or archived drive, dedup race, bad bytes, replay).
 
     Not a ``ValidationError``: the same upload can pass once the state changes, so a sync retries it.
+    Bytes that already sit in someone's personal files never pass, so that refusal is a ``ValidationError``.
     """
 
     code = "UPLOAD_CONFLICT"

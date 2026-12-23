@@ -948,6 +948,15 @@ def test_ingest_dedup_grants_read_reach_to_second_owner(drive: Any) -> None:
         assert File.objects.filter(pk=first.pk).exists()
 
 
+def test_ownerless_ingest_of_bytes_in_someones_personal_files_is_refused_for_good(drive: Any) -> None:
+    """A sync sets the record aside: the same bytes are refused on every retry."""
+
+    with system_context(reason="test storage dedup personal"):
+        File.objects.ingest_bytes(PNG_BYTES, filename="mine.png", owner_id=drive.alice.pk, drive_id=str(drive.sqid))
+        with pytest.raises(ValidationError, match="personal files"):
+            File.objects.ingest_bytes(PNG_BYTES, filename="attached.png", drive_id=str(drive.sqid))
+
+
 def test_ingest_dedup_under_another_actor_grants_read_reach_without_share(drive: Any) -> None:
     """A workflow principal that dedups onto another owner's row needs no `share` on that row."""
 
