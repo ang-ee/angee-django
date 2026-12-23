@@ -14,7 +14,11 @@ from angee.base.testing.tables import model_tables
 from angee.decisions import schema as decision_schema
 from angee.decisions.testing.drivers import seed_decision
 from angee.graphql.data.hasura import hasura_model_resource
-from angee.graphql.relations import actor_scoped_relation_expression, with_record_reference_access
+from angee.graphql.relations import (
+    actor_scoped_relation_expression,
+    prime_record_references,
+    with_record_reference_access,
+)
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
@@ -220,6 +224,26 @@ def test_record_reference_guard_uses_the_declared_string_key_and_current_actor()
         with actor_context(other):
             rebound = with_record_reference_access(guarded)
             assert list(rebound.values_list("_angee_record_readable", flat=True)) == [False, True]
+
+
+def test_held_reference_rows_answer_their_targets_for_the_current_actor(referenced_decisions):
+    """Rows a read already holds answer each target's guard and the target, one read each for the page."""
+
+    owner, outsider, records, decisions = referenced_decisions
+    for actor, readable in ((owner, True), (outsider, False)):
+        held = list(DecisionRecord.system_queryset().filter(pk__in=[row.pk for row in decisions]).order_by("pk"))
+        with actor_context(actor), CaptureQueriesContext(connection) as queries:
+            prime_record_references([*held, None])
+        assert [row._angee_record_readable for row in held] == [readable] * len(held)
+        assert len([query for query in queries if '"_angee_record_readable"' in query["sql"]]) == 1
+        targets = {row.pk: getattr(row, "_angee_reference_target") for row in held}
+        expected = {row.pk: record for row, record in zip(decisions, records, strict=True)} if readable else {}
+        assert {pk: target for pk, target in targets.items() if target is not None} == expected
+        with actor_context(actor), CaptureQueriesContext(connection) as again:
+            prime_record_references(held)
+        assert len(again) == 0
+    with pytest.raises(ValueError, match="one model"):
+        prime_record_references([held[0], records[0]])
 
 
 @pytest.mark.parametrize("empty", [False, True])

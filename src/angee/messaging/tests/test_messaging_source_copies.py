@@ -418,6 +418,7 @@ def test_subscribe_reuses_effective_retained_follow_and_receipt(db):
         kept = ThreadedTicket.objects.create(title="Current record")
         kept_thread = kept.message_thread()
         kept_thread.fold([old_thread])
+        survivor_post = kept.message_post("Unread on the survivor")
 
         repeated = kept.message_subscribe(user=watcher)
         assert repeated.pk == follow.pk
@@ -428,7 +429,7 @@ def test_subscribe_reuses_effective_retained_follow_and_receipt(db):
         assert repeated.last_read_message_id == first.pk
         assert repeated.created_at == follow.created_at
         unread = set(ThreadFollower.objects.unread_messages(kept_thread, user=watcher).values_list("pk", flat=True))
-        assert later.pk in unread
+        assert {later.pk, survivor_post.pk} <= unread
         assert first.pk not in unread
         messages = ThreadedTicket.thread_messages_expression(kept.pk)
         assert set(messages.unread_for(watcher).values_list("pk", flat=True)) == unread
