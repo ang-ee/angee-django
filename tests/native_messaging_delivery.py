@@ -94,6 +94,7 @@ class DeliveryFixtures(TransactionTestCase):
             delivery_lock=lambda: nullcontext(True), close=Mock(),
             reconciles_delivery=lambda: False,
             delivery_visibility_delay=timedelta(),
+            account_handles=lambda: [],
         )
         self.original_channel_capability = Channel.can_reconcile_delivery
         self.original_channel_visibility_delay = Channel.delivery_visibility_delay
