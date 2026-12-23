@@ -324,7 +324,7 @@ def test_runner_subclass_adds_a_capability_and_a_callable_output(
 
     turn = session.post("Answer.", output_schema=schema)
     monkeypatch.setattr(session.agent, "inference_model", lambda model: FunctionModel(stream_function=choose))
-    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution, view=None: [])
+    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution, viewed=None: [])
     saved = Sink()
     outcome = CustomRunner().run_turn(session, turn, deferred_results=[], emit=saved, deadline=monotonic() + 30)
 
@@ -811,7 +811,7 @@ def test_view_context_persists_in_native_history_at_its_turn(
 
     monkeypatch.setattr(TestModel, "request_stream", inspect_request)
     monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: TestModel(custom_output_text="Reply"))
-    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution, view=None: [])
+    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution, viewed=None: [])
     contexts = [
         {"kind": "record", "type": "agents/agent", "sqid": str(agent.sqid)},
         {},
@@ -921,7 +921,7 @@ def test_view_identity_and_agent_tool_access_are_independent(
         assert current_actor() == principal
         return TestModel(call_tools=["read_attached_record"], custom_output_text="Reply")
 
-    def toolsets(selected: Any, execution: Any, view: Any = None) -> list[FunctionToolset]:
+    def toolsets(selected: Any, execution: Any, viewed: Any = None) -> list[FunctionToolset]:
         assert current_actor() == principal
         return [FunctionToolset([read_attached_record])]
 
@@ -1027,7 +1027,7 @@ def test_unsupported_approval_does_not_poison_native_model_history(
     monkeypatch.setattr(
         pydantic_runner,
         "toolsets_for_session",
-        lambda selected, execution, view=None: [ApprovalRequiredToolset(FunctionToolset([read_document]))],
+        lambda selected, execution, viewed=None: [ApprovalRequiredToolset(FunctionToolset([read_document]))],
     )
     monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: TestModel(call_tools=["read_document"]))
     with actor_context(owner):
@@ -1211,7 +1211,7 @@ def test_a_turn_posted_with_an_output_schema_ends_with_a_matching_object(
         yield {0: DeltaToolCall(name=info.output_tools[0].name, json_args=json.dumps(next(answers)))}
 
     monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(stream_function=answer))
-    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution, view=None: [])
+    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution, viewed=None: [])
     with actor_context(owner):
         session = AgentSession.objects.start(agent, user=owner, context={})
         turn = session.post("Write the page.", output_schema=schema)
@@ -1294,7 +1294,7 @@ def test_usage_survives_cancellation_at_iterator_exit(
                 runtime_status=RuntimeStatus.RUNNING,
             )
     monkeypatch.setattr(Agent, "inference_model", lambda *_: model)
-    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution, view=None: [])
+    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution, viewed=None: [])
     with actor_context(owner):
         session = AgentSession.objects.start(agent, user=owner, context={})
         turn = session.post("Reply")

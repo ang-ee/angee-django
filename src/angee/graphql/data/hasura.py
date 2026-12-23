@@ -1867,7 +1867,9 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
     ``context_fields`` declares the readable fields whose native widgets render
     the compact record-header facts line. ``summary_fields`` declares the
     readable fields a bounded list read returns for each row (the generated MCP
-    readers); omitted, the reader returns the representation and state fields.
+    readers); omitted, the reader returns the representation and status or
+    choice fields. Both resolve against the final readable node here; the reader
+    applies its own projection rule (bounded, ungated leaves).
 
     A groupable resource's ``<res>_group`` carries ``rows(limit, order_by)``:
     each group's first page read through the list root's own scoped read, filter

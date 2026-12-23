@@ -14,7 +14,9 @@ nested projection grammar; the body writes return the shared :class:`PageBodyPay
 
 from __future__ import annotations
 
+from django.apps import apps
 from fastmcp import FastMCP
+from rebac.resources import model_resource_type
 
 from angee.knowledge.models import MAX_SEARCH_VAULTS
 from angee.mcp.graphql import GraphQLTool, register_graphql_tools
@@ -26,8 +28,12 @@ _BACKLINKS = ("backlinks", ("page", "title", "display_text"))
 # Outline-aware body read: the markdown child (nullable) with its heading outline.
 _MARKDOWN = ("markdown", ("body", "body_hash", "word_count", ("outline", ("level", "text", "slug"))))
 
-# Searches default to the vault the user is viewing (its own route), when they name none.
-_VIEWED_VAULT = {"vault": "knowledge/vault"}
+# Without a vault argument, a search runs in the vault the conversation last attached (its own route),
+# when the agent reads it; an explicit null still searches every readable vault.
+_VAULT_SCOPE = (
+    "Omitted, vault is the vault this conversation last attached, when you can read it; "
+    f"pass null, or no vault attached, to search the first {MAX_SEARCH_VAULTS} readable vaults in name and id order. "
+)
 
 # Every body write returns the shared payload; project the fresh hash for the next edit.
 _BODY_RESULT = ("ok", "error", "error_code", ("markdown", ("body_hash",)))
@@ -36,6 +42,9 @@ _BODY_RESULT = ("ok", "error", "error_code", ("markdown", ("body_hash",)))
 def register(server: FastMCP) -> None:
     """Register the knowledge tools (GraphQL-backed) on the MCP server."""
 
+    vault_type = model_resource_type(apps.get_model("knowledge", "Vault"))
+    assert vault_type is not None  # Vault declares its REBAC resource type.
+    viewed_vault = {"vault": vault_type}
     register_graphql_tools(
         server,
         [
@@ -78,11 +87,10 @@ def register(server: FastMCP) -> None:
                 args=("vault", "query"),
                 limit_arg="first",
                 tags=frozenset({ALWAYS_LOADED_TOOL_TAG}),
-                view_defaults=_VIEWED_VAULT,
+                view_defaults=viewed_vault,
                 description="Search readable pages. Supply a vault public id to restrict the search. "
-                "Omitted, vault is the vault the user is viewing, or else the search covers "
-                f"the first {MAX_SEARCH_VAULTS} readable vaults in name and id order. "
-                "Use list_vaults to discover vault ids. first bounds the total result count.",
+                + _VAULT_SCOPE
+                + "Use list_vaults to discover vault ids. first bounds the total result count.",
             ),
             GraphQLTool(
                 operation="search_passages",
@@ -95,11 +103,11 @@ def register(server: FastMCP) -> None:
                 ),
                 args=("vault", "query"),
                 limit_arg="first",
-                view_defaults=_VIEWED_VAULT,
+                view_defaults=viewed_vault,
                 description="Search readable knowledge and return each page's best passage with source offsets. "
-                "Lexical vaults return page-only hits. Omitted, vault is the vault the user is viewing, "
-                f"or else the search covers the first {MAX_SEARCH_VAULTS} readable vaults in name and id order. "
-                "Use list_vaults to discover vault ids for a scoped search.",
+                "Lexical vaults return page-only hits. "
+                + _VAULT_SCOPE
+                + "Use list_vaults to discover vault ids for a scoped search.",
             ),
             GraphQLTool(
                 operation="patch_page_section",

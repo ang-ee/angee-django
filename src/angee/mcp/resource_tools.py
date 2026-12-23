@@ -21,7 +21,6 @@ from fastmcp.tools import Tool
 from graphql import GraphQLInputObjectType, get_named_type
 from strawberry.utils.str_converters import to_snake_case
 
-from angee.base.fields.state import StateField
 from angee.base.permissions import declared_rebac_definition
 from angee.graphql.access import is_gated_read_axis
 from angee.graphql.data.contracts import DataResourceFieldMetadata, DataResourceMetadata
@@ -210,10 +209,13 @@ def _summary_field_names(
     resource: DataResourceMetadata,
     readable: tuple[DataResourceFieldMetadata, ...],
 ) -> tuple[str, ...]:
-    """Return the resource's declared summary row, or its representation and state fields.
+    """Return the resource's declared summary row, or its representation and status or choice fields.
 
     A row summary identifies a record and says where it stands; ``read_*``
-    returns the rest. Declared fields must be projectable bounded leaves.
+    returns the rest. Resource metadata resolves a declaration against the final
+    readable node, as it does ``context_fields``; this reader adds only its own
+    projection rule, the same one its default and detail rows follow: bounded,
+    ungated leaves, at most :data:`MAX_SUMMARY_FIELDS`.
     """
 
     candidates = {field.name: field for field in readable if _is_summary_field(resource, field)}
@@ -228,16 +230,15 @@ def _summary_field_names(
         return declared
     defaulted = (
         resource.record_representation,
-        *(name for name, field in candidates.items() if _is_state_field(resource, field)),
+        *(name for name, field in candidates.items() if _is_state_field(field)),
     )
     return tuple(dict.fromkeys(name for name in defaulted if name in candidates))[:MAX_SUMMARY_FIELDS]
 
 
-def _is_state_field(resource: DataResourceMetadata, field: DataResourceFieldMetadata) -> bool:
-    """Whether a field reads a model ``StateField``: where a record stands in its lifecycle."""
+def _is_state_field(field: DataResourceFieldMetadata) -> bool:
+    """Whether the field's own metadata says where a record stands: a status presentation or a closed choice."""
 
-    model = resource.model
-    return model is not None and isinstance(_model_field(model, field), StateField)
+    return field.status_display is not None or field.kind == "enum"
 
 
 def _resource_filter_fields(resource: DataResourceMetadata) -> tuple[str, ...]:

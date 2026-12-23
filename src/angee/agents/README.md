@@ -49,10 +49,12 @@ to all sessions of the agent.
 
 A conversation's view stays in effect until a later prompt attaches another:
 the web chat attaches a view only when it changed, so later prompts inherit it
-(`AgentTurn.view_in_effect`). In-process runtimes give native tools the admitted
-view, and a tool's view-bound argument the model omits takes the viewed record
-as the arguments validate, before the call is admitted to the journal; Knowledge
-searches default to the open vault this way.
+(`AgentTurn.view_in_effect`). When that view is one record the person asking
+and the agent both read now, the same evidence as the access panel
+(`readable_viewed_record`), in-process runtimes fill a tool's view-bound argument
+the model omits (`view_default_arguments`) as the arguments validate, before the
+call is admitted to the journal. An explicit `null` stays; an unreadable record
+binds nothing. Knowledge searches default to the open vault this way.
 [Toolset implementation](../agents_runtime_pydantic/toolsets.py)
 
 Session settings apply to one native conversation. The creator or an agent

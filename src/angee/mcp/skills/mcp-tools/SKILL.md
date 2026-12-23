@@ -41,12 +41,15 @@ through the same ambient actor.
   `rebac.current_actor()` ambiently and never take an actor argument.
 - Generated readers already cover every console resource (`register_resource_tools` in `src/angee/mcp/resource_tools.py`); curate a tool
   only for a projection, write or search the generated pair cannot express. A `query_*` row carries the resource's declared
-  `summary_fields` (`hasura_model_resource`), else its `record_representation` and `StateField` columns; `read_*` returns the
-  rest. Its `filter` argument offers each resource filter's `FILTER_OPERATORS` with that filter's value domain
-  (`_resource_filter_fields`, `_resource_projections` in `src/angee/mcp/resource_tools.py`).
+  `summary_fields` (`hasura_model_resource`), else its `record_representation` and status or choice (`enum`) fields;
+  `read_*` returns the rest. Its `filter` argument offers each resource filter's `FILTER_OPERATORS` with that filter's
+  value domain, translated by the resource query (`DataResourceQuery.where`, `DataQueryFilter.comparison` in
+  `src/angee/graphql/data/contracts.py`; `_resource_filter_fields`, `_resource_projections` in `src/angee/mcp/resource_tools.py`).
 - `GraphQLTool.filter_fields` gives a curated list tool the same `filter` argument from its operation's resource;
-  `GraphQLTool.view_defaults` binds an optional argument to the record the caller views (`search_pages`'s vault,
-  `src/angee/knowledge/mcp_tools.py`), filled by `view_default_arguments` in `src/angee/mcp/graphql.py`.
+  `GraphQLTool.view_defaults` declares which optional, nullable argument a viewed record supplies (`search_pages`'s vault,
+  `src/angee/knowledge/mcp_tools.py`) under `VIEW_DEFAULTS_META` (`src/angee/mcp/protocol.py`). The tool only declares it:
+  the agents runtime fills an absent argument from a record the viewer and agent read (`view_default_arguments`,
+  `readable_viewed_record` in `src/angee/agents/context.py`).
 - Hand-written FastMCP tools (`server.add_tool(Tool.from_function(...))`) are reserved for data no GraphQL
   operation owns (the catalogue reader `list_resources`, `src/angee/mcp/resource_tools.py`); they read
   through model verbs and the actor-scoped querysets `ActorMiddleware` pins, set

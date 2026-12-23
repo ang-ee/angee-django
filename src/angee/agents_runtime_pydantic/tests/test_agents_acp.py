@@ -1051,7 +1051,7 @@ def test_prompt_context_reaches_each_turn_and_its_native_model_request(
         yield "Reply"
 
     monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(stream_function=respond))
-    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution, view=None: [])
+    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution, viewed=None: [])
 
     async def scenario() -> None:
         peer = Peer(application, agent, cookie, version)

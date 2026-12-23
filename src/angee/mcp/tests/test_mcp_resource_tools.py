@@ -13,8 +13,6 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
 from angee.graphql.data.contracts import (
-    DataQueryField,
-    DataQueryFilter,
     DataResourceFieldMetadata,
     DataResourceRoots,
 )
@@ -27,8 +25,8 @@ from angee.mcp.graphql import (
     _CompiledTool,
     register_graphql_tools,
     require_actor_tool,
-    view_default_arguments,
 )
+from angee.mcp.protocol import VIEW_DEFAULTS_META
 from angee.mcp.resource_tools import (
     _resource_projections,
     check_resource_tool_specs,
@@ -129,15 +127,17 @@ def test_generated_query_filters_compose_the_resource_where(monkeypatch: pytest.
     assert isinstance(query, _CompiledTool)
 
     status = query.parameters["properties"]["filter"]["properties"]["status"]
-    # The resource offers isNull too; a list tool keeps equality, membership and ranges.
+    # The status filter's own operators and enum domain, as the resource declares them.
     assert status == {
         "type": "object",
         "additionalProperties": False,
         "properties": {
             "exact": {"type": "string", "enum": ["OPEN", "DONE"]},
             "inList": {"type": "array", "items": {"type": "string", "enum": ["OPEN", "DONE"]}},
+            "isNull": {"type": "boolean"},
         },
     }
+    assert query._variables({"filter": {"status": {"isNull": False}}})["where"] == {"status": {"_is_null": False}}
     assert query._variables({"filter": {"status": {"inList": ["OPEN", "DONE"]}}}) == {
         "limit": DEFAULT_QUERY_LIMIT,
         "where": {"status": {"_in": ["open", "done"]}},
@@ -149,10 +149,11 @@ def test_generated_query_filters_compose_the_resource_where(monkeypatch: pytest.
         ]
     }
     for requested, message in (
-        ({"body": {"exact": "x"}}, "Cannot filter by 'body'"),
-        ({"status": {"isNull": True}}, "accepts exact, inList"),
-        ({"status": {"exact": "open"}}, "takes one of: OPEN, DONE"),
+        ({"body": {"exact": "x"}}, "Cannot filter by 'body'. Filterable fields: status"),
+        ({"status": {"gte": "OPEN"}}, "accepts exact, inList, isNull, not 'gte'"),
+        ({"status": {"isNull": "yes"}}, "isNull takes true or false"),
         ({"status": {"inList": "OPEN"}}, "inList takes a list"),
+        ({"status": {"exact": ["OPEN"]}}, "exact takes a single value"),
         ({"status": {}}, "needs one or more of"),
         (["status"], "object keyed by field"),
     ):
@@ -171,7 +172,7 @@ def test_filter_fields_need_a_resource_list_query(monkeypatch: pytest.MonkeyPatc
         schema="console",
     )
 
-    with pytest.raises(ImproperlyConfigured, match="cannot filter by 'secret'"):
+    with pytest.raises(ImproperlyConfigured, match="offers no list filter on 'secret'"):
         register_graphql_tools(server, [replace(listing, filter_fields=("secret",))])
     # The title only matches text (iContains), which a list filter does not offer.
     with pytest.raises(ImproperlyConfigured, match="offers no list filter on 'title'"):
@@ -183,8 +184,8 @@ def test_filter_fields_need_a_resource_list_query(monkeypatch: pytest.MonkeyPatc
         )])
 
 
-def test_view_defaults_bind_optional_arguments_to_one_viewed_record(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A view binding publishes in the actor contract; only an omitted optional argument takes a viewed record."""
+def test_view_defaults_declare_an_optional_nullable_binding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A view binding publishes in the actor contract and keeps null as the argument's unbound choice."""
 
     schemas = _FakeSchemas((_resource("probes"),))
     monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(lambda cls: schemas))
@@ -196,17 +197,10 @@ def test_view_defaults_bind_optional_arguments_to_one_viewed_record(monkeypatch:
     register_graphql_tools(server, [listing])
     tool = _tool_map(server)["list_probes"]
 
-    assert tool.meta == {"angee": {"execution_context": "actor", "view_defaults": {"offset": "tests/probes"}}}
+    assert tool.meta == {"angee": {"execution_context": "actor", VIEW_DEFAULTS_META: {"offset": "tests/probes"}}}
     assert require_actor_tool(tool) is True
-    viewed = {"kind": "record", "type": "tests/probes", "sqid": "prb_1"}
-    assert view_default_arguments(tool, {}, viewed) == {"offset": "prb_1"}
-    assert view_default_arguments(tool, {"offset": 3}, viewed) == {"offset": 3}
-    for other in (
-        None,
-        {"kind": "list", "type": "tests/probes", "sqids": ["prb_1"]},
-        {"kind": "record", "type": "tests/other", "sqid": "oth_1"},
-    ):
-        assert view_default_arguments(tool, {}, other) == {}
+    assert tool.parameters["properties"]["offset"] == {"type": ["integer", "null"]}
+    assert "offset" not in tool.parameters["required"]
     with pytest.raises(ImproperlyConfigured, match=r"view_defaults \['sqid'\] must name optional arguments"):
         register_graphql_tools(server, [GraphQLTool(
             operation="probes_by_pk", name="read_probe", fields=("sqid",), id_arg="id",
@@ -326,18 +320,18 @@ def test_resource_tool_system_check_reports_console_schema_drift(monkeypatch: py
 
 
 def test_resource_tool_system_check_compiles_every_generated_reader(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A filter the final ``where`` cannot evaluate fails E001, not the first turn that builds the server."""
+    """A summary leaf the final node cannot select fails E001, not the first turn that builds the server."""
 
     resource = _resource("probes")
-    drifted = DataQueryField(kind="scalar", scalar="Boolean", filter=DataQueryFilter("archived", ("exact",), "Boolean"))
-    resource = replace(resource, query=replace(resource.query, fields={**resource.query.fields, "archived": drifted}))
+    ghost = DataResourceFieldMetadata(name="ghost", kind="scalar", scalar="String", readable=True)
+    resource = replace(resource, fields=(*resource.fields, ghost), summary_fields=("title", "ghost"))
     schemas = _FakeSchemas((resource,))
     monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(lambda cls: schemas))
 
     errors = check_resource_tool_specs()
 
     assert [error.id for error in errors] == ["angee.mcp.E001"]
-    assert "cannot filter by 'archived'" in errors[0].msg
+    assert "has no field(s) ['ghost']" in errors[0].msg
 
 
 def test_generated_tools_and_check_follow_the_declared_policy_without_a_database(django_db_blocker: Any) -> None:

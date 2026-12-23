@@ -12,21 +12,27 @@ live in code docstrings.
 
 - **Agents list records by summary and filter them, and know the open vault.**
   A generated `query_*` reader returns a resource's declared `summary_fields`
-  (`hasura_model_resource`), else its `record_representation` and `StateField`
-  columns, instead of the first eight fields; tasks return title, status,
-  priority and due date, projects title, status and dates. Its new `filter`
-  argument takes the resource's own filters with `exact`, `inList`, `gte` and
-  `lte` (`{"project": {"exact": "prj_…"}, "status": {"inList": ["OPEN"]}}`),
-  enum operands as the reader returns them, in the same scoped `where` as
-  `search`; curated tools opt in with `GraphQLTool.filter_fields`.
-  `angee.mcp.E001` now compiles every generated reader. Knowledge opens each
-  vault at `/knowledge/vaults/<vault>`, so the chatter attaches it as a
-  `knowledge/vault` record, and `search_pages`/`search_passages` default to the
-  vault a conversation has attached (`GraphQLTool.view_defaults`, filled in
-  process before the call is admitted). In `@angee/app`, a child route declaring
-  another `recordModel` is no longer its collection's record route. No
-  migration or stack re-render; tool readers change shape, so prompts that
-  relied on the old summary leaves should read the record instead.
+  (`hasura_model_resource`), else its `record_representation` and status or
+  choice (`enum`) fields, instead of the first eight fields; tasks return title,
+  status, priority and due date, projects title, status and dates. Its new
+  `filter` argument takes the resource's own filters with `exact`, `inList`,
+  `gt`, `gte`, `lt`, `lte` and `isNull`
+  (`{"project": {"exact": "prj_…"}, "status": {"inList": ["OPEN"]}}`), enum
+  operands as the reader returns them, in the same scoped `where` as `search`;
+  the resource query translates it (`DataResourceQuery.where`,
+  `DataQueryFilter.comparison`), and curated tools opt in with
+  `GraphQLTool.filter_fields`. `angee.mcp.E001` now compiles every generated
+  reader. Knowledge opens each vault at `/knowledge/vaults/<vault>`, so the
+  chatter attaches it as a `knowledge/vault` record. A `search_pages` or
+  `search_passages` call that omits `vault` runs in the vault its conversation
+  last attached while the person asking and the agent both read it
+  (`GraphQLTool.view_defaults`, `readable_viewed_record`); an explicit `null`
+  still searches every readable vault. In `@angee/app`, `isRecordRoute` is the
+  one record-route rule: a child route declaring another `recordModel` is not
+  its collection's record route, and the route tree stamps the rule as
+  `staticData.recordRoute` for `useRouteRecordId`. No migration or stack
+  re-render; tool readers change shape, so prompts that relied on the old
+  summary leaves should read the record instead.
 - **[A checklist says what its items and codes mean](src/angee/checklists/README.md).**
   `ChecklistItem` takes an optional `description`, and `Checklist.extend(codes=...)`
   accepts a mapping of each code to what it means, read by

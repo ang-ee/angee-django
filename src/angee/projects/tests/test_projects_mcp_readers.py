@@ -45,9 +45,9 @@ def test_task_and_project_summaries_and_filters_come_from_their_resources() -> N
     assert [leaf.key for leaf in tasks.leaves] == ["sqid", "title", "status", "priority", "due_date"]
     assert [leaf.key for leaf in projects.leaves] == ["sqid", "title", "status", "start_date", "target_date"]
     filters = tasks.parameters["properties"]["filter"]["properties"]
-    assert set(filters["project"]["properties"]) == {"exact", "inList"}
+    assert set(filters["project"]["properties"]) == {"exact", "inList", "isNull"}
     assert filters["project"]["properties"]["exact"] == {"type": "string", "description": "Public id."}
-    assert set(filters["due_date"]["properties"]) == {"exact", "inList", "gte", "lte"}
+    assert set(filters["due_date"]["properties"]) == {"exact", "inList", "gt", "gte", "lt", "lte", "isNull"}
     assert {"OPEN", "DONE"} <= set(filters["status"]["properties"]["inList"]["items"]["enum"])
     assert check_resource_tool_specs() == []
 

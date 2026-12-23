@@ -12,7 +12,7 @@ import asyncio
 import json
 import logging
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -42,6 +42,7 @@ from pydantic_core import SchemaValidator, core_schema
 from rebac import PermissionDenied, SubjectRef, actor_context
 
 from angee.agents.constants import BUILTIN_MCP_ANGEE
+from angee.agents.context import ViewedRecord, view_default_arguments
 from angee.agents.grants import accessible_tool_grant_ids, allowed_tools
 from angee.agents.models import SessionStatus
 from angee.agents.protocol import PUBLIC_SOURCES_META, TOOL_EFFECT_UNCONFIRMED, TOOL_OUTCOME_META, TOOL_OUTCOME_UNKNOWN
@@ -52,8 +53,8 @@ from angee.mcp.graphql import (
     MUTATION_UNCONFIRMED,
     MutationOutcome,
     mutation_boundary,
-    view_default_arguments,
 )
+from angee.mcp.protocol import VIEW_DEFAULTS_META
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
 
 logger = logging.getLogger(__name__)
@@ -167,13 +168,14 @@ class ToolGrantAccess:
 class AngeeToolset(AbstractToolset[Any]):
     """Execute granted built-in FastMCP tools natively for one persisted session.
 
-    ``view`` is the session's admitted view in effect; a tool's declared view-bound arguments
-    default to it as the arguments validate, before admission, so the journal records the call as it ran.
+    ``viewed`` is the record the conversation last attached that its viewer and agent read now; a
+    tool's view-bound argument the call omits takes it as the arguments validate, before admission,
+    so the journal records the call as it ran.
     """
 
     access: ToolGrantAccess
     server_sqid: str
-    view: Mapping[str, Any] | None = None
+    viewed: ViewedRecord | None = None
 
     @property
     def id(self) -> str:
@@ -210,7 +212,7 @@ class AngeeToolset(AbstractToolset[Any]):
                     },
                 ),
                 max_retries=ctx.max_retries,
-                args_validator=_args_validator(registered, self.view),
+                args_validator=_args_validator(registered, self.viewed),
             )
         return tools
 
@@ -379,12 +381,14 @@ class _MCPCalls:
                 logger.info("MCP cancellation not confirmed sent for server %s%s.", self.server_sqid, cause)
 
 
-def _args_validator(tool: Any, view: Mapping[str, Any] | None) -> SchemaValidator:
-    """Validate native arguments, filling the tool's view-bound arguments the call omits from ``view``."""
+def _args_validator(tool: Any, viewed: ViewedRecord | None) -> SchemaValidator:
+    """Validate native arguments, filling the view-bound arguments the call omits with ``viewed``."""
 
-    if not view_default_arguments(tool, {}, view):
+    contract = (tool.meta or {}).get("angee")
+    defaults = contract.get(VIEW_DEFAULTS_META) if isinstance(contract, dict) else None
+    if not defaults or viewed is None or viewed.resource_type not in defaults.values():
         return _TOOL_ARGS_VALIDATOR
-    fill = partial(view_default_arguments, tool, view=view)
+    fill = partial(view_default_arguments, defaults, viewed=viewed)
     return SchemaValidator(schema=core_schema.no_info_after_validator_function(fill, _TOOL_ARGS_SCHEMA))
 
 
@@ -457,16 +461,16 @@ class ToolGrantToolset(WrapperToolset[Any]):
 
 
 def toolsets_for_session(
-    session: Any, execution: SessionUpdateSink, *, view: Mapping[str, Any] | None = None,
+    session: Any, execution: SessionUpdateSink, *, viewed: ViewedRecord | None = None,
 ) -> list[Any]:
-    """Return native plus remote toolsets authorized for ``session``, native tools defaulting to ``view``."""
+    """Return native plus remote toolsets authorized for ``session``, native tools defaulting to ``viewed``."""
 
     agent = session.agent
     restricted = agent.runtime_backend.native_read_tools_only
     access = ToolGrantAccess(agent.principal_subject(), execution=execution, selected_only=restricted, session=session)
     builtin = apps.get_model("agents", "MCPServer").objects.builtin()
     execution.require_live()
-    native = AngeeToolset(access, str(builtin.sqid), view=view)
+    native = AngeeToolset(access, str(builtin.sqid), viewed=viewed)
     if restricted:
         return [native]
 

@@ -246,7 +246,7 @@ def test_stop_during_preparation_starts_no_next_phase(execution, session, phase,
         if name == phase:
             execution.apply_renewal(models.Renewal.STOP_REQUESTED, None, began=monotonic())
 
-    def catalogue(active, emit, view=None):
+    def catalogue(active, emit, viewed=None):
         visit("catalogue")
         return []
 

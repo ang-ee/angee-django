@@ -859,7 +859,7 @@ def test_large_remote_result_is_reduced_and_the_turn_continues(session, monkeypa
         yield {0: DeltaToolCall(name="probe", json_args="{}", tool_call_id="remote-id")}
 
     monkeypatch.setattr(
-        runner, "toolsets_for_session", lambda selected, execution, view=None: [remote(execution, registry)],
+        runner, "toolsets_for_session", lambda selected, execution, viewed=None: [remote(execution, registry)],
     )
     configure_runtime(monkeypatch, False, FunctionModel(stream_function=stream))
     turn = session.post("Read a large result")
@@ -889,7 +889,7 @@ def test_real_turn_executes_parallel_tools_once(session, monkeypatch, bounded, f
 
     model = TestModel(call_tools=["probe", "sibling"], custom_output_text="done")
     monkeypatch.setattr(
-        runner, "toolsets_for_session", lambda selected, execution, view=None: [FunctionToolset([probe, sibling])],
+        runner, "toolsets_for_session", lambda selected, execution, viewed=None: [FunctionToolset([probe, sibling])],
     )
     configure_runtime(monkeypatch, bounded, model)
     turn = session.post("Two writes")

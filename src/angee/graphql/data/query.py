@@ -16,6 +16,7 @@ from strawberry_django_hasura.filtering import PORTABLE_LOOKUPS
 
 from angee.graphql.constants import PUBLIC_ID_FIELD_NAME
 from angee.graphql.data.contracts import (
+    QUERY_OPERATORS,
     DataDefaultSortMetadata,
     DataQueryAxis,
     DataQueryDrill,
@@ -44,50 +45,6 @@ from graphql import (
     GraphQLSchema,
     get_named_type,
 )
-
-# Angee names are contract vocabulary; executable lookup support belongs to the
-# Hasura evaluator. Several text conveniences intentionally share native LIKE.
-_QUERY_OPERATORS = (
-    ("exact", "_eq", "eq"),
-    ("ne", "_neq", "neq"),
-    ("gt", "_gt", "gt"),
-    ("gte", "_gte", "gte"),
-    ("lt", "_lt", "lt"),
-    ("lte", "_lte", "lte"),
-    ("inList", "_in", "in_"),
-    ("notInList", "_nin", "nin"),
-    ("isNull", "_is_null", "is_null"),
-    ("contains", "_like", "like"),
-    ("iContains", "_ilike", "ilike"),
-    ("startsWith", "_like", "like"),
-    ("iStartsWith", "_ilike", "ilike"),
-    ("endsWith", "_like", "like"),
-    ("iEndsWith", "_ilike", "ilike"),
-    ("like", "_like", "like"),
-    ("iLike", "_ilike", "ilike"),
-    ("notLike", "_nlike", "nlike"),
-    ("notILike", "_nilike", "nilike"),
-    ("similar", "_similar", "similar"),
-    ("notSimilar", "_nsimilar", "nsimilar"),
-    ("regex", "_regex", "regex"),
-    ("iRegex", "_iregex", "iregex"),
-    ("notRegex", "_nregex", "nregex"),
-    ("notIRegex", "_niregex", "niregex"),
-    ("jsonContains", "_contains", "contains"),
-    ("jsonContainedIn", "_contained_in", "contained_in"),
-    ("hasKey", "_has_key", "has_key"),
-    ("hasKeysAny", "_has_keys_any", "has_keys_any"),
-    ("hasKeysAll", "_has_keys_all", "has_keys_all"),
-)
-
-
-def hasura_comparison_operator(name: str) -> str:
-    """Return the Hasura comparison spelling of one canonical filter operator, such as ``inList`` → ``_in``."""
-
-    for canonical, wire, _lookup in _QUERY_OPERATORS:
-        if canonical == name:
-            return wire
-    raise KeyError(f"Unknown canonical filter operator {name!r}.")
 
 
 @dataclass(frozen=True)
@@ -346,7 +303,7 @@ class ResourceQueryProjection:
         if self.model is not None and not connection.features.supports_json_field_contains:
             executable = executable - {"contains"}
         return tuple(
-            name for name, wire, lookup in _QUERY_OPERATORS if wire in comparison.fields and lookup in executable
+            name for name, wire, lookup in QUERY_OPERATORS if wire in comparison.fields and lookup in executable
         )
 
     def field(

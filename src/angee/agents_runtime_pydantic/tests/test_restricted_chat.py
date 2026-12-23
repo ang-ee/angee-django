@@ -27,7 +27,7 @@ from pydantic_ai.models.test import TestModel
 from rebac import RelationshipTuple, current_actor, system_context, to_object_ref, write_relationships
 
 from angee.agents import models as agent_models
-from angee.agents.context import admitted_view_context, render_view_context
+from angee.agents.context import ViewedRecord, admitted_view_context, render_view_context
 from angee.agents.models import AgentLifecycle, RuntimeStatus, TurnStatus
 from angee.agents.protocol import PUBLIC_SOURCES_META
 from angee.agents.tasks import run_session
@@ -404,19 +404,19 @@ def test_restricted_history_retains_native_dialogue_and_paired_tool_ids(
     assert all("omitted from replay" in part.content for part in returns)
 
 
-def test_tools_receive_the_view_the_conversation_last_attached(
+def test_tools_receive_the_attached_record_only_while_the_agent_reads_it(
     settings: Any, monkeypatch: pytest.MonkeyPatch, capture_tasks: list[Any],
 ) -> None:
-    """A later prompt without its own view still runs its tools against the conversation's attached view."""
+    """Later prompts inherit the attached record; it binds tool arguments only once the agent can read it."""
 
     del capture_tasks
     owner = create_user("restricted-view-owner")
     agent, _model = _chat(settings, owner=owner)
     session = AgentSession.objects.start(agent, actor=owner, user=owner, context={})
-    views: list[Any] = []
+    bound: list[Any] = []
 
-    def toolsets(_selected: Any, _execution: Any, view: Any = None) -> list[Any]:
-        views.append(view)
+    def toolsets(_selected: Any, _execution: Any, viewed: Any = None) -> list[Any]:
+        bound.append(viewed)
         return []
 
     monkeypatch.setattr(runner_module, "toolsets_for_session", toolsets)
@@ -424,9 +424,11 @@ def test_tools_receive_the_view_the_conversation_last_attached(
         Agent, "inference_model",
         lambda _agent, _model: FunctionModel(lambda _messages, _info: ModelResponse(parts=[TextPart("Done.")])),
     )
-    viewed = {"kind": "record", "type": "agents/agent", "sqid": str(agent.sqid)}
-    first = session.post("With the view", context=viewed, actor=owner)
+    view = {"kind": "record", "type": "agents/agent", "sqid": str(agent.sqid)}
+    first = session.post("With the view", context=view, actor=owner)
     run_session.run(session.pk)
+    with system_context(reason="test grants the agent its own definition"):
+        write_relationships([RelationshipTuple(to_object_ref(agent), "viewer", agent.principal_subject())])
     second = session.post("Without one", actor=owner)
     run_session.run(session.pk)
 
@@ -434,7 +436,8 @@ def test_tools_receive_the_view_the_conversation_last_attached(
         first.refresh_from_db()
         second.refresh_from_db()
         assert (first.status, second.status) == (TurnStatus.COMPLETED, TurnStatus.COMPLETED), second.error
-    assert views == [viewed, viewed]
+    # The agent could not read the record at first; the second prompt inherits the view and binds it.
+    assert bound == [None, ViewedRecord(resource_type="agents/agent", public_id=str(agent.sqid))]
 
 
 def test_restricted_history_marks_oversized_dialogue_and_refuses_an_overbudget_current_question(
@@ -450,7 +453,7 @@ def test_restricted_history_marks_oversized_dialogue_and_refuses_an_overbudget_c
         requests.append(list(messages))
         return ModelResponse(parts=[TextPart("A short answer.")])
 
-    monkeypatch.setattr(runner_module, "toolsets_for_session", lambda selected, execution, view=None: [])
+    monkeypatch.setattr(runner_module, "toolsets_for_session", lambda selected, execution, viewed=None: [])
     monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(respond))
     accepted = session.post("é" * 24_000, actor=owner)
     run_session.run(session.pk)
