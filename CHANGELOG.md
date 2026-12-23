@@ -28,6 +28,15 @@ live in code docstrings.
   published version. Publishing and narrow resource loads now recover contributed
   extensions from the newest version (`Workflow.retained_extensions`), so a
   republish after an unpublish keeps them. No migration.
+- **[An automated sender may send one message in twenty unmarked](src/angee/messaging/managers.py).**
+  `MessageQuerySet.automated_sender_ids` no longer requires every message of an
+  address to carry a list or automation header: a system's address sends the odd
+  transactional notice, and its oldest mail, without one, which made it a person
+  to every consumer (parties' shared senders, nexus suggesters). At most one
+  message in twenty (`AUTOMATED_MAIL_UNMARKED`) may be unmarked; an address with
+  fewer than twenty messages must still have them all marked. A person read almost
+  only through lists that keep posters' addresses now counts as automated too, as
+  one read only through them already did. No migration.
 - **[An administrator can merge a person's two accounts by procedure](src/angee/iam/skills/iam-account-merge/SKILL.md),
   and [the runtime skill covers data health on a populated stack](.agents/skills/angee-runtime/references/data-health.md).**
   Two operating guides over existing verbs; documentation only, no migration.
