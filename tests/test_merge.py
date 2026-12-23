@@ -10,6 +10,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -30,6 +31,7 @@ from rebac import (
 from rebac.actors import to_subject_ref
 from rebac.roles import grant as grant_role
 
+from angee.base.checks import check_merge_moves
 from angee.base.hooks import resolve_hooks
 from angee.base.models import merge as merge_module
 from angee.base.models.base import AngeeDataModel
@@ -59,7 +61,16 @@ from angee.tags.testing.models import Tag, TagAssignment
 from angee.workflows.testing.models import StepWatch, Workflow, WorkflowRun
 from tests.conftest import addon_schema, create_user, make_integration
 from tests.mtidemo.models import MtiChild, MtiParent
-from tests.recordrefdemo.models import CustomColumnEdge, MergeReferenceNode, SelfLinkedNode, TagSlot
+from tests.recordrefdemo.models import (
+    CustomColumnEdge,
+    MergeReferenceNode,
+    SelfLinkedNode,
+    TagSlot,
+    UniteAccount,
+    UniteNode,
+    UnitePin,
+    UniteSlot,
+)
 from tests.workflow_steps import document
 
 pytestmark = pytest.mark.django_db
@@ -786,3 +797,194 @@ def test_redirect_groups_selects_what_the_disjunction_selects(survivors: int, da
         for shape in (ids, subquery, Subquery(subquery)):
             assert set(Handle._base_manager.redirect_groups(shape).values_list("pk", flat=True)) == expected
         transaction.set_rollback(True)
+
+
+@pytest.mark.parametrize(
+    ("label", "declaration", "value", "column", "refusal"),
+    [
+        pytest.param(
+            "storage.Folder", "binding_move_reasons", {}, "owner", "changes only through its declared move verb",
+            id="binding",
+        ),
+        pytest.param(
+            "messaging.ThreadNotification", "immutable_write_reasons", {}, "user",
+            "identity or receipt is immutable", id="immutable",
+        ),
+        pytest.param(
+            "projects.ProjectBinding", "system_write_reasons", (), "content_type",
+            "updates require an audited system scope", id="system-written",
+        ),
+        pytest.param(
+            "agents.AgentSession", "merge_contract_references", frozenset(), "user", "rows cannot be edited",
+            id="closed-collection",
+        ),
+        pytest.param(
+            "messaging.Thread", "merge_contract_references", frozenset(), "parent_content_type",
+            "changes only through its declared move verb", id="contract-releases-its-reference",
+        ),
+    ],
+)
+def test_a_column_a_merge_moves_must_admit_the_merge_write(
+    monkeypatch: pytest.MonkeyPatch, label: str, declaration: str, value: Any, column: str, refusal: str,
+) -> None:
+    """``angee.E061`` names a moved column whose write rules refuse the merge reason.
+
+    Each probe admits the merge's write today (a folder's owner, a
+    notification's recipient, a binding's system update) or moves it through
+    its own contract (a session's user past its closed collection, a thread's
+    parent); withdrawing that admission or contract fails the check.
+    """
+
+    model = apps.get_model(label)
+
+    def probes() -> list[Any]:
+        return [error for error in check_merge_moves() if error.obj is model]
+
+    assert probes() == []
+    # Withdraw the declaration where its class makes it (most accumulate along the MRO).
+    monkeypatch.setattr(next(owner for owner in model.__mro__ if declaration in owner.__dict__), declaration, value)
+    errors = probes()
+    assert {error.id for error in errors} == {"angee.E061"}
+    assert any(f"{label}.{column} moves in" in error.msg and refusal in error.msg for error in errors)
+
+
+def test_merge_declarations_name_what_they_govern(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A contract's named reference is a field it takes (E064); a binding's verbs are keyed by its columns (E065)."""
+
+    thread, folder = apps.get_model("messaging", "Thread"), apps.get_model("storage", "Folder")
+
+    def ids(model: Any) -> set[str]:
+        return {error.id for error in model.check() if error.id in {"angee.E064", "angee.E065"}}
+
+    assert ids(thread) == ids(folder) == set()
+    monkeypatch.setattr(thread, "merge_contract_references", frozenset({"no_such_reference"}))
+    monkeypatch.setattr(folder, "binding_move_reasons", ("merge",))
+    assert (ids(thread), ids(folder)) == ({"angee.E064"}, {"angee.E065"})
+
+
+def _unite_tree(account: Any, *branches: tuple[str, str | None]) -> dict[str, Any]:
+    """Seed one account's tree from ``(key, parent key)`` pairs in creation order."""
+
+    nodes: dict[str, Any] = {}
+    for key, parent in branches:
+        nodes[key] = UniteNode.objects.create(account=account, key=key, parent=nodes.get(parent))
+    return nodes
+
+
+def _unite_shape(account: Any) -> dict[str, str | None]:
+    """Each live node's key under its parent's key in ``account``'s tree."""
+
+    rows = UniteNode._base_manager.filter(account=account, merged_into__isnull=True).select_related("parent")
+    return {row.key: row.parent.key if row.parent else None for row in rows}
+
+
+def test_unite_folds_shared_keys_moves_the_rest_and_hangs_new_branches_under_the_partner() -> None:
+    """Two accounts' trees become one: one key is one node, every branch keeps its place, pins follow."""
+
+    with system_context(reason="merge test unite tree"):
+        kept, merged = UniteAccount.objects.create(name="kept"), UniteAccount.objects.create(name="merged")
+        mine = _unite_tree(kept, ("root", None), ("area", "root"), ("only-kept", "area"))
+        theirs = _unite_tree(
+            merged, ("root", None), ("area", "root"), ("new", "area"), ("deep", "new"), ("aside", "root"),
+        )
+        pin_area = UnitePin.objects.create(node=theirs["area"])
+        pin_new = UnitePin.objects.create(node=theirs["new"])
+        kept.fold([merged])
+
+        assert _unite_shape(kept) == {
+            "root": None, "area": "root", "only-kept": "area", "new": "area", "deep": "new", "aside": "root",
+        }
+        assert _unite_shape(merged) == {}
+        for key in ("root", "area"):
+            theirs[key].refresh_from_db()
+            assert theirs[key].merged_into_id == mine[key].pk
+            assert theirs[key].account_id == merged.pk
+        pin_area.refresh_from_db()
+        pin_new.refresh_from_db()
+        assert pin_area.node_id == mine["area"].pk
+        assert pin_new.node_id == theirs["new"].pk
+        live = UniteNode._base_manager.filter(account=kept, merged_into__isnull=True).select_related("parent")
+        for row in live:
+            assert row.path.startswith(row.parent.path) if row.parent else True
+
+
+def test_unite_keeps_the_kept_trees_place_for_a_shared_key() -> None:
+    """A key under different parents on each side stays where the kept tree has it; no loop can form."""
+
+    with system_context(reason="merge test unite placement"):
+        kept, merged = UniteAccount.objects.create(name="kept"), UniteAccount.objects.create(name="merged")
+        _unite_tree(kept, ("p", None), ("q", "p"))
+        _unite_tree(merged, ("q", None), ("p", "q"), ("m", "p"), ("loose", None), ("held", "loose"))
+        kept.fold([merged])
+
+        assert _unite_shape(kept) == {"p": None, "q": "p", "m": "p", "loose": None, "held": "loose"}
+
+
+def test_unite_pairs_a_key_the_kept_side_merged_away_with_the_record_it_merged_into() -> None:
+    """The kept side already said ``jobs`` is ``work``: the merged side's ``jobs`` folds into ``work``."""
+
+    with system_context(reason="merge test unite redirect"):
+        kept, merged = UniteAccount.objects.create(name="kept"), UniteAccount.objects.create(name="merged")
+        mine = _unite_tree(kept, ("work", None), ("jobs", None), ("old", "jobs"))
+        mine["work"].fold([mine["jobs"]])
+        theirs = _unite_tree(merged, ("jobs", None), ("offers", "jobs"))
+        kept.fold([merged])
+
+        assert _unite_shape(kept) == {"work": None, "old": "work", "offers": "work"}
+        assert UniteNode._base_manager.get(pk=theirs["jobs"].pk).merged_into_id == mine["work"].pk
+
+
+def test_only_system_work_transplants_a_subtree() -> None:
+    with system_context(reason="merge test transplant setup"):
+        account, other = UniteAccount.objects.create(name="a"), UniteAccount.objects.create(name="b")
+        root = _unite_tree(account, ("root", None))["root"]
+    with pytest.raises(PermissionDenied, match="system boundary"):
+        root.transplant(None, account=other)
+
+
+def test_unite_on_a_flat_model_folds_the_shared_key_and_moves_the_others() -> None:
+    with system_context(reason="merge test unite flat"):
+        kept, merged = UniteAccount.objects.create(name="kept"), UniteAccount.objects.create(name="merged")
+        UniteSlot.objects.create(account=kept, key="both")
+        UniteSlot.objects.create(account=merged, key="both")
+        UniteSlot.objects.create(account=merged, key="theirs")
+        kept.fold([merged])
+
+        assert sorted(UniteSlot._base_manager.filter(account=kept).values_list("key", flat=True)) == ["both", "theirs"]
+        assert not UniteSlot._base_manager.filter(account=merged).exists()
+
+
+def test_unite_rolls_the_whole_merge_back_when_a_pair_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pair the model's merge refuses refuses the account merge; nothing moved."""
+
+    def refuse(self: Any, merged: Any) -> None:
+        raise ValidationError("These two stay apart.")
+
+    with system_context(reason="merge test unite refusal"):
+        kept, merged = UniteAccount.objects.create(name="kept"), UniteAccount.objects.create(name="merged")
+        _unite_tree(kept, ("root", None))
+        _unite_tree(merged, ("root", None), ("new", "root"))
+        monkeypatch.setattr(UniteNode, "validate_unite", refuse)
+        with pytest.raises(ValidationError, match="stay apart"):
+            kept.fold([merged])
+
+        assert _unite_shape(merged) == {"root": None, "new": "root"}
+        assert _unite_shape(kept) == {"root": None}
+
+
+def test_a_unite_a_model_cannot_make_fails_the_merge_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``angee.E061`` refuses a UNITE without a unique set to pair on, or that would strand a pair's redirect."""
+
+    monkeypatch.setattr(UniteSlot, "merge_policies", {"account": MergePolicy.UNITE, "key": MergePolicy.UNITE})
+    monkeypatch.setattr(UniteSlot._meta, "constraints", ())
+    references.cache_clear()
+    errors = [error for error in check_merge_moves() if error.obj is UniteSlot]
+    assert [error.id for error in errors] == ["angee.E061"]
+    assert "one unique set" in errors[0].msg
+    monkeypatch.undo()
+    references.cache_clear()
+    monkeypatch.setattr(UniteAccount, "retains_merged", False)
+    errors = [error for error in check_merge_moves() if error.obj is UniteNode]
+    assert [error.id for error in errors] == ["angee.E061"]
+    assert "stays with the merged record" in errors[0].msg
+    assert not [error for error in check_merge_moves() if error.obj is UniteSlot]

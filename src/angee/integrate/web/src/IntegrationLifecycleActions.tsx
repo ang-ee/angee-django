@@ -1,5 +1,5 @@
 import type { Row } from "@angee/metadata";
-import { optionToken } from "@angee/ui";
+import { optionToken, useRecordChromeContext } from "@angee/ui";
 import * as React from "react";
 
 import {
@@ -67,10 +67,10 @@ export function TestConnectionAction(): React.ReactElement {
 /**
  * Pause a connected integration while retaining its configuration.
  *
- * Connecting is deliberately absent: it means a real handshake for every subtype
- * that has credentials (an OAuth exchange, a CardDAV login, a WhatsApp pairing),
- * and the addon that owns the vendor owns that UX. `mark_integration_connected`
- * resumes the existing connection and repeats discovery through its model owner.
+ * OAuth Connect is integrate's `ConnectIntegrationAction`; any other handshake
+ * (a CardDAV login, a WhatsApp pairing) belongs to the addon that owns the
+ * vendor. `mark_integration_connected` resumes the existing connection and
+ * repeats discovery through its model owner.
  */
 export function PauseIntegrationAction(): React.ReactElement {
   const t = useIntegrateT();
@@ -83,13 +83,18 @@ export function PauseIntegrationAction(): React.ReactElement {
   );
 }
 
-/** Resume a paused — or credentialed but disconnected — integration. */
+/**
+ * Resume a paused integration, or reconnect a disconnected one on the grant it
+ * still holds: the same verb, read as the person sees the row.
+ */
 export function ResumeIntegrationAction(): React.ReactElement {
   const t = useIntegrateT();
+  const { record } = useRecordChromeContext();
+  const disconnected = record != null && integrationLifecycle(record) === "disconnected";
   return (
     <ConditionalMutationButton
       field="mark_integration_connected"
-      label={t("lifecycle.resume")}
+      label={t(disconnected ? "lifecycle.reconnect" : "lifecycle.resume")}
       when={({ record }) => record.can_resume === true}
       variant="primary"
     />

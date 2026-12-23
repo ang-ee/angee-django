@@ -45,7 +45,6 @@ export const PARTY_MERGE_RESOURCES = [
   "parties.Handle",
   "parties.PartyStatement",
   "parties.Address",
-  "parties.CircleMember",
   "parties.Relationship",
 ] as const;
 
@@ -59,46 +58,16 @@ export const PARTY_MERGE_INVALIDATES = [
   "parties.PartySameAsPairStatement",
 ] as const;
 
-export const CIRCLE_MEMBER_INVALIDATES = [
-  "parties.CircleMember",
-  "parties.Circle",
-  "parties.Party",
-  "parties.Person",
-] as const;
+/** The models whose writes change the People workbench's counts and its review scope. */
+export const PEOPLE_WORKBENCH_MODELS = ["parties.Party", "parties.Person", "parties.PartyStatement"] as const;
 
 export const PeopleWorkbench = graphql(`
-  query PeopleWorkbench($scope: PeopleWorkbenchScope!, $circle: ID) {
-    people_workbench(scope: $scope, circle: $circle) {
+  query PeopleWorkbench($scope: PeopleWorkbenchScope!) {
+    people_workbench(scope: $scope) {
       all_count
-      unassigned_count
       to_review_count
       filtered_ids
       truncated
-      circles {
-        id
-        name
-        icon
-        member_count
-        parent {
-          id
-        }
-      }
-    }
-  }
-`);
-
-export const AddCircleMember = graphql(`
-  mutation AddCircleMember($circle: ID!, $party: ID!) {
-    insert_circle_members_one(object: { circle: $circle, party: $party }) {
-      id
-    }
-  }
-`);
-
-export const RemoveCircleMember = graphql(`
-  mutation RemoveCircleMember($id: String!) {
-    delete_circle_members_by_pk(id: $id) {
-      id
     }
   }
 `);
@@ -153,13 +122,6 @@ export const PartyMergeComparison = graphql(`
         label
         is_preferred
       }
-      circle_members {
-        id
-        circle {
-          id
-          name
-        }
-      }
       relationships {
         id
       }
@@ -181,13 +143,6 @@ export const PartyMergeComparison = graphql(`
         normalized_value
         label
         is_preferred
-      }
-      circle_members {
-        id
-        circle {
-          id
-          name
-        }
       }
       relationships {
         id

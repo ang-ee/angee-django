@@ -13,6 +13,7 @@ from typing import Any, ClassVar
 
 import pytest
 from django.apps import apps
+from django.core.checks import run_checks
 from django.core.exceptions import ImproperlyConfigured
 from django.utils import timezone
 from rebac import system_context
@@ -23,6 +24,7 @@ from angee.integrate.models import Bridge, IntegrationRuntimeStatus
 from angee.integrate.session import PASSWORD_SKIPPED, LiveSession, PasswordSkipped
 from angee.integrate.testing.live import FakeLiveChannelBackend, FakeLiveSession
 from angee.integrate.testing.records import make_integration
+from angee.jobs.testing import routed_tasks as routed_tasks
 from angee.jobs.testing import run_worker
 from angee.messaging.backends import ParsedMessage, ParsedPart, ParsedThread
 
@@ -232,6 +234,38 @@ def test_live_session_lost_lock_exits_for_clean_restart(live_tables: Any, monkey
         assert session.run() == PairingState.STARTING
 
 
+def test_empty_live_queue_names_the_backend_at_configuration(settings, monkeypatch):
+    from angee.integrate.registry import live_session_queues
+
+    monkeypatch.setattr(FakeLiveChannelBackend, "session_queue", "")
+    settings.ANGEE_JOB_QUEUES = "celery,test-live"
+    errors = run_checks(tags=["jobs"])
+    assert not any(e.id == "integrate.E005" for e in errors)
+    assert any("FakeLiveChannelBackend" in e.msg and "session_queue" in e.msg for e in errors)
+    assert live_session_queues() == {"test-live"}
+
+
+def test_live_queues_cover_each_registered_backend(settings):
+    from angee.integrate.registry import live_session_queues
+
+    assert live_session_queues() == {"fake-live", "test-live"}
+    assert settings.ANGEE_JOB_EXPLICIT_QUEUES == {"live": "angee.integrate.registry.live_session_queues"}
+    for queues, missing in [(None, False), ("celery,fake-live", True), ("fake-live,test-live", False)]:
+        settings.ANGEE_JOB_QUEUES = queues
+        errors = [e for e in run_checks(tags=["jobs"]) if e.id == "integrate.E005"]
+        assert bool(errors) == missing
+        if missing:
+            assert "test-live" in errors[0].msg and "fake-live" not in errors[0].msg
+
+
+@pytest.mark.django_db(transaction=True)
+def test_session_routes_to_explicit_live_queue(live_tables, routed_tasks, settings):
+    settings.ANGEE_BULK_QUEUE = "bulk"
+    channel = _live_channel()
+    channel.backend.start_live()
+    assert ("integrate.run_bridge_session", "fake-live") in routed_tasks
+
+
 @pytest.mark.slow
 def test_worker_notifies_live_sessions_immediately_off_signal_thread(tmp_path):
     module = """
@@ -240,6 +274,7 @@ from pathlib import Path
 from celery import shared_task
 from celery.signals import worker_ready
 from angee.integrate.tasks import _shutdown
+from angee.integrate.testing.live import FakeLiveChannelBackend
 from angee.jobs.drain import draining, on_shutdown_requested
 
 def notified():
@@ -257,9 +292,9 @@ def trial():
 
 @worker_ready.connect
 def submit(**kwargs):
-    trial.delay()
+    trial.apply_async(queue=FakeLiveChannelBackend.session_queue)
 """
-    output = run_worker(tmp_path, module, pool="threads", delay=10)
+    output = run_worker(tmp_path, module, pool="threads", delay=10, queues=[FakeLiveChannelBackend.session_queue])
     assert (tmp_path / "notified").exists() and (tmp_path / "immediate").exists(), output
 
 
@@ -1324,6 +1359,37 @@ def test_queued_session_revalidates_terminal_health(live_tables: Any, monkeypatc
         FakeLiveChannelBackend, "session_class_resolved", lambda _: pytest.fail("opened terminal session")
     )
     assert tasks_module.run_bridge_session(channel._meta.label_lower, channel.pk)["reason"] == "runtime-error"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("desired", "error", "status"),
+    [
+        (Channel.LiveState.LIVE, ConnectionError("dropped"), IntegrationRuntimeStatus.OK),
+        (Channel.LiveState.LIVE, RuntimeError("terminal"), IntegrationRuntimeStatus.ERROR),
+        (Channel.LiveState.STOPPED, ConnectionError("dropped"), IntegrationRuntimeStatus.ERROR),
+    ],
+    ids=["live-transient", "live-permanent", "stopped-transient"],
+)
+def test_a_failed_sync_latches_health_unless_a_live_bridge_failed_transiently(
+    live_tables: Any, desired: str, error: Exception, status: IntegrationRuntimeStatus,
+) -> None:
+    """``record_sync_error`` shows every failure; a live-desired bridge's transient one spares health.
+
+    That failure is the live session runner's to classify
+    (``Bridge.record_live_session_failure``), which defers a restart a latched
+    ``runtime_status`` would forbid. A permanent failure, or any failure of a
+    bridge that is not live-desired, latches as the scheduler's sync always has.
+    """
+
+    channel = _live_channel(f"fake-live-sync-error-{desired}-{type(error).__name__}")
+    with system_context(reason="fixtures.load"):
+        channel.merge_subscription_state(desired=desired)
+        channel.record_sync_error(error, now=timezone.now())
+    channel.refresh_from_db()
+    assert channel.sync_stage == channel.SyncStage.FAILED
+    assert channel.sync_error == "Integration operation failed."
+    assert channel.runtime_status == status
 
 
 @pytest.mark.django_db(transaction=True)

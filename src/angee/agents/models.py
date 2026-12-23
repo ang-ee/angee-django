@@ -17,7 +17,7 @@ import json
 import logging
 import math
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
 from copy import copy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -62,6 +62,7 @@ from django.db import (
 )
 from django.db.models.functions import Least, Now, TruncSecond
 from django.db.models.lookups import GreaterThan, LessThanOrEqual
+from django.utils import timezone
 from django.utils.timezone import is_aware
 from django_compose.models import Composable
 from fastmcp.tools import Tool
@@ -89,7 +90,7 @@ from rebac.mixins import RebacModelBase
 
 from angee.agents.backends import InferenceBackend, TransientInferenceError
 from angee.agents.constants import BUILTIN_MCP_ANGEE as BUILTIN_MCP_ANGEE
-from angee.agents.constants import HOME_AGENT_XREF, InferenceDeploymentApproval
+from angee.agents.constants import HOME_AGENT_XREF, RUN_SESSION_TASK, InferenceDeploymentApproval
 from angee.agents.context import admitted_view_context
 from angee.agents.grants import session_tool_catalogue, sync_resource_reader_grants
 from angee.agents.protocol import (
@@ -124,9 +125,11 @@ from angee.base.models.base import AngeeDataModel
 from angee.base.models.identity import instance_from_public_id, public_id_for
 from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.locks import ImmutableFieldsMixin
+from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.roles import role_anchor
 from angee.base.models.rules import lock_binding_targets, system_write_reason
+from angee.base.models.timestamps import auto_now_stamps
 from angee.base.models.transitions import StateTransitions, save_state, transition
 from angee.base.permissions import actor_user_id, instance_actor, reader_queryset, require_rebac_queryset
 from angee.base.querysets import AngeeUnscopedQuerySet, ClosedUpdateQuerySet
@@ -484,6 +487,7 @@ TURN_LEASE = timedelta(seconds=60)
 TURN_LEASE_BATCH = 100
 TURN_LEASE_IDLE_TIMEOUT = timedelta(seconds=2)
 TURN_LEASE_STATEMENT_TIMEOUT = timedelta(seconds=2)
+TURN_STOP_POLL_TIMEOUT = timedelta(milliseconds=500)
 TURN_STOP_GRACE = timedelta(seconds=60)
 TURN_DISPATCH_AGE = timedelta(seconds=60)
 TURN_SWEEP_PAGE = 100
@@ -955,6 +959,8 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
     """
 
     system_written = ('create', 'update', 'delete')
+    # Who wrote a catalogue row is its audit receipt: an account merge leaves it on the merged account.
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = dict.fromkeys(("created_by", "updated_by"), MergePolicy.KEEP)
     system_write_reasons = (
         "agents.inference_model.sync",
         "agents.inference_model.embedding_dimensions",
@@ -1040,6 +1046,28 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
         config = self.config if isinstance(self.config, Mapping) else {}
         provider_model = str(config.get("provider_model") or "").strip()
         return provider_model or self.name
+
+    @property
+    def runs_locally(self) -> bool | None:
+        """Whether the provider endpoint serves this model itself, as its last refresh reported.
+
+        A backend that knows records ``config.remote_host`` at refresh: the upstream
+        host it forwards the model to, or ``""`` when it serves the model itself.
+        ``False`` means requests leave for :attr:`remote_host`, as an Ollama cloud
+        model's do; ``None`` means unknown, because the backend reports no placement
+        or its read failed. Content that must stay on the provider's own host needs
+        ``True``; the provider's ``base_url`` says where that host is.
+        """
+
+        config = self.config if isinstance(self.config, Mapping) else {}
+        host = config.get("remote_host")
+        return not host.strip() if isinstance(host, str) else None
+
+    @property
+    def remote_host(self) -> str | None:
+        """The upstream host this model is forwarded to, or ``None`` unless :attr:`runs_locally` is ``False``."""
+
+        return str(self.config["remote_host"]).strip() if self.runs_locally is False else None
 
     @property
     def credential(self) -> Any:
@@ -1365,6 +1393,8 @@ class Skill(VcsOutput, AuditMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    # Who wrote a catalogue row is its audit receipt: an account merge leaves it on the merged account.
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = dict.fromkeys(("created_by", "updated_by"), MergePolicy.KEEP)
     system_write_reasons = (
         "agents.skill.sync",
     )
@@ -1854,6 +1884,8 @@ class MCPTool(AuditMixin, AngeeDataModel, concrete=True):
     """One tool an MCP server exposes; agents select the tools they may call."""
 
     system_written = ('create', 'update', 'delete')
+    # Who wrote a catalogue row is its audit receipt: an account merge leaves it on the merged account.
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = dict.fromkeys(("created_by", "updated_by"), MergePolicy.KEEP)
     system_write_reasons = (
         "agents.builtin_tools.sync",
     )
@@ -3426,8 +3458,12 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
     """
 
     sqid_prefix = "ase_"
-    immutable_write_reasons = {"user_id": ("delete.retain",)}
+    # The user is the session's owner: an account merge moves it to the account kept (merge_contract).
+    immutable_write_reasons = {"user_id": ("delete.retain", "merge")}
     immutable_fields = ("agent_id", "user_id")
+    merge_contract_references = frozenset({"user"})
+    # Who started and last wrote the session are its audit receipts.
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = dict.fromkeys(("created_by", "updated_by"), MergePolicy.KEEP)
     rebac_grantable = {'viewer': 'share', 'commenter': 'share'}
     agent = models.ForeignKey("agents.Agent", on_delete=models.CASCADE, related_name="sessions")
     # Creator attribution outlives participation and does not transfer.
@@ -3474,6 +3510,17 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
 
     objects = AgentSessionManager()
     _angee_base: ClassVar[models.Manager[Self]] = _TranscriptBaseManager()
+
+    @classmethod
+    def merge_contract(cls, reference: Any, rows: models.QuerySet[Any], *, survivor: models.Model) -> None:
+        """Hand a merged account's sessions to the account kept, as the session owner's write.
+
+        Sessions close their collection to generic edits; this owner write
+        still meets the ``user`` identity's admitted ``merge`` reason.
+        """
+
+        del reference
+        cast("ClosedUpdateQuerySet[Any]", rows).owner_update(user=survivor, **auto_now_stamps(cls, timezone.now()))
 
     @classmethod
     def turn_model(cls) -> type[AgentTurn]:
@@ -4014,7 +4061,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
                 == 1
             )
         if reserved:
-            enqueue_task("agents.run_session", kwargs={"session_id": self.pk, "turn_id": pk}, robust=True)
+            enqueue_task(RUN_SESSION_TASK, kwargs={"session_id": self.pk, "turn_id": pk}, robust=True)
         return reserved
 
     @transition(
@@ -4124,6 +4171,8 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
 
     sqid_prefix = "atn_"
     immutable_fields = ("session_id", "index", "created_by_id", "prompt", "context", "output_schema", *ADMISSION_FIELDS)
+    # Who asked and who last wrote are the turn's receipts: an account merge leaves them on the merged account.
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = dict.fromkeys(("created_by", "updated_by"), MergePolicy.KEEP)
     session = models.ForeignKey("agents.AgentSession", on_delete=models.CASCADE, related_name="turns")
     index = models.PositiveIntegerField()
     prompt = models.TextField()
@@ -4295,28 +4344,53 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         )
 
     @classmethod
+    @contextmanager
+    def _keeper_transaction(cls, claims: Sequence[TurnClaim], *, read_only: bool = False) -> Iterator[models.Q]:
+        """Guard exact attempts and own the transaction for writes and local timeouts."""
+        if system_write_reason(cls._base_manager.all()) != LEASE_REASON:
+            raise PermissionDenied("Only the turn keeper's system scope can inspect leases.")
+        if connection.in_atomic_block or not connection.get_autocommit():
+            raise RuntimeError("The turn keeper must own its transaction in autocommit mode.")
+
+        exact = reduce(or_, (claim.identity() for claim in claims))
+        if read_only and connection.vendor == "sqlite":
+            # An explicit transaction would reserve the writer for a single SELECT.
+            yield exact
+            return
+        with (
+            transaction.atomic(durable=True),
+            database_timeout(TURN_LEASE_IDLE_TIMEOUT, setting="idle_in_transaction_session_timeout", restore=False),
+        ):
+            yield exact
+
+    @classmethod
+    def stop_requests(cls, claims: Sequence[TurnClaim]) -> set[tuple[int, int]]:
+        """Read Stop for the sampled attempts without locking rows or changing their deadlines."""
+        if not claims:
+            return set()
+        with (
+            cls._keeper_transaction(claims, read_only=True) as exact,
+            database_timeout(TURN_STOP_POLL_TIMEOUT, restore=False),
+        ):
+            stopped = cls._base_manager.filter(exact, status=TurnStatus.STOPPING)
+            return set(stopped.order_by().values_list("pk", "attempt"))
+
+    @classmethod
     def renew_claims(cls, claims: Sequence[TurnClaim]) -> dict[tuple[int, int], tuple[Renewal, timedelta | None]]:
         """Renew an exact batch without waiting for row locks. Return only committed lease observations."""
-        rows = cls._base_manager.all()
-        if system_write_reason(rows) != LEASE_REASON:
-            raise PermissionDenied("Lease renewal runs only in the turn keeper's system scope.")
         if len(claims) > TURN_LEASE_BATCH or len({claim.key for claim in claims}) != len(claims):
             raise ValueError(f"At most {TURN_LEASE_BATCH} distinct (turn, attempt) pairs per renewal.")
         if not claims:
             return {}
-        if connection.in_atomic_block or not connection.get_autocommit():
-            raise RuntimeError("Lease renewal must own its transaction in autocommit mode.")
-
-        exact = reduce(or_, (claim.identity() for claim in claims))
-        running = rows.filter(cls.live_q(), exact, status=TurnStatus.RUNNING)
+        rows = cls._base_manager.all()
         committed: dict[tuple[int, int], tuple[Renewal, timedelta | None]] = {}
         with (
-            transaction.atomic(durable=True),
-            database_timeout(TURN_LEASE_IDLE_TIMEOUT, setting="idle_in_transaction_session_timeout", restore=False),
+            cls._keeper_transaction(claims) as exact,
             database_timeout(RECOVERY_LOCK_TIMEOUT, setting="lock_timeout", restore=False),
             database_timeout(TURN_LEASE_STATEMENT_TIMEOUT, restore=False),
             transaction.atomic(),
         ):
+            running = rows.filter(cls.live_q(), exact, status=TurnStatus.RUNNING)
             locked = set(
                 running.order_by("pk").lock_if_supported(skip_locked=True, no_key=True).values_list("pk", flat=True)
             )

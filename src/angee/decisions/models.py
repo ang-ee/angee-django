@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
-from typing import Any, Self, cast
+from typing import Any, ClassVar, Self, cast
 
 from django.apps import apps
 from django.conf import settings
@@ -24,11 +24,13 @@ from pydantic import JsonValue, TypeAdapter
 from rebac import actor_context, current_actor, generic_target, system_context, to_subject_ref
 from rebac.actors import is_sudo
 
-from angee.base.models.append_only import AppendOnlyModel
+from angee.base.models.append_only import AppendOnlyModel, AppendOnlyQuerySet
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.derived import DerivedFrom
 from angee.base.models.locks import OptimisticLockMixin
+from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
+from angee.base.models.timestamps import auto_now_stamps
 from angee.base.permissions import actor_user_id, reader_queryset, require_rebac_queryset
 from angee.base.prefetch import ReaderBatch, ReaderMemo
 from angee.base.refs import RecordRef, record_view_refs
@@ -36,9 +38,11 @@ from angee.base.signals import publish_change
 from angee.decisions.contracts import (
     DecisionContext,
     DecisionFact,
+    DecisionKind,
     DecisionProposal,
     DecisionRecordReference,
     DecisionRequest,
+    OfferedItem,
 )
 from angee.decisions.managers import DecisionManager, DecisionRecordManager
 from angee.decisions.signals import decision_answered, decision_reminder_due
@@ -78,6 +82,13 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
     """An immutable question; answering records choices without applying them."""
 
     rebac_grantable = {"viewer": "share", "commenter": "share", "editor": "share", "manager": "share"}
+    # An account merge hands its questions to the account kept (merge_contract);
+    # who asked, who answered and who wrote are receipts.
+    merge_contract_references = frozenset({"owner"})
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = {
+        "owner": MergePolicy.MOVE,
+        **dict.fromkeys(("requester", "answered_by", "created_by", "updated_by"), MergePolicy.KEEP),
+    }
 
     sqid_prefix = "dcn_"
     kind = models.CharField(max_length=200)
@@ -90,6 +101,7 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
     context = models.JSONField(default=dict)
     verdict = models.JSONField(null=True, blank=True)
     verdict_values = models.JSONField(null=True, blank=True)
+    verdict_items = models.JSONField(null=True, blank=True)
     answered_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+",
     )
@@ -107,7 +119,21 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
     objects = DecisionManager()
     _reader_concerns = ReaderBatch("concern_labels_for")
     _reader_contexts = ReaderBatch("contexts_for")
+    _reader_proposals = ReaderBatch("proposals_for")
     _reader_requesters = ReaderBatch("requester_names_for")
+
+    @classmethod
+    def merge_contract(cls, reference: Any, rows: models.QuerySet[Any], *, survivor: models.Model) -> None:
+        """Hand a merged account's questions to the account kept, as the question owner's write.
+
+        Questions close their collection to generic edits; the kept account
+        answers what stays open.
+        """
+
+        del reference
+        cast("AppendOnlyQuerySet[Any]", rows).owner_update(
+            owner=survivor, revision=F("revision") + 1, **auto_now_stamps(cls, timezone.now()),
+        )
 
     def discard_dependents(self, *, actor: Any) -> None:
         """Cooperative owner hook inside an authorized, locked exact-discard transaction.
@@ -211,15 +237,16 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
         abstract = True
         rebac_resource_type = "decisions/decision"
         constraints = [models.CheckConstraint(
-            condition=models.Q(verdict__isnull=True, verdict_values__isnull=True, answered_by__isnull=True,
-                               answered_at__isnull=True, answered_for__isnull=True, answer_evidence__isnull=True,
-                               answer_note="", withdrawal_reason="", superseded_by__isnull=True)
+            condition=models.Q(verdict__isnull=True, verdict_values__isnull=True, verdict_items__isnull=True,
+                               answered_by__isnull=True, answered_at__isnull=True, answered_for__isnull=True,
+                               answer_evidence__isnull=True, answer_note="", withdrawal_reason="",
+                               superseded_by__isnull=True)
             | (models.Q(verdict__isnull=False, answered_at__isnull=False)
                & (models.Q(verdict=[])
                   | models.Q(answered_by__isnull=False, superseded_by__isnull=True, withdrawal_reason=""))
                & (~models.Q(verdict=[])
-                  | models.Q(verdict_values__isnull=True, answered_for__isnull=True, answer_evidence__isnull=True,
-                             answer_note=""))),
+                  | models.Q(verdict_values__isnull=True, verdict_items__isnull=True, answered_for__isnull=True,
+                             answer_evidence__isnull=True, answer_note=""))),
             name="decisions_verdict_consistent",
         )]
         indexes = [models.Index(
@@ -279,7 +306,17 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
 
     @property
     def kind_label(self) -> str:
-        return capfirst(self.kind.replace("_", " ").replace("-", " "))
+        """How this question's kind reads: its declared label (``DecisionKind``), else its key in words."""
+
+        declared = DecisionKind.declared(self.kind)
+        return declared.label if declared is not None else capfirst(self.kind.replace("_", " ").replace("-", " "))
+
+    @property
+    def kind_description(self) -> str:
+        """What this question's kind asks, in a short sentence its asker declared (``DecisionKind``); ``""`` else."""
+
+        declared = DecisionKind.declared(self.kind)
+        return declared.description if declared is not None else ""
 
     @property
     def verdict_label(self) -> str:
@@ -317,11 +354,13 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
     def reader_prefetches(cls, reader: Any) -> tuple[models.Prefetch, ...]:
         """Every per-reader hint a question list needs when it is read another way than through its fields.
 
-        These are the answers ``DecisionType``'s fields read. A GraphQL field declares
-        its own hint, so a selection pays only for what it selects; a list a caller
-        reads itself (the record timeline, a mail) takes these so its rows'
-        :meth:`concern_labels` and :meth:`context_for` answer from one batch each. A
-        mail that names the requester adds :meth:`requester_names_prefetch`.
+        These are the answers ``DecisionType``'s concern and context fields read. A
+        GraphQL field declares its own hint, so a selection pays only for what it
+        selects; a list a caller reads itself (the record timeline, a mail) takes these
+        so its rows' :meth:`concern_labels` and :meth:`context_for` answer from one
+        batch each. A mail that names the requester adds
+        :meth:`requester_names_prefetch`; a list that shows proposals adds
+        :meth:`proposals_prefetch`.
         """
         return cls.concern_records_prefetch(reader), cls.contexts_prefetch(reader)
 
@@ -436,6 +475,66 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
         """Read a question list's contexts for ``reader`` once, as a native prefetch hint (:meth:`contexts_for`)."""
         return models.Prefetch(
             "_reader_contexts", queryset=require_rebac_queryset(cls, actor=reader), to_attr="_reader_contexts_read",
+        )
+
+    def proposal_for(self, reader: Any) -> dict[str, Any]:
+        """This question's proposal as ``reader`` is shown it: an offered item they may not read is its key alone.
+
+        Never the stored proposal whole once an item names a record ``reader`` may not
+        read (``readable_evidence``): such an item, its record, label, type and
+        evidence are shown as ``{"key": <its key>}``, the identity the verdict keeps,
+        so a revoked read hides what the item was. An item naming a model this
+        deployment no longer has is shown so to every reader. Every other item, and
+        a proposal whose items ``reader`` reads in full, is shown as stored. A list
+        read with :meth:`proposals_prefetch` answers from that batch; otherwise this
+        reads the row alone (:meth:`proposals_for`).
+        """
+        remembered = _READER.get(self, "proposal", reader)
+        if remembered is not None:
+            return cast(dict[str, Any], remembered)
+        return type(self).proposals_for((self,), reader)[self.pk]
+
+    @classmethod
+    def proposals_for(cls, questions: Sequence[Self], reader: Any) -> dict[Any, dict[str, Any]]:
+        """Each question's :meth:`proposal_for` ``reader``, keyed by primary key, from one ``readable_evidence`` batch.
+
+        Each question remembers its answer for ``reader`` (a ``ReaderMemo``: never
+        without a reader or under sudo).
+        """
+        stored = {question.pk: DecisionProposal.model_validate(question.proposal) for question in questions}
+        readable = {
+            reference.named_record
+            for reference in readable_evidence(
+                [reference for proposal in stored.values() for reference in proposal.records()], reader,
+                ignore_missing_models=True,
+            )
+        }
+
+        def shown(item: OfferedItem) -> bool:
+            return all(reference.named_record in readable for reference in item.records())
+
+        proposals: dict[Any, dict[str, Any]] = {}
+        for question in questions:
+            proposal = stored[question.pk]
+            if all(shown(item) for alternative in proposal.alternatives for item in alternative.items):
+                proposals[question.pk] = question.proposal
+                continue
+            written = proposal.model_dump(mode="json")
+            for alternative, entry in zip(proposal.alternatives, written["alternatives"], strict=True):
+                if alternative.items:
+                    entry["items"] = [
+                        item.model_dump(mode="json") if shown(item) else {"key": item.key} for item in alternative.items
+                    ]
+            proposals[question.pk] = written
+        for question in questions:
+            _READER.remember(question, "proposal", reader, proposals[question.pk])
+        return proposals
+
+    @classmethod
+    def proposals_prefetch(cls, reader: Any) -> models.Prefetch:
+        """Read a question list's proposals for ``reader`` once, as a native prefetch hint (:meth:`proposals_for`)."""
+        return models.Prefetch(
+            "_reader_proposals", queryset=require_rebac_queryset(cls, actor=reader), to_attr="_reader_proposals_read",
         )
 
     def facts_for(self, reader: Any) -> list[DecisionFact]:
@@ -582,13 +681,20 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
         chosen: Sequence[str],
         revision: int | None = None,
         values: object = None,
+        items: object = None,
         on_behalf_of: object = None,
         evidence: object = (),
         note: str = "",
     ) -> Self:
         """Record one final verdict on this question. Proposal actions belong to the asker.
 
-        ``values`` maps a concern's public id to its field values; it is validated here.
+        ``values`` maps a concern's public id, or the key of a record a chosen alternative
+        ``creates``, to its field values; it is validated here.
+        ``items`` maps each chosen alternative that offers items to the keys of those
+        the answerer selects, none included (``DecisionProposal.choose``); it is kept
+        as ``verdict_items``. The answerer must read every record a selected item names
+        (``OfferedItem.records``), or the answer is refused with
+        ``ReferenceAdmissionDenied``: an item they may not read cannot be selected.
         ``on_behalf_of`` names the record the answer is given for, any model, and
         ``evidence`` the records that show how it was obtained; each is an
         ``EvidenceReference`` (model, public id, optional pointer) and nothing more.
@@ -631,10 +737,12 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
                     validated = TypeAdapter(dict[str, dict[str, JsonValue]]).validate_python(
                         {} if values is None else values
                     )
+                    selection = TypeAdapter(dict[str, list[str]]).validate_python({} if items is None else items)
                     links = {link.record_public_id: link for link in row.records.with_actor(answering).all()}
                     selected = DecisionProposal.model_validate(row.proposal).choose(
                         chosen,
                         values=validated,
+                        items=selection,
                         record_models={
                             identity: model
                             for identity, link in links.items()
@@ -643,6 +751,11 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
                     )
                 except ValueError as error:
                     raise ValidationError({"chosen": str(error)}) from error
+                # A chosen field the answer leaves out takes the value its answerer was offered to start from.
+                validated = DecisionProposal.answered(selected, validated)
+                if named := [reference for alternative in selected for item in alternative.items
+                             for reference in item.records()]:
+                    readable_records(named, (answering,))
                 try:
                     for alternative in selected:
                         for identity, actions in alternative.actions.items():
@@ -651,6 +764,14 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
                             record = row.action_record(links.get(identity), actions, actor=answering)
                             with actor_context(answering):
                                 actions.resolve(record, context={"actor": answering}, values=validated[identity])
+                        # A record the answer would create: its values decode as its owner's create would take them.
+                        for key, actions in alternative.creates.items():
+                            if key not in validated:
+                                continue
+                            with actor_context(answering):
+                                actions.resolve(
+                                    actions.new_record(), context={"actor": answering}, values=validated[key],
+                                )
                 except (ValueError, ObjectDoesNotExist) as error:
                     raise ValidationError({"values": str(error)}) from error
                 row.validate_verdict(selected, actor=answering)
@@ -662,6 +783,10 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
                         answered_by=answering,
                         answered_at=Now(),
                         verdict_values=validated or None,
+                        verdict_items={
+                            alternative.key: [item.key for item in alternative.items]
+                            for alternative in selected if alternative.key in selection
+                        } or None,
                         answered_for=answered_for,
                         answer_evidence=answer_evidence,
                         answer_note=note.strip(),

@@ -72,7 +72,7 @@ from angee.integrate.credentials import CredentialKind
 from angee.integrate.errors import IntegrationError
 from angee.integrate.mixins import SyncStateMixin
 from angee.integrate.models import Bridge, IntegrationCreateMode, IntegrationManager
-from angee.integrate.oauth import flow, state
+from angee.integrate.oauth import flow
 from angee.integrate.oauth.errors import PROVIDER_UNAVAILABLE, ConsentRequired, OAuthFlowError
 from angee.integrate.oauth.registrations import OAuthRegistrationExtension, operation_registrations
 from angee.integrate.states import ConflictKeep, SyncFailure, SyncFailureKind, SyncFailureStatus
@@ -937,14 +937,9 @@ class ConnectionMutation:
         request = get_request(info)
         try:
             oauth_client = _enabled_oauth_client_from_id(id)
-            started = flow.start(
-                request,
-                oauth_client,
-                redirect_uri,
-                user_id=str(user.pk),
-                next_path=flow.coerce_next_path(next, request),
-                flow=state.StateFlow.CONNECT,
-                oauth_scopes=tuple(scopes or ()),
+            started = _connect.start_account_connect(
+                oauth_client, user=user, request=request, redirect_uri=redirect_uri, next_path=next,
+                oauth_scopes=scopes or (),
             )
         except OAuthFlowError as error:
             return OAuthStartPayload(error=error.public_message, error_code=error.code)

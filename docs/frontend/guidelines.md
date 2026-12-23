@@ -2044,7 +2044,7 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
 - **Message projections have one owner.** A peer addon that lists messages spreads
   the fragments messaging exports (sender, parts + file + mime, reaction groups,
   feed window) instead of re-authoring the selection; three copies of the same
-  sub-selection already existed across messaging, nexus and posts.
+  sub-selection already existed across three addons.
 - **One keyset feed hook.** Compose `useAuthoredKeysetFeed` from `@angee/refine`;
   domain adapters supply documents, scopes, live interests and presentation order.
   Native Query pages own loaded history; do not introduce a second row cache.
@@ -2505,7 +2505,10 @@ primary target. Supply `avatar` from the identity owner when a row represents a
 person; the shared Avatar owns image loading and initials fallback. Day and
 section labels sit above rows. Folded sections open from
 their label, or from a separate chevron when `PaneLabel.labelAction` supplies a
-navigable title. A pane
+navigable title. A row or label found by its name takes `aria-label`: a named
+`PaneRow` is a `group` holding its control and verb, and a named `PaneLabel`
+names its list item; a pane never wraps either in an element of its own to name
+it. A pane
 never picks its own font size, card or header row.
 
 Each `timeline#kinds` child presents one kind a Python timeline kind

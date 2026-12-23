@@ -21,7 +21,6 @@ import { usePartiesT } from "./i18n";
 
 type MergeSide = "left" | "right";
 type MergeHandle = NonNullable<MergePartyRecord["handles"]>[number];
-type MergeCircleMember = NonNullable<MergePartyRecord["circle_members"]>[number];
 type Provenance = MergeSide | "both";
 type MergeRecord = MergePartyRecord | MergePersonRecord;
 
@@ -216,15 +215,6 @@ export function MergePage(): React.ReactElement {
         : [],
     [left, right],
   );
-  const circles = React.useMemo(
-    () =>
-      left && right
-        ? unionBy<MergeCircleMember>(left.circle_members ?? [], right.circle_members ?? [], (member) =>
-            member.circle?.id ?? member.id,
-          )
-        : [],
-    [left, right],
-  );
   const leftRelationships = left ? relationshipCount(left) : 0;
   const rightRelationships = right ? relationshipCount(right) : 0;
   const relationshipTotal = left && right
@@ -404,18 +394,6 @@ export function MergePage(): React.ReactElement {
                 </div>
               ) : null}
             </RailPanel>
-            <RailPanel title={t("merge.preview.circles")} count={circles.length} empty={t("merge.preview.none")}>
-              {circles.length > 0 ? (
-                <div className="grid gap-2">
-                  {circles.map((item) => (
-                    <div key={item.key} className="flex min-w-0 items-center justify-between gap-2">
-                      <Chip>{item.value.circle?.name ?? t("merge.preview.none")}</Chip>
-                      <ProvenanceChip provenance={item.provenance} names={names} />
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-            </RailPanel>
             <RailPanel title={t("merge.preview.relationships")} count={relationshipTotal}>
               <MetaGrid rows={[
                 { id: "left", label: left.display_name, value: leftRelationships },
@@ -428,7 +406,6 @@ export function MergePage(): React.ReactElement {
             <CardHeader><CardTitle>{t("merge.summary")}</CardTitle></CardHeader>
             <CardContent className="flex flex-wrap items-center gap-2">
               <Chip>{t("merge.summary.handles", { count: handles.length })}</Chip>
-              <Chip>{t("merge.summary.circles", { count: circles.length })}</Chip>
               <Chip>{t("merge.summary.relationships", { count: relationshipTotal })}</Chip>
             </CardContent>
           </Card>

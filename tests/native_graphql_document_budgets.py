@@ -1,10 +1,8 @@
 """Fixed SQL ceilings for the console app's core reads on the composed model graph.
 
-The documents are the console app's own reads: the inbox's first page of
-conversations, a thread transcript, a person record form, the projects list, the
-current user, and the inbox's selected message with its attachment's connections
-and pinned Related target. Each runs as a platform admin and as a member over the same
-seeded shape. Each read is measured after one warm execution, so process-wide
+The documents are the console app's own reads: a thread transcript, a person record
+form, the projects list and the current user. Each runs as a platform admin and as a
+member over the same seeded shape. Each read is measured after one warm execution, so process-wide
 caches filled by earlier test modules do not move the count.
 """
 
@@ -22,67 +20,6 @@ from angee.graphql.testing.documents import measure_graphql_document
 from angee.messaging.backends import ParsedHandle, ParsedMessage, ParsedPart, ParsedRecipient
 
 T0 = datetime(2026, 10, 1, 9, 0, tzinfo=UTC)
-
-INBOX = """
-query NexusInboxResults(
-  $coverage: InboxCoverageInput
-  $search: InboxSearchInput
-  $options: InboxResultInput
-  $sender: String!
-  $circle: String!
-  $scope: InboxGroupScopeInput
-  $page: Int!
-  $size: Int!
-) {
-  inbox_results(
-    coverage: $coverage
-    search: $search
-    options: $options
-    sender: $sender
-    circle: $circle
-    scope: $scope
-    page: $page
-    size: $size
-  ) {
-    count
-    message_count
-    rows {
-      id latest count part_count message_id
-      part { ...MessagePartFields }
-      file {
-        id filename url size_bytes
-        mime_type { mime_type }
-      }
-      fragment { id text }
-    }
-    messages { ...InboxMessageFields }
-  }
-}
-
-fragment InboxMessageFields on MessageType {
-  id preview title platform direction status sent_at created_at
-  sender { ...MessageSenderFields }
-  thread { id modality title { text } }
-  channel { id display_name }
-}
-
-fragment MessageSenderFields on HandleType {
-  id display_name value party_link_confirmed
-  avatar { id url }
-  party { id display_name display_avatar { id url } }
-  merged_into { id party_link_confirmed party { id display_name display_avatar { id url } } }
-}
-
-fragment MessagePartFields on PartType {
-  id name type position role disposition cid
-  parent_part { id type }
-  fragment { id text }
-  file {
-    id filename title size_bytes url
-    mime_type { mime_type label }
-  }
-}
-"""
 
 TRANSCRIPT = """
 query MessagingThreadTranscript(
@@ -158,7 +95,7 @@ query HomePersonRecord($id: String!) {
     name_prefix given_name additional_name family_name name_suffix nickname
     birthday anniversary notes first_met_note
     created_at updated_at created_by_label updated_by_label
-    handle_count circle_names concrete_kind
+    handle_count concrete_kind
     introduced_by { id display_name }
     avatar { id url }
     display_avatar { id url }
@@ -242,134 +179,14 @@ VIEW_AS_REFS = [
     "projects.Task#delete",
 ]
 
-# The inbox's selected message, the attachment's connections and its pinned Related target.
-
-SENDER = """
-fragment MessageSenderFields on HandleType {
-  id display_name value party_link_confirmed
-  avatar { id url }
-  party { id display_name display_avatar { id url } }
-  merged_into { id party_link_confirmed party { id display_name display_avatar { id url } } }
-}
-"""
-
-PART = """
-fragment MessagePartFields on PartType {
-  id name type position role disposition cid
-  parent_part { id type }
-  fragment { id text }
-  file {
-    id filename content_hash title size_bytes url
-    mime_type { mime_type label }
-  }
-}
-"""
-
-INBOX_MESSAGE = """
-fragment InboxMessageFields on MessageType {
-  id preview title platform direction status sent_at created_at
-  sender { ...MessageSenderFields }
-  thread { id modality title { text } }
-  channel { id display_name }
-}
-"""
-
-READER = """
-fragment MessageReplyFields on MessageType {
-  id preview message_type
-  sender { ...MessageSenderFields }
-  thread { id modality }
-}
-
-fragment MessageReaderFields on MessageType {
-  id platform
-  thread { id modality }
-  channel { id display_name }
-  title preview sent_at created_at starred
-  sender { ...MessageSenderFields }
-  reply_to { ...MessageReplyFields }
-  recipients { id role handle { ...MessageSenderFields } }
-  parts { ...MessagePartFields }
-}
-"""
-
-SELECTED = (
-    """
-query NexusInboxMessage(
-  $id: ID!
-  $coverage: InboxCoverageInput
-  $search: InboxSearchInput
-  $sender: String!
-  $circle: String!
-) {
-  inbox_message(id: $id, coverage: $coverage, search: $search, sender: $sender, circle: $circle) {
-    matches
-    uses { part_id target count }
-    message {
-      ...InboxMessageFields
-      ...MessageReaderFields
-      thread { id conversation_label }
-      received_at external_id
-    }
-  }
-}
-"""
-    + INBOX_MESSAGE
-    + READER
-    + SENDER
-    + PART
-)
-
-CONNECTIONS = (
-    """
-query NexusInboxConnections($target: String!, $text: String!, $oldest: Boolean!, $page: Int!, $size: Int!) {
-  inbox_connections(target: $target, text: $text, oldest: $oldest, page: $page, size: $size) {
-    count
-    message_count
-    rows {
-      id label role provenance confidence message_id
-      part { ...MessagePartFields }
-      handle { ...MessageSenderFields platform }
-      src_id dst_id
-    }
-    messages { ...InboxMessageFields }
-  }
-}
-"""
-    + INBOX_MESSAGE
-    + SENDER
-    + PART
-)
-
-RELATED = (
-    """
-query NexusInboxRelatedTarget($target: String!, $source: String!) {
-  inbox_related_target(target: $target, source: $source) {
-    id kind label count unit
-    source { ...InboxMessageFields }
-    part { ...MessagePartFields }
-    file { id filename content_hash url size_bytes mime_type { mime_type } }
-    fragment { id text }
-  }
-}
-"""
-    + INBOX_MESSAGE
-    + SENDER
-    + PART
-)
-
 # The rows each read returns, so a read that loses its rows cannot pass under its ceiling.
 ROWS = {
-    "inbox": lambda data: len(data["inbox_results"]["messages"]),
     "transcript": lambda data: len(data["thread_message_feed"]["messages"]),
     "person": lambda data: len(data["people_by_pk"]["handles"]) + len(data["people_by_pk"]["addresses"]),
     "projects": lambda data: data["projects_aggregate"]["aggregate"]["count"],
     "identity": lambda data: int(data["current_user"] is not None),
     "view_as_identity": lambda data: len(data["current_user"]["permitted"]) + int(data["real_user"] is not None),
     "view_as_identity_refs": lambda data: len(data["current_user"]["permitted"]) + int(data["real_user"] is not None),
-    "selected": lambda data: len(data["inbox_message"]["message"]["parts"]) + len(data["inbox_message"]["uses"]),
-    "connections": lambda data: len(data["inbox_connections"]["rows"]),
-    "related": lambda data: data["inbox_related_target"]["count"],
 }
 
 # (actor, document): rows, statement ceiling. Measured on the SQLite composed host;
@@ -381,34 +198,25 @@ BUDGETS = {
     # of those arms alone, and a member's statement leaves them out. Since 0.31.5 the request keeps
     # that answer wherever the arms' types read no model column, as on every read here, so each
     # actor pays one witness per distinct arm per request.
-    ("admin", "inbox"): (18, 13),  # 0.31: 15 -> 14 statements (3 witnesses); 0.33.1: 13
     # A loaded parts tree answers each part's parent from its own rows: 31 -> 27.
     ("admin", "transcript"): (3, 27),  # 0.31: 35 -> 32 statements (3 witnesses); 0.33.1: 31
-    ("admin", "person"): (2, 20),  # 0.31: 29 -> 20 statements (2 witnesses)
+    ("admin", "person"): (2, 18),  # 0.31: 29 -> 20 statements (2 witnesses); measured 19; no circle names: 18
     ("admin", "projects"): (6, 10),  # 0.31: 15 -> 10 statements (2 witnesses)
     ("admin", "identity"): (1, 1),
     # The relationship registry, the schema revision, the grant profile, then one point check per ref.
     ("admin", "view_as_identity"): (1, 4),
     ("admin", "view_as_identity_refs"): (6, 8),
-    ("member", "inbox"): (9, 14),  # 0.31: 123 -> 14 statements (3 witnesses); id sets are CTEs
     # The feed reads its messages under ``read_inbox`` and the reply-parent fields read ``read``
     # through the relation guard; 0.31 compiles both graphs inline instead of deciding their sets.
-    ("member", "transcript"): (3, 28),  # 0.31: 250 -> 32 statements (3 witnesses); parts tree: 28
+    ("member", "transcript"): (3, 26),  # 0.31: 250 -> 32 statements (3 witnesses); parts tree: 28; measured 26
     # The PostgreSQL gate below additionally budgets the sum of SELECT allocations.
     # REBAC 0.33.1 decides constant arms inherited through field arrows in a witness statement;
     # the member person read has no own witness, so it pays that one first-read statement.
-    ("member", "person"): (2, 21),
-    ("member", "projects"): (3, 10),
+    ("member", "person"): (2, 17),  # measured 18; no circle names: 17
+    ("member", "projects"): (3, 9),  # measured 9
     ("member", "identity"): (1, 1),
     ("member", "view_as_identity"): (0, 4),
     ("member", "view_as_identity_refs"): (1, 8),
-    # The inbox's selected message, the attachment's connections and its Related target.
-    ("admin", "selected"): (7, 24),  # parts tree: 26 -> 24
-    ("admin", "connections"): (1, 15),  # the target is authorized once and its uses counted once: 17 -> 15
-    ("admin", "related"): (1, 18),
-    ("member", "selected"): (7, 25),  # parts tree: 27 -> 25
-    ("member", "connections"): (1, 16),  # 18 -> 16
-    ("member", "related"): (1, 19),
 }
 
 
@@ -422,13 +230,6 @@ REPEATED = {
     "transcript": 3,
     # Two bypass audit rows, the user read twice and one field-gate probe twice.
     "person": 3,
-    # The sender and the recipients' handles are two relation reads of one model, each
-    # carrying one id, so their texts are equal. Batching to-one reads per target model in
-    # angee/graphql/relations.py is the owner fix that returns this entry, and the
-    # transcript's, to 0.
-    "selected": 1,
-    # The MIME type is read twice.
-    "related": 1,
     # ``permitted`` asks ``rebac.check_new`` once per ref (``angee.iam.roles.subject_permitted``):
     # an admin's yes is one witness statement per ref, and a member's no reads the grant profile
     # again per ref. A batched create-path check in django-zed-rebac is the owner fix.
@@ -439,38 +240,32 @@ REPEATED = {
 
 # The reads whose rows ``seed_rows`` grows, and the two sizes they are compared at: at one row
 # a conversation has no reply parent, so the smaller size is two.
-ROW_DOCUMENTS = ("inbox", "transcript", "person", "projects", "selected", "connections")
+ROW_DOCUMENTS = ("transcript", "person", "projects")
 ROW_SIZES = (2, 6)
 
 
 # SELECT counts follow the shared resolver path, including lazy reference guards
 # and batched use counts. Total planner allocations below are the last PostgreSQL 17
 # measurements, with django-zed-rebac 0.37.0. Person's two audit
-# INSERTs keep its 21-statement document ceiling. PostgreSQL 18 allocates slightly less and
+# INSERTs keep its 17-statement document ceiling. PostgreSQL 18 allocates slightly less and
 # is not the gate's reference.
 #
 # The profile compiles each statement for the grants the member can hold, so every row fell
-# about 40% from its 0.34.1 pin (person 592,189, projects 182,705, selected 1,262,880,
-# connections 711,828 and related 884,229 KiB) and reads one SELECT fewer: the witness the
-# profile replaces, net of the profile's own statement (about 512 KiB, counted since the
-# classifier reads a parenthesised compound statement by its first member). 0.37.0 keeps
-# one planner bound per id set where the profile folds constant arms (a union of bounds is
-# one bound), so person fell from 358,922, projects from 108,209 and selected from 727,499
-# KiB; connections and related allocate the same blocks. The ratchet applies: lower a
-# ceiling when its cost falls; never raise one for a regression.
+# about 40% from its 0.34.1 pin (person 592,189 and projects 182,705 KiB) and reads one
+# SELECT fewer: the witness the profile replaces, net of the profile's own statement (about
+# 512 KiB, counted since the classifier reads a parenthesised compound statement by its first
+# member). 0.37.0 keeps one planner bound per id set where the profile folds constant arms
+# (a union of bounds is one bound), so person fell from 358,922 and projects from 108,209
+# KiB. The ratchet applies: lower a ceiling when its cost falls; never raise one for a
+# regression.
 #
 # A planner memory context grows in blocks of up to 8 MiB (ALLOCSET_DEFAULT_MAXSIZE), so the
 # same plans can allocate one block more on another runner: person read 600,381 KiB on a
 # web-only change against 592,189 KiB on main. The gate admits that one block over a ceiling.
 PLANNER_BLOCK_KIB = 8 * 1024
 PLANNER_BUDGETS = {
-    "person": (16, 327),  # 334,346 KiB
+    "person": (15, 327),  # 334,346 KiB; the circle names read is gone: 16 -> 15 SELECTs
     "projects": (9, 106),  # 107,953 KiB
-    # The member's inbox selection reads plan the merged policy's non-admin id sets, the
-    # largest remaining planner cost.
-    "selected": (22, 695),  # 711,115 KiB
-    "connections": (13, 397),  # 405,618 KiB
-    "related": (17, 493),  # 504,291 KiB
 }
 
 
@@ -585,21 +380,13 @@ class ConsoleDocumentBudgetTests(TransactionTestCase):
                 )
                 project.set_current_milestone(Milestone.objects.create(project=project, name=f"Phase {index}"))
                 TagAssignment.objects.set_for(project, [tag.sqid])
-        with system_context(reason="tests.document_budgets.attachment"):
-            attached = apps.get_model("messaging", "Part").objects.get(message=messages[-3], file__isnull=False)
-        return {
-            "thread": messages[-1].thread.sqid,
-            "person": person.sqid,
-            "message": messages[-3].sqid,
-            "file": attached.file.sqid,
-        }
+        return {"thread": messages[-1].thread.sqid, "person": person.sqid}
 
     def seed_rows(self, actor, key, count):
         """Give ``actor`` reads that return ``count`` rows each; return the read ids.
 
         One conversation of ``count`` chained messages whose first carries ``count``
-        attachments, ``count`` single-message conversations that attach one shared
-        file, a contact with ``count`` addresses and ``count`` projects.
+        attachments, a contact with ``count`` addresses and ``count`` projects.
         """
 
         Message = apps.get_model("messaging", "Message")
@@ -635,24 +422,6 @@ class ConsoleDocumentBudgetTests(TransactionTestCase):
                 ),
             )
             for index in range(count)
-        ] + [
-            ParsedMessage(
-                external_id=f"<{key}-single-{index}@example.test>",
-                platform="email",
-                subject=f"Single {index}",
-                sender=contacts[index % 3],
-                recipients=(own,),
-                sent_at=T0 + timedelta(days=index, hours=1),
-                in_reply_to="",
-                body=ParsedPart(
-                    type="multipart/mixed",
-                    children=(
-                        ParsedPart(text=f"Single message {index}."),
-                        attachment("shared.pdf", f"%PDF-1.4 {key} shared"),
-                    ),
-                ),
-            )
-            for index in range(count)
         ]
         with system_context(reason="tests.document_budgets.rows"):
             vendor = apps.get_model("integrate", "Vendor").objects.create(slug=f"budget-{key}", display_name=key)
@@ -664,7 +433,6 @@ class ConsoleDocumentBudgetTests(TransactionTestCase):
                 display_name=f"{key} mail",
             )
             messages = Message.objects.ingest(parsed, channel=channel)
-            shared = apps.get_model("messaging", "Part").objects.filter(message=messages[count], file__isnull=False)[0]
         with actor_context(actor):
             person = Person.objects.create(display_name=f"Ada {key}", given_name="Ada")
             for index in range(count):
@@ -678,28 +446,10 @@ class ConsoleDocumentBudgetTests(TransactionTestCase):
                 apps.get_model("projects", "Project").objects.create(
                     title=f"{key} project {index}", lead=actor, target_date=date(2027, 1, 1)
                 )
-        return {
-            "thread": messages[0].thread.sqid,
-            "person": person.sqid,
-            "message": messages[0].sqid,
-            "file": shared.file.sqid,
-        }
+        return {"thread": messages[0].thread.sqid, "person": person.sqid}
 
     def documents(self, ids):
         return {
-            "inbox": (
-                INBOX,
-                {
-                    "coverage": None,
-                    "search": None,
-                    "options": {"lens": "conversations", "roles": [], "oldest": False, "timezone": "UTC"},
-                    "sender": "",
-                    "circle": "",
-                    "scope": None,
-                    "page": 1,
-                    "size": 25,
-                },
-            ),
             "transcript": (
                 TRANSCRIPT,
                 {
@@ -717,27 +467,6 @@ class ConsoleDocumentBudgetTests(TransactionTestCase):
             "identity": (IDENTITY, {"refs": []}),
             "view_as_identity": (VIEW_AS_IDENTITY, {"refs": VIEW_AS_REF}),
             "view_as_identity_refs": (VIEW_AS_IDENTITY, {"refs": VIEW_AS_REFS}),
-            "selected": (
-                SELECTED,
-                {
-                    "id": ids["message"],
-                    "coverage": None,
-                    "search": None,
-                    "sender": "",
-                    "circle": "",
-                },
-            ),
-            "connections": (
-                CONNECTIONS,
-                {
-                    "target": f"file:{ids['file']}",
-                    "text": "",
-                    "oldest": False,
-                    "page": 1,
-                    "size": 25,
-                },
-            ),
-            "related": (RELATED, {"target": f"file:{ids['file']}", "source": ids["message"]}),
         }
 
     def test_console_reads_stay_within_their_fixed_ceilings(self):
@@ -790,7 +519,7 @@ class ConsoleDocumentBudgetTests(TransactionTestCase):
                 )
 
     def test_member_reads_planner_memory(self):
-        """Budget every SELECT planned by the member's person, projects and inbox selection documents."""
+        """Budget every SELECT planned by the member's person and projects documents."""
 
         self.assertTrue(supports_planner_memory(), "EXPLAIN MEMORY requires PostgreSQL 17 or later")
         self.seed(self.admin, "admin")

@@ -33,6 +33,7 @@ from angee.agents.models import TurnStatus
 from angee.agents.runners import TurnStopped
 from angee.agents.testing import drivers
 from angee.agents.testing.drivers import runner as runner  # noqa: F401
+from angee.agents.testing.drivers import wait_until
 from angee.base import transactions
 from angee.base.testing.queries import statement_body
 from angee.graphql import publishing
@@ -42,6 +43,13 @@ pytestmark = pytest.mark.django_db(transaction=True)
 AgentTurn = apps.get_model("agents", "AgentTurn")
 AgentSession = apps.get_model("agents", "AgentSession")
 LOGGER = "angee.agents.lease"
+
+
+@pytest.mark.parametrize("capture_tasks", [None])  # Let session.post reach Celery's router.
+def test_turn_routes_to_agents(session, settings, routed_tasks):
+    settings.ANGEE_AGENT_QUEUE = "agents"
+    session.post("Routed")
+    assert ("agents.run_session", "agents") in routed_tasks
 
 
 @pytest.fixture
@@ -57,13 +65,6 @@ def renew(*claims):
 
 def deadline(claim):
     return AgentTurn._base_manager.values_list("deadline_at", flat=True).get(pk=claim.turn_id)
-
-
-def wait_until(check, timeout=1.5):
-    end = monotonic() + timeout
-    while not check():
-        assert monotonic() < end, "Timed out waiting for a keeper transition"
-        sleep(0.01)
 
 
 @pytest.mark.parametrize("governed", [False, True])
@@ -170,24 +171,247 @@ def test_renewal_requires_the_lease_scope(claim, django_assert_num_queries):
         AgentTurn.renew_claims([claim])
 
 
-def database_clock(start, monkeypatch):
-    ticks = {"db": 0}
-
-    def now(expression, compiler, connection):
-        return compiler.compile(Value(start + timedelta(seconds=ticks["db"])))
-
-    monkeypatch.setattr(Now, f"as_{connection.vendor}", now)
+def execution_clock(start, monkeypatch, *, local=0):
+    """Step database time independently of the task and keeper's monotonic clock."""
+    ticks = drivers.database_clock(start, monkeypatch)
+    ticks["local"] = local
+    for owner in (sessions, lease_keeper):
+        monkeypatch.setattr(owner, "monotonic", lambda: ticks["local"])
     return ticks
 
 
 @pytest.fixture
 def clock(claim, monkeypatch):
-    """Step database time independently of the task and keeper's monotonic clock."""
-    ticks = database_clock(claim.turn.started_at, monkeypatch)
-    ticks["local"] = 0
-    for owner in (sessions, lease_keeper):
-        monkeypatch.setattr(owner, "monotonic", lambda: ticks["local"])
-    return ticks
+    return execution_clock(claim.turn.started_at, monkeypatch)
+
+
+def serve_until(keeper, clock, end):
+    """Advance to each requested wakeup, including work due exactly at end."""
+
+    def wait(delay):
+        assert delay > 0
+        when = clock["local"] + delay
+        if when > end:
+            keeper.close()
+        else:
+            clock.update(local=when, db=when)
+
+    with system_context(reason=models.LEASE_REASON), patch.object(keeper.doorbell, "wait", wait):
+        keeper._serve()
+
+
+def test_stop_poll_interrupts_a_silent_runner(session, claim, clock):
+    keeper = lease_keeper.TurnKeeper()
+    sink = sessions.TurnExecution(claim, started=0)
+    entered = Event()
+
+    async def silent():
+        async with sink.runner(30) as work, work:
+            entered.set()
+            await asyncio.Future()
+
+    with drivers.registered(keeper, sink), ThreadPoolExecutor(1) as pool:
+        task = pool.submit(asyncio.run, silent())
+        try:
+            assert entered.wait(2)
+            session.cancel_turn(claim.turn)
+            serve_until(keeper, clock, 1)
+            assert clock["local"] == 1
+            with pytest.raises(TurnStopped, match="stop"):
+                task.result(timeout=2)
+        finally:
+            sink.interrupt("shutdown")
+
+
+def test_stop_poll_is_one_turn_select(session, claim, django_assert_num_queries):
+    with django_assert_num_queries(0), pytest.raises(PermissionDenied):
+        AgentTurn.stop_requests([claim])
+    session.cancel_turn(claim.turn)
+    before = deadline(claim)
+    with system_context(reason=models.LEASE_REASON):
+        with transaction.atomic(), django_assert_num_queries(0), pytest.raises(RuntimeError, match="autocommit"):
+            AgentTurn.stop_requests([claim])
+        with CaptureQueriesContext(connection) as queries:
+            assert AgentTurn.stop_requests([claim, replace(claim, turn_id=-1)]) == {claim.key}
+    (read,) = [statement_body(q["sql"]) for q in queries if AgentTurn._meta.db_table in q["sql"]]
+    assert read.startswith("SELECT") and " FOR " not in read and '"updates"' not in read
+    assert not any(statement_body(q["sql"]).startswith("UPDATE") for q in queries)
+    if connection.vendor == "sqlite":
+        assert [statement_body(q["sql"]) for q in queries] == [read]
+    assert deadline(claim) == before
+
+
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="PostgreSQL transaction-local timeouts")
+def test_stop_poll_timeout_is_transaction_local(claim):
+    with system_context(reason=models.LEASE_REASON), CaptureQueriesContext(connection) as queries:
+        assert AgentTurn.stop_requests([claim]) == set()
+    begin, idle, limit, read, commit = [q["sql"] for q in queries]
+    assert begin == "BEGIN" and commit == "COMMIT"
+    assert "idle_in_transaction_session_timeout" in idle and "2000" in idle
+    assert "statement_timeout" in limit and "500" in limit
+    assert all("set_config" in sql and "true" in sql.lower() for sql in (idle, limit))
+    assert AgentTurn._meta.db_table in read
+
+
+def test_stop_poll_ignores_a_superseded_attempt(session, claim):
+    with system_context(reason=models.LEASE_REASON):
+        assert AgentTurn.stop_requests([claim]) == set()
+    session.cancel_turn(claim.turn)
+    stale = [replace(claim, attempt=claim.attempt + 1), replace(claim, token=uuid4())]
+    with system_context(reason=models.LEASE_REASON):
+        assert AgentTurn.stop_requests(stale) == set()
+
+
+def spend_poll_timeout(clock):
+    when = clock["local"] + models.TURN_STOP_POLL_TIMEOUT.total_seconds()
+    clock.update(local=when, db=when)
+
+
+def test_due_renewal_runs_before_a_due_poll(claim, clock):
+    keeper = lease_keeper.TurnKeeper()
+    events = []
+    original = AgentTurn.renew_claims
+
+    def renew_batch(claims):
+        events.append(("renew", clock["local"]))
+        return original(claims)
+
+    def poll(claims):
+        events.append(("poll", clock["local"]))
+        spend_poll_timeout(clock)
+        return set()
+
+    with (
+        drivers.registered(keeper, sessions.TurnExecution(claim, started=0)),
+        patch.object(AgentTurn, "renew_claims", renew_batch),
+        patch.object(AgentTurn, "stop_requests", poll),
+    ):
+        serve_until(keeper, clock, 5)
+    assert events == [("poll", n) for n in range(1, 5)] + [("renew", 5)]
+
+
+@pytest.mark.parametrize("renew_at", [2.25, 2.5, 2.75])
+def test_poll_is_skipped_inside_the_renewal_budget(claim, clock, renew_at):
+    keeper = lease_keeper.TurnKeeper(renew=renew_at)
+    polls = []
+
+    def poll(claims):
+        polls.append(clock["local"])
+        spend_poll_timeout(clock)
+        return set()
+
+    with (
+        drivers.registered(keeper, sessions.TurnExecution(claim, started=0)),
+        patch.object(AgentTurn, "stop_requests", poll),
+    ):
+        serve_until(keeper, clock, renew_at)
+    assert polls == [1]
+    assert deadline(claim) == claim.turn.started_at + models.TURN_LEASE + timedelta(seconds=renew_at)
+
+
+def test_wake_and_busy_retry_still_renew(claim, clock):
+    keeper = lease_keeper.TurnKeeper(busy_retry=0.25)
+    times = []
+
+    def renew_batch(claims):
+        times.append(clock["local"])
+        if len(times) == 1:
+            return {claim.key: (models.Renewal.BUSY, None)}
+        return {}
+
+    def poll(claims):
+        keeper.wake()
+        spend_poll_timeout(clock)
+        return set()
+
+    with (
+        drivers.registered(keeper, sessions.TurnExecution(claim, started=0)),
+        patch.object(AgentTurn, "renew_claims", renew_batch),
+        patch.object(AgentTurn, "stop_requests", poll),
+    ):
+        serve_until(keeper, clock, 1.75)
+    assert times == [1.5, 1.75]
+
+
+def test_stop_poll_only_interrupts_the_sampled_registration(claim, clock):
+    keeper = lease_keeper.TurnKeeper()
+    sampled = sessions.TurnExecution(claim, started=0)
+    replacement = sessions.TurnExecution(claim, started=0)
+
+    def poll(claims):
+        keeper.unregister(sampled)
+        keeper.register(replacement)
+        return {claim.key}
+
+    keeper.register(sampled)
+    with patch.object(AgentTurn, "stop_requests", poll), patch.object(sampled, "interrupt") as interrupt:
+        serve_until(keeper, clock, 1)
+        interrupt.assert_called_once_with("stop")
+        replacement.require_live()
+    keeper.unregister(replacement)
+
+
+def test_interrupt_failure_is_isolated_per_execution(claim, clock, caplog):
+    keeper = lease_keeper.TurnKeeper()
+    seen = []
+
+    class Observed(sessions.TurnExecution):
+        def interrupt(self, reason):
+            seen.append((self.claim.key, reason, keeper.lock.locked()))
+            if self is first:
+                raise RuntimeError("Broken runner")
+            super().interrupt(reason)
+
+    first = Observed(claim, started=0)
+    second = Observed(replace(claim, turn_id=-1), started=0)
+
+    def poll(claims):
+        assert not keeper.lock.locked()
+        return {item.key for item in claims}
+
+    with (
+        drivers.registered(keeper, first),
+        drivers.registered(keeper, second),
+        patch.object(AgentTurn, "stop_requests", poll),
+    ):
+        serve_until(keeper, clock, 1)
+        with pytest.raises(TurnStopped, match="stop"):
+            second.require_live()
+    assert seen == [(claim.key, "stop", False), (second.claim.key, "stop", False)]
+    assert "Broken runner" in caplog.text
+
+
+def test_stop_poll_failure_leaves_renewal_running(claim, clock, caplog):
+    keeper = lease_keeper.TurnKeeper()
+    error = OperationalError("Stop read failed")
+    error.__cause__ = errors.ConnectionFailure()
+    original = connection.connection
+    with (
+        drivers.registered(keeper, sessions.TurnExecution(claim, started=0)),
+        patch.object(AgentTurn, "stop_requests", side_effect=error),
+    ):
+        serve_until(keeper, clock, 5)
+    assert "Stop read failed" in caplog.text
+    assert connection.connection is not original
+    assert deadline(claim) == claim.turn.started_at + models.TURN_LEASE + timedelta(seconds=5)
+
+
+def test_stop_poll_failure_logs_once_then_summarizes_until_recovery(claim, clock, caplog):
+    keeper = lease_keeper.TurnKeeper()
+
+    def poll(claims):
+        if clock["local"] == 12:
+            return set()
+        raise OperationalError("Unavailable")
+
+    with (
+        drivers.registered(keeper, sessions.TurnExecution(claim, started=0)),
+        patch.object(AgentTurn, "stop_requests", poll),
+    ):
+        serve_until(keeper, clock, 14)
+    records = [r for r in caplog.records if r.name == LOGGER]
+    assert [bool(r.exc_info) for r in records] == [True, False, False, True]
+    assert [r.poll_failures for r in records if not r.exc_info] == [5, 9]
 
 
 def test_clock_step_after_update_cannot_outlive_the_sweep(claim, clock):
@@ -268,7 +492,7 @@ def test_settlement_retry_cannot_publish_after_keeper_confirms_expiry(session, r
     def expire_during_backoff(delay):
         (sink,) = sessions.keeper.executions.values()
         frozen = sink.finish(wait=0)
-        ticks = database_clock(sink.claim.turn.started_at, monkeypatch)
+        ticks = drivers.database_clock(sink.claim.turn.started_at, monkeypatch)
         ticks["db"] = 60.1
         assert drivers.lease_round(sessions.keeper).lost == 1
         assert sink.finish(wait=0) is frozen and frozen.stopped is None
@@ -400,15 +624,25 @@ def test_validation_narrowing_keeps_creation_and_extension_rules(session, claim)
     assert seen == [claim.turn_id]
 
 
-@pytest.mark.parametrize("duration", [0.7, pytest.param(5, marks=pytest.mark.slow)])
-def test_renewal_extends_across_several_lease_periods(session, runner, duration):
+@pytest.mark.parametrize("rounds", [1, 7])
+def test_renewal_extends_across_several_lease_periods(session, runner, monkeypatch, rounds):
     turn = session.post("Quiet")
-    runner.during_turn = lambda *args: sleep(duration)
-    with drivers.short_turn_lease(1.5), drivers.live_keeper():
-        sessions.run_next_turn(session.pk)
+    started = monotonic()
+    ticks = execution_clock(timezone.now(), monkeypatch, local=started)
+    step = models.TURN_LEASE / 2
+
+    def renew_during_turn(active, running, emit):
+        for index in range(1, rounds + 1):
+            elapsed = (step * index).total_seconds()
+            ticks.update(db=elapsed, local=started + elapsed)
+            emit.require_live()
+            assert drivers.lease_round(sessions.keeper).renewed == 1
+
+    runner.during_turn = renew_during_turn
+    sessions.run_next_turn(session.pk)
     turn.refresh_from_db()
     assert turn.status == TurnStatus.COMPLETED
-    assert turn.deadline_at - turn.started_at > timedelta(seconds=duration + 1)
+    assert turn.deadline_at - turn.started_at == step * rounds + models.TURN_LEASE
 
 
 def test_liveness_reports_both_facts(claim, caplog):
@@ -602,7 +836,9 @@ def test_registration_failure_then_success(session, runner):
         first.refresh_from_db()
         assert first.status == TurnStatus.FAILED and not keeper.executions
         assert first.error == protocol.TURN_RUNTIME_FAILURE_MESSAGE
-        runner.during_turn = lambda *args: sleep(0.35)
+        runner.during_turn = lambda active, running, emit: wait_until(
+            lambda: deadline(emit.claim) > running.deadline_at
+        )
         sessions.run_next_turn(session.pk)
     second.refresh_from_db()
     assert second.status == TurnStatus.COMPLETED
@@ -640,14 +876,17 @@ def test_unregister_runs_on_every_exit_after_register(session, runner, mode):
 @pytest.mark.parametrize(
     "pool,method,delay", [("threads", "fork", 10), ("prefork", "fork", 10), ("prefork", "spawn", 0)]
 )
-def test_warm_shutdown_keeps_renewing(session, pool, method, delay, tmp_path):
+def test_warm_shutdown_keeps_renewing(session, pool, method, delay, tmp_path, monkeypatch):
+    monkeypatch.setenv("ANGEE_AGENT_QUEUE", "agents")
     turn = session.post("Drain")
     module = f"""
-import os, signal, time
+import os, signal
+from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 from celery import shared_task
 from celery.signals import worker_ready
+from django.conf import settings
 from angee.agents import sessions
 from angee.agents.testing import drivers
 from angee.jobs.drain import on_shutdown_requested
@@ -657,11 +896,16 @@ on_shutdown_requested(marker.touch, dispatch_uid="test.warm")
 
 def during_turn(active, running, emit):
     os.kill(int(os.environ["PROBE_PARENT"]), signal.SIGTERM)
-    until = time.monotonic() + 2
-    while not marker.exists():
-        assert time.monotonic() < until
-        time.sleep(0.01)
-    time.sleep(0.9)
+    drivers.wait_until(marker.exists)
+    running.refresh_from_db(fields=["deadline_at"])
+    target = running.deadline_at + timedelta(seconds=0.6)
+
+    def renewed():
+        running.refresh_from_db(fields=["deadline_at"])
+        return running.deadline_at > target
+
+    drivers.wait_until(renewed)
+    Path("renewed").touch()
     emit.require_live()
 
 @shared_task
@@ -669,21 +913,22 @@ def trial():
     sessions.keeper.renew = 0.1
     runner = drivers.FakeRunner()
     runner.during_turn = during_turn
-    with drivers.short_turn_lease(1.6), patch.object(drivers.PydanticAIRuntime, "session_runner", return_value=runner):
+    with patch.object(drivers.PydanticAIRuntime, "session_runner", return_value=runner):
         sessions.run_next_turn({session.pk})
 
 @worker_ready.connect
 def ready(**kwargs):
-    trial.delay()
+    trial.apply_async(queue=settings.ANGEE_AGENT_QUEUE)
 """
-    output = run_worker(tmp_path, module, pool=pool, method=method, delay=delay)
+    output = run_worker(tmp_path, module, pool=pool, method=method, delay=delay, queues=["agents"])
     assert (tmp_path / "warm").exists() and "WorkerLostError" not in output, output
+    assert (tmp_path / "renewed").exists(), output
     turn.refresh_from_db()
     if delay:
         assert turn.status == TurnStatus.COMPLETED, output
     else:
         assert (turn.status, turn.error) == (TurnStatus.FAILED, protocol.TURN_SHUTDOWN_MESSAGE), output
-    assert turn.deadline_at - turn.started_at > timedelta(seconds=2.2)
+    assert turn.deadline_at - turn.started_at > models.TURN_LEASE + timedelta(seconds=0.6)
 
 
 def test_drain_interrupts_outside_lock_and_renews_through_settlement(claim):
@@ -981,19 +1226,22 @@ def test_dead_keeper_is_restarted_by_the_next_register(claim):
                 second.require_live()
 
 
-def test_previously_renewing_worker_disappears(session):
-    session.post("Disappear")
-    with drivers.short_turn_lease(1.3), drivers.live_keeper() as keeper:
-        sink = sessions.TurnExecution(drivers.claim(session), started=monotonic())
-        with drivers.registered(keeper, sink):
-            wait_until(lambda: deadline(sink.claim) > sink.claim.turn.deadline_at)
-            drivers.kill_keeper(keeper)
-            sleep(1.32)
-            with pytest.raises(TurnStopped, match="horizon"):
-                sink.require_live()
-            assert drivers.sweep()["expired"] == 1
-    sink.claim.turn.refresh_from_db()
-    assert sink.claim.turn.status == TurnStatus.FAILED
+def test_previously_renewing_worker_disappears(claim, clock):
+    sink = sessions.TurnExecution(claim, started=0)
+    with drivers.live_keeper() as keeper, drivers.registered(keeper, sink):
+        clock.update(db=5, local=5)
+        keeper.wake()
+        wait_until(lambda: deadline(claim) > claim.turn.deadline_at)
+        drivers.kill_keeper(keeper)
+        clock.update(db=60, local=60)
+        sink.require_live()
+        assert drivers.sweep()["expired"] == 0
+        clock.update(db=65, local=65)
+        with pytest.raises(TurnStopped, match="horizon"):
+            sink.require_live()
+        assert drivers.sweep()["expired"] == 1
+    claim.turn.refresh_from_db()
+    assert claim.turn.status == TurnStatus.FAILED
 
 
 def test_failed_batch_and_callback_do_not_block_other_claims(claim):

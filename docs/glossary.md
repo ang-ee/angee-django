@@ -201,6 +201,8 @@ application is a **SyncFailure**, not a statement status. Statements are retaine
 by default; only a subject whose owner admits its own hard deletion may **purge**
 them (`purge_statements`), with its own withdrawn claims on other records, and only
 while it holds no live claim and no other source's statement names or cites it.
+The same owner may first let people's evidence citations of it **recite** the
+record that replaces it (`recite_citations`); only the evidence pointer moves.
 
 **SyncFailure** — one failed inbound application or refused write-back, retained
 on its `RecordLink` (or on the `SyncStream` when no link exists) with kind, code,
@@ -215,10 +217,12 @@ one pauses its child, and one that stops observing retires it (a terminal
 `RETIRED` generation). Distinct from a composition container (a contributed UI
 slot).
 
-**Rule / Seed** — provenance's persisted non-user principals: `Rule` (one row per
-registered rule or matcher, kind RULE, created by the owning resource
-declaration) and `Seed` (one row per seed load, kind SEED). They assert the
-statements no person or integration made.
+**Rule / Seed / Extractor** — provenance's persisted non-user principals: `Rule`
+(one row per registered rule or matcher, kind RULE, created by the owning resource
+declaration), `Seed` (one row per seed load, kind SEED) and `Extractor` (one row
+per automated reader and what it reads for, kind EXTRACTION, its statements
+unverified, its row keeping the reader's run state: `watermark` and
+`basis_hash`). They assert the statements no person or integration made.
 
 **User (row)** — the database-layer principal record. Not synonymous with "a
 human" or "a login": `kind` distinguishes `person` from `service`, and only
@@ -324,8 +328,9 @@ count names a group, not an edge model: several groups may list one record edge.
 
 **Merge** — folding one or more *merged records* into a *survivor* of the same
 model (`MergeableMixin.merge`, the shared `merge_records` verb). Each
-*reference* to a merged record, meaning a foreign key or a record edge pointing
-at it, follows its merge policy: move to the survivor, keep pointing at the
+*reference* to a merged record, meaning a foreign key, a record edge or, for a
+principal, a declared subject-reference column pointing at it, follows its merge
+policy: move to the survivor, keep pointing at the
 merged record, or block the merge. The merged record is then retired
 (`retire_merged`): kept as a redirect to the survivor (`merged_into`, trashed on
 a trash owner) when the model, its trash owner or the references naming it
@@ -403,6 +408,14 @@ messages, outside every record's chatter, read under `read`
 (`ThreadQuerySet.inbox`, `MessageQuerySet.inbox`); `MessageInbox` owns its
 search, groups and pages. Distinct from the decisions **Inbox**. See
 [the inbox owner](../src/angee/messaging/inbox.py).
+
+**Conversation kind** — the inbox's name for a thread's shape: `mail`,
+`direct`, `group` and `updates` each name a `Thread.modality`
+(`Thread.CONVERSATION_KINDS`), and `other` is every other shape and a message
+without a thread. No kinds reads every conversation but status feeds
+(`ThreadQuerySet.of_conversation_kinds`, `MessageQuerySet.of_conversation_kinds`).
+Distinct from `Thread.kind`, which tells **Chatter** from a conversation. See
+[the thread queryset](../src/angee/messaging/managers.py).
 
 **Parent (access)** — the one record whose access a row follows. Generic links
 use `parent`; typed policy links use `parent` or, on tree types, the container's
@@ -516,11 +529,13 @@ alternatives and a nullable verdict. The asker consumes the answer.
 
 **Kind** — the question content key used for its presentation.
 
-**Proposal** — alternatives with labels, per-record actions and continuation
-outcomes; `multiple` permits several choices.
+**Proposal** — alternatives with labels, per-record actions, offered items and
+continuation outcomes; `multiple` permits several choices. An alternative's offered
+items are records or typed items its answerer selects a subset of.
 
-**Verdict** — chosen alternative keys, answerer and answer time. No verdict means
-open; an empty verdict means the asking owner withdrew the question.
+**Verdict** — chosen alternative keys, the selected offered item keys, answerer
+and answer time. No verdict means open; an empty verdict means the asking owner
+withdrew the question.
 
 **Attention** — a readable record has at least one open decision, whoever may
 answer. It is derived and pays no query cost when a list does not request it.
@@ -649,12 +664,11 @@ gives (`Handle.normalize_email_domain`), stored as `Organization.domain_key`
 beside the domain as typed; `Organization.domain_filter` finds an organization
 by any spelling of its domain through it. Several organizations may share one.
 
-**Circle** — one user's private, Dunbar-sized organizing tree. It never gates
-visibility.
-
 **Space** — a shared, governed roster (`spaces.Group`, `spaces/group`). Its
-roster roles participate in access control. It is distinct from an IAM group,
-which is a set of authorization principals.
+roster roles participate in access control: a roster row is suggested,
+confirmed or dismissed (`Membership.status`), and only a confirmed row grants
+its role. It is distinct from an IAM group, which is a set of authorization
+principals.
 
 **Relationship** — the single typed Party-to-Party factual edge, including
 employment as one relationship kind rather than a separate identity model.
@@ -675,10 +689,6 @@ supersession through the existing reference dispatcher.
 survivorship after refusing later touches. Created subjects use trash where
 available; their statements withdraw rather than disappear. A **document** is
 the deterministic changeset/history export consumed by a future archive sink.
-
-**Tie** — a derived Party-to-Party interaction edge. **Cadence** is the human,
-per-user stay-in-touch intent; recomputable interaction evidence and personal
-intent remain separate facts.
 
 **posts** — the public-post and engagement overlay on `messaging`. A Feed is a
 Channel child, so posts use the same channel-scoped message identity and access.

@@ -836,6 +836,51 @@ def test_next_sync_at_requires_poll_enabled(mount_env: SimpleNamespace) -> None:
     assert mount._next_sync_at(now=now) == now + timedelta(seconds=37)
 
 
+@pytest.mark.parametrize("paused", [False, True])
+def test_worker_drain_resumes_a_requested_mount_until_stalled_while_paused(
+    mount_env: SimpleNamespace,
+    queued_mounts: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    paused: bool,
+) -> None:
+    root = mount_env.tmp_path / "shutdown"
+    root.mkdir()
+    for name in ("a.txt", "b.txt"):
+        _write(root / name, name.encode(), mtime_ns=BASE_MTIME_NS)
+    mount = _connect(mount_env, root, mode=MountMode.REFERENCE, name="Shutdown")
+    with system_context(reason="test mount request"):
+        if paused:
+            mount.pause()
+        assert mount.mark_sync_queued(now=timezone.now())
+    entries = LocalFolderMountBackend.iter_entries
+
+    def drain_after_first(backend):
+        for entry in entries(backend):
+            yield entry
+            monkeypatch.setattr("angee.jobs.drain.draining", lambda: True)
+
+    monkeypatch.setattr(LocalFolderMountBackend, "iter_entries", drain_after_first)
+    assert _run_sync(mount) == 1
+    assert mount.sync_progress["message"] == "Sync interrupted by worker shutdown"
+    assert mount.next_sync_at == mount.last_sync_completed_at
+    with system_context(reason="test mount continuation"), transaction.atomic():
+        now = timezone.now()
+        assert Mount.objects.select_for_update().get(pk=mount.pk).admit_due_sync(now=now) == now
+    assert _run_sync(mount) == 0
+    assert mount.sync_budget_exhausted and mount.sync_progress["message"] == "Sync interrupted by worker shutdown"
+    assert mount.sync_stage == mount.SyncStage.COMPLETED and not mount.sync_error
+    assert mount.runtime_status == IntegrationRuntimeStatus.OK
+    if paused:
+        assert mount.next_sync_at is None
+        assert "continuation" not in mount.sync_progress
+        assert mount.mark_sync_queued(now=timezone.now())
+    else:
+        assert mount.next_sync_at == mount.last_sync_completed_at
+    monkeypatch.undo()
+    assert _run_sync(mount) == 1
+    assert mount.next_sync_at is None
+
+
 def test_a_continuation_that_gets_no_further_fails_instead_of_repeating(
     mount_env: SimpleNamespace,
     queued_mounts: list[Any],

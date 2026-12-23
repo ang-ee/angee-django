@@ -70,6 +70,7 @@ export const enIntegrateMessages: Record<string, string> = {
   "streams.cursor.empty": "—",
   "lifecycle.pause": "Pause",
   "lifecycle.resume": "Resume",
+  "lifecycle.reconnect": "Reconnect",
   "lifecycle.disconnect": "Disconnect",
   "lifecycle.disconnectConfirm.title": "Disconnect this integration?",
   "lifecycle.disconnectConfirm.body":

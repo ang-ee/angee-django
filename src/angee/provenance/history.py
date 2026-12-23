@@ -23,7 +23,7 @@ from simple_history.models import HistoricalRecords
 from simple_history.signals import pre_create_historical_record
 from simple_history.utils import get_change_reason_from_object, get_history_manager_for_model
 
-from angee.base.fields.implementation import ImplClassField
+from angee.base.fields.held import HeldValueMixin
 from angee.provenance.bases import ChangesetHistory as ChangesetHistory
 from angee.provenance.context import changeset, changeset_model_label, current_changeset, record_captures, write_group
 from angee.provenance.querysets import HistoryQuerySet, model_history
@@ -495,7 +495,9 @@ class ModelHistory(HistoricalRecords):
     def copy_fields(self, model: type[models.Model]) -> dict[str, models.Field]:
         """Copy MTI identity as a regular historical relation, not an inheritance link.
 
-        An implementation key's copy records the key its row saved, refusing none.
+        A held-value column's copy records the value its row saved, refusing none
+        (``HeldValueMixin.checks_writes``): a retired implementation key, the label
+        of a model no longer installed.
         """
 
         fields = super().copy_fields(model)
@@ -503,8 +505,8 @@ class ModelHistory(HistoricalRecords):
             # simple-history shallow-copies scalar fields. A manager may already
             # have resolved their live-table columns before this history clone.
             field.__dict__.pop("cached_col", None)
-            if isinstance(field, ImplClassField):
-                field.refuses_unknown_keys = False
+            if isinstance(field, HeldValueMixin):
+                field.checks_writes = False
             source = model._meta.get_field(name)
             if not isinstance(source, models.ForeignKey):
                 continue

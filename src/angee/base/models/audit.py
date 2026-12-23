@@ -12,7 +12,7 @@ from rebac.managers import TrackedQuerySet
 
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.permissions import actor_user_id, instance_actor
-from angee.base.querysets import AngeeQuerySetMixin, ClosedUpdateQuerySet, by_key
+from angee.base.querysets import AngeeQuerySetMixin, by_key, owner_write
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
 
@@ -26,9 +26,7 @@ class RetainedReferenceQuerySet(AngeeQuerySetMixin[_ModelT], TrackedQuerySet[_Mo
         with system_context(reason="delete.retain"):
             owner = type(self.model._base_manager.get_queryset())
             rows = owner(model=self.model, query=self.query.chain(), using=self.db, hints=self._hints)
-            if isinstance(rows, ClosedUpdateQuerySet):
-                return rows.owner_update(**kwargs)
-            return rows.update(**kwargs)
+            return owner_write(rows, **kwargs)
 
 
 def retained_set_null(collector: Any, field: Any, sub_objs: Iterable[models.Model], using: str) -> None:

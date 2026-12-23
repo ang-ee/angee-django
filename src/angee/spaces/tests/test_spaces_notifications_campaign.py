@@ -87,7 +87,7 @@ def test_roster_holder_projection_has_a_constant_query_count(roster, spaces_cons
     with system_context(reason="fixtures.load"):
         for index in range(20):
             party = Party.objects.create(display_name=f"Roster guest {index}")
-            Membership.objects.create(group=roster.group, party=party, role="member", is_confirmed=True)
+            Membership.objects.create(group=roster.group, party=party, role="member", status="confirmed")
     query = '''query($group: String!, $limit: Int!) {
         space_memberships(where: {group: {_eq: $group}}, limit: $limit) { id viewer_is_holder }
     }'''
@@ -158,7 +158,7 @@ def test_audience_has_one_audited_read_at_two_sizes_and_keeps_external_parties(r
             while len(expected) < size:
                 party = Party.objects.create(display_name=f"External member {len(expected)}")
                 Membership.objects.create(
-                    group=roster.group, party=party, is_confirmed=True, role="member",
+                    group=roster.group, party=party, status="confirmed", role="member",
                     notification_policy="email", subtype_keys=["comment"],
                 )
                 expected[party.pk] = (NotificationPolicy.EMAIL, ("comment",))
@@ -175,7 +175,7 @@ def test_queue_inherits_parent_audience_and_roster_changes_never_create_follower
     with system_context(reason="fixtures.load"):
         queue = Queue.objects.create(name="Queue", provision_stages=False)
         row = Membership.objects.create(
-            group=queue, party=roster.people["member"], role="member", is_confirmed=True,
+            group=queue, party=roster.people["member"], role="member", status="confirmed",
             notification_policy="muted",
         )
     assert queue._meta.get_field("owner").model is type(roster.group)

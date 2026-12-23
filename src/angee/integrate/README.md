@@ -14,12 +14,32 @@ domain adapters own protocol parsing and ingest policy.
 | Adapter contract and bounded execution | [BridgeImpl](impl.py) and [stream driver](streams.py) |
 | Operator actions and inspection | [Console schema](schema.py), [Streams views](web/src/IntegrationStreams.tsx) and [Integration permissions](permissions.zed) |
 
-Manual requests and scheduled polls share `Bridge.mark_sync_queued` admission.
-A live sync lock or retained workflow run keeps its progress and declines a new
-task; a declined scheduled poll still claims its interval
-(`Bridge.admit_due_sync`). A stale syncing marker without either owner remains
-recoverable. Callers use `Bridge.request_sync`'s result to report whether they
-queued work.
+Manual requests and scheduled polls share locked admission on `Bridge`.
+A live sync lock or retained workflow run keeps ownership. After 300 seconds
+without an update the [scheduler](scheduler.py) resends a queued occurrence
+with the same token and workflow request key. The first delivery to start
+consumes it. An abandoned `SYNCING` attempt with no lock or run owner gets
+an interruption marker and a new token without claiming another interval.
+The scheduler skips rows that want a live session. The live reconciler
+owns their recovery: a transient failure of such a row's sync leaves its
+runtime health to the live session's runner (`Bridge.record_live_session_failure`).
+
+On [worker drain](../jobs/README.md#graceful-stop), a stream sync commits its
+current page and cursor. It records unfinished work as a shutdown interruption
+and stays healthy. Like a timeout, this sets `budget_exhausted` and makes the
+sync eligible at the next tick. A paused connection continues only an explicitly
+requested sync. The first interruption gives it one continuation. Further
+continuations require a change in durable stream position, including cursor
+or reconciliation state. Repeating a count or refreshing a timestamp cannot
+keep the chain alive. A stalled connected bridge falls back to its ordinary
+schedule. A paused bridge never starts an interval.
+
+Mounts measure progress by files placed or distance scanned. A stalled scan
+at the time limit fails. A worker shutdown can interrupt even a stalled scan
+safely. A connected mount can resume it, while a paused mount needs another
+request if it made no progress.
+
+`Bridge.request_sync` returns whether it queued work.
 `Integration.request_sync` requests every bridge capability of one integration
 and counts the syncs it queued.
 
@@ -229,7 +249,8 @@ userinfo cannot; token material is never among them. Presets seed both through
 `defaults`, like the other registration fields.
 Product presets and registrations belong to their capability addons; a vendor
 whose one client serves several capabilities has its own addon
-([`integrate_google`](../integrate_google/__init__.py)).
+([`integrate_google`](../integrate_google/__init__.py),
+[`integrate_microsoft`](../integrate_microsoft/__init__.py)).
 
 One client serves every consumer of a provider: a capability declares its client,
 its scopes and the credentials it admits once (`OAuthConnectIntent` in
@@ -339,6 +360,31 @@ metadata discovery resolves OAuth endpoints independently of connection
 discovery. Host
 settings are applied through `oauth_clients` after resources load.
 `Credential.is_reconnect_required` uses status, failed refresh or mint, and expiry.
+A refresh refusal `is_transient_failure` does not admit is recorded as
+`last_refresh_status="failed"`; an active credential still retries at its next
+refresh, so fixing a deployment-side refusal (`invalid_client`) heals every grant.
+A refusal of the grant itself (`OAuthFlowError.refuses_grant`, an expired or
+revoked `invalid_grant`) also marks the credential `EXPIRED`: it is exchanged and
+logged once, and `Integration.credential_inactive` keeps every sync that needs it
+out (`Bridge._queue_sync`, `mark_sync_started`): a scheduled interval advances
+without a run, an error or a log line, a lost queue claim is settled, and a
+requested sync is refused with "Reconnect this account before syncing." New
+consent (`upsert_for_user`) reactivates the credential and the next interval
+syncs. A transient refusal is retried on the next use.
+A credential that `is_reconnect_required` is never chosen as it is: the connect
+picker lists it refused (`Integration.credential_blockers`) and attaching it is
+refused (`Integration.admit_credential`), after the capability's own refusal and
+otherwise in its kind's words (`CredentialKindHandler.reconnect_refusal`: an
+OAuth account is connected again, a key is entered again). Reconnecting such a grant asks the provider for consent
+up front (`connect_integration_target`, `start_account_connect`), and a
+reconnect over an inactive grant carries nothing forward from it, so a provider
+that remembers the earlier consent and issues no refresh token restarts the
+connect asking for consent (`ConsentRequired`). An account connect also asks for
+the scopes the integrations served by the user's grants at that client need
+(`CredentialManager.scopes_to_renew`), never requiring them of another account.
+A `scope_not_granted` refusal names what is missing by
+`OAuthClient.scope_label`, the provider preset's `scope_labels`, and every
+account-link refusal is logged once by its code at `complete_external_account_link`.
 A `static_token` is stored without the whitespace a paste brings around it and
 otherwise as entered, since not every one becomes a header (a calendar feed
 subscription keeps its feed address as one). Where it becomes a bearer header,
@@ -584,8 +630,8 @@ the type.
 Failures after sending retain an uncertain transport outcome. A hint implies transience unless explicitly declared
 otherwise. Aggregate failures retain a partition's horizon even when another
 partition has a permanent refusal. `BridgeSyncError` retains stream
-and partition identity and is transient when all failed partitions are transient,
-using their longest hint. Bridge schedules at the later of its normal interval
+and partition identity and is transient when `is_transient_failure` holds for
+every failed partition's cause, using their longest hint. Bridge schedules at the later of its normal interval
 and that hint, while paused rows stay unscheduled.
 
 Concrete types compose `IntegrationOAuthMixin` (included in `BridgeTypeMixin`)
@@ -598,9 +644,13 @@ projected. Live sessions require completed discovery in addition to healthy
 runtime status.
 `ConnectOAuthButton` accepts optional vendor-owned labels. Its optional `row`
 path consumes `CONNECT_RECORD_FIELDS`; existing callers may keep their own
-selection and supply `start({redirectUri, next})` without a row. A vendor addon
-whose saved record connects through an OAuth registration contributes
-`connectIntegrationAction()` at its own model's `#actions`.
+selection and supply `start({redirectUri, next})` without a row. integrate
+contributes the record's Connect verb (`INTEGRATION_CONNECT_ACTION_ID`) at the
+`integrate.Integration#actions` parent, so every subtype's record page offers
+it, read "Reconnect" once its grant needs new consent; the server's
+`can_connect` decides whether it shows, and the consent re-attaches the same
+record when it names the bound account. Resume reads "Reconnect" on a
+disconnected record that still holds a healthy grant.
 
 Integration capabilities use native Hasura resources with
 `IntegrationWriteBackend`. Its creation factory prepares implementation defaults

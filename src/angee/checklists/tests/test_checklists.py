@@ -60,7 +60,12 @@ from angee.checklists.managers import (
     checklist_status,
 )
 from angee.checklists.models import ChecklistMixin
-from angee.checklists.schema import ChecklistNode, ChecklistResultChangeGate, resource_filters
+from angee.checklists.schema import (
+    ChecklistDeclaredItemType,
+    ChecklistNode,
+    ChecklistResultChangeGate,
+    resource_filters,
+)
 from angee.checklists.signals import checklist_completed
 from angee.checklists.timeline import KIND, ChecklistResultKind
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
@@ -219,6 +224,37 @@ def test_declaration_problems_name_malformed_duplicate_and_misplaced_codes() -> 
         "code 'Bad-Code' of item 'one' is not a lowercase identifier",
         "code 'shared' is declared more than once for item 'one'",
         "code 'own' is declared more than once for item 'one'",
+    ]
+
+
+def test_items_and_codes_carry_their_words_and_words_leave_the_digest_alone() -> None:
+    base = Checklist(
+        categories=(ChecklistCategory("money", "Money"),),
+        items=(ChecklistItem("one", "One", category="money", description="Compares the total."),
+               ChecklistItem("two", "Two")),
+    )
+    worded = base.extend(codes={None: {"not_set_up": "No rule is set."}, "one": {"over": "Above the total."}})
+    extended = worded.extend(codes={"one": ("late",), "two": {"over": "Above the second total."}})
+    assert extended.item_codes("one") == ("not_set_up", "over", "late")
+    assert [extended.code_meaning("one", code) for code in extended.item_codes("one")] == [
+        "No rule is set.", "Above the total.", "",
+    ]
+    # An item's own meaning wins over every item's; another item's meaning stays its own.
+    assert extended.code_meaning("two", "over") == "Above the second total."
+    assert extended.code_meaning("two", "not_set_up") == "No rule is set."
+    assert extended.problems() == []
+    assert extended.digest == base.digest == replace(base, items=(
+        ChecklistItem("one", "One", category="money"), ChecklistItem("two", "Two"),
+    )).digest
+    assert Checklist(items=(ChecklistItem("one", "One"),)).extend(codes={"one": {"blank": " "}}).problems() == [
+        "code 'blank' of item 'one' has an empty meaning",
+    ]
+    projected = ChecklistDeclaredItemType.declared(extended)
+    assert [(item.key, item.category_label, item.description) for item in projected] == [
+        ("one", "Money", "Compares the total."), ("two", None, ""),
+    ]
+    assert [(code.code, code.meaning) for code in projected[1].codes] == [
+        ("not_set_up", "No rule is set."), ("over", "Above the second total."),
     ]
 
 

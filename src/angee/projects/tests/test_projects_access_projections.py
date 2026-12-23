@@ -138,7 +138,7 @@ def test_project_bindings_require_share_and_do_not_lend_access(project_case, sta
     with system_context(reason="fixtures.load"):
         team = Group.objects.create(name="Project team", owner=owner)
         Membership.objects.create(
-            group=team, party=Person.objects.for_user(writer), role="moderator", is_confirmed=True
+            group=team, party=Person.objects.for_user(writer), role="moderator", status="confirmed"
         )
         project.team = team
         project.save(update_fields=("team",))

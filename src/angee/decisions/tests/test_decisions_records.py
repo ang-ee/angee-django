@@ -89,7 +89,7 @@ def test_many_to_many_proposals_replace_or_clear_after_the_scalar_save(many_to_m
     links = Mock()
     links.with_actor.return_value.all.return_value = [SimpleNamespace(record_public_id=line.public_id, record=line)]
     decision = SimpleNamespace(is_open=False, verdict=["apply"], proposal=proposal.model_dump(mode="json"),
-                               verdict_values=values, records=links)
+                               verdict_values=values, verdict_items=None, records=links)
     ctx = Mock()
 
     def relation_changed(sender, instance, action, **kwargs):
@@ -105,6 +105,19 @@ def test_many_to_many_proposals_replace_or_clear_after_the_scalar_save(many_to_m
     assert line.label == "After"
     assert set(linked_tags(line)) == (set() if clear else set(tags[1:]))
     ctx.record.assert_called_once_with(line, operation="changed")
+
+
+def test_a_many_to_many_choose_left_out_of_an_answer_takes_its_initial_value(many_to_many):
+    _actor, line, tags = many_to_many
+    offered = [tags[1].public_id]
+    proposal = DecisionProposal(alternatives=[{
+        "key": "apply", "label": "Apply", "outcome": "done", "actions": {line.public_id: {"fields": {
+            "label": {"choose": {}}, "tags": {"choose": {"initial": offered}},
+        }}},
+    }])
+    values = {line.public_id: {"label": "After"}}
+    selected = proposal.choose(["apply"], values=values, record_models={line.public_id: DocumentLine})
+    assert DecisionProposal.answered(selected, values) == {line.public_id: {"tags": offered, "label": "After"}}
 
 
 @pytest.mark.parametrize("value", [None, "tag_single", [1], ["tag_one", None], {"id": "tag_one"}])
@@ -164,7 +177,7 @@ def test_many_to_many_is_not_written_when_scalar_full_clean_fails(many_to_many):
     links = Mock()
     links.with_actor.return_value.all.return_value = [SimpleNamespace(record_public_id=line.public_id, record=line)]
     decision = SimpleNamespace(is_open=False, verdict=["apply"], proposal=proposal.model_dump(mode="json"),
-                               verdict_values={}, records=links)
+                               verdict_values={}, verdict_items=None, records=links)
     ctx = Mock()
     with pytest.raises(ValidationError, match="label"):
         apply_proposals(decision, actor=actor, ctx=ctx)

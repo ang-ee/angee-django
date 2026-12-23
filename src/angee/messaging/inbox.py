@@ -31,7 +31,8 @@ class InboxCoverage(BaseModel):
     """Independent dimensions intersect; values within a dimension unite.
 
     Empty kinds mean conversations (excluding status feeds). ``updates`` opts
-    into one-way statuses, alone or alongside explicit conversation kinds.
+    into one-way statuses, alone or alongside explicit conversation kinds
+    (``MessageQuerySet.of_conversation_kinds``).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -141,7 +142,6 @@ class InboxSelection:
     label: str
     party: Any | None = None
     handle: Any | None = None
-    circle: Any | None = None
 
 
 class MessageInbox:
@@ -217,18 +217,9 @@ class MessageInbox:
         if coverage.accounts:
             accounts = self.collection("integrate", "Integration")
             rows = rows.filter(channel_id__in=Subquery(accounts.filter(sqid__in=coverage.accounts).values("pk")))
-        if coverage.kinds:
-            allowed = {"mail": "email_thread", "direct": "direct", "group": "group", "updates": "status"}
-            if any(kind not in {*allowed, "other"} for kind in coverage.kinds):
-                raise ValueError("Unknown conversation kind.")
-            predicate = Q(thread__modality__in=[allowed[kind] for kind in coverage.kinds if kind in allowed])
-            if "other" in coverage.kinds:
-                predicate |= Q(thread__isnull=True) | ~Q(thread__modality__in=list(allowed.values()))
-            rows = rows.filter(predicate)
-        else:
-            # A normal conversation view excludes one-way status feeds. Explicit
-            # update coverage uses the same actor/source/date scope in both panes.
-            rows = rows.exclude(thread__modality="status")
+        # No kinds is a normal conversation view, without one-way status feeds.
+        # Explicit update coverage uses the same actor/source/date scope in both panes.
+        rows = rows.of_conversation_kinds(coverage.kinds)
         if coverage.after is not None:
             rows = rows.filter(_order_at__gte=coverage.after)
         if coverage.before is not None:
@@ -250,21 +241,19 @@ class MessageInbox:
         ids = handles.model._base_manager.redirect_groups(Subquery(handles.survivor_ids())).values("pk")
         # Membership is built from the authorized corpus, then intersects the
         # caller's scope once: reusing rows inside each arm recursively duplicates
-        # its earlier sender/circle predicates when an exact-handle filter is added.
+        # its earlier sender predicates when an exact-handle filter is added.
         return rows.filter(pk__in=MessageQuerySet.ids_involving_handles(
             ids, messages=self.messages, recipients=self.recipients,
         ))
 
-    def selection(self, *, sender: str = "", circle: str = "") -> InboxSelection | None:
-        """Resolve selection labels and commands through the authorized record owner."""
+    def selection(self, *, sender: str = "") -> InboxSelection | None:
+        """Resolve selection labels and commands through the authorized record owner.
 
-        if sender and circle:
-            raise ValueError("Choose one sender or one circle.")
-        if circle:
-            selected = self.collection("parties", "Circle").from_public_id(circle)
-            if selected is None:
-                raise ValueError("Circle unavailable.")
-            return InboxSelection(id=f"circle:{selected.public_id}", label=selected.name, circle=selected)
+        Each refusal is Django's ``BadRequest``, a client error whose message
+        reaches the client (``classify_error``): an unknown sender kind, or a
+        record that is missing or unreadable, which read alike.
+        """
+
         if not sender:
             return None
         kind, _, public_id = sender.partition(":")
@@ -277,23 +266,25 @@ class MessageInbox:
             if handle is not None:
                 return InboxSelection(id=sender, label=handle._sender_name, handle=handle)
         else:
-            raise ValueError("Unknown sender selection.")
-        raise ValueError("Sender unavailable.")
+            raise BadRequest("Unknown sender selection.")
+        raise BadRequest("Sender unavailable.")
 
-    def scoped(self, rows: Any, *, sender: str = "", circle: str = "") -> Any:
-        """Restrict messages to an independently readable navigator selection."""
+    def scoped(self, rows: Any, *, sender: str = "") -> Any:
+        """Restrict messages to an independently readable navigator selection.
 
-        selected = self.selection(sender=sender, circle=circle)
+        A handle selects its own messages; a party selects those of its readable
+        confirmed handles (``MessageQuerySet.ids_involving_parties``).
+        """
+
+        selected = self.selection(sender=sender)
         if selected is None:
             return rows
-        if selected.party is not None:
-            handles = self.handles.filter(party=selected.party, party_link_confirmed=True)
-        elif selected.handle is not None:
-            handles = self.handles.filter(pk=selected.handle.pk)
-        else:
-            members = self.parties.in_circle(selected.circle, confirmed_only=True)
-            handles = self.handles.filter(party_id__in=Subquery(members.values("pk")), party_link_confirmed=True)
-        return self.involving_handles(rows, handles)
+        if selected.handle is not None:
+            return self.involving_handles(rows, self.handles.filter(pk=selected.handle.pk))
+        # Membership is read in the authorized corpus, as ``involving_handles`` reads it.
+        return rows.filter(pk__in=MessageQuerySet.ids_involving_parties(
+            [selected.party], handles=self.handles, messages=self.messages, recipients=self.recipients,
+        ))
 
     def matching(self, rows: Any, search: InboxSearch) -> Any:
         """Search readable part uses with native Postgres full text and filename matching."""
@@ -373,10 +364,10 @@ class MessageInbox:
             kinds.add("reply")
         return sorted(kinds)
 
-    def results(self, coverage: InboxCoverage, search: InboxSearch, *, sender: str = "", circle: str = "") -> Any:
+    def results(self, coverage: InboxCoverage, search: InboxSearch, *, sender: str = "") -> Any:
         """The one intersection used by conversation rows, counts and selection status."""
 
-        scoped = self.scoped(self.coverage(coverage), sender=sender, circle=circle)
+        scoped = self.scoped(self.coverage(coverage), sender=sender)
         return self.matching(scoped, search).canonical()
 
     def page_messages(self, ids: Any) -> Any:

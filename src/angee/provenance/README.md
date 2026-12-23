@@ -28,12 +28,58 @@ APIs; the independently usable native capture boundary is `context`, `history`
 and `querysets`. IAM principal participation comes from the optional
 [`UserSource` donor](contrib/iam/models.py), keeping IAM independent of provenance.
 
+Statements no person and no integration makes are signed by provenance's own
+principals, each a [`StatementPrincipal`](models.py) keyed by a unique `key`: a
+`Rule` per registered rule or matcher, a `Seed` per seed load, and an `Extractor`
+per automated reader and what it reads for, such as a model or parser that files
+or fills records. An extractor's statements are extractions: unverified until a
+person or a rule states them, read "Read automatically, not confirmed", and ranked
+where each aspect's precedence places extraction, apart from rules. A source keeps
+one stable key per thing it reads for and obtains its extractor with
+`Extractor.objects.get_or_create(key=...)` inside its named system work; a rerun's
+`withdraw_unsupported(extractor, supported, aspect=...)` then withdraws only that
+key's earlier statements.
+
+An extractor's row keeps its reader's run state, so an incremental reader resumes
+where its last pass left off. `watermark` is the instant the reader has read up
+to, `None` before any pass: the next pass reads what changed after it.
+`basis_hash` is the digest of what that pass ran under, such as the prompt or the
+list it chose from; a reader whose current basis differs knows the watermark was
+read under another. A pass locks the row, states and withdraws, and writes both
+fields in that transaction, so a pass that rolls back leaves the state as it was:
+
+```python
+with transaction.atomic(), system_context(reason="<reader>.run"):
+    extractor, _ = Extractor.objects.select_for_update().get_or_create(key=key)
+    resume = extractor.watermark if extractor.basis_hash == basis else None
+    ...  # read what changed after `resume`, then set and withdraw statements
+    extractor.watermark, extractor.basis_hash = read_up_to, basis
+    extractor.save(update_fields=("watermark", "basis_hash", "updated_at"))
+```
+
+`updated_at` is the row's own save time and never progress. The state is the
+latest pass's only; provenance keeps no history of passes, and the changesets
+of a pass's writes already attribute what it stated.
+
 `subject.withdraw_statements(actor=actor)` requires `manage` on the subject.
 It withdraws each current source through the native
 transition and survivorship owner, including sources whose write access was
 revoked. Values, authorship, evidence and historical versions remain retained
 and their references still protect deletion. MTI statement tables participate
 once. A pair has no independent management permission and refuses a reset.
+
+A record merge moves the merged record's statements to its survivor through
+the statement tables' merge contract (`StatementManager.merge`). Where one source
+holds a stance under the same key on both records, one stays current and
+supersedes the other, which keeps its values and history. A stance the source
+has not withdrawn stays current over one it withdrew, whichever record survives:
+a person's deny on one record outlasts their withdrawn confirmation on the
+other. Between two stances of one standing the trust ordering keeps the better.
+Each subject the statements moved to is then resolved over every aspect.
+The same contract re-keys a merged principal's stances: `asserted_by` is a
+declared subject-reference column (`merge_subject_fields`), so merging one
+person's second account into the account they keep makes its stances the kept
+account's, and a stance both accounts held on one fact keeps one current.
 
 Statements are retained: no delete removes a statement row, and a subject that
 carries statements cannot be deleted. The one exception is a subject whose own
@@ -43,10 +89,31 @@ refuses by default and is asked under the subject's lock in the caller's context
 every MTI table and its own withdrawn, unapplied claims on other records
 (`asserted_claims()`), so nothing is left citing it. It records each deletion in
 the statement history and leaves the caller to delete the subject in the same
-transaction. The actor needs `delete` on the subject. A claim the subject still
+transaction. An explicit actor needs `delete` on the subject. With no actor, the
+caller's audited system scope must carry a reason the subject's model lists in
+`system_write_reasons`: a record-reference edge's `teardown_for_target` purges
+its statement-bearing rows that way, since a target's deletion carries no actor and
+never waits on its edges. A claim the subject still
 holds on another record (`holds_live_claims()`), or a statement of another source
 that names the subject in a column, pairs it or cites it as evidence
-(`cited_by_statements()`), refuses the purge, so the subject stays.
+(`cited_by_statements()`), refuses the purge, so the subject stays. An owner
+whose rows are never anyone's evidence sets `statement_citable = False`: stating or
+reciting evidence that names such a row is refused, so its purge skips the scan of
+every statement table's evidence.
+
+A person's statement citing such a subject may follow the record that replaces
+it, the same thing recorded again. The subject's owner admits it by overriding
+`statement_recite_blocker(to)`, which refuses by default and is asked under the
+subject's lock in the caller's context. `subject.recite_citations(to, actor=actor,
+reason=reason)` then points each person's evidence citation of the subject
+(`recitable_citations()`) at `to`, with the same pointer, or drops it where the
+statement already cites `to`. Only the evidence changes: values, source, status
+and time stay, and each change is recorded in the statement history under its
+own changeset with `reason`. The actor needs `delete` on the subject and `read`
+on `to`. Statements of another kind of source keep citing the subject, so
+`cited_by_statements()` stays true and its purge refuses;
+`cited_by_statements(besides_recitable=True)` tells whether anything but people's
+citations would.
 
 A person's save of a statement subject asserts the aspects whose fields it
 changed, as normal-rank rows. A caller applying a person's deliberate choice

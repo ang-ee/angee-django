@@ -10,7 +10,10 @@ verdict with who stopped it; no verdict is the sole open-state rule.
 Requests declare `kind`, saved `records`, `proposal`, and optional `assignees`,
 `requester`, `context`, `due_at` and `remind_after`. Assignees default to `()` and requester to `None`. Ordinary admission preserves native ownership. Workflow admission passes
 `ownerless=True`: a run actor receives no implicit owner or answer authority.
-Replacing an ownerless question preserves that choice.
+Replacing an ownerless question preserves that choice. An account merge hands the
+merged account's questions to the account kept (`Decision.merge_contract`), which then
+answers those still open; the requester, the answerer and the audit stamps stay as
+receipts on the merged account.
 When supplied, assignees must be active and at least one must be permitted to
 answer. Answers use the closed `write` permission. The interim policy derives
 question access from its owner, assignees, requester, explicit grants and platform
@@ -122,6 +125,55 @@ a method with required parameters (a strict `cancel(reason)`) is a valid call
 when the proposal names them and refused when it does not. `delete` is
 never permitted. JSON null values are retained.
 
+A `choose` field may name the `initial` value its answerer starts from
+(`{"choose": {"initial": "Proposed name"}}`); the card offers it, an answer that
+leaves the field out takes it, and `verdict_values` keeps the value as answered. An alternative may also describe records it would
+create, in `creates`, each under a key of the asker's choosing, keyed apart from
+the concerned records, with the `model` it creates and its fields set or left to
+the answerer:
+
+```json
+{"key": "create", "label": "Create the area", "outcome": "accepted",
+ "creates": {"concept": {"model": "nexus.concept", "fields": {
+   "label": {"choose": {"initial": "Proposed name"}},
+   "parent": {"choose": {"initial": null, "filter": {"facet_type": {"_eq": "area"}}}}}}}}
+```
+
+Its fields are those the model's resource lets a create write, and a field whose
+write is gated per record is refused. The answer's values for it are keyed by its
+key (`decide(..., values={"concept": {...}})`) and validated as the answerer would
+write them. Decisions creates nothing: the asker reads them through
+`RecordActions.resolve(actions.new_record(), context={"actor": ...},
+values=verdict_values[key])` and creates the record through its own owner.
+Each is a `RecordCreate`: a concrete `model`, its fields, and no method call.
+Workflows' generic `apply_proposals` refuses an alternative that creates records,
+and a configured `ask_decision` step refuses one when its definition loads.
+
+An alternative may offer `items` and ask its answerer which of them to select, any
+subset, none or all included. Each is an [`OfferedItem`](contracts.py): a record
+(`record`, a `DecisionRecordReference`), or a typed item the asker names (`type`, in
+the asker's own vocabulary, which decisions never reads, and `label`), with `evidence`
+naming the records a typed item is drawn from or relates:
+
+```json
+{"key": "apply", "label": "Apply the selected parts", "outcome": "applied", "items": [
+  {"key": "part", "record": {"model": "knowledge.Vault", "id": "<public id>"}},
+  {"key": "new", "type": "tag", "label": "A new tag: Quarterly review",
+   "evidence": [{"model": "messaging.Thread", "id": "<public id>"}]}
+]}
+```
+
+A record item without a `label` reads as its record. Item keys are unique within
+their alternative, and a key is an identity, never a description: every reader of the
+question may see it. Asking admits every record an item names as it admits the
+context's references, so the asker and every participant must read it. A reader is
+shown an item only when they read every record it names: `decision.proposal_for(reader)`,
+which the GraphQL `proposal` field returns, shows any other item as `{"key": <key>}`
+alone, and one naming a model the deployment no longer has so to every reader. A list
+reads every row's proposal in one batch (`Decision.proposals_prefetch`). An
+alternative without items stores no `items` key, so a proposal asked before items
+existed compares unchanged.
+
 A declared method says what its caller needs through a guard beside it:
 
 ```python
@@ -154,6 +206,16 @@ verdict in authored order, increments the optimistic revision and emits
 Non-workflow askers apply there, so refusal rolls the verdict back. Workflow
 subscribers schedule their wake after commit and apply when the step resumes. The Python revision is optional; the card's
 GraphQL mutation requires its observed revision. Invalid choices write nothing.
+`decide(..., items={"<alternative key>": ["<item key>", ...]})` answers each chosen
+alternative that offers items with the keys selected from it, none included, and no
+other alternative; a malformed selection is refused under `chosen`. The answerer must
+read every record a selected item names, or the answer is refused with
+`ReferenceAdmissionDenied`: an item they may not read cannot be selected. The verdict
+keeps the selection in authored order as `verdict_items`, null when no chosen
+alternative offers items, while the question is open and once it is withdrawn.
+`DecisionProposal.choose(verdict, values=verdict_values, items=verdict_items)` returns
+each chosen alternative offering only the items selected from it, so whoever applies
+the answer reads the selected records as their items' `record` references.
 An answer may be given for a represented record of any model, such as a party who
 answered by phone: `decide(..., on_behalf_of=EvidenceReference.of(record),
 evidence=(EvidenceReference.of(file),), note="...")`. The references name a model, a
@@ -251,3 +313,24 @@ The [web fragment](web/README.md) exports `DecisionCard`,
 changes, select radio buttons or checkboxes, and display the chosen verdict and
 answer attribution after closure. The `decisions#origin` seam is supplied by
 askers.
+
+## Kinds
+
+A question's `kind` is its asker's key for what it asks. How a kind reads on the
+card, in the inbox and on the timeline (`Decision.kind_label` and
+`kind_description`) is declared by the addon that asks it, in its autoconfig:
+
+```python
+SETTINGS = {
+    "ANGEE_DECISIONS_KINDS:append": {
+        "<kind>": {"label": "Short title", "description": "What the question asks, in one sentence."},
+    },
+}
+```
+
+A key is the kind exactly as the asker asks it. The value is a
+[`DecisionKind`](contracts.py), checked at start-up (`decisions.E005`). A kind
+nobody declares, such as one a workflow definition configures, reads as its key in
+words and has no description. Use `:append`, as for
+`ANGEE_DECISIONS_MESSAGING_AUDIENCES`: a second addon's plain mapping is ignored once
+one is set.

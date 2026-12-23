@@ -198,6 +198,90 @@ test("a closed card resolves the persisted chosen relation's value label", async
   expect(screen.getByText(/^Chose:/).textContent).toBe("Chose: Another contact: Visible contact");
 });
 
+/** A typed item, an item the reader may not read (its key alone, as the server shows it) and a record item. */
+const itemsDecision = (overrides: Parameters<typeof decisionFixture>[0] = {}) => decisionFixture({ proposal: { alternatives: [
+  { key: "apply", label: "Apply the parts", outcome: "applied", items: [
+    { key: "review", type: "new_tag", label: "Quarterly review", record: null, evidence: [] },
+    { key: "private" },
+    { key: "kickoff", type: "note", label: "", record: { model: "notes.Note", id: "nte_9", label: "Kickoff notes" }, evidence: [] },
+  ] },
+  { key: "reject", label: "Reject", outcome: "rejected" },
+] }, ...overrides });
+const itemsGroup = () => screen.getByRole("group", { name: "Apply the parts: select the items" });
+
+test("a chosen alternative's offered items are a multi-select whose hidden item cannot be selected", async () => {
+  decide.mockResolvedValue({ decide: { ok: true, message: "" } });
+  const decision = itemsDecision();
+  render(<Provider><DecisionCard decision={decision} /></Provider>);
+  expect(screen.queryByRole("group", { name: "Apply the parts: select the items" })).toBeNull();
+  expect(screen.getByText("3 items to select from")).toBeTruthy();
+  fireEvent.click(screen.getByRole("radio", { name: /^Apply the parts/ }));
+  const group = itemsGroup();
+  const box = (name: string) => within(group).getByRole("checkbox", { name });
+  const hidden = box("An item you cannot see");
+  expect(hidden.getAttribute("aria-disabled")).toBe("true");
+  expect(document.getElementById(hidden.getAttribute("aria-describedby")!.split(" ").at(-1)!)?.textContent)
+    .toBe("You cannot read this item, so you cannot select it.");
+  fireEvent.click(hidden);
+  expect(hidden.getAttribute("aria-checked")).toBe("false");
+  // Select all takes every item the reader reads, and leaving one out makes it partial.
+  fireEvent.click(box("Select all"));
+  expect(["Quarterly review", "Kickoff notes"].map((name) => box(name).getAttribute("aria-checked"))).toEqual(["true", "true"]);
+  expect(hidden.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(box("Quarterly review"));
+  expect(box("Select all").getAttribute("aria-checked")).toBe("mixed");
+  fireEvent.click(box("Quarterly review"));
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  await waitFor(() => expect(decide).toHaveBeenCalledExactlyOnceWith({ id: decision.id, revision: decision.revision,
+    chosen: ["apply"], values: {}, items: { apply: ["review", "kickoff"] } }));
+});
+
+test("an empty selection is an answer", async () => {
+  decide.mockResolvedValue({ decide: { ok: true, message: "" } });
+  const decision = itemsDecision();
+  render(<Provider><DecisionCard decision={decision} /></Provider>);
+  fireEvent.click(screen.getByRole("radio", { name: /^Apply the parts/ }));
+  fireEvent.click(within(itemsGroup()).getByRole("checkbox", { name: "Kickoff notes" }));
+  fireEvent.click(within(itemsGroup()).getByRole("checkbox", { name: "Kickoff notes" }));
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  await waitFor(() => expect(decide).toHaveBeenCalledExactlyOnceWith({ id: decision.id, revision: decision.revision,
+    chosen: ["apply"], values: {}, items: { apply: [] } }));
+});
+
+test("an alternative without items sends no selection", async () => {
+  decide.mockResolvedValue({ decide: { ok: true, message: "" } });
+  const decision = itemsDecision();
+  render(<Provider><DecisionCard decision={decision} /></Provider>);
+  fireEvent.click(screen.getByRole("radio", { name: /^Reject/ }));
+  expect(screen.queryByRole("group", { name: "Apply the parts: select the items" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  await waitFor(() => expect(decide).toHaveBeenCalledOnce());
+  expect(decide.mock.calls[0]?.[0]).toStrictEqual({ id: decision.id, revision: decision.revision, chosen: ["reject"], values: {} });
+});
+
+test("a new revision clears the selected items", () => {
+  const decision = itemsDecision();
+  const view = render(<Provider><DecisionCard decision={decision} /></Provider>);
+  fireEvent.click(screen.getByRole("radio", { name: /^Apply the parts/ }));
+  fireEvent.click(within(itemsGroup()).getByRole("checkbox", { name: "Quarterly review" }));
+  view.rerender(<Provider><DecisionCard decision={{ ...decision, revision: 4 }} /></Provider>);
+  fireEvent.click(screen.getByRole("radio", { name: /^Apply the parts/ }));
+  expect(within(itemsGroup()).getByRole("checkbox", { name: "Quarterly review" }).getAttribute("aria-checked")).toBe("false");
+});
+
+test("an answered question names how many items were selected, and its page marks each one", () => {
+  const decision = itemsDecision({ is_open: false, permissions: [], verdict: ["apply"], verdict_label: "Apply the parts",
+    verdict_items: { apply: ["kickoff"] }, answered_at: "2026-12-20T10:00:00Z", answered_by: { display_name: "Reviewer" } });
+  const view = render(<Provider><DecisionCard decision={decision} /></Provider>);
+  expect(screen.getByText(/^Chose:/).textContent).toBe("Chose: Apply the parts: 1 item selected");
+  view.rerender(<Provider><DecisionCard decision={decision} detail /></Provider>);
+  const decided = screen.getByRole("list", { name: "Items, the selected ones marked" });
+  expect(within(decided).getAllByRole("listitem").map((item) => [
+    within(item).getByRole("img").getAttribute("aria-label"), item.textContent,
+  ])).toEqual([["Not selected", "Quarterly review"], ["Not selected", "An item you cannot see"], ["Selected", "Kickoff notes"]]);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
 test("multiple placements of a question have distinct checkbox ids", () => {
   const decision = decisionFixture({ proposal: { multiple: true, alternatives: [{ key: "accept", label: "Accept", outcome: "done" }] } });
   render(<Provider><DecisionCard decision={decision} /><DecisionCard decision={decision} /></Provider>);
@@ -260,7 +344,7 @@ test.each([{ detail: false, is_open: true }, { detail: true, is_open: false }])(
 test("a decision the reader cannot read renders as hidden, with no choices or records", () => {
   // The identity stub a redacting reference resolves to: its id, and null for every other field.
   const stub = decisionFixture({
-    kind: null, kind_label: null, revision: null, created_at: null, is_open: null, permissions: null, context: null,
+    kind: null, kind_label: null, kind_description: null, revision: null, created_at: null, is_open: null, permissions: null, context: null,
     proposal: null, verdict: null, verdict_values: null, verdict_label: null, answered_at: null, records: null,
     requester: null, assignees: null, answered_by: null,
   });
@@ -269,4 +353,43 @@ test("a decision the reader cannot read renders as hidden, with no choices or re
   expect(container.querySelector(`[data-decision="${stub.id}"]`)).toBeTruthy();
   expect(screen.queryByRole("radiogroup")).toBeNull();
   expect(screen.queryByRole("button")).toBeNull();
+});
+
+const createDecision = () => decisionFixture({ kind_description: "Name the note before it is made.", proposal: { alternatives: [
+  { key: "create", label: "Create a note", outcome: "created", creates: { note: { model: "notes.Note", fields: {
+    title: { choose: { initial: "Proposed title" } }, contact: { choose: { initial: null, filter: where } }, enabled: { set: true },
+  } } } },
+  { key: "reject", label: "Reject", outcome: "rejected" },
+] } });
+
+test("a record to create starts from its initial values, which the answer sends, edited or not", async () => {
+  decide.mockResolvedValue({ decide: { ok: true, message: "" } });
+  render(<ChooseHarness initial={createDecision()} />);
+  expect(screen.getByText("Name the note before it is made.")).toBeTruthy();
+  expect(screen.getByText("Proposed title")).toBeTruthy();
+  expect(screen.getByText(/^New /).textContent).toBe("New Note");
+  fireEvent.click(screen.getByRole("radio", { name: /^Create a note/ }));
+  const title = screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement;
+  expect(title.value).toBe("Proposed title");
+  expect(confirmDisabled()).toBe(false);
+  fireEvent.change(title, { target: { value: "Edited title" } });
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  await waitFor(() => expect(decide).toHaveBeenCalledExactlyOnceWith({ id: "dcn_review", revision: 3, chosen: ["create"],
+    values: { note: { title: "Edited title", contact: null } } }));
+});
+
+test("a new revision starts a record to create from its initial values again", () => {
+  render(<ChooseHarness initial={createDecision()} />);
+  fireEvent.click(screen.getByRole("radio", { name: /^Create a note/ }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Edited title" } });
+  fireEvent.click(screen.getByRole("button", { name: "Revise" }));
+  expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: /^Create a note/ }));
+  expect((screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe("Proposed title");
+});
+
+test("a closed card names the values its answer gave the record it created", () => {
+  render(<ChooseHarness initial={{ ...createDecision(), is_open: false, verdict: ["create"], verdict_label: "Create a note",
+    verdict_values: { note: { title: "Edited title", contact: null } } }} />);
+  expect(screen.getByText(/^Chose:/).textContent).toContain("Create a note: Edited title");
 });

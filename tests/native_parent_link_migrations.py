@@ -31,7 +31,10 @@ pytest_plugins = ["angee.provenance.testing.fixtures"]
 LABELS = ("checklists", "extraction", "messaging", "portfolio", "posts", "projects", "storage", "tags")
 # Indexes the live models gained after the frozen baseline. A host's own makemigrations authors
 # them; no upgrade template carries them, so the upgraded state takes them before the drift check.
-POST_BASELINE_INDEXES = (("messaging", "message", "ix_message_admission_subject"),)
+POST_BASELINE_INDEXES = (
+    ("messaging", "message", "ix_message_admission_subject"),
+    ("messaging", "part", "messaging_part_header_idx"),
+)
 
 
 def post_baseline_indexes():

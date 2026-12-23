@@ -12,10 +12,8 @@ model (:class:`Person`, :class:`Organization`), not a column — a person carrie
 name parts and a link to its :class:`~angee.iam.models.User`, an organisation
 carries its legal name and domain.
 
-Parties are organised two ways, both human-owned facts: :class:`Circle` is a
-private, overlapping grouping (a party may belong to many circles; circles nest
-as a :class:`~angee.base.models.hierarchy.HierarchyMixin` tree), and :class:`Relationship`
-is a typed, directed party↔party edge whose vocabulary
+Parties relate through :class:`Relationship`, a human-owned fact: a typed,
+directed party↔party edge whose vocabulary
 (:class:`RelationshipKind`) is catalogue data seeded from the XFN / vCard
 ``RELATED`` values — never a schema fact.
 """
@@ -43,6 +41,7 @@ from phonenumbers import (
     is_possible_number,
     is_valid_number,
     parse,
+    region_code_for_number,
 )
 from rebac import (
     PermissionDenied,
@@ -55,27 +54,22 @@ from rebac.mixins import RebacModelBase
 from angee.base.email_addresses import ADDRESS_WHITESPACE, normalize_local_part
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
-from angee.base.fields.text import ColorField
 from angee.base.lineage import concrete_child, concrete_child_models, most_derived_concrete
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
-from angee.base.models.hierarchy import HierarchyMixin
 from angee.base.models.identity import public_id_of
 from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.merge import MERGE_REASON, MergeableMixin, merge_maintenance
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.timestamps import auto_now_stamps
 from angee.base.models.trash import TrashMixin
-from angee.base.permissions import actor_user_id, instance_actor, reader_queryset
-from angee.base.prefetch import prefetched
+from angee.base.permissions import actor_user_id, instance_actor
 from angee.integrate.mixins import LinkedRecordMixin, StatedRecordMixin
 from angee.integrate.models import Bridge, IntegrationCreateMode
 from angee.parties.backends import DirectoryBackend, ParsedAddress
 from angee.parties.connections import ConnectionHandle
 from angee.parties.fields import CountryCodeField, LanguageCodesField
 from angee.parties.managers import (
-    VISIBLE_CIRCLE_MEMBERS,
-    CircleManager,
     DirectoryManager,
     FolderManager,
     HandleManager,
@@ -85,7 +79,7 @@ from angee.parties.managers import (
     RelationshipManager,
     ValueOwned,
 )
-from angee.parties.mixins import MembershipDecisionMixin, PartyAspectMixin, PartyStatementMixin
+from angee.parties.mixins import PartyAspectMixin, PartyStatementMixin
 from angee.provenance.context import current_changeset
 from angee.provenance.contrib.angee.history import HistoryMixin, ModelHistory
 from angee.provenance.contrib.angee.managers import AngeeHistoryMergeableUnscopedManager
@@ -694,19 +688,6 @@ class Party(
             self.handle_count = count
             self.save_without_historical_record(update_fields=("handle_count",))
 
-    def circle_names(self) -> list[str]:
-        """Return this party's actor-visible circle names, from its read's prefetch when present.
-
-        Resource reads install :meth:`PartyQuerySet.with_circle_names`; any other read
-        prefetches the same readable memberships for this row as its actor.
-        """
-
-        def hint() -> models.Prefetch:
-            return reader_queryset(type(self).objects.all(), self.actor()).circle_members_prefetch()
-
-        memberships = prefetched(self, VISIBLE_CIRCLE_MEMBERS, hint)
-        return list(dict.fromkeys(membership.circle.name for membership in memberships))
-
     def apply_pair(self, *, aspect: str, other: Any, statement: Any | None) -> None:
         """Identity survivorship selects a pending decision; merge chooses the survivor."""
 
@@ -864,6 +845,30 @@ class Person(Composable, metaclass=RebacModelBase, inherits="parties.Party"):
         abstract = True
         ordering = ("-updated_at", "display_name", "sqid")
         rebac_resource_type = "parties/person"
+
+    merge_contract_references = frozenset({"user"})
+
+    @classmethod
+    def merge_contract(cls, reference: Any, rows: Any, *, survivor: Any) -> None:
+        """Fold a merged account's person into the kept account's: two accounts merged are one person.
+
+        A kept account with no person takes the merged account's by the default
+        move (``reference.reassign``); one whose person was merged away folds
+        into that person's survivor.
+        A person already merged away stays linked to the retired account.
+        The fold is the parties merge's own, with its refusals, as system work
+        inside the account merge.
+        """
+
+        linked = cls._base_manager.filter(user=survivor).first()
+        if linked is None:
+            reference.reassign(rows, survivor=survivor)
+            return None
+        kept = linked.canonical()
+        canonical = list(rows.filter(merged_into__isnull=True).order_by("pk"))
+        if canonical:
+            kept.fold(canonical)
+        return None
 
     @classmethod
     def contact_aspects(cls) -> frozenset[str]:
@@ -1130,7 +1135,19 @@ class Handle(
     ACCOUNT_PLATFORMS: ClassVar[tuple[str, ...]] = ("email", "phone")
     """Platforms whose value is itself an account's address: an email address, a phone number."""
 
-    NORMALIZATION_VERSION: ClassVar[int] = 3
+    EMAIL_ADDRESS_PLATFORMS: ClassVar[tuple[str, ...]] = ("email", "imessage")
+    """Platforms whose value may be an email address: the email rule reads it when it contains ``@``."""
+
+    PHONE_ADDRESS_PLATFORMS: ClassVar[tuple[str, ...]] = ("imessage", "phone", "signal", "telegram", "whatsapp")
+    """Platforms whose value may be a phone number (:meth:`reads_as_phone`)."""
+
+    NUMBER_SHAPED_PLATFORMS: ClassVar[tuple[str, ...]] = ("signal", "telegram")
+    """Phone-address platforms that also carry usernames and account ids.
+
+    A value on one of them is a number only when it starts with ``+``.
+    """
+
+    NORMALIZATION_VERSION: ClassVar[int] = 4
     """The version of the normalization rule; bump it whenever the rule returns something else.
 
     The rule is :meth:`spelling_key_of`, :meth:`normalize_value` and
@@ -1230,13 +1247,14 @@ class Handle(
         case, its domain in one spelling) and additionally collapses dots and plus-tags in Gmail
         local parts for both ``gmail.com`` and ``googlemail.com`` domains, so a
         provider's aliases match one person while each stays a handle of its own.
-        Phone and
-        WhatsApp values parse without an assumed region and format as E.164; values
-        require a leading country code and must be possible and valid. Anything
-        unparseable, invalid, or region-unknown falls back to its digits so
-        punctuation still does not fork the same contact point. iMessage carries
-        either kind of address, so it routes by value shape — the email rule when
-        the value contains ``@``, the phone rule otherwise. It is read where a
+        A value the phone rule reads (:meth:`reads_as_phone`) parses without an
+        assumed region and formats as E.164; values require a leading country code
+        and must be possible and valid. Anything unparseable, invalid, or
+        region-unknown falls back to its digits so punctuation still does not fork
+        the same contact point. iMessage carries either kind of address, so it
+        routes by value shape — the email rule when the value contains ``@``, the
+        phone rule otherwise; Signal and Telegram carry a number only when the value
+        starts with ``+``, and keep a username or account id as it is. It is read where a
         person is looked up or suggested; which handle an address lands on is the
         spelling key's, but for two sites still open for a ruling, where it picks
         the handle a provider's alias lands on: a directory adoption's
@@ -1249,13 +1267,13 @@ class Handle(
         """
 
         normalized = (value or "").strip().lower()
-        if platform in (cls.Platform.EMAIL, cls.Platform.IMESSAGE) and "@" in normalized:
+        if platform in cls.EMAIL_ADDRESS_PLATFORMS and "@" in normalized:
             # An address's case and trimming are the spelling key's, from the value as given.
             local, _, domain = cls.spelling_key_of(cls.Platform.EMAIL, value).rpartition("@")
             if domain in ("gmail.com", "googlemail.com"):
                 local = local.split("+", 1)[0].replace(".", "")
             return f"{local}@{domain}"
-        if platform in (cls.Platform.PHONE, cls.Platform.WHATSAPP, cls.Platform.IMESSAGE):
+        if cls.reads_as_phone(platform, normalized):
             try:
                 number = parse(normalized, None)
             except NumberParseException:
@@ -1269,18 +1287,128 @@ class Handle(
     def is_fallback_key(cls, platform: str, key: str) -> bool:
         """Whether a person-matching key is the phone rule's fallback, a value's bare digits, not a number it read.
 
-        The phone rule (phone, WhatsApp, an iMessage value with no ``@``) gives an
-        E.164 number, which starts with ``+``; a value it cannot read as a valid
-        number falls back to its digits, which distinct numbers share
-        (``1-800-FLOWERS`` and ``1-800-COLLECT`` are both ``1800``). Such a key
-        still groups handles for a suggestion, and names no one address, so a
-        person's merge never takes it for another spelling (:meth:`validate_merge`).
+        The phone rule (:meth:`reads_as_phone`) gives an E.164 number, which starts with
+        ``+``; a value it cannot read as a valid number falls back to its digits, which
+        distinct numbers share (``1-800-FLOWERS`` and ``1-800-COLLECT`` are both
+        ``1800``). Such a key still groups handles for a suggestion, and names no one
+        address, so a person's merge never takes it for another spelling
+        (:meth:`validate_merge`).
         """
 
-        phone_rule = platform in (cls.Platform.PHONE, cls.Platform.WHATSAPP) or (
-            platform == cls.Platform.IMESSAGE and "@" not in key
+        return cls.reads_as_phone(platform, key) and not key.startswith("+")
+
+    @classmethod
+    def national_readings(cls, platform: str, value: str, regions: Iterable[str]) -> frozenset[str]:
+        """The E.164 numbers ``value`` names when dialled in each of ``regions``: a national-format number's candidates.
+
+        The phone rule reads a number only with its country code
+        (:meth:`normalize_value`), so a number written without its ``+``, as it is
+        dialled at home (``020 7946 0958``) or as bare international digits
+        (``442079460958``, which a region whose calling code they start with reads
+        too), keeps its fallback digits (:meth:`is_fallback_key`).
+        Each region (ISO 3166 alpha-2) reads such a value as libphonenumber parses
+        a number dialled there, and only a possible, valid number is a reading. A
+        value the phone rule reads, or one written with ``+``, has none: its country
+        is its own. Several readings mean the value alone does not say which number
+        it is.
+        """
+
+        if "+" in value or not cls.is_fallback_key(platform, cls.normalize_value(platform, value)):
+            return frozenset()
+        readings: set[str] = set()
+        for region in regions:
+            try:
+                number = parse(value, region)
+            except NumberParseException:
+                continue
+            if is_possible_number(number) and is_valid_number(number):
+                readings.add(format_number(number, PhoneNumberFormat.E164))
+        return frozenset(readings)
+
+    @staticmethod
+    def phone_region(key: str) -> str:
+        """The region (ISO 3166 alpha-2) whose numbering plan an E.164 key is a number of, or ``""``.
+
+        ``""`` for a key that is no number and for a non-geographic one (a
+        satellite or international freephone number), which no national dialling
+        reaches.
+        """
+
+        try:
+            region = region_code_for_number(parse(key, None))
+        except NumberParseException:
+            return ""
+        return region if region and len(region) == 2 else ""
+
+    @classmethod
+    def reads_as_phone(cls, platform: str, value: str) -> bool:
+        """Whether the phone rule reads this value: a number on a platform that carries one.
+
+        Phone and WhatsApp values are always numbers, and an iMessage value is one
+        when it has no ``@``. Signal and Telegram (:attr:`NUMBER_SHAPED_PLATFORMS`)
+        also carry usernames and account ids, so their value is a number only when
+        it starts with ``+``.
+        """
+
+        value = (value or "").strip()
+        if platform not in cls.PHONE_ADDRESS_PLATFORMS or "@" in value:
+            return False
+        return platform not in cls.NUMBER_SHAPED_PLATFORMS or value.startswith("+")
+
+    @classmethod
+    def address_family(cls, platform: str, key: str) -> str:
+        """The address space a person-matching key names: ``"email_address"``, ``"phone_number"`` or its platform.
+
+        One email address key is one address on every :attr:`EMAIL_ADDRESS_PLATFORMS`
+        platform, and one E.164 number (a phone-rule key with ``+``) one address on
+        every :attr:`PHONE_ADDRESS_PLATFORMS` platform: a contact card's number and
+        the WhatsApp, iMessage or Signal account on it reach the same person. Every
+        other key (a username, an account id, the phone rule's :meth:`is_fallback_key`
+        digits) names an address on its own platform only. Handles are twins when
+        their family and key are equal; :meth:`address_family_expression` is this
+        rule in SQL.
+        """
+
+        if platform in cls.EMAIL_ADDRESS_PLATFORMS and "@" in key:
+            return "email_address"
+        if platform in cls.PHONE_ADDRESS_PLATFORMS and key.startswith("+"):
+            return "phone_number"
+        return platform
+
+    @classmethod
+    def fallback_key_filter(cls, prefix: str = "") -> models.Q:
+        """:meth:`is_fallback_key` as a filter over the handle at ``prefix``: the phone rule's unread digits."""
+
+        return models.Q(**{
+            f"{prefix}platform__in": [
+                platform for platform in cls.PHONE_ADDRESS_PLATFORMS if platform not in cls.NUMBER_SHAPED_PLATFORMS
+            ],
+        }) & ~models.Q(**{f"{prefix}normalized_value__contains": "@"}) & ~models.Q(
+            **{f"{prefix}normalized_value__startswith": "+"}
         )
-        return phone_rule and not key.startswith("+")
+
+    @classmethod
+    def address_family_expression(cls, prefix: str = "") -> models.Case:
+        """:meth:`address_family` as a SQL expression over the handle at ``prefix``."""
+
+        return models.Case(
+            models.When(
+                models.Q(**{
+                    f"{prefix}platform__in": cls.EMAIL_ADDRESS_PLATFORMS,
+                    f"{prefix}normalized_value__contains": "@",
+                }),
+                then=models.Value("email_address"),
+            ),
+            models.When(
+                models.Q(**{
+                    f"{prefix}platform__in": cls.PHONE_ADDRESS_PLATFORMS,
+                    f"{prefix}normalized_value__startswith": "+",
+                }),
+                then=models.Value("phone_number"),
+            ),
+            default=models.F(f"{prefix}platform"),
+            output_field=models.CharField(),
+        )
 
     @staticmethod
     def normalize_email_domain(domain: str) -> str:
@@ -1997,12 +2125,12 @@ class Address(TrashMixin, PartyAspectMixin, HistoryMixin, AuditMixin, AngeeDataM
             type(self).objects.demote_primaries(self)
             super().save(*args, **kwargs)
 
+    merge_contract_references = frozenset({"party"})
+
     @classmethod
     def merge_contract(cls, reference: Any, rows: Any, *, survivor: Any) -> Any:
         """Move a merged party's addresses through their owner (:meth:`AddressManager.merge`)."""
 
-        if reference.name != "party":
-            return NotImplemented
         cls.objects.merge(reference, rows, survivor=survivor)
         return None
 
@@ -2108,99 +2236,6 @@ class Folder(StatedRecordMixin, HistoryMixin, OwnerMixin, AngeeDataModel, concre
         """Return the folder name for Django displays."""
 
         return self.name
-
-
-class Circle(HierarchyMixin, OwnerMixin, AngeeDataModel, concrete=True):
-    """A private, overlapping grouping of parties — how the owner organises people.
-
-    Circles are the curated counterpart of :class:`Folder` (which mirrors a synced
-    address book): "Family", "Inner Circle", a climbing crew. A party may belong to
-    many circles (:class:`CircleMember`), and circles nest as a tree — overlap
-    comes from multi-membership, never from multiple parents. The tree is
-    :class:`~angee.base.models.hierarchy.HierarchyMixin`'s materialized path, so "everyone in
-    this circle including sub-circles" is an indexed prefix scan
-    (``Circle.objects.subtree_of(circle)``), and ``hierarchy_scope_fields`` keeps a
-    personal circle tree from straddling owners: the transferable ``owner`` scopes
-    the tree, so a transfer never leaves a circle's parent or children under
-    another owner.
-
-    Circles are an organising surface only — they never gate visibility or
-    sharing; REBAC stays the one authorization owner.
-    """
-
-    def member_count(self) -> int:
-        """Return the count selected by CircleQuerySet.with_member_counts, or zero."""
-
-        return int(self.__dict__.get("_member_count", 0))
-
-    sqid_prefix = "cir_"
-    hierarchy_scope_fields = ("owner",)
-
-    name = models.CharField(max_length=200)
-    description = models.TextField(blank=True, default="")
-    color = ColorField(max_length=32, blank=True, default="")
-    """Display colour for chips/dots; presentation only."""
-
-    icon = models.CharField(max_length=128, blank=True, default="")
-    """Icon registry name for navigation; presentation only."""
-
-    position = models.PositiveIntegerField(default=0)
-
-    objects = CircleManager()
-
-    class Meta(HierarchyMixin.Meta):
-        """Django model options carrying the hierarchy path index."""
-
-        abstract = True
-        ordering = ("position", "name", "sqid")
-        rebac_resource_type = "parties/circle"
-
-    def __str__(self) -> str:
-        """Return the circle name for Django displays."""
-
-        return self.name
-
-
-class CircleMember(MembershipDecisionMixin, AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
-    """A party's reviewable membership of one circle.
-
-    Membership is a plain decision row so a suggester (community detection, an
-    org-domain rule, an LLM) can propose a weak membership for review instead of
-    silently filing people; a human decision records acceptance at full confidence.
-    One row per ``(circle, party)`` — re-suggesting an existing membership updates
-    the row rather than duplicating it.
-    """
-
-    sqid_prefix = "cme_"
-
-    circle = models.ForeignKey(
-        "parties.Circle",
-        on_delete=models.CASCADE,
-        related_name="members",
-    )
-    party = models.ForeignKey(
-        "parties.Party",
-        on_delete=models.CASCADE,
-        related_name="circle_members",
-    )
-
-    class Meta:
-        """Django model options for the circle-membership source model."""
-
-        abstract = True
-        ordering = ("circle", "sqid")
-        rebac_resource_type = "parties/circle_member"
-        constraints = (
-            models.UniqueConstraint(
-                fields=("circle", "party"),
-                name="uq_circle_member",
-            ),
-        )
-
-    def __str__(self) -> str:
-        """Return a readable membership description for Django displays."""
-
-        return f"{self.party_id}∈{self.circle_id}"
 
 
 class RelationshipKind(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=True):
@@ -2406,7 +2441,7 @@ class Relationship(TrashMixin, PartyAspectMixin, HistoryMixin, AuditMixin, Angee
                 precedence=cast(tuple[SourceKind, ...], (SourceKind.PERSON, SourceKind.DIRECTORY, SourceKind.IMPORT)),
             )
         },
-        sqid_prefix="rls_",
+        sqid_prefix="rst_",
     )
 
     party = models.ForeignKey(

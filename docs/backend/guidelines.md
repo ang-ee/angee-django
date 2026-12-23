@@ -520,9 +520,15 @@ Use these owners instead of maintaining another contract in an addon:
   public refusal naming the column
   ([`AngeeSchema`](../../src/angee/graphql/schema.py)); the same holds for any
   choices column holding a value its choices no longer name. No "Not
-  registered" group exists yet. A
-  `create_only` selector holding such a key may move, once, to a registered
-  key: the config its implementations own is carried over
+  registered" group exists yet. A `create_only` selector is the field's own
+  rule, whichever model declares it: a save writing another key over the one
+  its stored row holds is refused
+  ([`ImplClassField.refuses_change`](../../src/angee/base/fields/implementation.py),
+  enforced by its `pre_save`, which reads the held key from the loaded row
+  where the model remembers it, else from the stored column), so a model
+  without `ImplDefaultsMixin` refuses the change too. Such a selector holding
+  a key the choices no longer name may move, once, to a registered
+  key; on an `ImplDefaultsMixin` model the config its implementations own is carried over
   ([`ImplBase.carried_config`](../../src/angee/base/implementations.py), since
   choosing a class chooses its config's shape: kept, a stored value the new
   class reads and accepts; reset to its default, a value it refuses, and every
@@ -538,8 +544,8 @@ Use these owners instead of maintaining another contract in an addon:
   update surface once: every update input carries its model's create-only
   selectors ([`create_only_selectors`](../../src/angee/base/fields/implementation.py),
   read by `hasura_model_resource`) and the resource metadata publishes them
-  (`createOnly`), so no resource or page restates one; the model's save
-  decides. Create-only therefore means: chosen on create, and once more only
+  (`createOnly`), so no resource or page restates one; the field decides on
+  the save. Create-only therefore means: chosen on create, and once more only
   while its stored key is not registered: through the API, by a person the
   create flow admits to choose it whose update of the record is allowed (the
   repair read and the update ask the same gate, below); in code, by any save,
@@ -1329,7 +1335,10 @@ live links currently assert, and nothing another source asserts
 ([parties permissions](../../src/angee/parties/permissions.zed), `stating_directory`).
 Writes use the asserting source's native REBAC write scope on the
 subject. Merge collisions remain retained as superseded rows outside the current
-per-aspect key. `Statement.sort_key(aspect)` is the one trust ordering — preferred
+per-aspect key; a source's stance it has not withdrawn stays current over one it
+withdrew, whichever record survives (`StatementManager.merge`), and the trust
+ordering decides between stances of one standing. `Statement.sort_key(aspect)`
+is the one trust ordering — preferred
 rank, the aspect's source precedence (`Aspect.priority`), confidence, the row
 class's `tie_break()`, the stance's update time (bookkeeping — `applied`,
 supersession, a merge move — keeps it), primary key — shared by survivorship,
@@ -1360,7 +1369,8 @@ field later is an edit and is stated. Retained statements protect their subject 
 every row they name from deletion. A subject owner whose own hard deletion is admitted
 overrides `StatementsMixin.statement_purge_blocker()` and purges the subject's own rows and withdrawn claims
 first ([`purge_statements`](../../src/angee/provenance/statements.py)); everything else
-keeps the retained default. A subject whose local rows stay deletable sets
+keeps the retained default. Before it, the same owner may override `statement_recite_blocker(to)` to let
+people's evidence citations follow the record replacing the subject (`recite_citations`), never their values. A subject whose local rows stay deletable sets
 `StatementsMixin.person_stances_once_stated`: a person's save states nothing until
 the row carries a statement (`carries_statements()`). Known debt: the first source
 assertion on such a row applies over its local values even from a plain stream,
@@ -1426,11 +1436,47 @@ it supports. The checklist type's addon declares its parent relation
 admission and the system fold. Models declare domain refusals and carry/retire
 hooks; pointing rows declare `MergePolicy` (an edge's `merge_policy`, a key's
 entry in `merge_policies` where its `on_delete` implies the wrong one) and their
-collision contract. `Changeset.revert` undoes a merge by replaying history, so
+collision contract. A text column storing a principal's REBAC subject reference
+(a statement's `asserted_by`) is a reference when its model names it in
+`merge_subject_fields` (checked by `angee.E063`); an undeclared one (a
+changeset's actor) is history left on the retired principal. Like every
+reference, a declared column also retains the principal it names. A model whose
+records hold grants as subjects moves them in `move_merged_grants` (an account,
+through [`move_subject_grants`](../../src/angee/base/grants.py), with their
+lifecycle claims). A merge of records whose model keeps no history (an account)
+cannot be reverted: `Changeset.revert` refuses it rather than leave the merged
+records retired. `Changeset.revert` undoes a merge by replaying history, so
 every model a revertible merge moves (`moved_references()`) keeps history,
-which `angee.E053` checks; a derived or high-volume row is `KEEP` instead, and
+which `angee.E053` checks. The default
+mover (`Reference.reassign`) is a guarded collection update under the merge's
+`"merge"` reason, and every owner of a moved column decides whether it admits
+that write. A row that follows the record (a file's owner) admits `"merge"` for
+its column in `binding_move_reasons` (per binding attname),
+`immutable_write_reasons`, or, on a `system_written` model, its
+`system_write_reasons`; a row whose owner must make the move (a session past its
+closed collection) names the reference in `merge_contract_references` and moves
+it in `merge_contract`, by its own write or `reference.reassign`; a receipt (who
+asked, who decided, who wrote) is `KEEP`; and a column whose owner's invariants
+no merge re-runs (a round's facilitator) is `BLOCK`. A column inside a unique
+set whose rows of one key on both sides are one record (an owner's key in a
+taxonomy) is `UNITE`: `Reference.unite` folds each merged-side row into the
+kept side's row of the same other values (or the record a retired one merged
+into) through the pointing model's own merge (`MergeableMixin.unite`, refused
+by `validate_unite`) and moves the rest; in a tree scoped by the column the
+hierarchy moves the branches (`HierarchyMixin.unite_branches`, through
+`transplant`), parents first under their partners, and pairs fold children
+first, so the kept tree's place for a shared key stands. A tree's `parent`
+moves through the hierarchy's default contract, which keeps children of
+another scope in place. `angee.E061` asks the merging model what each moved
+column a contract does not own by name would meet
+(`MergeableMixin.move_refusals`: the reference's closed collection, a tree's
+scope and parent and `PersistenceRulesMixin.update_refusal`, through
+`Reference.move_refusals`, and for `UNITE` a mergeable model, one unique set and
+retired pair rows left only on a merged record the merge keeps); row-value
+validators run at merge time. A derived or high-volume row is `KEEP` instead, and
 its readers resolve the redirect through `MergeableQuerySet.survivor_id`,
-`survivor_field` and `redirect_groups`. Retained
+`survivor_field`, `redirect_groups` (a selection) and `redirect_groups_q` (a
+test of rows selected otherwise, such as an exclusion). Retained
 references include their historical versions. Redirects flatten in the same
 changeset and protect their survivor from deletion. `canonical()` selects
 operational identities; statement querysets use `applied()` for winning value
@@ -1513,7 +1559,11 @@ those models ([shared test graph](../../tests/models.py)).
 - **Idempotent creation:** the concrete changeset manager owns
   `Changeset.objects.claim(scope, key, *, fingerprint)`. A new claim returns
   `None`; a matching replay returns its changeset and `created_row`; reusing the
-  key for different content raises `CreationKeyConflict`. Product rows carry no
+  key for different content raises `CreationKeyConflict`. `created_row` is
+  history a record merge keeps; `claim_created` and `replay_created` return a
+  created record merged since as its `MergeableMixin.successor()` (the survivor
+  when the merge made one identity, a source copy itself), so their callers
+  gate that row's read like any other. Product rows carry no
   client-key or fingerprint columns. A keyed operation opens a fresh changeset
   inside its transaction and claims before writing; nested keyed operations
   therefore receive distinct claim rows without leaving the enclosing boundary.
@@ -1663,7 +1713,12 @@ those models ([shared test graph](../../tests/models.py)).
   `angee.base.fields.SqidField` reads that prefix in `contribute_to_class`; don't
   re-declare the column. The field is NULL-safe by design, because a sqid can be
   selected through a nullable join where `django_sqids.SqidsField` crashes on a
-  NULL (REBAC `// rebac:field=` arrows run over nullable FKs).
+  NULL (REBAC `// rebac:field=` arrows run over nullable FKs). A prefix names one
+  model: base's system check `angee.E060`
+  ([`check_sqid_prefixes`](../../src/angee/base/checks.py)) refuses two installed
+  models declaring the same prefix, or one prefix beginning another, while an
+  MTI child or a proxy declaring none reads its parent's column and shares its
+  prefix.
 - **`AngeeModel` managers/querysets must keep the canon.** If a model customizes
   `objects`, its queryset class must derive from `AngeeQuerySet`; otherwise
   shared methods such as public-id lookup, actor scoping, and elevated reads drift
@@ -1793,9 +1848,6 @@ those models ([shared test graph](../../tests/models.py)).
   outside its scope. Compose `HierarchyQuerySet` before every other queryset
   guard, including on secondary managers; the base `angee.E021` check rejects
   ordering or `update` overrides that path maintenance would bypass.
-- **`MembershipDecisionMixin` owns plain roster decisions, not provenance.**
-  A subclass that needs REBAC side effects overrides the transition; never add
-  REBAC writes to the shared mixin.
 - **`EncryptedField` keys are bound to `model._meta.label_lower` plus field
   name.** Renaming a model/app/field changes the derived key. Plan
   `ANGEE_FERNET_KEYS`/`MultiFernet` rotation before such a rename, and treat one
@@ -2029,7 +2081,8 @@ open fresh evaluator scopes for authorization and change-feed reads.
   `expected_revision: Int`; a stale value fails with `STALE_REVISION`.
   With the [provenance write adapter](../../src/angee/provenance/graphql.py) installed,
   `insert_<resource>_one` also accepts `idempotency_key: String`; replaying the same
-  actor/resource-scoped key and content returns the readable original, looked up
+  actor/resource-scoped key and content returns the readable original (its
+  successor once merged; see idempotent creation), looked up
   before the create is decided again, and changed content fails with
   `CREATION_KEY_CONFLICT`. Content is the request's input as sent, whatever the
   backend fills in before inserting; an anonymous caller's key is refused, since
@@ -2147,8 +2200,7 @@ open fresh evaluator scopes for authorization and change-feed reads.
   through `manager.create(**kwargs)`, so the instance it validated is not the
   saved instance. Model and input defaults must agree: required fields and defaults
   come from the final input contract, never a second list in a consumer form;
-  model-owned defaults belong in `clean()` and `save()`
-  ([`Cadence`](../../src/angee/nexus/models.py)); a required field that
+  model-owned defaults belong in `clean()` and `save()`; a required field that
   `clean()` defaults declares `blank=True` so field validation defers to that
   owner while the column stays non-null; and an optional create-input field
   over a non-null column defaults to `strawberry.UNSET`, never `None`. Factory
@@ -2388,7 +2440,9 @@ importing the composed model toolkit.
 native reverse relation's exclusion from automatic collection.
 Each edge declares `on_target_delete` as `CASCADE`, `PROTECT`, or `SET_NULL`; a
 model needing row-aware cleanup implements `teardown_for_target(target)` instead,
-which never blocks the target's deletion. An edge whose owner declares rows that
+which never blocks the target's deletion. An edge row that carries statements purges them
+(`purge_statements()` with no actor) under a system reason its model lists in
+`system_write_reasons`, then deletes itself. An edge whose owner declares rows that
 block (`blocks_target_delete`, narrowed by `live_reference_filter`) has them refuse
 first, with `ProtectedError`, as creation undo does; its teardown or policy then
 runs only while a row of it names the target, as
@@ -2775,7 +2829,10 @@ bridge advisory lock as polling and delivery settlement.
   `Bridge.record_live_session_failure` owns every live-session failure: it shows
   a transient one on the sync axis and defers the reconciler's restart
   (`live_retry_at`) by the shared doubling backoff. Pairing, the generic repair
-  verbs and an explicit start end the streak.
+  verbs and an explicit start end the streak, so a session reports itself
+  paired only once it has proven the account works. `Bridge.record_sync_error`
+  leaves a live-desired bridge's runtime health alone on a transient failure,
+  so the session's runner can still defer its restart.
 - **Periodic tasks accept an optional `timestamp`.** Static Celery beat ticks
   call without it; tests and scheduler backends may inject a Unix timestamp.
 - **TLS trust is an environment concern, not a per-call one.** Which CA roots we

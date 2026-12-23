@@ -178,7 +178,7 @@ export class FakeAcpAgent {
           const session = this.get(params.sessionId);
           const envelope = jsonObjectFromUnknown(params._meta?.angee);
           const target = envelope && "turnId" in envelope ? envelope.turnId : firstBracket.get(session.id);
-          if (target && target === foreground(session)) await this.finish(session.id, "cancelled");
+          if (!this.deferCancel && target && target === foreground(session)) await this.finish(session.id, "cancelled");
         })
         .connect(v2.ndJsonStream(toClient.writable, toAgent.readable));
       peer.close = () => connection.close();

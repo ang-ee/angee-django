@@ -53,7 +53,6 @@ from angee.graphql.data.metadata import (
     readable_model_field_names,
 )
 from angee.graphql.field_types import ReferenceDisplayRead, read_implementation_key
-from angee.graphql.ids import assert_unique_sqid_prefixes
 from angee.graphql.introspection import (
     django_model,
     surface_field_names,
@@ -651,7 +650,6 @@ class GraphQLSchemas:
         if query is None:
             raise ImproperlyConfigured(f"GraphQL schema {name!r} has no query root")
         self._assert_rebac_querysets(types)
-        assert_unique_sqid_prefixes(types)
         self._describe_choice_enums(types)
         schema = AngeeSchema(
             query=query,

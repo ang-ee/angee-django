@@ -84,7 +84,7 @@ class ProposalsWorkTests(WorkCase):
                 group=team,
                 party=apps.get_model("parties", "Person")._base_manager.get(user=self.member),
                 role="owner",
-                is_confirmed=True,
+                status="confirmed",
             )
             round = self.Round._base_manager.get(pk=self.round.pk)
             round.team = team

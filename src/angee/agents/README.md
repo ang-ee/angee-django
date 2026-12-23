@@ -105,11 +105,28 @@ If even that cannot fit, the call fails as `unsaved` before dispatch.
 Each ID and title must fit in 1 KiB of JSON text including quotes and
 escapes. Longer identities fail as `invalid`.
 
-Progress and admission flushes send at most 512 KiB each. A transient
-database error during an ordinary timed or capacity flush leaves the
-updates queued for retry. A failed admission flush, including a flush
-needed to make room for the opening, blocks dispatch. Settlement commits
-the remaining records together within the journal limit.
+The [journal writer](sessions.py) saves completed and failed tool results
+immediately. If another write is in flight, its writer drains batches of
+at most 512 KiB through the last queued result, including results waiting
+for space. A tool opening ends its own admission batch. Text and thought
+trigger a timed save on the first emission at least one second after the
+last flush. They can ride along with an earlier tool or capacity flush.
+Count `Agent turn journal flush` events on `angee.agents.journal` at INFO
+to measure the write rate.
+
+After a transient write failure, ordinary updates and tool results stay
+queued until the first emission at least one second later. An opening
+still requires an immediate verified write. A failed admission flush,
+including one needed to make room for the opening, blocks dispatch.
+Even after the opening commits, a failed save of results queued behind
+it leaves the journal unverified. Dispatch then refuses the call before
+it runs. Settlement preserves confirmed results and records the refused
+call as having had no effect.
+
+Each [change broadcast](../graphql/publishing.py) from a runner flush
+waits at most one second. A timeout skips later broadcasts from that
+flush. Database time does not consume this allowance. Settlement and
+dispatch of the next turn keep their own budgets.
 
 The prefork worker [defers Celery's soft limit](../jobs/timeouts.py)
 while recording a result and consuming its reservation, while a writer
@@ -153,7 +170,14 @@ read-only hint. Configure the final MCP endpoint directly. The runner never
 follows redirects and reports a redirected call as unknown after dispatch.
 Remote tools remain available. An unconfirmed result carries
 `angee/outcome: unknown` and never invites an automatic retry. A proven
-refusal can be retried. Stop cannot recall a call already sent.
+refusal can be retried.
+
+Stop asks a remote server to cancel a plain call in flight. The call still
+reads **Result unknown**. The server may have acted already or may ignore
+the request. The runner uses plain calls when tasks are optional. Tools
+that require tasks remain available and receive no cancellation notification.
+For MCP through `2025-11-25`, all plain calls to the same server in one
+turn share up to one second to send cancellation before session teardown.
 
 Use [AgentTurn.effective_updates()](models.py) for outcomes. The stored
 `updates` journal is forensic. An interrupted call with a last status of
@@ -203,11 +227,14 @@ session access on the same socket and for a direct retry without loading
 history. Resuming without replay leaves skipped turns alone unless the
 client retries them individually.
 
-The server closes the socket with 1011 if session validation raises or a
-response or update fails to send. V2 also closes with 1011 if a turn this
+The server closes the socket with 1011 if session validation raises, a
+send fails, or an internal error interrupts delivery during replay, prompt
+acceptance or response release. V2 also closes with 1011 if a turn this
 socket echoed disappears before the client receives its ending. Reconnect
 and rebuild the transcript with load (v1) or resume with `replayFrom` set to
 `{"type": "start"}` (v2). Reuse the original key for an uncertain prompt.
+An unkeyed prompt whose response was lost may already be committed;
+resume with replay and look for it before resending.
 An invalid session closes with 4401 and requires authentication.
 
 The [web client](web/src/useAcpRuntime.ts) keeps an uncertain v2 draft key
@@ -232,14 +259,25 @@ closes it. Close cancels the waiting queue and never dispatches. Stop bounds
 the current claim to the earlier of its existing deadline and 60 seconds from
 the request. Repeating Stop for the same turn cannot extend that deadline.
 
-On ACP v2, each running `state_update` opens a turn's stream and gives
-its public ID in `_meta.angee.turnId`, including during resume and replay.
+On ACP v2, a running `state_update` opens a turn's stream and gives its
+public ID in `_meta.angee.turnId`, including during resume and replay.
 Send that ID in the same field on `session/cancel`. The web enables Stop
 only for the displayed foreground turn. If the stream moves on before
 the next render, the stale click does nothing. A queued echo cannot change
 the target. Stop can cancel a pending turn before a worker claims it.
 An ended, unknown, inaccessible or other session's turn leaves the current
 turn alone.
+
+When the server sees the foreground turn enter `STOPPING`, it repeats
+`running` once with the same ID and `_meta.angee.stopping: true`. Keep
+the same assistant message and its parts until the terminal updates and
+`idle` arrive. A resume or replay that opens on a stopping turn carries
+the flag on the opening update.
+
+Chat disables Stop and shows **Stopping…** when it sees the flag or
+finishes sending Stop for the displayed turn. A successful send records
+local intent only. Switching turns or reconnecting clears that intent.
+An older server can show this feedback only in the tab that sent Stop.
 
 An unnamed v2 Stop works only while the first live turn opened on that
 connection for the session is still open. Resuming preserves its identity,
@@ -248,11 +286,18 @@ A live turn that finishes before its response arrives still counts.
 Replayed history of ended turns does not count. Name later turns or reconnect.
 The server fixes the target before any database wait, so a delayed Stop
 cannot select a successor.
-On v1, Stop keeps its existing scope and the web shows the turn running
-until the prompt resolves.
+On v1, Stop keeps its existing scope. Chat shows **Stopping…** after
+sending Stop until the prompt resolves.
 
-A worker usually sees Stop within one [renewal round](keeper.py), about
-5 seconds, even during silent inference. A progress flush, admission,
+A healthy worker checks for Stop every second, even during silent inference.
+The [keeper](keeper.py) reads the exact attempts in one query. PostgreSQL
+applies a 500 ms statement timeout in the poll transaction. SQLite reads
+in autocommit without reserving the writer. The keeper logs the first
+poll failure with a traceback, then at most one summary per renewal
+period until a poll succeeds. Due renewals take priority and also
+check for Stop. If the next renewal is too close, the keeper
+skips the poll. A slow database can delay detection until the next
+[renewal round](#turn-leases). A progress flush, admission,
 dispatch, model checkpoint or native commit guard can detect it earlier.
 A live acknowledgement settles the turn as canceled with verified updates
 and confirmed usage, leaving the answer and replay history alone. An already
@@ -329,6 +374,13 @@ turns. If a claim holds the session lock, deletion waits for it to commit.
 or expiry diagnostic with the new state. This keeps PostgreSQL from rechecking an
 unchanged creator reference while deletion holds the user row.
 
+In [lease tests](tests/test_turn_lease.py), advance database time and the
+execution's monotonic clock together for elapsed work. Drive each renewal
+with [`lease_round`](testing/drivers.py). For worker lifecycle tests, keep
+the normal lease and wait for the committed deadline to advance. The
+[PostgreSQL tests](tests/test_turn_lease_concurrency.py) also exercise
+row locks and connection loss.
+
 ### Turn admission
 
 An [AdmissionBinding](models.py) passed to `AgentSession.post(admission=...)`
@@ -365,8 +417,10 @@ in queue order. After all closes and stops, each survivor reconciles once.
 ### Delivery and control
 
 Every public queue operation reserves at most the final pending head under
-the session lock. `agents.run_session(session_id, turn_id)` runs on the general
-worker and verifies the named head. A duplicated or delayed delivery cannot
+the session lock. `agents.run_session(session_id, turn_id)` verifies the named head.
+The [Jobs router](../jobs/README.md#workers-and-routing) sends turns to
+`celery-agents` (eight threads by default) or the general prefork worker
+when the lane is off. Both workers can drain earlier deliveries. A duplicated or delayed delivery cannot
 claim a successor. A legacy delivery with just the session id can still claim
 the head. A broker error leaves the committed post and its reservation intact.
 
@@ -377,9 +431,13 @@ or whose reservation is at least 60 seconds old, including governed work.
 Deliveries have no broker expiry. Resending never extends admission.
 A lost workflow wake leaves the record watch latched for
 the workflow tick. ACP reloads pending rows under the viewer's permissions
-on resume, before advancing brackets and every 30 seconds. A deleted turn
-ends its v1 waiter. See [ACP prompts](#acp-prompts) for v2 replay after
-deletion. Loss of read access detaches the session.
+on resume, before advancing brackets and every 30 seconds. Each tick also
+checks the newest visible turn on every attached session. An idle v2 viewer
+recovers missed prompts on the next turn event or tick, whichever comes first.
+V1 only picks up the newest visible turn on a tick. It does not backfill
+earlier missed prompts. Use `session/load` to recover the full transcript.
+A deleted turn ends its v1 waiter. See [ACP prompts](#acp-prompts) for v2
+replay after deletion. Loss of read access detaches the session.
 
 Each phase freezes its highest eligible id and walks pages of 100 across
 ticks. A busy row gets another chance next cycle despite new arrivals. This
@@ -455,11 +513,28 @@ claim a pending turn even when there are no running turns.
 **Fully quiesce for the first [graceful restart](../../../docs/howto/getstarted.md#graceful-celery-restarts).**
 Upgrade angee-operator to v0.30.0 or later before re-rendering. The first
 stop still uses the old 10-second grace and, in process mode, group TERM.
-Pause new workflow dispatch as well. Wait for both checks below to return
-false and keep sources paused. Check each installed addon in the host
-shell. The first query includes PENDING, RUNNING and STOPPING. The
-[workflow executor](../workflows/execution.py) commits a RUNNING claim
-before IO, whereas database steps settle in the claim transaction.
+Pause new workflow dispatch as well. Keep these pauses and ingress closure
+in place through the hold. Using [host_manage](../../../docs/howto/getstarted.md#stage-celery-lane-changes)
+in the current provision environment, repeat the command for your runtime.
+
+```sh
+# Process mode
+host_manage jobs status --report quiesced --layout-from "$ANGEE_ROOT/angee.yaml"
+# Docker with the read-only mount from host_manage
+host_manage jobs status --report quiesced --layout-from /angee.yaml
+```
+
+Wait for **no blocker observed in this sample** and verify the printed
+[manual fences](../jobs/README.md#maintenance-reports) yourself. Exit 1
+means work remains. Exit 2 means incomplete evidence. Ready depths and ETA
+deliveries are listed for follow-up. A waiting approval still requires the
+pause on resumptions. If another scheduler owns steps, check it separately.
+
+Live bridge sessions can keep running. The reconciler restarts them.
+On exit 2, including mixed workers or a render without `ANGEE_JOB_LAYOUT`,
+keep the manual checks as the gate. In the host shell, run each installed
+addon's query and wait for `False`. The first checks PENDING, RUNNING and
+STOPPING turns.
 
 ```python
 from django.apps import apps
@@ -476,6 +551,9 @@ from angee.workflows.states import StepRunStatus
 StepRun = apps.get_model("workflows", "StepRun")
 print(StepRun._base_manager.filter(status=StepRunStatus.RUNNING).exists())
 ```
+
+The [workflow executor](../workflows/execution.py) commits a RUNNING claim
+before IO, whereas database steps settle in the claim transaction.
 
 For later lease holds that allow interruption, if draining is impossible,
 fence new claims on every consumer and wait for in-flight claim transactions
@@ -695,6 +773,8 @@ delivers the next head and ACP refreshes within 30 seconds.
 
    ```sh
    angee --root "$ANGEE_ROOT" stop celery-worker celery-control
+   angee --root "$ANGEE_ROOT" stop celery-agents     # when present
+   angee --root "$ANGEE_ROOT" stop celery-bulk       # optional
    angee --root "$ANGEE_ROOT" stop celery-workflows  # optional
    angee --root "$ANGEE_ROOT" stop celery-queues     # optional
    angee --root "$ANGEE_ROOT" service list
@@ -729,6 +809,19 @@ delivers the next head and ACP refreshes within 30 seconds.
    locks and pinned migration history now. Each plain `job run` runs just
    that job and leaves held services stopped. Follow the appropriate mode,
    then the common checks below.
+
+   Keep the database and the broker running throughout; only application
+   services are held.
+
+   A job whose declared prerequisite is a held service is refused with
+   "declared prerequisite is not ready in the current runtime". Don't start
+   the held service to get past this. Instead, run that job's own definition
+   without dependencies:
+   - **Docker mode:** `docker compose -f "$ANGEE_ROOT/docker-compose.yaml" run --rm --no-deps -T <job>`;
+   - **process mode:** the job's command from the provision environment, as in
+     `host_manage` below.
+
+   Then continue with the next `job run`.
 
    **Process mode.** Update the shared checkout and the host's source
    slots together. The operator updates the host `.venv` and composes the
@@ -840,6 +933,8 @@ delivers the next head and ACP refreshes within 30 seconds.
 
    ```sh
    angee --root "$ANGEE_ROOT" start celery-worker
+   angee --root "$ANGEE_ROOT" start celery-agents     # when present
+   angee --root "$ANGEE_ROOT" start celery-bulk       # optional
    angee --root "$ANGEE_ROOT" start celery-workflows  # optional
    angee --root "$ANGEE_ROOT" start celery-queues     # optional
    ```

@@ -7,6 +7,8 @@ plain values: no Django models, no qrcode/Pillow, and no vendor bindings.
 
 from __future__ import annotations
 
+SYNC_BRIDGE_TASK = "integrate.sync_bridge_now"
+
 RUN_SESSION_TASK = "integrate.run_bridge_session"
 """Celery task that runs one bridge's live session for its connection lifetime."""
 

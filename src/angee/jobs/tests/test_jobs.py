@@ -166,7 +166,8 @@ if __name__ == "__main__":
 def test_workflow_app_discovery_leaves_celery_unconstructed() -> None:
     """App discovery must finish autoconfig before Celery selects its task base."""
 
-    environment = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path))
+    environment = os.environ.copy()
+    environment["PYTHONPATH"] = os.pathsep.join(sys.path)
     environment.pop("DJANGO_SETTINGS_MODULE", None)
     script = "import sys; import angee.workflows_agents.apps; assert 'angee.jobs.celery' not in sys.modules"
     result = subprocess.run(
@@ -335,6 +336,7 @@ def test_enqueue_bounds_publish_retries(monkeypatch: pytest.MonkeyPatch) -> None
 def test_job_transport_bounds_redis_io_without_renaming_the_default_queue() -> None:
     assert celery_app.conf.task_default_queue == "celery"
     options = celery_app.conf.broker_transport_options
+    assert options["visibility_timeout"] == 3600
     assert 0 < options["socket_connect_timeout"] <= 2
     assert 0 < options["socket_timeout"] <= 5
     assert options["max_retries"] <= 1
@@ -475,17 +477,6 @@ def test_beat_keeps_its_last_schedule_when_the_database_read_fails(monkeypatch: 
     assert scheduler.all_as_schedule() == {"kept.tick": scheduler._schedule["kept.tick"]}
     # The broken connection is dropped so the next re-read reconnects.
     assert recycled == [True]
-
-
-def test_integrate_owns_its_periodic_celery_schedule() -> None:
-    """Integrate contributes its bridge sweep to the shared beat scheduler."""
-
-    from angee.integrate.autoconfig import SETTINGS as INTEGRATE_SETTINGS
-
-    integrate_schedule = INTEGRATE_SETTINGS["CELERY_BEAT_SCHEDULE:append"]
-    assert isinstance(integrate_schedule, dict)
-
-    assert integrate_schedule["integrate.sync_due_bridges"]["task"] == "integrate.sync_due_bridges"
 
 
 @pytest.mark.parametrize(

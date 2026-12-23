@@ -65,6 +65,13 @@ class StepMode(StrEnum):
     IO = "IO"
 
 
+class Workload(StrEnum):
+    """Scheduling hint independent of the step's transaction boundary."""
+
+    STANDARD = "standard"
+    BULK = "bulk"
+
+
 @dataclass(frozen=True)
 class RetryPolicy:
     """Maximum attempts and exponential delay after a failed attempt."""
@@ -345,6 +352,7 @@ class Step[I, O, C](ImplBase):
     """Outcomes whose persisted output is the empty object, independent of O."""
     subject: ClassVar[str | None] = None
     mode: ClassVar[StepMode] = StepMode.DATABASE
+    workload: ClassVar[Workload] = Workload.STANDARD
     timeout: ClassVar[timedelta] = DEFAULT_DATABASE_TIMEOUT
     """Per-statement DATABASE limit or whole-attempt IO deadline.
 
@@ -374,6 +382,8 @@ class Step[I, O, C](ImplBase):
         super().__init_subclass__(**kwargs)
         if not isinstance(cls.mode, StepMode):
             raise ImproperlyConfigured("A step mode must be DATABASE or IO.")
+        if not isinstance(cls.workload, Workload):
+            raise ImproperlyConfigured("A step workload must be Workload.STANDARD or Workload.BULK.")
         if "timeout" not in cls.__dict__ and cls.mode != cast(type[Step], super(cls, cls)).mode:
             cls.timeout = DEFAULT_IO_TIMEOUT if cls.mode == StepMode.IO else Step.timeout
         cls.outcomes = validate_value(dict[Outcome, str], cls.outcomes, field="outcomes")
@@ -554,7 +564,10 @@ def check_live_version_steps(app_configs: Any = None, databases: Any = None, **k
     """Warn about a published version, or one an unfinished run follows, that names a step no addon registers.
 
     A step key retired from the registry breaks every such version: its runs fail and
-    it cannot be started. Keep the key registered (``internal``) until this lists nothing.
+    it cannot be started. Keep the key registered (``internal``) until this lists nothing,
+    or unpublish a workflow no addon declares any more (``manage.py unpublish_workflow``),
+    which the hint offers only for the published version; a version with open runs
+    stays listed until they finish.
     """
     from angee.base.checks import stored_rows_current
 
@@ -577,7 +590,15 @@ def check_live_version_steps(app_configs: Any = None, databases: Any = None, **k
         if missing:
             messages.append(checks.Warning(
                 f"{version.workflow.key} version {version.number} names unregistered steps: {', '.join(missing)}.",
-                hint="Keep each step key registered as an internal step until no live version names it.",
+                hint=(
+                    "Keep each step key registered as an internal step until no live version names it"
+                    + (
+                        ", or retire a workflow no addon declares with "
+                        f"`manage.py unpublish_workflow {version.workflow.key}`."
+                        if version.pk == version.workflow.published_id
+                        else "; this version's open runs still need them."
+                    )
+                ),
                 obj=version, id="workflows.W003",
             ))
     return messages

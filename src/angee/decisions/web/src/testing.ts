@@ -8,7 +8,7 @@ export const decisionResourceFixture = testDataResource("decisions.Decision", {
   roots: { list: "decisions", detail: "decisions_by_pk", aggregate: "decisions_aggregate" },
   typeNames: { filter: "decisions_bool_exp", order: "decisions_order_by" },
   query: testResourceQuery({ fields: {
-    ...Object.fromEntries(["id", "kind", "kind_label", "proposal", "records", "requester.display_name",
+    ...Object.fromEntries(["id", "kind", "kind_label", "kind_description", "proposal", "records", "requester.display_name",
       "assignees", "requester", "answered_by", "answered_at", "answered_by.display_name", "revision", "permissions",
       "context", "verdict", "verdict_label"].map((name) => [name, testQueryField(name)])),
     id: testQueryField("id", { filter: { field: "id", scalar: "String", values: [], operators: ["exact", "ne", "inList"] } }),
@@ -29,8 +29,8 @@ export const decisionUserFixture = testDataResource("iam.User", {
 
 export function decisionFixture(overrides: Partial<Decision> = {}): Decision {
   return {
-    id: "dcn_review", kind: "review", kind_label: "Review", revision: 3, created_at: "2026-10-03T10:00:00Z", is_open: true, permissions: ["write"],
-    context: { facts: [], references: [] }, verdict: null, verdict_values: null, verdict_label: "", answered_at: null,
+    id: "dcn_review", kind: "review", kind_label: "Review", kind_description: "", revision: 3, created_at: "2026-10-03T10:00:00Z", is_open: true, permissions: ["write"],
+    context: { facts: [], references: [] }, verdict: null, verdict_values: null, verdict_items: null, verdict_label: "", answered_at: null,
     records: [{ id: "dcr_7", record_model: "notes.Note", record_id: "nte_7" }],
     proposal: { multiple: false, alternatives: [
       { key: "accept", label: "Accept and archive", outcome: "accepted", actions: {

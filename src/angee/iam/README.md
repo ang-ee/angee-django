@@ -159,6 +159,37 @@ definition iam/protected {
 }
 ```
 
+## Merging accounts
+
+One person with two accounts keeps one: a platform administrator merges the
+other into it through the shared merge (`merge_records` with target type
+`auth/user`, or `User.merge(records=[...])` on the account kept). It needs
+`write` on the kept account and `delete` on the merged one. The merged account
+ends inactive, so it meets deactivation's refusals: it is a person account, not
+protected (staff, a superuser, an elevated role holder) and not the actor's own.
+The kept account may be protected; it becomes a member when the merged one was.
+
+Every reference follows its merge policy: what the merged account owns or wrote
+moves (an integration and its credential together, so a bridge stays connected
+without re-consent), its stances become the kept account's
+([provenance](../provenance/README.md)), its memberships, roles and direct
+grants move with their lifecycle claims, and its contact card links to the kept
+account or, when that one has its own, folds into it
+([parties](../parties/README.md)). History, append-only rows and outstanding
+sign-in links stay with the merged account; an append-only row naming it (a
+decision it asked) refuses the merge, as for every record.
+
+The merged account stays as an inactive redirect (`merged_into`) with an
+unusable password, so it signs nobody in and its sessions stop loading. Its
+username becomes `merged-<public id>` and its email is cleared, so the kept
+account can take either over afterwards through an ordinary account update.
+Accounts keep no history, so an account merge cannot be reverted: the merge's
+changeset offers no revert and `Changeset.revert` refuses it.
+Adding the merge redirect gives the user table a `merged_into` column: a project
+runs `makemigrations iam` and migrates once.
+The [iam-account-merge](skills/iam-account-merge/SKILL.md) skill is the procedure
+for a running stack: unprotect, rehearse in a rolled-back transaction, apply.
+
 ## Chosen passwords
 
 The user menu's **Change password** form calls `change_password` in the same

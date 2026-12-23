@@ -445,6 +445,15 @@ class Round(
     call = models.ForeignKey("proposals.Call", on_delete=models.PROTECT, related_name="rounds")
     thread_team_field: ClassVar[str | None] = "team"
     rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
+    # Who opened and closed a round are receipts. Its facilitator moves only through
+    # transfer_facilitation, which refuses a terminal round and a responder; whether a merge may
+    # override that, and whether a round follows its task's merge, are undecided, so either merge
+    # refuses while a round names the merged record.
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = {
+        "opened_by": MergePolicy.KEEP, "closed_by": MergePolicy.KEEP,
+        "facilitator": MergePolicy.BLOCK, "task": MergePolicy.BLOCK,
+    }
+    merge_contract_references = frozenset({"requester_party"})
     immutable_fields = (
         "task_id",
         "project_id",
@@ -898,8 +907,6 @@ class Round(
     def merge_contract(cls, reference: Any, rows: Any, *, survivor: Any) -> Any:
         """Reassign requester identity through the same locked exclusion owner."""
 
-        if reference.name != "requester_party":
-            return NotImplemented
         for round in rows.order_by("pk").lock_if_supported():
             round.requester_party = survivor
             round.save(update_fields=("requester_party", "updated_at"))
@@ -1583,8 +1590,13 @@ class Proposal(
 ):
     """One responder's structured response; its private work lives on ``track``."""
 
-    # The response retains the immutable identity it was admitted for.
-    merge_policies = {"party": MergePolicy.KEEP}
+    # The response retains the immutable identity it was admitted for, and its receipts name who acted.
+    # Its responder owns it under the round's exclusion and one-response rules, which no merge re-runs:
+    # an account merge refuses while the merged account has a response.
+    merge_policies = {
+        **{name: MergePolicy.KEEP for name in ("party", "submitted_by", "decided_by", "retired_by")},
+        "responder": MergePolicy.BLOCK,
+    }
     sqid_prefix = "prp_"
     rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
     immutable_fields = (
@@ -2574,6 +2586,9 @@ class Review(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
 
     sqid_prefix = "rvw_"
     immutable_fields = ("proposal_id", "reviewer_id")
+    # The reviewer owns the assessment, one per proposal: an account merge refuses while the merged
+    # account has one.
+    merge_policies = {"reviewer": MergePolicy.BLOCK}
 
     proposal = models.ForeignKey(
         "proposals.Proposal",

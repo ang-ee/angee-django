@@ -1,0 +1,332 @@
+[
+  {
+    "connect": true,
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "method": "initialize",
+      "params": {
+        "capabilities": {},
+        "info": {
+          "name": "test",
+          "version": "1"
+        },
+        "protocolVersion": 2
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "result": {
+        "capabilities": {
+          "session": {}
+        },
+        "info": {
+          "name": "angee",
+          "version": "<version>"
+        },
+        "protocolVersion": 2
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 2,
+      "jsonrpc": "2.0",
+      "method": "session/resume",
+      "params": {
+        "cwd": "/ignored",
+        "mcpServers": [],
+        "sessionId": "S1"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 2,
+      "jsonrpc": "2.0",
+      "result": {
+        "configOptions": []
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 3,
+      "jsonrpc": "2.0",
+      "method": "session/resume",
+      "params": {
+        "cwd": "/ignored",
+        "mcpServers": [],
+        "replayFrom": {
+          "type": "start"
+        },
+        "sessionId": "S2"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S2",
+        "update": {
+          "content": [
+            {
+              "text": "Once",
+              "type": "text"
+            }
+          ],
+          "messageId": "T1:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S2",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T1"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 3,
+      "jsonrpc": "2.0",
+      "result": {
+        "configOptions": []
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "local": "optimistic",
+    "message": "O1",
+    "request": 4,
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 4,
+      "jsonrpc": "2.0",
+      "method": "session/prompt",
+      "params": {
+        "_meta": {
+          "angee": {
+            "idempotencyKey": "K1"
+          }
+        },
+        "prompt": [
+          {
+            "text": "Once",
+            "type": "text"
+          }
+        ],
+        "sessionId": "S2"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S2",
+        "update": {
+          "_meta": {
+            "angee": {
+              "access": "revoked"
+            }
+          },
+          "sessionUpdate": "session_info_update"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "local": "optimistic",
+    "message": "O2",
+    "request": 5,
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 5,
+      "jsonrpc": "2.0",
+      "method": "session/prompt",
+      "params": {
+        "_meta": {
+          "angee": {
+            "idempotencyKey": "K1"
+          }
+        },
+        "prompt": [
+          {
+            "text": "Once",
+            "type": "text"
+          }
+        ],
+        "sessionId": "S2"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S2",
+        "update": {
+          "content": [
+            {
+              "text": "Once",
+              "type": "text"
+            }
+          ],
+          "messageId": "T1:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 4,
+      "jsonrpc": "2.0",
+      "result": {
+        "messageId": "T1:user"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 6,
+      "jsonrpc": "2.0",
+      "method": "session/resume",
+      "params": {
+        "cwd": "/ignored",
+        "mcpServers": [],
+        "sessionId": "S2"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 6,
+      "jsonrpc": "2.0",
+      "result": {
+        "configOptions": []
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 5,
+      "jsonrpc": "2.0",
+      "result": {
+        "messageId": "T1:user"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S2",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T1"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S2",
+        "update": {
+          "sessionUpdate": "tool_call_update",
+          "status": "pending",
+          "title": "Tool",
+          "toolCallId": "T1:tool:0"
+        }
+      }
+    },
+    "socket": "A"
+  }
+]

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -19,10 +19,13 @@ from angee.base.fields.state import StateField
 from angee.base.managers import AngeeManager
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
+from angee.base.models.merge_references import MergePolicy
 from angee.integrate.models import Bridge, IntegrationCreateMode
+from angee.integrate.sync import current_progress_bridge, report_sync_budget_exhausted
 from angee.integrate_vcs import registry
 from angee.integrate_vcs.backend import Checkout, VCSBackend
 from angee.integrate_vcs.templates import parse_template_meta
+from angee.jobs import drain
 
 
 class RepoVisibility(models.TextChoices):
@@ -108,7 +111,14 @@ class VcsBridge(Bridge, inherits="integrate.Integration"):
                 .select_related("repository", "repository__vcs_bridge")
                 .order_by("repository_id", "pk")
             )
-        return sum(source.refresh() for source in sources)
+        refreshed = 0
+        for source in sources:
+            # Only a scheduled run has a next poll. Webhooks still refresh the full inventory.
+            if drain.draining() and current_progress_bridge() is self:
+                report_sync_budget_exhausted()
+                break
+            refreshed += source.refresh()
+        return refreshed
 
     def handle_webhook(self, payload: Any) -> None:
         """Re-sync this bridge's inventory on an inbound push webhook."""
@@ -215,6 +225,8 @@ class Repository(AuditMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    # Who wrote a catalogue row is its audit receipt: an account merge leaves it on the merged account.
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = dict.fromkeys(("created_by", "updated_by"), MergePolicy.KEEP)
     system_write_reasons = (
         "integrate.repository.reconcile",
         "integrate.repository.add",
@@ -413,6 +425,8 @@ class Template(registry.VcsOutput, AuditMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    # Who wrote a catalogue row is its audit receipt: an account merge leaves it on the merged account.
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = dict.fromkeys(("created_by", "updated_by"), MergePolicy.KEEP)
     system_write_reasons = (
         "integrate.template.sync",
         "integrate.run_bridge_session",

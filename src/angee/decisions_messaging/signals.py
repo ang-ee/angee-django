@@ -11,14 +11,14 @@ from angee.jobs.enqueue import enqueue_task
 
 
 def mail_asked(sender: Any, *, decision: Any, **kwargs: Any) -> None:
-    """Mail the question to its deciders once its admission commits."""
+    """Mail the question to its kind's audience once its admission commits."""
 
     enqueue_task(MAIL_DECISION_TASK, kwargs={"decision_id": decision.pk, "occasion": DecisionNoticeOccasion.ASKED},
                  robust=True)
 
 
 def mail_reminder(sender: Any, *, decision: Any, **kwargs: Any) -> None:
-    """Mail the question to its deciders once its reminder stamp commits."""
+    """Mail the question to its kind's audience once its reminder stamp commits."""
 
     enqueue_task(MAIL_DECISION_TASK, kwargs={"decision_id": decision.pk, "occasion": DecisionNoticeOccasion.REMINDER},
                  robust=True)

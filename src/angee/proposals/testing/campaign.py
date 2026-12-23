@@ -153,7 +153,7 @@ class ProposalCampaign:
                     group=group,
                     party=Person.objects.for_user(self.person(seat)),
                     role=MembershipSource.MembershipRole(role),
-                    is_confirmed=True,
+                    status=MembershipSource.MembershipStatus.CONFIRMED,
                 )
             return group
 

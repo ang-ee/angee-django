@@ -61,6 +61,7 @@ from angee.workflows.definition import (
     GraphEdge,
     GraphNode,
     ReferenceAdmission,
+    SourcedWorkflowExtension,
     declared_node_key,
 )
 from angee.workflows.managers import (
@@ -236,6 +237,8 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
     sqid_prefix = "wfl_"
     service_user_prefix = "workflow"
     initialized_fields = ("user_id",)
+    # The workflow's own service principal; account merges refuse service accounts, so it never moves.
+    merge_policies = {"user": MergePolicy.KEEP}
     system_fields = ("reference_admission",)
     system_field_reasons = {"reference_admission": ("workflows.install_definition declaration",)}
 
@@ -284,6 +287,17 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
         abstract = True
         base_manager_name = "unscoped_objects"
         rebac_resource_type = "workflows/workflow"
+
+    def retained_extensions(self) -> tuple[SourcedWorkflowExtension, ...]:
+        """The extension fragments the newest version composed, published or since unpublished.
+
+        Only publication makes a version and it always publishes it, so the newest is the
+        published one unless an unpublish withdrew it; a republish keeps what it composed.
+        """
+
+        versions = apps.get_model("workflows", "WorkflowVersion").system_queryset()
+        newest = versions.filter(workflow_id=self.pk).order_by("-number").first()
+        return newest.definition.retained_extensions() if newest is not None else ()
 
     def validate_persistence(
         self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,

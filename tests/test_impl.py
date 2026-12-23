@@ -1995,6 +1995,54 @@ def test_a_create_only_selector_holding_a_registered_key_is_as_create_only_as_be
     assert VcsBridge._base_manager.values_list("backend_class", flat=True).get(pk=bridge.pk) == "local"
 
 
+@pytest.mark.django_db(transaction=True)
+@override_settings(ANGEE_TEST_IMPLS={
+    "base": "angee.base.testing.implementations.BaseImplementation",
+    "typed": "angee.base.testing.implementations.TypedImplementation",
+})
+@isolate_apps()
+def test_a_create_only_selector_refuses_a_change_on_a_model_without_impl_defaults(
+    django_assert_num_queries: Any,
+) -> None:
+    """The field owns create-only: a plain model refuses a change, keeps its key, and moves once off a retired one."""
+
+    class PlainSelectorRecord(models.Model):
+        adapter = ImplClassField(_BaseImpl, create_only=True)
+        label = models.CharField(max_length=50, default="")
+
+        class Meta:
+            app_label = "tests"
+
+    assert not issubclass(PlainSelectorRecord, ImplDefaultsMixin)
+    with model_tables((PlainSelectorRecord,)):
+        record = PlainSelectorRecord.objects.create(adapter="base")
+        for update_fields in (None, ["adapter"]):
+            loaded = PlainSelectorRecord.objects.get(pk=record.pk)
+            loaded.adapter = "typed"
+            with pytest.raises(ValidationError) as refused:
+                loaded.save(update_fields=update_fields)
+            assert refused.value.message_dict == {"adapter": ["Implementation selection is create-only."]}
+        assert PlainSelectorRecord.objects.values_list("adapter", flat=True).get(pk=record.pk) == "base"
+
+        record.label = "renamed"
+        # A model that does not remember its loaded keys reads the held key once for the save.
+        with django_assert_num_queries(2):
+            record.save()
+        record.label = "again"
+        with django_assert_num_queries(1):
+            record.save(update_fields=["label"])
+
+        store_column(PlainSelectorRecord, record.pk, "adapter", "retired")
+        repaired = PlainSelectorRecord.objects.get(pk=record.pk)
+        repaired.adapter = "typed"
+        repaired.save()
+        repaired.adapter = "base"
+        with pytest.raises(ValidationError) as again:
+            repaired.save()
+        assert again.value.message_dict == {"adapter": ["Implementation selection is create-only."]}
+        assert PlainSelectorRecord.objects.values_list("adapter", "label").get(pk=record.pk) == ("typed", "again")
+
+
 @pytest.mark.django_db
 def test_history_recorded_under_a_key_retired_later_loads_displays_and_keeps_recording_it() -> None:
     """History loads under the retired key, shows it and keeps recording it; the live row refuses another one."""

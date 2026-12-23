@@ -93,6 +93,18 @@ def on_drain(callback: Callable[[], None], *, dispatch_uid: str) -> None:
     _holders.register(callback, dispatch_uid)
 
 
+def delay_seconds() -> float:
+    """Validate the effective delay used by the drain thread and worker grace check."""
+    raw = settings.ANGEE_JOBS_DRAIN_DELAY
+    try:
+        delay = float(raw)
+    except TypeError, ValueError, OverflowError:
+        raise SystemExit("ANGEE_JOBS_DRAIN_DELAY must be a number of seconds.") from None
+    if not 0 <= delay <= threading.TIMEOUT_MAX:
+        raise SystemExit(f"ANGEE_JOBS_DRAIN_DELAY must be between 0 and {threading.TIMEOUT_MAX} seconds.")
+    return delay
+
+
 def prepare() -> None:
     """Export a fresh, absent marker before Celery constructs the worker pool."""
     global _parent
@@ -101,13 +113,7 @@ def prepare() -> None:
         raise SystemExit("Unset REMAP_SIGTERM: the Angee worker drain requires warm SIGTERM.")
     try:
         _reset()
-        raw = settings.ANGEE_JOBS_DRAIN_DELAY
-        try:
-            delay = float(raw)
-        except TypeError, ValueError, OverflowError:
-            raise SystemExit("ANGEE_JOBS_DRAIN_DELAY must be a number of seconds.") from None
-        if not 0 <= delay <= threading.TIMEOUT_MAX:
-            raise SystemExit(f"ANGEE_JOBS_DRAIN_DELAY must be between 0 and {threading.TIMEOUT_MAX} seconds.")
+        delay = delay_seconds()
         path = Path(tempfile.gettempdir()) / f"angee-drain-{os.getpid()}-{secrets.token_hex(16)}"
         os.environ[_FILE] = str(path)
         _parent = path, delay

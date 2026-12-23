@@ -42,8 +42,8 @@ class PMDemoTests(TransactionTestCase):
             self.assertEqual(self.Person.objects.filter(user=alice).count(), 1)
             seats = Membership.objects.filter(group=queue, party__person__user__username__in=("alice", "bob"))
             self.assertEqual(
-                set(seats.values_list("party__person__user__username", "role", "is_confirmed")),
-                {("alice", "owner", True), ("bob", "member", True)},
+                set(seats.values_list("party__person__user__username", "role", "status")),
+                {("alice", "owner", "confirmed"), ("bob", "member", "confirmed")},
             )
             seat_ids = set(seats.values_list("pk", flat=True))
             # Forget the ledger so replay must adopt the seats by their natural key.

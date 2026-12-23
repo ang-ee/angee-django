@@ -30,7 +30,7 @@ export const CALENDAR_ANCHOR_FORMAT = "yyyy-MM-dd";
 export const DEFAULT_RESOURCE_VIEW_PAGE_SIZE = DEFAULT_PAGE_SIZE;
 
 export type BuiltInResourceViewKind = (typeof RESOURCE_VIEW_KINDS)[number];
-/** A view kind: a built-in one, or a contributed kind's namespaced id (`nexus.graph`). */
+/** A view kind: a built-in one, or a contributed kind's namespaced id (`insights.graph`). */
 export type ResourceViewKind = BuiltInResourceViewKind | `${string}.${string}`;
 
 /**

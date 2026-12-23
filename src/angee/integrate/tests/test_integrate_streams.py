@@ -6,8 +6,10 @@ from collections.abc import Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, tzinfo
+from pathlib import Path
 from threading import Barrier, Lock
 from typing import Any, ClassVar
+from unittest.mock import patch
 
 import pytest
 from django.apps import apps
@@ -32,6 +34,7 @@ from rebac import system_context
 from angee.base.models.merge_references import has_live_references
 from angee.base.serialization import canonical_json
 from angee.base.testing.locks import submit, wait_for_lock
+from angee.integrate import scheduler, tasks
 from angee.integrate import streams as stream_driver
 from angee.integrate.errors import IntegrationError, IntegrationFailure
 from angee.integrate.impl import AdapterContractError, BridgeImpl
@@ -68,8 +71,10 @@ from angee.integrate.streams import (
     reset_stream,
     sync_bridge,
 )
+from angee.integrate.testing.adapters import ConnectionAdapter
 from angee.integrate.testing.records import current_stream, make_integration
 from angee.integrate.testing.streams import applied_history, failure_state
+from angee.jobs.testing import run_worker
 from angee.messaging.backends import ChannelBackend, ParsedMessage, ParsedPart
 
 Channel = apps.get_model("messaging", "Channel")
@@ -2237,6 +2242,88 @@ def test_event_feeds_apply_without_replica_links(stream_bridge: Channel) -> None
     assert not applied_history().exists()
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("paused", [False, True])
+def test_worker_drain_commits_one_page_and_resumes_once(
+    discovered_bridge: ConnectionBridge,
+    tmp_path: Path,
+    capture_tasks,
+    monkeypatch: pytest.MonkeyPatch,
+    paused: bool,
+) -> None:
+    bridge = discovered_bridge
+    bridge.config = {"pages": [["first"], ["last"]]}
+    bridge.save(update_fields=["config"])
+    if paused:
+        bridge.pause()
+    assert bridge.request_sync()
+    _, envelope = capture_tasks.pop()
+    module = f"""
+import os, signal, threading, time
+from unittest.mock import patch
+from celery import shared_task
+from celery.signals import worker_ready
+from angee.integrate.tasks import sync_bridge_now
+from angee.integrate.testing.adapters import ConnectionAdapter
+from angee.jobs.drain import on_drain
+
+drained = threading.Event()
+on_drain(drained.set, dispatch_uid="test.bridge.drain")
+
+def finish_page(adapter, stream, page, outcomes):
+    if not drained.is_set():
+        os.kill(int(os.environ["PROBE_PARENT"]), signal.SIGTERM)
+        assert drained.wait(3)
+
+@shared_task
+def trial():
+    with patch.object(ConnectionAdapter, "finish_page", finish_page):
+        before = time.monotonic()
+        result = sync_bridge_now.run(**{envelope["kwargs"]!r})
+        assert time.monotonic() - before < 5
+        return result
+
+@worker_ready.connect
+def submit(**kwargs):
+    trial.delay()
+"""
+    output = run_worker(tmp_path, module)
+    bridge.refresh_from_db()
+    assert "WorkerLostError" not in output and "succeeded" in output, output
+    assert bridge.last_sync_items == 1
+    assert bridge.sync_stage == bridge.SyncStage.COMPLETED and not bridge.sync_error
+    assert bridge.sync_budget_exhausted and bridge.sync_progress["message"] == "Sync interrupted by worker shutdown"
+    assert bridge.next_sync_at == bridge.last_sync_completed_at
+    stream = SyncStream.objects.get(integration=bridge)
+    assert stream.cursor == {"page": 1}
+    assert list(stream.links.values_list("external_key", flat=True)) == ["first"]
+
+    # Resume on a fresh worker. Observe actual apply calls so idempotent writes cannot hide replay.
+    applied = []
+    apply = ConnectionAdapter.apply_record
+
+    def observe(adapter, stream, record):
+        applied.append(record.external_key)
+        return apply(adapter, stream, record)
+
+    monkeypatch.setattr(ConnectionAdapter, "apply_record", observe)
+    monkeypatch.setattr(scheduler, "models_with", lambda *, base: (ConnectionBridge,))
+    assert scheduler.enqueue_due_bridges(now=bridge.next_sync_at)["enqueued"] == 1
+    name, envelope = capture_tasks.pop()
+    assert name == tasks.sync_bridge_now.name
+    assert tasks.sync_bridge_now(**envelope["kwargs"])["items"] == 1
+    stream.refresh_from_db()
+    bridge.refresh_from_db()
+    assert stream.cursor == {"page": 2}
+    assert applied == ["last"]
+    assert not bridge.sync_budget_exhausted
+    if paused:
+        assert bridge.next_sync_at is None
+        assert scheduler.enqueue_due_bridges(now=timezone.now() + timedelta(days=1)) == {"enqueued": 0, "skipped": 0}
+    else:
+        assert bridge.next_sync_at == bridge.last_sync_completed_at + timedelta(seconds=bridge.poll_interval)
+
+
 def test_sync_bridge_deadline_partial_page_is_not_a_repeated_cursor(
     stream_bridge: Channel,
     monkeypatch: pytest.MonkeyPatch,
@@ -2603,6 +2690,25 @@ def test_partition_error_names_all_failures_in_order_and_bounds_the_total_messag
     failures.append(PartitionFailure(StreamDefinition("contacts", "c"), "pull", IntegrationError("x" * 5000)))
     assert len(BridgeSyncError(failures).public_message) == 4096
     assert BridgeSyncError(failures).public_message.endswith("…")
+
+
+@pytest.mark.parametrize(
+    ("causes", "transient"),
+    [
+        ((TimeoutError("The read operation timed out"),), True),
+        ((ConnectionResetError(), IntegrationError("Busy.", transient=True)), True),
+        ((TimeoutError("The read operation timed out"), RuntimeError("private payload")), False),
+        ((IntegrationError("Login refused."),), False),
+    ],
+    ids=["raw-timeout", "reset-and-declared", "one-permanent", "declared-permanent"],
+)
+def test_partition_error_is_transient_only_when_every_cause_is(causes: tuple[Exception, ...], transient: bool) -> None:
+    """A raw infrastructure failure counts as :func:`is_transient_failure` says, not only a declared one."""
+
+    failures = [
+        PartitionFailure(StreamDefinition("messages", str(index)), "pull", cause) for index, cause in enumerate(causes)
+    ]
+    assert BridgeSyncError(failures).transient is transient
 
 
 def test_partition_data_error_persists_safe_stream_partition_and_reason(
@@ -3189,6 +3295,19 @@ def test_no_partition_is_opened_or_read_after_the_deadline(
     assert stream_bridge.scheduled_sync_at is not None
     assert adapter.extracted == []
     assert not SyncStream.objects.filter(integration_id=stream_bridge.pk).exists()
+
+
+def test_worker_drain_after_a_container_page_defers_retirement_and_new_children(
+    stream_bridge: Channel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = OrderedShelfAdapter(stream_bridge, shelves={"a": ["x"]})
+    monkeypatch.setattr(Channel, "capability_impl", property(lambda self: adapter))
+    monkeypatch.setattr("angee.jobs.drain.draining", lambda: "applied shelves" in adapter.events)
+    with patch.object(SyncStream.objects, "retiring", wraps=SyncStream.objects.retiring) as retiring:
+        assert stream_bridge.run_sync(now=timezone.now()) == 1
+        retiring.assert_not_called()
+    assert adapter.declared == 1
+    assert stream_bridge.sync_budget_exhausted and "shutdown" in stream_bridge.sync_progress["message"]
 
 
 def test_a_retirement_backlog_runs_after_the_sibling_streams_drain(

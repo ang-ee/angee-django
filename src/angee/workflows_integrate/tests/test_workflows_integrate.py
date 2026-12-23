@@ -20,6 +20,7 @@ from angee.storage.archives import (
     safe_member_name,
     stage_subtree,
 )
+from angee.workflows import steps
 from angee.workflows_integrate.archive_steps import ArchiveExtractor
 from angee.workflows_integrate.autoconfig import SETTINGS
 
@@ -77,6 +78,15 @@ def test_bounded_zip_reader_refuses_unbounded_and_excess_reads():
     assert bounded.read(2) == b"ab"
     with pytest.raises(ArchiveError):
         bounded.read(2)
+
+
+def test_only_stream_rescan_and_archive_execution_have_bulk_workload():
+    keys = [name.split(".")[-1] for name in SETTINGS if name.startswith("ANGEE_WORKFLOW_STEP_CLASSES.")]
+    assert {key for key in keys if steps.resolve_step(key).workload is steps.Workload.BULK} == {
+        "integrate_stream",
+        "integrate_rescan",
+        "archive_execute",
+    }
 
 
 def test_integration_workflow_setting_surface() -> None:

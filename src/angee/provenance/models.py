@@ -96,6 +96,50 @@ class Seed(StatementPrincipal, concrete=True):
         rebac_display_fields = ('id',)
 
 
+class Extractor(StatementPrincipal, concrete=True):
+    """Persisted principal for one automated reader, keyed by the identity of what it reads for.
+
+    A model or a parser that files or fills records states what it read as an
+    extraction: unverified until a person or a rule states it, and ranked by
+    each aspect's precedence for that kind, apart from deterministic rules. One
+    key is one stable principal, so a rerun withdraws only its own earlier
+    statements (``withdraw_unsupported``). A caller obtains it inside its named
+    system work with ``Extractor.objects.get_or_create(key=...)``; an addon may
+    also declare fixed ones in its install resources, as it does rules.
+
+    The row also keeps the reader's run state, so an incremental reader resumes
+    where its last pass left off: :attr:`watermark` and :attr:`basis_hash`. A
+    pass writes both in the same transaction as the statements it states, under
+    the row's lock, so a pass that rolls back leaves them as they were.
+    ``updated_at`` is the row's own save time and never progress.
+    """
+
+    sqid_prefix = "xtr_"
+    statement_source_kind = cast(SourceKind, SourceKind.EXTRACTION)
+
+    watermark = models.DateTimeField(null=True, blank=True)
+    """The instant the reader has read up to: every change at or before it was read; ``None`` before any pass.
+
+    The next pass reads what changed after it. A pass that stopped early sets it
+    just before the first change it left unread; one under a new basis may set it
+    back to re-read what the old basis covered.
+    """
+
+    basis_hash = models.CharField(max_length=64, blank=True)
+    """The digest of what the pass that set :attr:`watermark` ran under, such as its prompt or the list it chose from.
+
+    A reader compares it with the digest of what it would run under now: when
+    they differ, the watermark was read under another basis. It is the run-level
+    counterpart of a statement's own ``basis_hash``, the basis that statement was
+    stated on. Empty before any pass.
+    """
+
+    class Meta(StatementPrincipal.Meta):
+        abstract = True
+        rebac_resource_type = "provenance/extractor"
+        rebac_display_fields = ('id',)
+
+
 class Changeset(Composable, RecordRefMixin, SqidMixin, RebacMixin, concrete=True):
     """One logical write's attribution and touched-model index; never historized.
 
@@ -109,6 +153,8 @@ class Changeset(Composable, RecordRefMixin, SqidMixin, RebacMixin, concrete=True
 
     sqid_prefix = "cst_"
     merge_policy: ClassVar[MergePolicy] = MergePolicy.KEEP
+    # What a keyed write created is history, like ``origin``: a merge leaves it naming the merged record.
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = {"created_row": MergePolicy.KEEP}
     objects = ChangesetManager()
     _angee_base = AngeeUnscopedManager()
 
@@ -358,12 +404,24 @@ class Changeset(Composable, RecordRefMixin, SqidMixin, RebacMixin, concrete=True
             type(self)._base_manager.filter(pk=self.pk).update(hash=digest)
         return text
 
+    def merges_unreplayable_records(self) -> bool:
+        """Whether this is a merge of records whose model keeps no history, so no replay restores them.
+
+        Such a merge (an account merge) moves rows that do keep history, but its
+        retired records would stay retired: :meth:`revert` refuses it.
+        """
+
+        if self.activity != self.Activity.MERGE or self.origin_content_type_id is None:
+            return False
+        merged = ContentType.objects.get_for_id(self.origin_content_type_id).model_class()
+        return merged is not None and model_history(merged) is None
+
     def revert(self) -> Any:
         """Undo the first-to-last boundary atomically as a new changeset.
 
         Authorization is per row: the actor needs every touched row's
         ``history_revert_permission``, so one row it may not write (another
-        user's cadence a merge moved) refuses the whole revert.
+        user's row a merge moved) refuses the whole revert.
         Native version IDs settle equal timestamps. Statements retain their
         identities, including merge collisions. Canonical aspect fields rederive
         after restoration. HTTP effects remain remote; ordinary local-change
@@ -373,6 +431,8 @@ class Changeset(Composable, RecordRefMixin, SqidMixin, RebacMixin, concrete=True
         actor = instance_actor(self) or current_actor()
         if self.state != self.State.CLOSED or self.outcome != self.Outcome.SUCCESS:
             raise ValidationError("Only a successfully closed changeset can be reverted.")
+        if self.merges_unreplayable_records():
+            raise ValidationError("This merge cannot be reverted: the merged records keep no history.")
         with (
             actor_context(actor) if actor is not None else nullcontext(),
             transaction.atomic(),

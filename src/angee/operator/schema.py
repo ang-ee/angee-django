@@ -5,13 +5,22 @@ from __future__ import annotations
 from datetime import datetime
 
 import strawberry
-from rebac import ObjectRef, current_actor
+from rebac import ObjectRef, SubjectRef, current_actor
 from rebac.backends import backend
 from rebac.field_visibility import check_field_access
 
 from angee.operator.daemon import OperatorDaemon
 
 _CONNECTION = ObjectRef("operator/connection", "default")
+
+
+def connection_reader() -> SubjectRef | None:
+    """Return the current actor only if allowed to read the default operator connection."""
+    actor = current_actor()
+    if actor is None:
+        return None
+    access = check_field_access(backend(), subject=actor, action="read", resource=_CONNECTION)
+    return actor if access.allowed else None
 
 
 @strawberry.type
@@ -41,16 +50,8 @@ class OperatorQuery:
         carries root access.
         """
 
-        actor = current_actor()
+        actor = connection_reader()
         if actor is None:
-            return None
-        allowed = check_field_access(
-            backend(),
-            subject=actor,
-            action="read",
-            resource=_CONNECTION,
-        )
-        if not allowed.allowed:
             return None
         daemon = OperatorDaemon.from_settings()
         token = daemon.mint_token(str(actor.object))

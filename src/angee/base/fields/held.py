@@ -27,7 +27,13 @@ class HeldValueMixin(models.Field):
     one changed since. Writing a refused value the row does not hold, an insert,
     ``QuerySet.update`` and ``bulk_update`` are judged as any write is. The field
     declares its rule in :meth:`refuses`.
+
+    A history copy records the value its live row stored: its owner turns
+    :attr:`checks_writes` off, so the copy writes a value the rule now refuses.
     """
+
+    checks_writes = True
+    """Whether a write is judged by the column's rule; a history copy's owner turns it off."""
 
     def refuses(self, value: Any) -> bool:
         """Whether the column's write rule refuses ``value``; the field declares it."""
@@ -47,13 +53,23 @@ class HeldValueMixin(models.Field):
 
         if instance._state.adding or instance.pk is None or not self.refuses(value):
             return False
+        held = self.held_value(instance)
+        return held is not None and bool(held == value)
+
+    def held_value(self, instance: models.Model) -> Any:
+        """The value ``instance``'s stored row holds in this column; ``None`` for no row or an empty column.
+
+        A row that remembers the values it was loaded with (:class:`LoadedValues`)
+        answers from them, reading nothing; any other row reads the column as it
+        stands, structurally (the model's ``_base_manager``, unscoped and unaudited).
+        """
+
         if isinstance(instance, LoadedValues) and (loaded := instance.loaded_value(self)) is not None:
-            return bool(loaded == value)
-        stored = (
+            return loaded
+        return (
             type(instance)._base_manager.using(instance._state.db).filter(pk=instance.pk)
             .values_list(self.attname, flat=True).first()
         )
-        return stored is not None and stored == value
 
     def clean(self, value: Any, model_instance: models.Model | None) -> Any:
         """Clean ``value`` as input, except one the rule refuses that the stored row holds (:meth:`holds`)."""

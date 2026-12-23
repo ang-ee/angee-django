@@ -15,17 +15,18 @@ from django.db.migrations.state import ProjectState
 from django.db.models.fields import NOT_PROVIDED
 from rebac import system_context
 
+from angee.iam.testing import create_user
 from angee.integrate.errors import RequestNotSentError
 from angee.integrate.http import JSON_MAX_BYTES, HttpRefusal
 from angee.integrate.oauth import state
 from angee.integrate.oauth.client import OAuthClientProtocol
-from angee.integrate.oauth.errors import OAuthFlowError
+from angee.integrate.oauth.errors import SCOPE_NOT_GRANTED, OAuthFlowError
 from angee.integrate.testing.http import mock_transport
 from angee.integrate.testing.oidc import OidcProvider
 from angee.integrate_google.api import GoogleApi, GoogleApiError
 from angee.integrate_google.compose_migrations.integrate import align_google_clients as align_template
 from angee.integrate_google.compose_migrations.resources import rehome_gemini_seed as rehome_template
-from angee.integrate_google.providers import GoogleType
+from angee.integrate_google.providers import GMAIL, GoogleType
 from angee.resources.entries import ResourceEntry, resource_manifest_for
 
 OAuthClient = apps.get_model("integrate", "OAuthClient")
@@ -353,3 +354,25 @@ def test_the_google_transport_classifies_each_refusal_by_the_shared_rule(
         api.json(response)
 
     assert (refused.value.transient, refused.value.retry_after, str(refused.value)) == (transient, wait, message)
+
+
+@pytest.mark.django_db
+def test_an_unticked_consent_box_is_named_as_the_access_to_allow() -> None:
+    """Google's granular consent can leave Gmail unticked: the refusal says what to tick, not which scope URL."""
+
+    Credential = apps.get_model("integrate", "Credential")
+    with system_context(reason="fixtures.load"):
+        user = create_user("granular-consent")
+        client = OAuthClient.objects.create(slug="google-granular", provider_type="google", client_id="google-client")
+        with pytest.raises(OAuthFlowError) as refused:
+            Credential.objects.upsert_for_user(
+                user, client, "oauth",
+                {"access_token": "fake", "scope": "openid email https://www.googleapis.com/auth/calendar.readonly"},
+                required_scopes=[GMAIL, "https://www.googleapis.com/auth/calendar.events"],
+            )
+    assert refused.value.code == SCOPE_NOT_GRANTED
+    assert refused.value.public_message == (
+        "The provider did not grant all the access this connection needs; connect again and allow it. "
+        "Not granted: Gmail access (read and send mail), Google Calendar access (view and edit events)."
+    )
+    assert Credential.objects.sudo(reason="test").filter(user=user).count() == 0

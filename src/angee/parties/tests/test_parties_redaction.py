@@ -34,14 +34,13 @@ from rebac.resources import model_resource_type
 from angee.base.testing.queries import statement_startswith
 from angee.graphql.data.hasura import hasura_model_resource
 from angee.graphql.testing.documents import execute_schema, result_data
-from angee.messaging.testing.schemas import nexus_console_schema as nexus_schema
+from angee.messaging.testing.schemas import console_schema
 from angee.parties.tests.test_parties_graphql import parties_schema
 
 Handle = apps.get_model("parties", "Handle")
 Organization = apps.get_model("parties", "Organization")
 Party = apps.get_model("parties", "Party")
 Person = apps.get_model("parties", "Person")
-Tie = apps.get_model("nexus", "Tie")
 
 PARTY_PRIVATE: dict[str, Any] = {
     "notes": "Private notes",
@@ -69,9 +68,9 @@ def redaction_schema(db: Any) -> Iterator[None]:
 
 @pytest.fixture(scope="module")
 def identity_graphql() -> Any:
-    """Reuse the existing parties/messaging/nexus GraphQL composition."""
+    """Reuse the existing parties/messaging GraphQL composition."""
 
-    return nexus_schema()
+    return console_schema()
 
 
 def _grant(row: Any, actor: Any, relation: str = "viewer") -> None:
@@ -209,7 +208,6 @@ def test_share_scopes_compile_without_enumeration_and_fetch_fifty_rows_at_fixed_
         rows = [Person.objects.create(display_name=f"Page {index:02d}", created_by=f.owner) for index in range(50)]
         for row in rows:
             _grant(row.party_ptr, f.reader)
-        tie = Tie.objects.create(party_a=rows[0], party_b=rows[1])
 
     def no_enumeration(*args: Any, **kwargs: Any) -> Any:
         pytest.fail("Follower SQL scoping must not enumerate accessible resource IDs")
@@ -219,14 +217,14 @@ def test_share_scopes_compile_without_enumeration_and_fetch_fifty_rows_at_fixed_
         assert isinstance(local, LocalBackend)
         local.schema()
         monkeypatch.setattr(LocalBackend, "accessible", no_enumeration)
-        for model in (Party, Person, Tie):
+        for model in (Party, Person):
             resource_type = model_resource_type(model)
             assert resource_type is not None
-            for action in ("read", "write") if model != Tie else ("read",):
+            for action in ("read", "write"):
                 scoped = model.objects.with_actor(f.reader).with_action(action).scoped()
                 counts = []
                 for size in (2, 50):
-                    ids = [row.pk for row in rows[:size]] if model != Tie else [tie.pk]
+                    ids = [row.pk for row in rows[:size]]
                     query = scoped.filter(pk__in=ids).values_list("pk", flat=True)
                     sql, parameters = query.query.sql_with_params()
                     assert "SELECT" in sql and parameters
@@ -237,7 +235,7 @@ def test_share_scopes_compile_without_enumeration_and_fetch_fifty_rows_at_fixed_
                     with evaluator_scope(), CaptureQueriesContext(connection) as captured:
                         result = set(query)
                     counts.append(len(captured))
-                    # 0.31 compiles the scope inline (Tie 4, read 26, read_private 3 -> 2): the revision
+                    # 0.31 compiles the scope inline (read 26, read_private 3 -> 2): the revision
                     # witness and the one row SELECT; memberships and arrow sources are its predicates.
                     # 0.35 (2 -> 3): the evaluator scope opened around this read reads the reader's
                     # grant profile once. It returns the stored relation kinds that name the reader,
@@ -443,41 +441,3 @@ def test_graphql_refuses_private_filter_sort_and_group_operations(identity_graph
             ):
                 errors = validate(identity_graphql._schema, parse(operation))
                 assert errors and any(rejected in error.message for error in errors), operation
-
-
-
-
-
-
-
-
-
-
-def test_nexus_graph_omits_redacted_handle_count_and_private_edges(
-    shared_parties: SimpleNamespace,
-    identity_graphql: Any,
-) -> None:
-    """Identity graph nodes omit count metadata; readable zero is distinct from hidden."""
-
-    f = shared_parties
-    with system_context(reason="fixtures.load"):
-        zero = Party.objects.create(display_name="Zero handles", handle_count=0, created_by=f.owner)
-        Tie.objects.create(party_a=f.person, party_b=zero)
-    query = "query Graph($id: ID!) { party_graph(root_id: $id) { nodes edges } }"
-    graph = result_data(execute_schema(identity_graphql, query, {"id": f.person.sqid}, user=f.reader))["party_graph"]
-    assert graph["edges"] == []
-    assert len(graph["nodes"]) == 1
-    node = graph["nodes"][0]
-    assert node["id"] == f.person.sqid
-    assert "detail" not in node
-    assert "handle_count" not in node["meta"]
-    graph = result_data(execute_schema(identity_graphql, query, {"id": f.person.sqid}, user=f.owner))["party_graph"]
-    nodes = {node["id"]: node for node in graph["nodes"]}
-    assert nodes[f.person.sqid]["meta"]["handle_count"] == 7
-    assert nodes[f.person.sqid]["detail"] == "7 handles"
-    assert nodes[zero.sqid]["meta"]["handle_count"] == 0
-    assert nodes[zero.sqid]["detail"] == "0 handles"
-
-
-
-

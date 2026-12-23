@@ -1,0 +1,1 @@
+{% if role == "worker" %}celery{% if not workflow_queue %},workflows{% endif %}{% if not agent_queue %},agents{% endif %}{% if not bulk_queue %},bulk{% endif %}{% elif role == "queues" %}{% include "../_shared/celery-queues.jinja" %}{% else %}{{ role }}{% endif %}

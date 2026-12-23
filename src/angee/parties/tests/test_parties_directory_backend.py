@@ -1288,6 +1288,23 @@ def test_two_contacts_with_one_address_nobody_held_leave_it_with_the_first(pull:
     assert _claim_confidences(copy.target_object_id, "ada@example.com") == [0.4]
 
 
+def test_two_contacts_of_one_pull_directory_sharing_a_number_are_not_proposed(pull: Pull) -> None:
+    """The merge guard refuses two live contacts of one pull-only directory, so the same-number rule offers no pair."""
+
+    pull.source.put("ada", replace(_ADA, phones=(("+44 20 7946 0958", "home", True),)))
+    pull.source.put("grace", replace(_GRACE, phones=(("+442079460958", "home", True),)))
+    pull.sync()
+    ada, grace = pull.link("ada"), pull.link("grace")
+    assert ada.target_object_id != grace.target_object_id
+
+    with system_context(reason="tests.directory.same_number"):
+        first, second = (Party._base_manager.get(pk=link.target_object_id) for link in (ada, grace))
+        assert Party.objects.directory_merge_blocker(first, [second]) is not None
+        assert Party.objects.reconcile_same_numbers() == 0
+        rule = str(to_subject_ref(Party.objects.rule_source("same_number")))
+        assert not Party.same_as.model.statements.model._base_manager.filter(asserted_by=rule).exists()
+
+
 def test_a_contact_refused_the_one_person_claimed_for_its_address_keeps_only_claiming_it(pull: Pull) -> None:
     """Nobody holds the address; another person's claim leaves the contact's own claim a claim, record after record.
 

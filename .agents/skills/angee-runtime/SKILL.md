@@ -1,6 +1,6 @@
 ---
 name: angee-runtime
-description: "Executes the Angee runtime lifecycle on a stack: native compose after package sync, verified serving, migration authoring/drop guards, provisioning, operator holds/restarts and explicit history retirement/reset. Use for 'build', 'provision', 'migrate', 'restart', 'rebac sync', 'drift'."
+description: "Executes the Angee runtime lifecycle on a stack: native compose after package sync, verified serving, migration authoring/drop guards, provisioning, operator holds/restarts, explicit history retirement/reset, database backups before risky data work, and data health on a populated stack (data-upgrade templates, planner statistics, slow reads). Use for 'build', 'provision', 'migrate', 'restart', 'rebac sync', 'drift', 'backup', 'backfill', 'analyze', 'slow query'."
 ---
 
 # Angee Runtime
@@ -55,6 +55,12 @@ an owner. Normal application data changes belong to their addon.
    migration checks/execution and idempotent `AppConfig.compose_provision` hooks.
    Writer readiness consumes the recorded provision state; a successful compose
    or permission check alone does not prove readiness.
+   Large data upgrades, planner statistics after bulk writes, shell work and
+   slow-read diagnosis on a populated stack follow
+   [Data health](references/data-health.md). A change the application cannot
+   revert (a data upgrade, a backfill, a merge, a history retirement) starts with
+   a verified dump and a disk check from [Backups](references/backups.md); ask the
+   user before deleting any dump.
 8. Development `runserver` uses the native launcher/reloader parent; the server
    child runs Uvicorn. Production consumes prepared artifacts. The operator owns
    service starts/restarts; do not spawn development servers manually.
@@ -68,4 +74,6 @@ integration prerequisites. Do not patch generated output to make a check pass.
 
 - [Composition owners](../../../docs/composer.md#owner-map)
 - [Migration procedures](references/migrations.md)
+- [Data health on a running stack](references/data-health.md)
+- [Database backups on a stack](references/backups.md)
 - [Migration policy](../../../docs/backend/guidelines.md#migration-history)

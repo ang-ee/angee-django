@@ -6,6 +6,7 @@ import errno
 import socket
 import ssl
 from datetime import timedelta
+from urllib.error import URLError
 
 import httpx2
 import pytest
@@ -58,6 +59,11 @@ def _status_error(status: int) -> httpx2.HTTPStatusError:
         (FileNotFoundError(2, "No such file or directory", "signal-cli"), False),
         (OSError("dlopen(libneonize.dylib): image not found"), False),
         (OSError(errno.ENOBUFS, "No buffer space available"), True),
+        # urllib reports a failed connection through URLError; the failure it wraps decides.
+        (URLError(TimeoutError("The read operation timed out")), True),
+        (URLError(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")), True),
+        (URLError(ssl.SSLCertVerificationError("certificate verify failed")), False),
+        (URLError("unknown url type: ftp"), False),
     ],
 )
 def test_is_transient_failure(error: BaseException, transient: bool) -> None:

@@ -38,8 +38,9 @@ def statement_source_entries(install: Sequence[Any], principal_labels: Collectio
 def load_statement_sources() -> None:
     """Load the install-tier statement principals, and their grants, of installed addons.
 
-    Every installed addon whose install tier declares a ``provenance.Rule`` or
-    ``Seed`` loads, as a composed host's install tier would. Only the principals
+    Every installed addon whose install tier declares a statement principal
+    (a ``provenance.Rule``, ``Seed`` or ``Extractor``) loads, as a composed
+    host's install tier would. Only the principals
     and the grants that depend on nothing else load (:func:`statement_source_entries`),
     never the addon's other install rows; an addon whose principals are already
     in the ledger is skipped.
@@ -47,12 +48,17 @@ def load_statement_sources() -> None:
 
     from rebac import backend, system_context
 
+    from angee.provenance.models import StatementPrincipal
     from angee.resources.entries import ResourceEntry, resource_manifest_for
 
     if "provenance" not in django_apps.app_configs:
         return
     resources = django_apps.get_model("resources", "Resource")
-    principal_models = [django_apps.get_model("provenance", name)._meta.label for name in ("Rule", "Seed")]
+    principal_models = sorted(
+        model._meta.label
+        for model in django_apps.get_app_config("provenance").get_models()
+        if issubclass(model, StatementPrincipal)
+    )
     principal_labels = {label.lower() for label in principal_models}
     for addon in django_apps.get_app_configs():
         manifest = resource_manifest_for(addon)

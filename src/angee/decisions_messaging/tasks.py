@@ -2,7 +2,7 @@
 
 Each retries what a retry may cure (``retry_may_cure``). A database or broker hiccup is
 retried on Celery's own short backoff. A system channel that is missing or not
-connected (``RETRIED_REFUSALS``) is retried 5, 15 and 45 minutes later, so an operator
+connected (``RETRIED_REFUSALS``) is retried 5, 15 and 40 minutes later, so an operator
 has time to restore it; a template row saved mid-run (``TemplateRowChanged``) after
 :data:`ROW_CHANGE_RETRY_COUNTDOWN`, since the retry only reads the rows again.
 ``PERMANENT_ERRORS`` are not retried, so a deployment without a public origin or a
@@ -22,7 +22,7 @@ from angee.decisions_messaging.constants import MAIL_DECISION_TASK, MAIL_DIGESTS
 from angee.decisions_messaging.models import PERMANENT_ERRORS, RETRIED_REFUSALS, TemplateRowChanged
 from angee.jobs.scheduler import periodic_now
 
-CHANNEL_RETRY_COUNTDOWNS = (5 * 60, 15 * 60, 45 * 60)
+CHANNEL_RETRY_COUNTDOWNS = (5 * 60, 15 * 60, 40 * 60)
 """Seconds before each retry of a channel refusal; their count is the tasks' ``max_retries``."""
 
 ROW_CHANGE_RETRY_COUNTDOWN = 30
@@ -49,7 +49,7 @@ def _run(task: Task, call: Callable[[], int]) -> int:
 
 @shared_task(name=MAIL_DECISION_TASK, **_RETRYING)
 def mail_decision(self: Task, decision_id: Any, occasion: str) -> int:
-    """Mail one question's ``occasion`` to its deciders."""
+    """Mail one question's ``occasion`` to its kind's audience (``MailAudience.of``)."""
 
     notices = apps.get_model("decisions_messaging", "DecisionNotice").objects
     return _run(self, lambda: notices.mail_decision(decision_id, occasion=occasion))

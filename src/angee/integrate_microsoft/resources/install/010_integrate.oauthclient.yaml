@@ -1,0 +1,15 @@
+# Microsoft OAuth client seed (install tier). Model inferred from the
+# `integrate.oauthclient` filename; adopted by (slug, environment) so a
+# pre-existing row is linked, not duplicated.
+#
+# `microsoft` is the deployment's own Microsoft client: every deployment registers
+# one in Microsoft Entra (docs/howto/microsoft-oauth-client.md). The row leaves
+# `client_id` and `client_secret` blank and reads `needs_client` until an admin
+# pastes the two values; endpoints, OIDC metadata, claims and the scope catalogue
+# come from the `microsoft` preset when the row is created.
+- xref: oauth_microsoft
+  slug: microsoft
+  environment: prod
+  provider_type: microsoft
+  display_name: Microsoft
+  icon: microsoft

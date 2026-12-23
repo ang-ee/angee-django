@@ -42,6 +42,7 @@ members = [
     "angee-integrate-github",
     "angee-integrate-google",
     "angee-integrate-iphone",
+    "angee-integrate-microsoft",
     "angee-integrate-vcs",
     "angee-jobs",
     "angee-knowledge",
@@ -54,8 +55,8 @@ members = [
     "angee-messaging-integrate-slack",
     "angee-messaging-templates",
     "angee-money",
-    "angee-nexus",
     "angee-operator",
+    "angee-operator-jobs",
     "angee-parties",
     "angee-parties-integrate-carddav",
     "angee-parties-integrate-hubspot",
@@ -185,6 +186,7 @@ dependencies = [
     { name = "angee-integrate-github" },
     { name = "angee-integrate-google" },
     { name = "angee-integrate-iphone" },
+    { name = "angee-integrate-microsoft" },
     { name = "angee-integrate-vcs" },
     { name = "angee-jobs" },
     { name = "angee-knowledge" },
@@ -197,8 +199,8 @@ dependencies = [
     { name = "angee-messaging-integrate-slack" },
     { name = "angee-messaging-templates" },
     { name = "angee-money" },
-    { name = "angee-nexus" },
     { name = "angee-operator" },
+    { name = "angee-operator-jobs" },
     { name = "angee-parties" },
     { name = "angee-parties-integrate-carddav" },
     { name = "angee-parties-integrate-hubspot" },
@@ -330,6 +332,7 @@ requires-dist = [
     { name = "angee-integrate-github", editable = "src/angee/integrate_github" },
     { name = "angee-integrate-google", editable = "src/angee/integrate_google" },
     { name = "angee-integrate-iphone", editable = "src/angee/integrate_iphone" },
+    { name = "angee-integrate-microsoft", editable = "src/angee/integrate_microsoft" },
     { name = "angee-integrate-vcs", editable = "src/angee/integrate_vcs" },
     { name = "angee-jobs", editable = "src/angee/jobs" },
     { name = "angee-knowledge", editable = "src/angee/knowledge" },
@@ -342,8 +345,8 @@ requires-dist = [
     { name = "angee-messaging-integrate-slack", editable = "src/angee/messaging_integrate_slack" },
     { name = "angee-messaging-templates", editable = "src/angee/messaging_templates" },
     { name = "angee-money", editable = "src/angee/money" },
-    { name = "angee-nexus", editable = "src/angee/nexus" },
     { name = "angee-operator", editable = "src/angee/operator" },
+    { name = "angee-operator-jobs", editable = "src/angee/operator_jobs" },
     { name = "angee-parties", editable = "src/angee/parties" },
     { name = "angee-parties-integrate-carddav", editable = "src/angee/parties_integrate_carddav" },
     { name = "angee-parties-integrate-hubspot", editable = "src/angee/parties_integrate_hubspot" },
@@ -418,7 +421,7 @@ dev = [
     { name = "angee-mypy", specifier = "==2.1.0" },
     { name = "angee-server", extras = ["profiling"], editable = "src/angee/server" },
     { name = "daphne", specifier = ">=4.0" },
-    { name = "django-zed-rebac", extras = ["caveats"], specifier = ">=0.50.4,<0.51" },
+    { name = "django-zed-rebac", extras = ["caveats"], specifier = ">=0.50.9,<0.51" },
     { name = "example-notes", editable = "examples/src/example/notes" },
     { name = "example-theme", editable = "examples/src/example/theme" },
     { name = "faker", specifier = ">=30.0" },
@@ -640,7 +643,7 @@ requires-dist = [
     { name = "django-environ", specifier = ">=0.12" },
     { name = "django-sqids", specifier = ">=0.1" },
     { name = "django-yamlconf", specifier = ">=1.5.0" },
-    { name = "django-zed-rebac", specifier = ">=0.50.4,<0.51" },
+    { name = "django-zed-rebac", specifier = ">=0.50.9,<0.51" },
     { name = "iniconfig", marker = "extra == 'testing'", specifier = ">=2.3" },
     { name = "jsonschema", extras = ["format-nongpl"], specifier = ">=4.26" },
     { name = "packaging", marker = "extra == 'testing'", specifier = ">=24" },
@@ -1034,7 +1037,7 @@ requires-dist = [
     { name = "channels", specifier = ">=4.0" },
     { name = "channels-redis", specifier = ">=4.2" },
     { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
-    { name = "django-zed-rebac", extras = ["strawberry-django"], specifier = ">=0.50.4,<0.51" },
+    { name = "django-zed-rebac", extras = ["strawberry-django"], specifier = ">=0.50.9,<0.51" },
     { name = "graphql-core", specifier = ">=3.3.1,<3.4" },
     { name = "pydantic", specifier = ">=2.14" },
     { name = "sentry-sdk", specifier = ">=3.1,<4" },
@@ -1221,12 +1224,24 @@ version = "3.0.0"
 source = { editable = "src/angee/integrate_iphone" }
 
 [[package]]
+name = "angee-integrate-microsoft"
+version = "3.0.0"
+source = { editable = "src/angee/integrate_microsoft" }
+dependencies = [
+    { name = "angee-integrate" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "angee-integrate", editable = "src/angee/integrate" }]
+
+[[package]]
 name = "angee-integrate-vcs"
 version = "3.0.0"
 source = { editable = "src/angee/integrate_vcs" }
 dependencies = [
     { name = "angee-base" },
     { name = "angee-integrate" },
+    { name = "angee-jobs" },
     { name = "angee-web" },
 ]
 
@@ -1234,6 +1249,7 @@ dependencies = [
 requires-dist = [
     { name = "angee-base", editable = "src/angee/base" },
     { name = "angee-integrate", editable = "src/angee/integrate" },
+    { name = "angee-jobs", editable = "src/angee/jobs" },
     { name = "angee-web", editable = "src/angee/web" },
 ]
 
@@ -1246,6 +1262,7 @@ dependencies = [
     { name = "celery", extra = ["redis"] },
     { name = "django-celery-beat" },
     { name = "django-compose" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
@@ -1254,6 +1271,7 @@ requires-dist = [
     { name = "celery", extras = ["redis"], git = "https://github.com/celery/celery.git?rev=0e500e09c40ad4fde502b5f3c9c45914fcee4e5c" },
     { name = "django-celery-beat", git = "https://github.com/celery/django-celery-beat.git?rev=b5e3443d647baf910c0168f25b512dd388ba669e" },
     { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
+    { name = "pyyaml", specifier = ">=6" },
 ]
 
 [[package]]
@@ -1537,35 +1555,6 @@ wheels = [
 ]
 
 [[package]]
-name = "angee-nexus"
-version = "3.0.0"
-source = { editable = "src/angee/nexus" }
-dependencies = [
-    { name = "angee-base" },
-    { name = "angee-jobs" },
-    { name = "angee-messaging" },
-    { name = "angee-parties" },
-    { name = "angee-posts" },
-    { name = "angee-provenance" },
-    { name = "angee-spaces" },
-    { name = "angee-timeline" },
-    { name = "angee-web" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "angee-base", editable = "src/angee/base" },
-    { name = "angee-jobs", editable = "src/angee/jobs" },
-    { name = "angee-messaging", editable = "src/angee/messaging" },
-    { name = "angee-parties", editable = "src/angee/parties" },
-    { name = "angee-posts", editable = "src/angee/posts" },
-    { name = "angee-provenance", editable = "src/angee/provenance" },
-    { name = "angee-spaces", editable = "src/angee/spaces" },
-    { name = "angee-timeline", editable = "src/angee/timeline" },
-    { name = "angee-web", editable = "src/angee/web" },
-]
-
-[[package]]
 name = "angee-operator"
 version = "3.0.0"
 source = { editable = "src/angee/operator" }
@@ -1584,6 +1573,25 @@ requires-dist = [
     { name = "angee-integrate", editable = "src/angee/integrate" },
     { name = "angee-web", editable = "src/angee/web" },
     { name = "httpx2", specifier = ">=2.10,<3" },
+]
+
+[[package]]
+name = "angee-operator-jobs"
+version = "3.0.0"
+source = { editable = "src/angee/operator_jobs" }
+dependencies = [
+    { name = "angee-jobs" },
+    { name = "angee-operator" },
+    { name = "angee-web" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-jobs", editable = "src/angee/jobs" },
+    { name = "angee-operator", editable = "src/angee/operator" },
+    { name = "angee-web", editable = "src/angee/web" },
+    { name = "pydantic", specifier = ">=2.14" },
 ]
 
 [[package]]
@@ -2117,6 +2125,7 @@ source = { editable = "src/angee/storage_integrate" }
 dependencies = [
     { name = "angee-base" },
     { name = "angee-integrate" },
+    { name = "angee-jobs" },
     { name = "angee-storage" },
     { name = "angee-web" },
 ]
@@ -2125,6 +2134,7 @@ dependencies = [
 requires-dist = [
     { name = "angee-base", editable = "src/angee/base" },
     { name = "angee-integrate", editable = "src/angee/integrate" },
+    { name = "angee-jobs", editable = "src/angee/jobs" },
     { name = "angee-storage", editable = "src/angee/storage" },
     { name = "angee-web", editable = "src/angee/web" },
 ]
@@ -3548,15 +3558,15 @@ wheels = [
 
 [[package]]
 name = "django-zed-rebac"
-version = "0.50.4"
+version = "0.50.9"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
     { name = "django-cte" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/31/7f/abd546c6b655035c8abc1026d2e00ec7cde742689f7d323386abe74a6c08/django_zed_rebac-0.50.4.tar.gz", hash = "sha256:4212ad3a2bb0e8904c9aa99efe60693303168c31a00810794477af093238300f", size = 494512, upload-time = "2026-12-11T03:04:48.761Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b7/51/9df9bbb39eac452cc2a01e42bd2c6477fee872de401e0e601702af906509/django_zed_rebac-0.50.9.tar.gz", hash = "sha256:d59fe33d2ea29cf2e9e4ce365a9a52d07daf1b493631a9fc3e407f0889d9ed38", size = 554330, upload-time = "2026-12-23T11:49:55.03Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3d/12/730ba38cb8a7f4a4092810f55f541d02c5dee8876b6acaa9b5ab94bd6268/django_zed_rebac-0.50.4-py3-none-any.whl", hash = "sha256:2a19b7c55c23549178c5b32f4753af417f76bbb150d96755d45bf09b17db7895", size = 514045, upload-time = "2026-12-11T03:04:46.993Z" },
+    { url = "https://files.pythonhosted.org/packages/cf/32/4b6e3a056046a814ce11cc779095e68246824f007ca6c9435d40954e5fa6/django_zed_rebac-0.50.9-py3-none-any.whl", hash = "sha256:a1fd054fb0179d78a69a8d69243e9dc2648b96412e4db07f3756175c731157c2", size = 574731, upload-time = "2026-12-23T11:49:53.804Z" },
 ]
 
 [package.optional-dependencies]

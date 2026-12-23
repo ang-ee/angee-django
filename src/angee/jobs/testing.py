@@ -54,28 +54,45 @@ def capture_tasks() -> Iterator[list[tuple[str, dict[str, Any]]]]:
         yield sent
 
 
+@pytest.fixture
+def routed_tasks() -> Iterator[list[tuple[str, str]]]:
+    """Observe the queue Celery selected at the final AMQP publication boundary."""
+    from angee.jobs.enqueue import celery_app
+
+    sent: list[tuple[str, str]] = []
+
+    def publish(producer: Any, name: str, message: Any, *, queue: Any, **options: Any) -> None:
+        sent.append((name, queue.name))
+
+    with patch.object(celery_app.amqp, "send_task_message", publish):
+        yield sent
+
+
 def run_worker(
     tmp_path: Path,
     tasks: str,
     *,
     pool: str = "prefork",
+    queues: Sequence[str] = (),
     method: str = "spawn",
     broker: str = "memory://",
     delay: float = 0,
     recycle: bool = False,
+    remote_control: bool = False,
 ) -> str:
     """Run an importable task module on the test host in a private process group.
 
     The module submits work on worker_ready and terminates its own worker.
     A spawned child also needs the pytest database name, including any parallel suffix.
     """
+    prefix = "" if remote_control else f"test-{uuid4()}:"
     (tmp_path / "worker_probe.py").write_text(tasks)
     (tmp_path / "worker_settings.py").write_text(
         f"from {os.environ['DJANGO_SETTINGS_MODULE']} import *\n"
         f"DATABASES['default']['NAME'] = {connection.settings_dict['NAME']!r}\n"
         f"ANGEE_JOBS_DRAIN_DELAY = {delay!r}\n"
-        f"CELERY_BROKER_TRANSPORT_OPTIONS = dict(CELERY_BROKER_TRANSPORT_OPTIONS, global_keyprefix='test-{uuid4()}:')\n"
-        "CELERY_WORKER_ENABLE_REMOTE_CONTROL = False\n"
+        f"CELERY_BROKER_TRANSPORT_OPTIONS = dict(CELERY_BROKER_TRANSPORT_OPTIONS, global_keyprefix={prefix!r})\n"
+        f"CELERY_WORKER_ENABLE_REMOTE_CONTROL = {remote_control!r}\n"
         "CELERY_WORKER_PROC_ALIVE_TIMEOUT = 30\n"
         "CELERY_WORKER_LOST_WAIT = 1\n"
     )
@@ -84,7 +101,7 @@ import os, sys
 import billiard, django
 from django.db import connections
 
-pool, method, recycle = sys.argv[1:]
+pool, method, recycle, *queues = sys.argv[1:]
 billiard.set_start_method(method, force=True)
 os.environ["PROBE_PARENT"] = str(os.getpid())
 django.setup()
@@ -94,7 +111,7 @@ from angee.jobs.bootsteps import RequireProvisioned
 # pytest builds tables without migrations or a deployment provision receipt.
 app.steps["worker"].remove(RequireProvisioned)
 connections.close_all()
-worker = app.Worker(pool=pool, pool_start_method=method, concurrency=1, include=["worker_probe"],
+worker = app.Worker(pool=pool, queues=queues or None, pool_start_method=method, concurrency=1, include=["worker_probe"],
                     max_tasks_per_child=1 if recycle == "True" else None,
                     without_gossip=True, without_mingle=True, without_heartbeat=True, loglevel="INFO")
 worker.start()
@@ -108,7 +125,7 @@ sys.exit(worker.exitcode)
         TMPDIR=str(tmp_path),
     )
     with subprocess.Popen(
-        [sys.executable, "-c", launcher, pool, method, str(recycle)],
+        [sys.executable, "-c", launcher, pool, method, str(recycle), *queues],
         cwd=tmp_path,
         env=environment,
         start_new_session=True,

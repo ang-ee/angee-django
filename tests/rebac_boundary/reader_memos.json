@@ -6,6 +6,8 @@
     "src/angee/decisions/models.py:Decision.concern_labels_for _READER.remember(question, 'concerns', reader, labels[question.pk])",
     "src/angee/decisions/models.py:Decision.context_for _READER.get(self, 'context', reader)",
     "src/angee/decisions/models.py:Decision.contexts_for _READER.remember(question, 'context', reader, shown[question.pk])",
+    "src/angee/decisions/models.py:Decision.proposal_for _READER.get(self, 'proposal', reader)",
+    "src/angee/decisions/models.py:Decision.proposals_for _READER.remember(question, 'proposal', reader, proposals[question.pk])",
     "src/angee/decisions/models.py:Decision.requester_name _READER.get(self, 'requester', reader)",
     "src/angee/decisions/models.py:Decision.requester_names_for _READER.remember(question, 'requester', reader, names[question.pk])",
     "src/angee/integrate/models.py:Bridge.is_syncing_for self._sync_lock_answers.get(self, 'held', actor)",

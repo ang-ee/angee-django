@@ -7,13 +7,13 @@ export const SPACE_MEMBERSHIP_INVALIDATES = [
 
 export const ConfirmSpaceMembership = graphql(`
   mutation ConfirmSpaceMembership($id: ID!) {
-    confirm_membership(id: $id) { id is_confirmed is_dismissed }
+    confirm_membership(id: $id) { id status }
   }
 `);
 
 export const DismissSpaceMembership = graphql(`
   mutation DismissSpaceMembership($id: ID!) {
-    dismiss_membership(id: $id) { id is_confirmed is_dismissed }
+    dismiss_membership(id: $id) { id status }
   }
 `);
 
@@ -22,7 +22,7 @@ export const AddSpaceMembership = graphql(`
     add_space_membership(group_id: $group, party_id: $party, role: $role) {
       id
       role
-      is_confirmed
+      status
     }
   }
 `);

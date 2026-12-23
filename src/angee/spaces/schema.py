@@ -11,6 +11,7 @@ from django.db.models import Exists, OuterRef, QuerySet
 from rebac import current_actor, system_context
 from strawberry import auto
 
+from angee.base.models.base import record_display_label_relations
 from angee.graphql.actions import authorized_action_target, authorized_permission_target
 from angee.graphql.capabilities import permissions_field
 from angee.graphql.data.hasura import AngeeHasuraWriteBackend, hasura_model_resource, public_pk_decoder
@@ -66,9 +67,8 @@ class SpaceMembershipType(AngeeNode):
     permissions = permissions_field(("write", "write__role", "delete"))
     group: SpaceGroupType | None = actor_scoped_to_one("group")
     role: auto
+    status: auto
     confidence: auto
-    is_confirmed: auto
-    is_dismissed: auto
     notification_policy: auto
     subtype_keys: list[str]
     created_at: auto
@@ -82,7 +82,7 @@ class SpaceMembershipType(AngeeNode):
         ),
     })
     def viewer_is_holder(self) -> bool:
-        """Whether the viewer holds this confirmed, non-dismissed seat and may set its preferences."""
+        """Whether the viewer holds this confirmed seat and may set its preferences."""
 
         record = cast(Any, self)
         projected = getattr(record, "_viewer_is_holder", None)
@@ -112,8 +112,8 @@ class SpaceThreadType(AngeeNode):
 
     display_name: str = strawberry_django.field(
         resolver=AngeeNode.display_name,
-        only=Thread.display_title_fields(),
-        select_related=["title"],
+        only=Thread.record_display_label_fields(),
+        select_related=record_display_label_relations(Thread),
         description=NODE_DISPLAY_NAME_DESCRIPTION,
     )
     title: FragmentType | None
@@ -160,7 +160,7 @@ class SpacesMembershipMutation:
         info: strawberry.Info,
         id: strawberry.ID,
     ) -> SpaceMembershipType:
-        """Confirm an authorized roster row; access follows its persisted flags."""
+        """Confirm an authorized roster row; access follows its persisted status."""
 
         membership = authorized_action_target(info, Membership, id, "write")
         membership.confirm()
@@ -172,7 +172,7 @@ class SpacesMembershipMutation:
         info: strawberry.Info,
         id: strawberry.ID,
     ) -> SpaceMembershipType:
-        """Dismiss an authorized roster row; access follows its persisted flags."""
+        """Dismiss an authorized roster row; access follows its persisted status."""
 
         membership = authorized_action_target(info, Membership, id, "write")
         membership.dismiss()
@@ -243,8 +243,7 @@ _MEMBERSHIP_RESOURCE = hasura_model_resource(
         "group",
         "party",
         "role",
-        "is_confirmed",
-        "is_dismissed",
+        "status",
         "created_at",
         "updated_at",
     ],

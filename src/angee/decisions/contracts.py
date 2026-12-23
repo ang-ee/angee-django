@@ -7,6 +7,7 @@ from inspect import signature
 from typing import Annotated, Any, cast
 
 from django.apps import apps
+from django.conf import settings
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, ValidationError
 from django.db import models
 from django.template.defaultfilters import yesno
@@ -205,9 +206,17 @@ class SetValue(BaseModel):
 
 
 class ChooseOptions(BaseModel):
+    """How a value left to the answerer is offered: the relation picker's ``filter``, and the ``initial`` value.
+
+    ``initial`` is the value the answerer starts from, which they keep or change; it
+    is decoded at ask time as a ``set`` value is. An answer that leaves the field out
+    takes it, and the verdict keeps it as answered (``Alternative.initial_values``).
+    """
+
     model_config = ConfigDict(extra="forbid", frozen=True)
     # Keep Pydantic's sentinel out of the serialized JSON schema and omitted values.
     filter: dict[str, JsonValue] | MISSING = MISSING  # type: ignore[valid-type]
+    initial: JsonValue | MISSING = MISSING  # type: ignore[valid-type]
 
 
 class ChooseValue(BaseModel):
@@ -227,13 +236,17 @@ class RecordActions(BaseModel):
     fields: dict[str, SetValue | ChooseValue] = Field(default_factory=dict)
     record: CallMethod | None = Field(default=None, exclude_if=lambda value: value is None)
 
+    def named_model(self) -> type[models.Model] | None:
+        """The model ``model`` names, or ``None`` when it names none."""
+        try:
+            return apps.get_model(self.model) if self.model else None
+        except (LookupError, ValueError) as error:
+            raise ValueError("Unknown action model.") from error
+
     def target_model(self, record: models.Model) -> type[models.Model]:
         """Keep canonical identity while naming a concrete action owner."""
         canonical = generic_pointer_model(type(record))
-        try:
-            target = apps.get_model(self.model) if self.model else canonical
-        except (LookupError, ValueError) as error:
-            raise ValueError("Unknown action model.") from error
+        target = self.named_model() or canonical
         if target._meta.abstract or generic_pointer_model(target) is not canonical:
             raise ValueError("The action model must share the concerned record's canonical identity.")
         return target
@@ -263,8 +276,16 @@ class RecordActions(BaseModel):
         context: dict[str, Any],
         values: dict[str, JsonValue] | None = None,
     ) -> dict[str, Any]:
-        """Validate the action owner and decode writes through its model fields."""
+        """Validate the action owner and decode writes through its model fields.
+
+        An unsaved ``record`` (:meth:`RecordCreate.new_record`) is one an answer would
+        create: its fields are those its owner lets a create write, and a field whose
+        write is gated per record is refused, since no record exists to ask. A
+        ``choose`` field decodes the answer's value, or, when ``values`` is ``None``,
+        the ``initial`` value it offers.
+        """
         model = self.target_model(record)
+        adding = record._state.adding
         if not isinstance(record, model):
             raise ValueError("Concern the concrete record named by the action model.")
         resources = [
@@ -283,7 +304,8 @@ class RecordActions(BaseModel):
             if not operation.model_fields_set:
                 continue
             if (resources or field.many_to_many) and not any(
-                name in resource.updatable_fields for resource in resources
+                name in (resource.insertable_fields if adding else resource.updatable_fields)
+                for resource in resources
             ):
                 raise ValueError(f"The record owner does not expose writes to {name}.")
             if field.one_to_many:
@@ -301,15 +323,20 @@ class RecordActions(BaseModel):
                 raise ValueError(f"Use an editable model field name: {field.name}.")
             definition = effective_rebac_definition(model)
             permission = f"write__{name}"
+            if adding and definition and permission in field_gated_actions(definition, "write"):
+                raise ValueError(f"A record to create cannot carry {name}: its writes are gated per record.")
             if "actor" in context and definition and permission in field_gated_actions(definition, "write"):
                 if not isinstance(record, RebacMixin):
                     raise ValueError(f"The record for {name} does not support actor scoping.")
                 if not record.with_actor(context["actor"]).has_access(permission):
                     raise ValueError(f"The actor cannot write {name}.")
             if isinstance(operation, ChooseValue):
-                if values is None:
+                if values is not None:
+                    value = values[name]
+                elif "initial" in operation.choose.model_fields_set:
+                    value = operation.choose.initial
+                else:
                     continue
-                value = values[name]
             else:
                 value = operation.set
             try:
@@ -365,12 +392,107 @@ class RecordActions(BaseModel):
         return resolved
 
 
+class RecordCreate(RecordActions):
+    """A record an alternative would create (``Alternative.creates``): the concrete ``model`` and its fields.
+
+    It calls no method. The asker creates it, through its own owner, from the values
+    :meth:`RecordActions.resolve` decodes on :meth:`new_record`; decisions never saves it.
+    """
+
+    model: str = Field(min_length=1)
+    record: None = Field(default=None, exclude=True)
+
+    def new_record(self) -> models.Model:
+        """An unsaved record of ``model``, for :meth:`RecordActions.resolve`."""
+        model = self.named_model()
+        if model is None or model._meta.abstract:
+            raise ValueError("A record to create names a concrete model.")
+        return model()
+
+
+class OfferedItem(BaseModel):
+    """One item an alternative offers its answerer to select: a record, or a typed item its asker names.
+
+    ``key`` names the item within its alternative, and a verdict keeps the keys its
+    answerer selected (``Decision.verdict_items``). A key is an identity, never a
+    description: a reader who may not read the item is still shown its key.
+    ``record`` is the record the item is. ``type`` says what kind of item it is in
+    the asker's own vocabulary; decisions never reads it. ``label`` is how a reader
+    is shown the item, and a record item without one reads as its record. An item
+    names a record, a label or both. ``evidence`` names the records a typed item is
+    drawn from or relates.
+
+    A reader is shown an item only when they read every record it names
+    (:meth:`records`); any other item is shown as its key alone
+    (``Decision.proposal_for``), and they cannot select it (``Decision.decide``).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    key: str = Field(min_length=1, pattern=r"\S")
+    record: DecisionRecordReference | None = None
+    type: str = ""
+    label: str = ""
+    evidence: tuple[DecisionRecordReference, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_named(self) -> "OfferedItem":
+        if self.record is None and not self.label.strip():
+            raise ValueError("An offered item names its record or its label.")
+        return self
+
+    def records(self) -> tuple[DecisionRecordReference, ...]:
+        """Every record a reader must read to be shown this item: its own record, then its evidence."""
+        return (*((self.record,) if self.record is not None else ()), *self.evidence)
+
+
 class Alternative(BaseModel):
+    """One answer a proposal offers: its label, its record actions, the items it offers and its outcome.
+
+    An alternative that offers ``items`` asks its answerer, when chosen, which of them
+    to select, none or all of them included. A proposal stored before items existed
+    stores none, and an alternative without items stores no ``items`` key, so it
+    reads and compares unchanged.
+
+    ``creates`` names the records the alternative would create, each by a key of the
+    asker's choosing, with the ``model`` it creates and its fields set or left to the
+    answerer (``choose``, which may start from an ``initial`` value). An answer's
+    values for them are keyed by that key, as values for a concerned record are by
+    its public id; the asker creates the record from them (``RecordActions.resolve``
+    on ``RecordCreate.new_record``). An alternative that creates nothing stores no
+    ``creates`` key.
+    """
+
     model_config = ConfigDict(extra="forbid", frozen=True)
     key: str = Field(min_length=1, pattern=r"\S")
     label: str = Field(min_length=1, pattern=r"\S")
     actions: dict[str, RecordActions] = Field(default_factory=dict)
     outcome: str = Field(min_length=1, pattern=r"\S")
+    items: tuple[OfferedItem, ...] = Field(default=(), exclude_if=lambda value: not value)
+    creates: dict[Annotated[str, Field(min_length=1, pattern=r"\S")], RecordCreate] = Field(
+        default_factory=dict, exclude_if=lambda value: not value,
+    )
+
+    @model_validator(mode="after")
+    def validate_items(self) -> "Alternative":
+        keys = [item.key for item in self.items]
+        if len(keys) != len(set(keys)):
+            raise ValueError("Offered item keys must be unique within their alternative.")
+        return self
+
+    def initial_values(self) -> dict[str, dict[str, JsonValue]]:
+        """The ``initial`` value of each ``choose`` field this alternative offers, keyed as an answer's values are."""
+
+        found: dict[str, dict[str, JsonValue]] = {}
+        for identity, actions in self.targets():
+            for name, operation in actions.fields.items():
+                if isinstance(operation, ChooseValue) and "initial" in operation.choose.model_fields_set:
+                    found.setdefault(identity, {})[name] = operation.choose.initial
+        return found
+
+    def targets(self) -> tuple[tuple[str, RecordActions], ...]:
+        """The records this alternative writes, each keyed as an answer's values are: concerned, then created."""
+
+        return (*self.actions.items(), *self.creates.items())
 
 
 class DecisionProposal(BaseModel):
@@ -391,21 +513,53 @@ class DecisionProposal(BaseModel):
         if concerned is None:
             return self
         records = {public_id_for(generic_pointer_model(type(record)), record.pk): record for record in concerned}
+        # Values are keyed by concerned record or record to create; the two keys never meet.
         for alternative in self.alternatives:
             for identity, actions in alternative.actions.items():
                 if identity not in records:
                     raise ValueError(f"Unknown concerned record: {identity}.")
                 actions.resolve(records[identity], context=context)
+            for key, actions in alternative.creates.items():
+                if key in records:
+                    raise ValueError(f"A record to create is keyed apart from the concerned records: {key}.")
+                actions.resolve(actions.new_record(), context=context)
         return self
+
+    def records(self) -> tuple[DecisionRecordReference, ...]:
+        """Every record the alternatives' offered items name (:meth:`OfferedItem.records`), in authored order."""
+        return tuple(
+            reference for alternative in self.alternatives for item in alternative.items for reference in item.records()
+        )
+
+    @staticmethod
+    def answered(
+        selected: Sequence[Alternative], values: Mapping[str, Mapping[str, JsonValue]] | None,
+    ) -> dict[str, dict[str, JsonValue]]:
+        """The values an answer gives the ``selected`` records: its own, then each ``initial`` it omits."""
+        answered: dict[str, dict[str, JsonValue]] = {
+            identity: dict(fields) for identity, fields in (values or {}).items()
+        }
+        for alternative in selected:
+            for identity, fields in alternative.initial_values().items():
+                answered[identity] = {**fields, **answered.get(identity, {})}
+        return answered
 
     def choose(
         self,
         chosen: Sequence[str],
         *,
         values: dict[str, dict[str, JsonValue]] | None = None,
+        items: Mapping[str, Sequence[str]] | None = None,
         record_models: Mapping[str, type[models.Model]] | None = None,
     ) -> tuple[Alternative, ...]:
-        """Validate a verdict and return alternatives in authored order."""
+        """Validate a verdict and return the chosen alternatives in authored order.
+
+        ``items`` maps each chosen alternative that offers items to the distinct keys
+        selected from them, none included; no other alternative takes a selection.
+        Each returned alternative offers only the items selected from it, in authored
+        order, so whoever reads an answer reads what its answerer kept. A ``choose``
+        field the answer leaves out takes its ``initial`` value (:meth:`answered`).
+        """
         if isinstance(chosen, (str, bytes)) or not chosen or any(not isinstance(key, str) for key in chosen):
             raise ValueError("Choose at least one alternative.")
         if len(chosen) != len(set(chosen)) or not self.multiple and len(chosen) != 1:
@@ -415,36 +569,69 @@ class DecisionProposal(BaseModel):
         selected = tuple(alternative for alternative in self.alternatives if alternative.key in chosen)
         written: set[tuple[str, str]] = set()
         for alternative in selected:
-            for identity, actions in alternative.actions.items():
+            for identity, actions in alternative.targets():
                 for name in actions.fields:
                     if not actions.fields[name].model_fields_set:
                         continue
                     if (identity, name) in written:
                         raise ValueError(f"Choose only one value for {name.replace('_', ' ')}.")
                     written.add((identity, name))
-        required = {
+        chosen_fields = {
             (identity, name)
             for alternative in selected
-            for identity, actions in alternative.actions.items()
+            for identity, actions in alternative.targets()
             for name, operation in actions.fields.items()
             if isinstance(operation, ChooseValue)
         }
         supplied = {(identity, name) for identity, fields in (values or {}).items() for name in fields}
-        if required - supplied:
-            raise ValueError("Supply a value for every chosen choose field.")
-        if supplied - required or set(values or {}) - {identity for identity, _ in required}:
+        if supplied - chosen_fields or set(values or {}) - {identity for identity, _ in chosen_fields}:
             raise ValueError("Supply values only for choose fields of chosen alternatives.")
+        answered = self.answered(selected, values)
+        if chosen_fields - {(identity, name) for identity, fields in answered.items() for name in fields}:
+            raise ValueError("Supply a value for every chosen choose field.")
         for alternative in selected:
-            for identity, actions in alternative.actions.items():
-                if identity not in (values or {}):
-                    continue
-                model = apps.get_model(actions.model) if actions.model else (record_models or {}).get(identity)
+            for identity, actions in alternative.targets():
+                model = actions.named_model() or (record_models or {}).get(identity)
                 if model is None:
                     continue
                 for name, operation in actions.fields.items():
                     if isinstance(operation, ChooseValue) and model._meta.get_field(name).many_to_many:
-                        TypeAdapter(list[str]).validate_python((values or {})[identity][name], strict=True)
-        return selected
+                        TypeAdapter(list[str]).validate_python(answered[identity][name], strict=True)
+        selection = TypeAdapter(dict[str, list[str]]).validate_python({} if items is None else items)
+        offering = {alternative.key: alternative for alternative in selected if alternative.items}
+        if selection.keys() != offering.keys():
+            raise ValueError("Select items for every chosen alternative that offers them, and for no other.")
+        for key, keys in selection.items():
+            if len(keys) != len(set(keys)) or set(keys) - {item.key for item in offering[key].items}:
+                raise ValueError("Select distinct items the chosen alternative offers.")
+        return tuple(
+            alternative.model_copy(update={
+                "items": tuple(item for item in alternative.items if item.key in selection[alternative.key]),
+            }) if alternative.key in offering else alternative
+            for alternative in selected
+        )
+
+
+class DecisionKind(BaseModel):
+    """How one decision kind reads to a person: its label and a short description of what it asks.
+
+    The addon that asks a kind declares it in ``ANGEE_DECISIONS_KINDS``, keyed by
+    the kind exactly as it asks it, through its autoconfig's
+    ``"ANGEE_DECISIONS_KINDS:append"``. A kind nobody declares reads as its key
+    (``Decision.kind_label``). Checked at start-up (``decisions.E005``).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    label: str = Field(min_length=1, pattern=r"\S")
+    description: str = ""
+
+    @classmethod
+    def declared(cls, kind: str) -> "DecisionKind | None":
+        """The declaration of ``kind`` in ``ANGEE_DECISIONS_KINDS`` (checked at start-up), or ``None``."""
+        found = settings.ANGEE_DECISIONS_KINDS.get(kind)
+        if found is None:
+            return None
+        return cls.model_construct(label=found["label"], description=found.get("description", ""))
 
 
 class DecisionRequest(BaseModel):

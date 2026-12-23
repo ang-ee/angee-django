@@ -110,7 +110,7 @@ runs:
       run: >-
         angee stack init "$GITHUB_WORKSPACE/stack/workspaces/src/angee/templates/stacks/dev"
         "$GITHUB_WORKSPACE/stack" --force --yes
-        --input project_name=ci-stack --input "addons_profile=$PROFILE"
+        --input celery_lane_routing=true --input project_name=ci-stack --input "addons_profile=$PROFILE"
     - name: Install the locked runtime and check tools
       id: install
       shell: bash

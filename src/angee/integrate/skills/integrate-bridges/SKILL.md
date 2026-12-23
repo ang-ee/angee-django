@@ -158,6 +158,10 @@ source addon contributes one adapter class, its registry key and its tests. Refe
    sets `live_impl_field` to its selector (`src/angee/messaging/models.py`). `start_live` enqueues
    `integrate.run_bridge_session` with `expires` of one tick (`LiveBridgeImpl.start_live` in `src/angee/integrate/impl.py`); the
    reconciler `ensure_bridge_sessions` restarts healthy connected bridges (`src/angee/integrate/tasks.py`).
+   Add the queue to `celery_queues`. [Live queue discovery](../../registry.py) reads all registered
+   live implementations without loading rows. The [coverage check](../../checks.py) compares those
+   queues with `ANGEE_JOB_QUEUES` when supplied. See [worker checks](../../../jobs/README.md#worker-checks)
+   for external workers. The separate `integrate.sync_bridge_now` task uses the bulk kind on prefork.
    **Owner rule:** [Task pitfalls](../../../jobs/skills/jobs-tasks/references/pitfalls.md)
    "A long-lived Celery task needs the three-check wake loop": `LiveSession` owns it; a session never writes `lifecycle` ([Integration and worker contracts](../../../../../docs/backend/guidelines.md#integration-and-worker-contracts) "A lifecycle column is declared intent").
 

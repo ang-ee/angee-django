@@ -5,7 +5,7 @@ export const DECISION_MODELS = [DECISION_MODEL, "decisions.DecisionRecord"];
 
 export const DecisionFields = graphql(`
   fragment DecisionCardFields on DecisionType {
-    id kind kind_label revision created_at is_open permissions context proposal verdict verdict_values verdict_label answered_at
+    id kind kind_label kind_description revision created_at is_open permissions context proposal verdict verdict_values verdict_items verdict_label answered_at
     records { id record_model record_id }
     requester { display_name }
     assignees { display_name }
@@ -22,8 +22,8 @@ export const DecisionDocument = graphql(`
 export type Decision = DocumentType<typeof DecisionFields>;
 
 export const DecideDocument = graphql(`
-  mutation Decide($id: ID!, $revision: Int!, $chosen: [String!]!, $values: JSON) {
-    decide(id: $id, revision: $revision, chosen: $chosen, values: $values) {
+  mutation Decide($id: ID!, $revision: Int!, $chosen: [String!]!, $values: JSON, $items: JSON) {
+    decide(id: $id, revision: $revision, chosen: $chosen, values: $values, items: $items) {
       ok message id code validation_errors decision { ...DecisionCardFields }
     }
   }

@@ -69,7 +69,7 @@ PROJECT_GITIGNORE = ROOT / "templates" / "projects" / "web" / "template" / ".git
 PROJECT_PYPROJECT_TEMPLATE = ROOT / "templates" / "projects" / "web" / "template" / "pyproject.toml.jinja"
 PROJECT_SETTINGS_TEMPLATE = ROOT / "templates" / "projects" / "web" / "template" / "settings.yaml.jinja"
 
-CELERY_SERVICES = ("celery-worker", "celery-control", "celery-beat")
+CELERY_SERVICES = ("celery-worker", "celery-control", "celery-beat", "celery-agents")
 SHARED_SERVICES = {"operator", "postgres", "redis", "django", *CELERY_SERVICES}
 DJANGO_READY = {
     "cmd": [
@@ -350,7 +350,10 @@ def _render_item_loops(text: str, variables: dict[str, str]) -> str:
             return "true" if value else ""
         return str(value)
 
-    def render(body: str, name: str, item: Any) -> str:
+    def render(body: str, name: str, item: Any, index: int) -> str:
+        body = body.replace("forloop.First", '"true"' if not index else '""')
+        body = body.replace("forloop.Counter", str(index + 1)).replace("forloop.Parentloop.", "forloop.")
+
         def value_of(key: str | None) -> str:
             return literal(item[key] if key else item)
 
@@ -358,6 +361,11 @@ def _render_item_loops(text: str, variables: dict[str, str]) -> str:
             value = value_of(match.group(1))
             return value.replace(match.group(2), "") if match.group(2) is not None else value
 
+        body = body.replace("{{ " + name + "|trim }}", literal(item).strip())
+        body = body.replace(
+            "{{ " + name + '|trim|to_json|slice:"1:-1" }}',
+            json.dumps(literal(item).strip())[1:-1],
+        )
         body = re.sub(rf'{{{{\s*{name}(?:\.(\w+))?(?:\|cut:"([^"]*)")?\s*}}}}', expression, body)
         return re.sub(
             r"{%.*?%}",
@@ -369,7 +377,7 @@ def _render_item_loops(text: str, variables: dict[str, str]) -> str:
         name, source, separator, body = match.groups()
         raw = variables.get(source, "")
         items: list[Any] = raw.split(separator) if separator is not None else json.loads(raw or "[]")
-        return "".join(render(body, name, item) for item in items)
+        return "".join(render(body, name, item, index) for index, item in enumerate(items))
 
     text, count = _ITEM_LOOP.subn(expand, text)
     while count:
@@ -451,6 +459,10 @@ def _render_local_stack(
 
     variables = {
         "caddy_image": "caddy:2.9-alpine",
+        "celery_agents_concurrency": "8",
+        "celery_bulk_concurrency": "0",
+        "celery_lane_routing": "true",
+        "celery_staged_lane": "none",
         "celery_queues": celery_queues,
         "celery_concurrency": "2",
         "celery_workflow_concurrency": str(celery_workflow_concurrency),
@@ -496,6 +508,10 @@ def _render_dev_stack(
     slot_mode: str = "worktree",
     celery_queues: str = "",
     celery_workflow_concurrency: int = 0,
+    celery_agents_concurrency: int = 8,
+    celery_bulk_concurrency: int = 0,
+    celery_lane_routing: bool = True,
+    celery_staged_lane: str = "none",
     enable_celery: bool = True,
     enable_ollama: bool = False,
     ollama_port: str = "11434",
@@ -538,6 +554,10 @@ def _render_dev_stack(
         "admin_username": admin_username,
         "include_arp": "true" if include_arp else "",
         "arp_repo": arp_repo,
+        "celery_agents_concurrency": str(celery_agents_concurrency),
+        "celery_bulk_concurrency": str(celery_bulk_concurrency),
+        "celery_lane_routing": "true" if celery_lane_routing else "",
+        "celery_staged_lane": celery_staged_lane,
         "celery_queues": celery_queues,
         "celery_concurrency": "2",
         "celery_workflow_concurrency": str(celery_workflow_concurrency),
@@ -649,6 +669,10 @@ def _render_staging_stack(
         "angee_ref": "",
         "angee_arp_ref": "",
         "caddy_image": "caddy:2.9-alpine",
+        "celery_agents_concurrency": "8",
+        "celery_bulk_concurrency": "0",
+        "celery_lane_routing": "true",
+        "celery_staged_lane": "none",
         "celery_queues": celery_queues,
         "celery_concurrency": "2",
         "celery_workflow_concurrency": str(celery_workflow_concurrency),
@@ -1217,7 +1241,6 @@ def test_project_template_addon_profiles_and_workspace_dirs() -> None:
 
     full = _render_project_settings(addons_profile="full", framework_workspace=True)
     for app in (
-        "angee.nexus",
         "angee.spaces",
         "angee.tags",
         "angee.brandkit",
@@ -2594,6 +2617,7 @@ def test_celery_shutdown_by_role(render, optional_workers: bool) -> None:
         "celery-worker": "60s",
         "celery-control": "30s",
         "celery-beat": "10s",
+        "celery-agents": "60s",
     }
     if optional_workers:
         grace.update({"celery-workflows": "60s", "celery-queues": "70s"})
@@ -2628,14 +2652,21 @@ def test_celery_queues_share_one_queue_worker_in_both_modes() -> None:
     assert command[command.index("--concurrency") + 1] == "8"
     # Queue workers never embed beat: one scheduler per stack.
     assert "--beat" not in command
-    # The queue worker shares the shared block's env owner verbatim.
-    assert dev_service["env"] == dev["services"]["celery-worker"]["env"]
+    assert dev_service["env"] == {
+        **dev["services"]["celery-worker"]["env"],
+        "ANGEE_JOB_ROLE": "queues",
+        "ANGEE_JOBS_STOP_GRACE": "70",
+    }
 
     dev_docker = _render_dev_docker_stack(celery_queues="whatsapp")
     dev_docker_service = dev_docker["services"]["celery-queues"]
     assert dev_docker_service["runtime"] == "container"
     assert dev_docker_service["command"] == command
-    assert dev_docker_service["env"] == dev_docker["services"]["celery-worker"]["env"]
+    assert dev_docker_service["env"] == {
+        **dev_docker["services"]["celery-worker"]["env"],
+        "ANGEE_JOB_ROLE": "queues",
+        "ANGEE_JOBS_STOP_GRACE": "70",
+    }
 
     local = _render_local_stack(celery_queues="whatsapp")
     local_service = local["services"]["celery-queues"]
@@ -2891,7 +2922,7 @@ def test_worker_free_hosts_have_no_celery_services_or_dependency_holds(render) -
     assert stack["jobs"]["py-sync"]["holds"] == ["django"]
     assert stack["jobs"]["compose"]["holds"] == ["django"]
     for node in [*stack["services"].values(), *stack["jobs"].values()]:
-        assert "ANGEE_CONTROL_QUEUE" not in node.get("env", {})
+        assert not {"ANGEE_CONTROL_QUEUE", "ANGEE_JOB_ROLE", "ANGEE_JOB_LAYOUT"}.intersection(node.get("env", {}))
     assert "ANGEE_WORKFLOW_QUEUE" not in stack["services"]["django"]["env"]
     assert "ANGEE_WORKFLOW_QUEUE" not in stack["jobs"]["compose"]["env"]
 
@@ -3406,10 +3437,13 @@ def test_control_worker_and_single_beat_share_the_python_lifecycle(render) -> No
     assert celery_app.conf.broker_pool_limit > int(concurrency)
     assert "--disable-prefetch" in command
     shared = general["command"]
-    assert shared[shared.index("-X") + 1] == "control"
+    assert shared[shared.index("-Q") + 1] == "celery,workflows,bulk"
     assert "--beat" not in shared and "-B" not in shared
-    for key in ("runtime", "image", "workdir", "mounts", "env", "after"):
+    for key in ("runtime", "image", "workdir", "mounts", "after"):
         assert control.get(key) == beat.get(key) == general.get(key)
+    assert control["env"] == {**general["env"], "ANGEE_JOB_ROLE": "control", "ANGEE_JOBS_STOP_GRACE": "30"}
+    common = {k: v for k, v in general["env"].items() if k not in ("ANGEE_JOB_LAYOUT", "ANGEE_JOB_ROLE")}
+    assert beat["env"] == {**common, "ANGEE_JOBS_STOP_GRACE": "10"}
     for name in ("py-sync", "compose", "makemigrations"):
         if name in jobs:
             assert jobs[name]["holds"] == ["django", *CELERY_SERVICES]
@@ -3446,7 +3480,8 @@ def test_workflow_worker_has_isolated_capacity_and_shares_the_python_lifecycle(r
     workflow = services["celery-workflows"]
     assert workflow["after"] == general["after"]
     assert workflow["after"][0] == "provision"
-    for key in ("runtime", "image", "workdir", "mounts", "env", "stop_grace_period"):
+    assert workflow["env"] == {**general["env"], "ANGEE_JOB_ROLE": "workflows"}
+    for key in ("runtime", "image", "workdir", "mounts", "stop_grace_period"):
         assert workflow.get(key) == general.get(key)
 
     roles = list(CELERY_SERVICES)
@@ -3468,8 +3503,8 @@ def test_workflow_worker_has_isolated_capacity_and_shares_the_python_lifecycle(r
         assert command[:7] == ["uv", "run", "--no-sync", "python", "manage.py", "celery", "worker"]
         assert command[command.index("--hostname") + 1] == f"{name}@%h"
     general_command = commands["celery-worker"]
-    assert "-Q" not in general_command
-    assert general_command[general_command.index("-X") + 1] == "control,workflows"
+    assert "-X" not in general_command
+    assert general_command[general_command.index("-Q") + 1] == "celery,bulk"
     workflow_command = commands["celery-workflows"]
     assert workflow_command[workflow_command.index("-Q") + 1] == "workflows"
     pool = workflow_command[workflow_command.index("--pool") + 1]
@@ -3484,7 +3519,7 @@ def test_workflow_worker_has_isolated_capacity_and_shares_the_python_lifecycle(r
     "render", [_render_dev_stack, _render_dev_docker_stack, _render_local_stack, _render_staging_stack],
 )
 def test_default_workflow_capacity_preserves_extra_queues(render) -> None:
-    stack = render(celery_queues="reports,workflows")
+    stack = render(celery_queues=" reports , imports ")
     services, jobs = stack["services"], stack["jobs"]
     assert "celery-workflows" not in services
     assert jobs["py-sync"]["holds"] == jobs["compose"]["holds"] == ["django", *CELERY_SERVICES, "celery-queues"]
@@ -3492,12 +3527,148 @@ def test_default_workflow_capacity_preserves_extra_queues(render) -> None:
     assert "ANGEE_WORKFLOW_QUEUE" not in services["celery-worker"]["env"]
     assert "ANGEE_WORKFLOW_QUEUE" not in jobs["compose"]["env"]
     command = services["celery-worker"]["command"]
-    assert command[command.index("-X") + 1] == "control"
-    assert "-Q reports,workflows --pool threads --concurrency 16" in " ".join(services["celery-queues"]["command"])
+    assert command[command.index("-Q") + 1] == "celery,workflows,bulk"
+    assert "-Q reports,imports --pool threads --concurrency 16" in " ".join(services["celery-queues"]["command"])
 
 
 @pytest.mark.parametrize("path", [DEV_COPIER, LOCAL_COPIER, STAGING_COPIER])
-def test_workflow_capacity_question_rejects_negative_capacity_and_the_reserved_queue(path: Path) -> None:
+def test_lane_inputs_and_capacity_bounds(path):
+    questions = yaml.safe_load(path.read_text(encoding="utf-8"))
+    routing = questions["celery_lane_routing"]
+    assert routing["type"] == "bool" and routing["default"] is False
+    staged = questions["celery_staged_lane"]
+    assert staged["default"] == "none"
+    assert set(staged["choices"]) == {"none", "agents", "bulk", "workflows"}
+    for lane, default in (("agents", 8), ("bulk", 0)):
+        key = f"celery_{lane}_concurrency"
+        question = questions[key]
+        assert (question["type"], question["default"]) == ("int", default)
+        for value in (-1, 0, 1, 8, 9):
+            error = _render_conditionals(question["validator"], {key: str(value)}).strip()
+            assert bool(error) == (value < 0 or (lane == "agents" and value > 8))
+
+
+@pytest.mark.parametrize("mode", ["process", "docker"])
+def test_step_four_answers_keep_lane_routing_off(mode):
+    questions = yaml.safe_load(DEV_COPIER.read_text())
+    # Replay the old capacity answer. The new questions have no saved answers.
+    answers = {"celery_workflow_concurrency": 2}
+    for key in ("celery_agents_concurrency", "celery_bulk_concurrency", "celery_lane_routing"):
+        answers[key] = questions[key]["default"]
+    services = _render_dev_stack(_runtime_mode=mode, **answers)["services"]
+    assert "celery-agents" in services and "celery-workflows" in services
+    env = services["django"]["env"]
+    assert not {"ANGEE_AGENT_QUEUE", "ANGEE_WORKFLOW_QUEUE", "ANGEE_BULK_QUEUE"}.intersection(env)
+    command = services["celery-worker"]["command"]
+    assert command[command.index("-Q") + 1] == "celery,workflows,agents,bulk"
+
+
+@pytest.mark.parametrize("mode", ["process", "docker"])
+@pytest.mark.parametrize("staged", ["agents", "bulk", "workflows"])
+def test_staging_one_lane_keeps_the_others_routed(mode, staged):
+    services = _render_dev_stack(
+        _runtime_mode=mode, celery_workflow_concurrency=2, celery_bulk_concurrency=1, celery_staged_lane=staged
+    )["services"]
+    env = services["django"]["env"]
+    assert "celery-" + staged in services
+    assert {env[key] for key in ("ANGEE_AGENT_QUEUE", "ANGEE_WORKFLOW_QUEUE", "ANGEE_BULK_QUEUE") if key in env} == (
+        {"agents", "workflows", "bulk"} - {staged}
+    )
+    command = services["celery-worker"]["command"]
+    assert command[command.index("-Q") + 1] == f"celery,{staged}"
+
+
+def _worker_queues(stack: dict[str, Any]) -> set[str]:
+    subscriptions = set()
+    for name, service in stack["services"].items():
+        if name.startswith("celery-") and name != "celery-beat":
+            command = service["command"]
+            subscriptions.update(command[command.index("-Q") + 1].split(","))
+    return subscriptions
+
+
+@pytest.mark.parametrize("mode", ["process", "docker"])
+@pytest.mark.parametrize("routing", [True, False])
+@pytest.mark.parametrize("workflows", [0, 2])
+@pytest.mark.parametrize("agents", [0, 8])
+@pytest.mark.parametrize("bulk", [0, 1])
+@pytest.mark.parametrize("staged", ["none", "agents", "bulk", "workflows"])
+def test_lane_coverage_and_worker_compatibility(settings, mode, routing, workflows, agents, bulk, staged):
+    from angee.jobs.lanes import Layout, check_lanes, check_worker
+
+    stack = _render_dev_stack(
+        _runtime_mode=mode,
+        celery_workflow_concurrency=workflows,
+        celery_agents_concurrency=agents,
+        celery_bulk_concurrency=bulk,
+        celery_lane_routing=routing,
+        celery_staged_lane=staged,
+        celery_queues=" chat , calls ",
+    )
+    services = stack["services"]
+    capacities = {"workflows": workflows, "agents": agents, "bulk": bulk}
+    enabled = {lane for lane, count in capacities.items() if count}
+    routed = enabled - {staged} if routing else set()
+    roles = {"worker", "control", "beat", "queues", *enabled}
+    names = {f"celery-{role}" for role in roles}
+    assert {name for name in services if name.startswith("celery-")} == names
+    for name in ("py-sync", "compose", "makemigrations"):
+        if name in stack["jobs"]:
+            assert set(stack["jobs"][name]["holds"]) == {"django", *names}
+
+    lanes = {"ANGEE_WORKFLOW_QUEUE": "workflows", "ANGEE_AGENT_QUEUE": "agents", "ANGEE_BULK_QUEUE": "bulk"}
+    subscriptions = _worker_queues(stack)
+    producer = services["django"]["env"]
+    layout = producer["ANGEE_JOB_LAYOUT"]
+    assert Layout.parse(layout) is not None
+    entries = layout.split(";")
+    expected_layout = {}
+    for key in (*lanes, "ANGEE_CONTROL_QUEUE", "ANGEE_JOB_QUEUES"):
+        setattr(settings, key, producer.get(key, ""))
+    assert check_lanes() == []
+    for node in [*services.values(), *stack["jobs"].values()]:
+        env = node.get("env", {})
+        if "CELERY_BROKER_URL" in env:
+            assert env["ANGEE_CONTROL_QUEUE"] == "control"
+            assert set(env["ANGEE_JOB_QUEUES"].split(",")) == subscriptions
+            if node is services["celery-beat"]:
+                assert "ANGEE_JOB_LAYOUT" not in env and "ANGEE_JOB_ROLE" not in env
+            else:
+                assert env["ANGEE_JOB_LAYOUT"] == layout
+            assert {k: env[k] for k in lanes if k in env} == {k: v for k, v in lanes.items() if v in routed}
+
+    for role in roles:
+        service = services[f"celery-{role}"]
+        assert service.get("stop_parent_only", False) is (mode == "process")
+        grace = service["env"]["ANGEE_JOBS_STOP_GRACE"]
+        assert service["stop_grace_period"] == f"{grace}s"
+        assert int(grace) == {"beat": 10, "control": 30, "queues": 70}.get(role, 60)
+        if role == "beat":
+            continue
+        command = service["command"]
+        assert "-X" not in command
+        queues = command[command.index("-Q") + 1].split(",")
+        if role == "worker":
+            assert queues == ["celery", *(lane for lane in capacities if lane not in routed)]
+        else:
+            assert queues == (["chat", "calls"] if role == "queues" else [role])
+        if role in capacities:
+            assert int(command[command.index("--concurrency") + 1]) == capacities[role]
+        if role in ("agents", "bulk"):
+            assert "--disable-prefetch" in command
+        assert service["env"]["ANGEE_JOB_ROLE"] == role
+        pool = command[command.index("--pool") + 1]
+        expected_layout[role] = f"{pool}:{','.join(queues)}"
+        expected = "threads" if role in ("agents", "control", "queues") else "prefork"
+        assert get_implementation(pool) is get_implementation(expected)
+        settings.ANGEE_JOBS_STOP_GRACE = grace
+        check_worker(expected, queues)
+    assert len(entries) == len(expected_layout)
+    assert dict(entry.split("=", 1) for entry in entries) == expected_layout
+
+
+@pytest.mark.parametrize("path", [DEV_COPIER, LOCAL_COPIER, STAGING_COPIER])
+def test_workflow_capacity_question_rejects_invalid_queues(path: Path) -> None:
     question = yaml.safe_load(path.read_text(encoding="utf-8"))["celery_workflow_concurrency"]
     assert (question["type"], question["default"]) == ("int", 0)
     include = _INCLUDE.fullmatch(question["validator"])
@@ -3513,7 +3684,18 @@ def test_workflow_capacity_question_rejects_negative_capacity_and_the_reserved_q
         (True, 2, "workflows,reports", "Remove workflows"),
         (True, 2, "reports, workflows ,imports", "Remove workflows"),
         (True, 2, "reports,workflows-preview", ""),
-        (True, 0, "reports,workflows", ""),
+        (True, 0, "reports,workflows", "Remove workflows"),
+        (True, 0, " celery ", "Remove celery"),
+        (True, 0, "agents", "Remove agents"),
+        (True, 0, "reports, bulk", "Remove bulk"),
+        (True, 0, "reports, reports ", "duplicate"),
+        (True, 0, "reports,more,reports", "duplicate"),
+        (True, 0, "reports, ", "empty"),
+        (True, 0, "reports,", "empty"),
+        (True, 0, ",reports", "empty"),
+        (True, 0, "one,,two", "empty"),
+        (True, 0, " ", "empty"),
+        (True, 0, "", ""),
         (False, 2, "reports,workflows", ""),
     ):
         variables = {
@@ -3523,6 +3705,20 @@ def test_workflow_capacity_question_rejects_negative_capacity_and_the_reserved_q
         }
         message = _render_conditionals(_render_item_loops(validator, variables), variables).strip()
         assert error in message if error else not message
+
+
+@pytest.mark.parametrize(
+    "render",
+    [_render_dev_stack, _render_dev_docker_stack, _render_staging_stack, _render_local_stack],
+)
+@pytest.mark.parametrize("capacity", [0, 2])
+def test_job_queues_cover_existing_worker_subscriptions(render, capacity):
+    stack = render(celery_queues=" reports , imports ", celery_workflow_concurrency=capacity)
+    subscriptions = _worker_queues(stack)
+    for node in [*stack["services"].values(), *stack["jobs"].values()]:
+        if "CELERY_BROKER_URL" in node.get("env", {}):
+            assert set(node["env"]["ANGEE_JOB_QUEUES"].split(",")) == subscriptions
+    assert "ANGEE_JOB_QUEUES" not in render(enable_celery=False)["services"]["django"]["env"]
 
 
 def test_production_django_serves_two_workers_unless_cpu_count_is_chosen() -> None:

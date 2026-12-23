@@ -146,7 +146,6 @@
     "tests/test_testing.py::test_native_database_setup_creates_shared_model_tables[angee.integrate.testing.integration]": 0.02268654299996342,
     "tests/test_testing.py::test_native_database_setup_creates_shared_model_tables[angee.integrate.testing.models]": 0.05628905000003215,
     "tests/test_testing.py::test_native_database_setup_creates_shared_model_tables[angee.messaging.testing.models]": 0.051661667999979954,
-    "tests/test_testing.py::test_native_database_setup_creates_shared_model_tables[angee.nexus.testing.models]": 0.039871889999972154,
     "tests/test_testing.py::test_native_database_setup_creates_shared_model_tables[angee.portfolio.testing.models]": 0.022875040999963403,
     "tests/test_testing.py::test_native_database_setup_creates_shared_model_tables[angee.projects.testing.models]": 0.04968200299998671,
     "tests/test_testing.py::test_native_database_setup_creates_shared_model_tables[angee.sequence.testing.models]": 0.04455265799998642,

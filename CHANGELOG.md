@@ -27,6 +27,637 @@ live in code docstrings.
   another `recordModel` is no longer its collection's record route. No
   migration or stack re-render; tool readers change shape, so prompts that
   relied on the old summary leaves should read the record instead.
+- **[A checklist says what its items and codes mean](src/angee/checklists/README.md).**
+  `ChecklistItem` takes an optional `description`, and `Checklist.extend(codes=...)`
+  accepts a mapping of each code to what it means, read by
+  `Checklist.code_meaning`; a blank meaning is an `E004` problem, and neither
+  enters the digest. `ChecklistDeclaredItemType` (`ChecklistDeclaredItem`)
+  projects a declaration before any record is checked, for an owner's own read.
+  Declarations with bare code tuples are unchanged. No migration.
+- **A stored model label outlives its model's addon.** `ModelLabelField` is a
+  held-value column (`HeldValueMixin`): a row whose label names a model no longer
+  installed saves its other fields and keeps the label, and its history copy
+  records it, so unpublishing a workflow a removed addon installed no longer fails
+  on its `subject_model`. Setting or changing to such a label, an insert and
+  `QuerySet.update` still refuse it. A history copy of any held-value column now
+  turns off `HeldValueMixin.checks_writes` (formerly `ImplClassField.refuses_unknown_keys`).
+  No migration.
+- **[A workflow can be unpublished](src/angee/workflows/README.md).**
+  `WorkflowManager.unpublish` withdraws a workflow's published version under the
+  `publish` permission and disables its enabled triggers, keeping its draft,
+  versions, runs and history; `manage.py unpublish_workflow <key>...` runs it as a
+  trusted operator, all keys or none. A workflow a removed addon installed, whose
+  published version names unregistered steps, is retired this way, and
+  `workflows.W003` then lists it no more; its hint names the command for a
+  published version. Publishing and narrow resource loads now recover contributed
+  extensions from the newest version (`Workflow.retained_extensions`), so a
+  republish after an unpublish keeps them. No migration.
+- **[An automated sender may send one message in twenty unmarked](src/angee/messaging/managers.py).**
+  `MessageQuerySet.automated_sender_ids` no longer requires every message of an
+  address to carry a list or automation header: a system's address sends the odd
+  transactional notice, and its oldest mail, without one, which made it a person
+  to every consumer (parties' shared senders, nexus suggesters). At most one
+  message in twenty (`AUTOMATED_MAIL_UNMARKED`) may be unmarked; an address with
+  fewer than twenty messages must still have them all marked. A person read almost
+  only through lists that keep posters' addresses now counts as automated too, as
+  one read only through them already did. No migration.
+- **[An administrator can merge a person's two accounts by procedure](src/angee/iam/skills/iam-account-merge/SKILL.md),
+  and [the runtime skill covers data health on a populated stack](.agents/skills/angee-runtime/references/data-health.md).**
+  Two operating guides over existing verbs; documentation only, no migration.
+- **[A mail channel's own addresses are its owner's](src/angee/messaging_integrate_imap/README.md#the-owners-own-addresses).**
+  `ChannelBackend.account_handles` names the handles a channel's account signs in
+  as and is configured to send as; the base names none, and IMAP names its
+  configured aliases and its login. Once a channel's connection discovery commits
+  (integrate's `discovery_finished`), `Channel.claim_own_addresses` claims each for
+  the channel's owner through `HandleManager.claim_control`, so the owner's own
+  addresses resolve to the owner, not to other parties; an address someone else
+  holds is left for review, and the senders of the channel's mail are never
+  claimed. Chat bridges expose no signed-in identity yet and claim nothing.
+  **Upgrade:** run `manage.py claim_channel_addresses` once to claim the addresses
+  of channels connected before this; a rerun claims nothing new.
+- **[Message family rows stored before R1 are bound to their access parent](src/angee/messaging/compose_migrations/messaging/parent_backfill.py).**
+  Messaging's `r1_schema` added the access-parent columns empty and shipped no
+  data step, so every message, part, recipient, reaction, message edge, follower
+  and thread attachment stored before a host crossed R1 kept a `NULL` parent, and
+  the message read rule (`parent__messaging_thread->read`) admitted no one to them.
+  Rows stored since are bound at insertion; only the old rows needed this.
+  `parent_backfill` binds each unbound row to the parent the binding writer gives
+  it: a thread with no record or a channel's is its own access parent, a merged
+  thread takes its survivor's, any other its record, a message without a thread
+  its channel, rows naming a message their message's, and history rows their
+  live row's. It writes only rows without a parent, in primary-key batches that
+  each commit, so an interrupted run resumes; a row the rule cannot reach, such
+  as one whose thread's record no longer exists, is refused by name after the
+  rest are bound. Message files stay where storage's R1 cutover homed them.
+  **Upgrade:** a host that held messages before R1 copies
+  `src/angee/messaging/compose_migrations/messaging/parent_backfill.py` to
+  `runtime/messaging/migrations/<next>_parent_backfill.py`, replaces
+  `0000_messaging_parent_link_leaf` with its current messaging leaf, runs
+  `makemigrations --check`, migrates, then runs `VACUUM (ANALYZE)` on the seven
+  family tables: every bound row is a new tuple in each of their indexes, so a
+  large host writes WAL in proportion and should migrate in a quiet period.
+  Fresh hosts need nothing.
+- **[A decision kind reads by the label its asker declares, and an answer can edit a record it would create](src/angee/decisions/README.md#kinds).**
+  `ANGEE_DECISIONS_KINDS` maps a kind to `{"label", "description"}` (`DecisionKind`,
+  checked as `decisions.E005`); the asking addon contributes it with `:append`, and
+  `Decision.kind_label` and the new `kind_description` read it, falling back to the
+  key in words. intake, workflows_parties and workflows_integrate declare theirs. An
+  `Alternative` may describe records it would create (`creates`: `RecordCreate`s
+  keyed apart from the concerns, each a concrete `model` and its fields set or
+  chosen), and a `choose` may name the `initial` value its answerer starts from,
+  which an answer that leaves it out takes (`DecisionProposal.answered`). Decisions
+  validates an answer's values for a record to create as its create would take them
+  and creates nothing: the asker creates it through
+  `RecordActions.resolve(actions.new_record(), ...)`. The card renders it beside the
+  concerned records; workflows' generic `apply_proposals` refuses it, and a
+  configured `ask_decision` step refuses it when its definition loads.
+  `@angee/ui` exports `modelDisplayLabel`, which names the record to create, and
+  parties adds `HandleQuerySet.identity_of(user_id)`, the user's own handles on
+  the one rule `excluding_identity_of` drops.
+- **[An expired or revoked OAuth grant waits for reconnect instead of failing every cycle](src/angee/integrate/README.md).**
+  A refresh the provider refuses with `invalid_grant` (`OAuthFlowError.refuses_grant`)
+  now marks the credential `EXPIRED` beside `last_refresh_status="failed"`, so it is
+  exchanged and logged once instead of on every use. `Integration.credential_inactive`
+  keeps every sync that needs it out (`Bridge._queue_sync`, `mark_sync_started`):
+  the interval advances quietly, a lost queue claim is settled, and a requested
+  sync is refused with "Reconnect this account before syncing." New consent
+  reactivates it. Other permanent refusals stay active and retry, so fixing a
+  deployment-side `invalid_client` still heals every grant. Reconnecting a grant
+  that `is_reconnect_required` asks the provider for consent up front
+  (`connect_integration_target`, the new `connect.start_account_connect` behind
+  `connect_account_start`), and a reconnect over an inactive grant carries
+  nothing forward, so a provider that skips its consent screen and issues no
+  refresh token restarts the connect with consent instead of storing a dead one.
+  An account connect asks again for the scopes the user's grants at that client
+  serve (`CredentialManager.scopes_to_renew`) without requiring them of another
+  account, and a `scope_not_granted` refusal names the missing access from the
+  provider preset's new `OAuthProviderType.scope_labels` (`OAuthClient.scope_label`;
+  Google's and Microsoft's catalogues derive from theirs) through
+  `OAuthFlowError.detail`. Account-link refusals are logged once by code at
+  `complete_external_account_link`. Resume is no longer offered beside Connect on
+  a grant that lacks scopes. The record Connect/Reconnect verb is contributed once at
+  `integrate.Integration#actions` (`INTEGRATION_CONNECT_ACTION_ID`), so every
+  OAuth subtype's record, a Google Calendar source or an IMAP channel included,
+  offers Reconnect in place; `connectIntegrationAction()` and the posts and
+  Notion copies of it are removed. Resume reads "Reconnect" on a disconnected
+  record. A credential that `is_reconnect_required` is listed refused in the
+  connect picker and refused on attach (`Integration.credential_blockers`,
+  `admit_credential`), so choosing an existing account never binds a dead grant
+  without new consent; a capability's own refusal keeps its wording, and otherwise
+  the kind's new `CredentialKindHandler.reconnect_refusal` words it. Channel rows
+  inherit integrate's Connect too. No migration.
+- **A merge can unite two owners' keyed rows.** `MergePolicy.UNITE` declares a
+  reference inside a unique set (an owner's key) whose rows of one key on both
+  sides of a merge are one record: `Reference.unite` folds each merged-side row
+  into the kept side's row of the same other values (or the record a retired
+  one merged into) through the pointing model's own merge
+  (`MergeableMixin.unite`, refused by the new `validate_unite`, by default
+  `validate_merge`; the base refusals are now `validate_fold`) and moves the
+  rest. In a tree scoped by the column, the hierarchy moves the branches
+  (`HierarchyMixin.unite_branches`, through the new system-only `transplant`),
+  parents first under their partners, and pairs fold children first, so the
+  kept tree's place for a shared key stands. `HierarchyMixin` now owns a default
+  `parent` merge contract (children move under the survivor through the
+  hierarchy; children of another scope stay), replacing per-model copies.
+  `angee.E061` asks the merging model (`MergeableMixin.move_refusals`) and
+  refuses a `UNITE` on a model that is not mergeable or pairs on no single
+  unique set, one whose retired pair rows would stay on a merged record the
+  merge drops, and a default move of a tree's scope or parent column, which only
+  the hierarchy writes. `EvidenceReference.of_pk` names a record by its key
+  without loading it.
+- **An account that asked or owns a question merges.** A decision is
+  append-only, so every account reference on it blocked an account merge. The
+  question's owner now moves to the account kept (`Decision.merge_contract`,
+  an owner write), so it answers what stays open; who asked, who answered and
+  who wrote stay as receipts (`KEEP`).
+- **A merge cannot meet a column its write rules refuse.** A new system check,
+  `angee.E061`, names every column a record merge moves (`moved_references()`)
+  whose default move would be refused under the merge's `"merge"` reason,
+  which until now refused every merge of a record it named at run time: a
+  collection closed to generic edits, an audited `system_written` update, a
+  system field, a binding or an immutable identity
+  (`Reference.move_refusals`, over the queryset's `validate_collection_update`
+  and the model's new `PersistenceRulesMixin.update_refusal`; row-value
+  validators still run at merge time). Each owner decides: it admits
+  `"merge"` for the column, moves the reference in its `merge_contract`, keeps
+  it as `KEEP` history, or refuses the merge with `BLOCK`.
+  - **`binding_move_reasons` is per column**: a mapping from binding attname
+    to the verbs that may rebind it, accumulated along the MRO like
+    `immutable_write_reasons`, replacing the model-wide tuple; a tuple, or
+    a key that is no binding column, fails `angee.E065`. A consumer declaring the
+    tuple maps it, e.g. `dict.fromkeys(("concept_id", ...), (...))`.
+  - **`merge_contract_references`** names the references a model's
+    `merge_contract` owns: only those reach it, it must move them (returning
+    `NotImplemented` raises), and E061 leaves them to it; `None`, the default,
+    offers it every reference as before, and E061 checks them all. A contract
+    takes the default move with the new `Reference.reassign`. The in-repo
+    contracts that guarded one reference by name declare it and drop the guard;
+    a name that is no field of the model fails `angee.E064`.
+  - Account-merge findings: a storage `File`'s and `Folder`'s `owner` and a
+    `ThreadNotification`'s `user` admit `merge` (one inbox item per message:
+    a notification both accounts had collapses into the kept one, read if
+    either read it); an `AgentSession`'s `user` moves through the session's
+    own merge contract; receipts stay as `KEEP` history (the audit stamps of
+    agent sessions and turns, inference models, MCP tools, skills, VCS
+    repositories and templates, post metrics and quotas, a `Message`'s
+    `original_author`, a `Milestone`'s `reached_by`, a `Proposal`'s
+    `submitted_by`, `decided_by` and `retired_by`, a `Round`'s `opened_by` and
+    `closed_by`, a `Workflow`'s service `user`); and a `Proposal`'s
+    `responder`, a `Review`'s `reviewer` and a `Round`'s `facilitator` and
+    `task` are `BLOCK`, so the merge refuses while such a row names the merged
+    record. A membership's `group` no longer admits `merge` (groups never
+    merge).
+  - Check ids: base's manager-preservation check is now `angee.E062` (it
+    shared `angee.E053` with provenance's merge-history check), and base's
+    `merge_subject_fields` check is now `angee.E063` (it shared `angee.E060`
+    with the public-id prefix check).
+  - `angee.base.querysets.owner_write` is the one owner write a retained
+    reference's removal and the resource loader's stamps share.
+  No migration.
+
+- **A record whose creation a keyed changeset recorded can be merged.**
+  `Changeset.created_row` is history, like the changeset's `origin`: its
+  `merge_policies` now declare it `KEEP`. Until now the pointer refused the
+  merge of any mergeable record created under an idempotency key
+  (`changesets (created_row) still refer to it.`): an account, an intake task,
+  any GraphQL `insert_*_one` given an `idempotency_key`. Replaying the key
+  (`claim_created`, `replay_created`) returns the created record's new
+  `MergeableMixin.successor()`: the survivor when the merge made one identity
+  (it moved the references), the record itself for a source copy, which keeps
+  its own. Callers gate that row's read as before; intake's task replay now
+  refuses an unreadable survivor with `PermissionDenied` instead of failing
+  with `DoesNotExist`. No migration.
+- **django-zed-rebac 0.50.9 is the floor.** A relation backed by a
+  `GenericForeignKey` now compares its content type with the one id its
+  natural key selects instead of an `IN` subquery, so PostgreSQL probes the type
+  column's index; generic-parent permission reads (messages, message edges,
+  record bindings) no longer walk the whole edge table per parent type when
+  planner estimates are off. The floor also brings the library's 0.50.5–0.50.6
+  fixes, never published separately; 0.50.8 builds a compiled PostgreSQL read's
+  readable set once per statement instead of once per outer row, so nested
+  permission reads (message transcripts, conversation groups) no longer rebuild
+  it for every row. 0.50.9 compiles an admin's covered read to the policy fence
+  alone (rows with a dangling parent become visible to that actor, and a
+  revocation applies from the next request), keeps a read of up to 256 known ids
+  to those ids' readable union, and drops PostgreSQL 18's wrapped membership test
+  for restricted subqueries, so non-admin inbox pages no longer time out.
+
+- **A create-only implementation selector holds on every model.**
+  `ImplClassField(create_only=True)` owns its rule
+  (`ImplClassField.refuses_change`, enforced by its `pre_save`): a save writing
+  another key over the one its stored row holds is refused on any model that
+  declares the field, where until now only a model composing `ImplDefaultsMixin`
+  refused it and any other saved the change. The selector still moves once off a
+  key its choices no longer name. A model that does not remember its loaded keys
+  reads the held key once for each save that writes the selector. No migration.
+
+- **[A catalogue model says whether it runs on its provider's own host](docs/howto/inference.md).**
+  `InferenceModel.runs_locally` is `True` when the provider endpoint serves the
+  model, `False` when it forwards requests to `InferenceModel.remote_host`, and
+  `None` when placement is unknown. Ollama refresh records it from the documented
+  `remote_host` and `remote_model` fields of `/api/tags`, so a pulled cloud model
+  reads `False` whatever its name; a failed or partial read leaves a model
+  unknown, never local. The fact rides the existing `config` JSON as
+  `remote_host`, and OpenAI-compatible backends add listing facts through
+  `OpenAIInferenceBackend._listed_models`. No migration; existing rows read
+  unknown until their provider's next refresh.
+
+- **[An extractor keeps its reader's run state](src/angee/provenance/README.md).**
+  `provenance.Extractor` gains `watermark`, the instant its reader has read up to
+  (`None` before any pass), and `basis_hash`, the digest of what that pass ran
+  under (its prompt, or the list it chose from). An incremental reader resumes
+  from them: a pass locks its extractor, states and withdraws, and writes both in
+  that transaction. `updated_at` stays the row's own save time, so a reader no
+  longer keeps progress in it or recovers its basis from its statements'
+  `basis_hash`. Only the latest pass's state is kept; members who read the
+  extractor cannot move it. **Upgrade:** two new columns on the extractor table.
+  Hosts that review their own migration history author them
+  (`manage.py makemigrations provenance`) before provisioning. Existing extractors
+  start with no run state. A reader that kept its watermark in `updated_at` copies
+  it into `watermark` in its own data migration, or its next pass reads from the
+  start.
+
+- **[Two contacts holding one phone number are proposed as one person](src/angee/parties/README.md).**
+  When a number's handles are resolved to two different live parties of one owner (a
+  card's number and the WhatsApp account on it resolved to another contact, two
+  cards of one address book sharing a number, or a national-format card number that
+  reads as the other's international number), the new `parties.same_number` rule
+  states their same-as pair at `0.4` (`0.3` through a national reading), so it joins
+  the same-as review on the Review page and the merge page, where a person merges or
+  keeps them separate; nothing merges by itself. A number on more than two parties,
+  on a person and an organization, or on a shared sender proposes nothing, nor do two
+  contacts of one pull-only directory, whose merge is refused; a pair kept separate is
+  never proposed again; unsupported pairs are withdrawn; a pair the address-pair
+  rule supports yields to it. `PartyManager.reconcile_same_numbers` runs in the
+  scheduled `parties.refresh_handle_suggestions` after `reconcile_same_as`.
+  `PartyManager.pairable` is the one kind rule both same-person rules keep,
+  `PartyManager.carried_number` the one number reading both phone passes keep, and
+  `PartyManager.pull_directories` the bulk read `directory_merge_blocker` judges by.
+
+- **[A national-format phone number is suggested for the international one it can be](src/angee/parties/README.md).**
+  A contact card's number stored without its `+` (as dialled at home, or as bare
+  international digits) never met the same person's WhatsApp, iMessage or Signal
+  account, because its key is the phone rule's fallback digits. `reconcile_suggestions`
+  (the scheduled `parties.refresh_handle_suggestions`) now reads each such number in
+  every region of its creator's international numbers (`Handle.national_readings`,
+  `Handle.phone_region`); when exactly one reading is a number the creator has a
+  handle of, the party holding either side is suggested for the unresolved handles on
+  the other side by the new `parties.national_number` rule at `0.3`, below review
+  confidence, so a person accepts or dismisses it on the Review page. No default
+  country is assumed, readings matching several of the creator's numbers suggest
+  nothing, nothing is linked silently, resolved handles are left alone, and
+  unsupported suggestions are withdrawn on the next run. `Handle.fallback_key_filter`
+  is the phone rule's fallback test in SQL. `HandleQuerySet.held_in_partition` is the
+  partition the twin, national-number and display-name suggesters read; the
+  display-name pass no longer offers a trashed or merged-away party, and withdraws
+  such suggestions on its next run. **Upgrade:** provisioning loads the new install
+  rule; no migration.
+
+- **[A merge that ends a number's ambiguity lets the twin rule link it](src/angee/parties/README.md).**
+  When two parties held one address, the `parties.normalized_twin` rule suggested
+  each for a twin handle at `0.3` and never asked about that handle again, so
+  merging the two parties left the handle unlinked at `0.3` until a person
+  confirmed it. `reconcile_suggestions` (the hourly `parties.refresh_handle_suggestions`)
+  now asks again about a handle the rule judged ambiguous once its twins name one
+  live party and every current stance of the rule names that party, none applying
+  (the merge collapsed the pair's two stances onto the survivor): it states that
+  party at `1.0` and the link applies. Trashing one holder of a shared line links
+  nothing, and a person's dismissal still outranks the rule. A `parties.national_number`
+  suggestion stays a `0.3` suggestion for review after such a merge: that rule never
+  links. No migration.
+
+- **[An agent can run the parties review with a person](src/angee/parties/skills/parties-review/SKILL.md).**
+  The `parties-review` capability skill is the procedure: measure the queue by rule
+  and engagement, present a handle suggested for two parties once as a candidate pair,
+  present batches with console links and flags, apply only what the person
+  approved as that person (a survivor's chosen name through the merge's
+  `field_overrides`), offer renames, re-measure. Parties' MCP tools gain
+  `list_same_as_pairs`, `dismiss_same_as` and `update_party` over the existing
+  console fields; the review queue pages with `offset` and projects each suggested
+  party's kind; and the write tools' descriptions require the person's explicit
+  approval. No migration.
+
+- **[A decision can ask which of a set of records or typed items to keep](src/angee/decisions/README.md).**
+  An `Alternative` may offer `items`, each an `OfferedItem`: a record (`record`), or a
+  typed item its asker names (`type`, `label`), with `evidence` naming the records a
+  typed item is drawn from. Asking admits every record an item names for the asker and
+  every participant. `decision.decide(..., items={"<alternative>": ["<item>", ...]})`
+  (GraphQL `decide(items:)`) answers each chosen alternative that offers items with any
+  subset, and the verdict keeps it in authored order as `verdict_items`;
+  `DecisionProposal.choose(..., items=decision.verdict_items)` returns the chosen
+  alternatives offering only their selected items. A reader is shown an item they may
+  not read as its key alone and cannot select it: the GraphQL `proposal` field is now
+  `Decision.proposal_for(reader)`, read for a list in one batch. The decision card
+  renders a chosen alternative's items as a multi-select. Proposals without items
+  store, compare and read as before. **Upgrade:** hosts that review their own
+  migration history author the new nullable `verdict_items` column and the widened
+  `decisions_verdict_consistent` constraint (`manage.py makemigrations decisions`)
+  before provisioning. No data step.
+
+- `angee.nexus`, `angee.parties`, `angee.messaging`, `angee.spaces`: **Removed:
+  the nexus addon and parties' circles.** Classifying people and conversations
+  (who belongs to which group, how strong a tie is, the inbox's explorer over
+  them) is product logic, so it leaves the framework; a consumer addon may
+  provide the replacement. Stacks that still use these features lose them.
+  - `angee.nexus` is deleted with its distribution `angee-nexus` and web package
+    `@angee/nexus`: `Tie`, `Cadence`, the inbox explorer page and its GraphQL
+    fields (`inbox_*`, `set_inbox_message_starred`), the party graph
+    (`party_graph`) and its network pane, the parties overview contribution, the
+    `nexus.correspondence` timeline kind, its Celery tasks and the `nexus/*`
+    permissions. The `angee` meta-distribution no longer requires it and the
+    `full` project profile no longer selects it.
+  - Parties: `Circle` and `CircleMember` (`parties/circle`,
+    `parties/circle_member`) are deleted with their GraphQL resources
+    (`circles`, `circle_members`) and change subscriptions, the Circles page, a
+    person's Circles tab, the merge page's circle panel and the MCP tools
+    `create_circle`, `add_to_circle` and `remove_from_circle`; `read_party` no
+    longer lists circle memberships. `PartyQuerySet.in_circle`, `unassigned`,
+    `with_circle_names` and `circle_members_prefetch`, `Party.circle_names`,
+    `PersonType.circle_names` and `PartyType.circle_members` are removed. The
+    People page keeps its All people and To review views:
+    `people_workbench(scope:)` takes `ALL` or `TO_REVIEW`, and its `circle`
+    argument and `circles` and `unassigned_count` fields are gone.
+  - Messaging: `InboxSelection.circle`, the `circle=` argument of
+    `MessageInbox.selection`, `scoped` and `results`, the navigator's `circle`
+    axis and `circles` lens (`circle_membership_source`) and
+    `InboxNavigatorRow.circle` are removed. The membership-source seam stays:
+    `InboxNavigator.tree_lenses` is empty and `membership_axes` holds the
+    `organization` axis, and a subclass declares its own as before.
+  - `angee.parties.mixins.MembershipDecisionMixin` is deleted. Its last user,
+    `spaces.Membership`, keeps its review in one
+    [`status`](src/angee/spaces/models.py) (`Membership.MembershipStatus`:
+    `suggested`, `confirmed`, `dismissed`) in place of `is_confirmed` and
+    `is_dismissed`; `confidence` stays. Only a confirmed row grants its role,
+    as before: the group's role relations filter `memberships__status` and the
+    field gates `write__is_confirmed` and `write__is_dismissed` become
+    `write__status`. GraphQL's `SpaceMembershipType.status` (filterable)
+    replaces the two flags, and `confirm_membership` and `dismiss_membership`
+    return it. The pm demo seats load with `status: confirmed`.
+  **Upgrade:**
+  - A stack that lists `angee.nexus` in `settings.yaml` removes it, or installs a
+    consumer addon that provides the replacement, then removes `angee-nexus`
+    from its Python requirements and sources and `@angee/nexus` from its web
+    package where it names them, locks both and restarts the application.
+  - Without the addon the `nexus` label is history-only: its tables and its
+    migration history stay as they are, and `makemigrations` writes nothing
+    for them. A consumer addon that keeps the `nexus` app label takes over that
+    history and those tables. To drop them, `manage.py retire_history nexus
+    --purge` writes and applies the label's deletions; export the cadences
+    first, which people wrote (ties are recomputed from messaging).
+  - Host `makemigrations` writes `DeleteModel` for `parties.Circle`,
+    `CircleMember` and `HistoricalCircleMember`. **Circle data is dropped:**
+    export it, or import it into the replacement, first. While those tables
+    hold rows, the drop guard refuses the deletion (`unsafe autodetected
+    drop`): copy the [`retire_circles.py`](src/angee/parties/compose_migrations/parties/retire_circles.py)
+    template into `runtime/parties/migrations/`, pin its placeholder dependency
+    to the host's parties leaf, and run `makemigrations` afterwards.
+  - The spaces membership change keeps every seat's review: copy the
+    [`membership_status.py`](src/angee/spaces/compose_migrations/spaces/membership_status.py)
+    template into `runtime/spaces/migrations/` before `makemigrations` and pin
+    its placeholder dependency to the host's spaces leaf. It adds `status` to
+    the membership and its history, writes `dismissed` where `is_dismissed` was
+    set, `confirmed` where only `is_confirmed` was, and `suggested` elsewhere,
+    then removes both flags, declared to the drop guard. Without it,
+    `makemigrations` refuses the change while any membership exists (`unsafe
+    autodetected drop`); a removal written by hand instead loses every
+    confirmation, so each seat becomes a suggestion and no one keeps roster
+    access.
+  - Provision's permission sync prunes the `nexus/*`, `parties/circle` and
+    `parties/circle_member` definitions (parties' schema is at revision 45,
+    spaces' at 10). `manage.py remove_stale_contenttypes` removes the stale
+    content types and their `auth.Permission` rows; it lists what it deletes
+    and asks first.
+  - A consumer that wrote `is_confirmed` or `is_dismissed` on a membership, or
+    filtered on them, writes and filters `status`; one that imported
+    `MembershipDecisionMixin`, the circle models or `angee.messaging.testing.models.Circle`
+    composes its own.
+
+- **[One person's two accounts merge into one](src/angee/iam/README.md#merging-accounts).**
+  `iam.User` composes `MergeableMixin`, so a platform administrator merges a
+  second account into the one kept through the shared `merge_records` verb
+  (target type `auth/user`). What the merged account owns or wrote moves; an
+  integration moves with its credential and external account, so a bridge stays
+  connected, unlike `transfer_ownership`. The merged account's stored grants
+  (memberships, roles, direct shares) move with their lifecycle claims through
+  `User.move_merged_grants`, a new `MergeableMixin` hook, and the new
+  `move_subject_grants` grant writer. A text column holding the account's
+  subject reference is a merge reference when its model declares it in
+  `MergeContractMixin.merge_subject_fields` (`SubjectReference`, checked by
+  `angee.E063`); provenance
+  declares a statement's `asserted_by`, so the merged account's stances become
+  the kept one's. Parties folds the merged account's person into the kept
+  account's (`Person.merge_contract`), storage drops the duplicate Trash smart
+  folder (`Folder.merge_identity`) and a sign-in link stays with its account
+  (`SignInLink.merge_policies`). The merged account stays as an inactive
+  redirect with an unusable password, and frees its username and email for the
+  kept account. Protected accounts are never merged away, and an account merge
+  cannot be reverted (`Changeset.revert` refuses a merge of records that keep no
+  history; such a merge no longer lists their table as touched). Migration: the user
+  table gains `merged_into`; a project runs `makemigrations iam` and migrates.
+
+- **[A merge keeps the stance a source still holds over one it withdrew](src/angee/provenance/README.md).**
+  When a record merge folds two subjects' statements and one source holds a stance
+  under the same key on both, `StatementManager.merge` keeps the stance the source
+  has not withdrawn current, whichever record survives, and supersedes the
+  withdrawn one beneath it with its values and history. Before, the trust
+  ordering alone decided, so a newer withdrawn confirmation could displace the
+  same person's live deny and let another source's value through. Between two
+  stances of one standing the trust ordering still decides. A consumer that
+  supersedes the withdrawn stance itself before calling the merge can drop that
+  step. No migration.
+
+- **[A decision kind can be mailed to nobody](src/angee/decisions_messaging/README.md#who-is-mailed).**
+  `ANGEE_DECISIONS_MESSAGING_AUDIENCES` accepts a third audience, `none`
+  (`MailAudience.NONE`), for a kind whose questions never leave the application by
+  mail. Its questions are never mailed, whether asked, asked again by a supersede or
+  reminded (the scheduled reminders included), and no digest lists them. Addressing
+  does not override it: an addressed question of that kind is not mailed either. An
+  addon that asks its own kinds adds their audiences from its `autoconfig.py`:
+  `"ANGEE_DECISIONS_MESSAGING_AUDIENCES:append": {"<kind>": "none"}`. No migration;
+  existing mappings mail as before.
+
+- **A record label declares the relations it reads, and a list of generic
+  references reads them with its targets.** `AngeeModel.record_display_label_fields()`
+  names the lookup paths a model's record label reads (none by default);
+  `record_display_label_relations(model)` derives the to-one relations they walk.
+  `RecordRefMixin.record_targets_prefetch` selects them with each referenced
+  type's targets, so a generic-pointer list of titled threads (a workflow run's
+  subject label, a decision's concern labels) no longer reads each title once per
+  row. **Breaking:** `messaging.Thread.display_title_fields()` is renamed
+  `record_display_label_fields()`; a GraphQL type naming it as its `display_name`
+  hint uses the new name with `select_related=record_display_label_relations(Thread)`.
+
+- **[An automated reader states what it read as an extraction](src/angee/provenance/README.md).**
+  Provenance adds `Extractor`, a statement principal beside `Rule` and `Seed`
+  (`xtr_`, `provenance/extractor`): one row per automated reader and what it reads
+  for, keyed by a unique `key`. A model or parser that files or fills records need
+  not sign as a rule: its statements carry `SourceKind.EXTRACTION`, read
+  "Read automatically, not confirmed", are unverified (`FactAuthority.UNVERIFIED`)
+  and rank where an aspect's precedence places extraction. A source obtains its
+  extractor with `Extractor.objects.get_or_create(key=...)` inside its named system
+  work; a rerun's `withdraw_unsupported(extractor, ...)` withdraws only that key's
+  statements. **Upgrade:** hosts that review their own migration history author
+  the new table (`manage.py makemigrations provenance`) before provisioning, and
+  the provision's permission sync takes the new definition. No data step.
+
+- **A public-id prefix names one model across the installed composition.** Base's
+  system check `angee.E060` (`check_sqid_prefixes`) refuses two installed models
+  declaring the same `sqid_prefix`, or one prefix beginning another; an MTI
+  child or a proxy declaring none shares its parent's by construction. It
+  replaces the GraphQL schema build's `assert_unique_sqid_prefixes`, which judged
+  only the models a schema exposed. **Upgrade:** a host whose installed models
+  share a prefix, unexposed ones included, fails `check` and `migrate` until one
+  of them declares its own.
+  **Breaking:** the framework declared `rls_` twice, so a relationship
+  statement (`parties.RelationshipStatement`) now takes `rst_`, and
+  `portfolio.Release` keeps `rls_`. Every relationship statement's public id
+  changes from `rls_…` to `rst_…`, and an old id or a link holding one no
+  longer resolves to it. No data migration: a public id is derived from the
+  prefix and the primary key, and nothing the framework stores holds a
+  relationship statement's id. The public ids it does store (the resource
+  ledger's `target_id`, statement `evidence`, workflow references, decision
+  proposals) name records, decisions and handle statements; a relationship
+  statement's id is only read out, as a field's provenance `statement_id`.
+
+- **An inbox navigator subclass groups people by its own memberships.** A
+  subclass names, in `InboxNavigator.membership_axes`, the method that returns
+  an axis's `InboxMembershipSource`: the reader's buckets, the membership rows
+  that place parties in them (`party_id` and a foreign key to the bucket), the
+  label column and the unassigned bucket's label. A `tree` source's buckets
+  compose `HierarchyMixin`, and each holds its subtree's members.
+  `InboxNavigator.tree_lenses` maps a lens to such an axis; its rows are
+  `<axis>:<public ID>` and carry their bucket. Header pages, scoped pages and
+  the tree all follow from the source. The organisation axis is declared this
+  way and behaves as before. No migration or schema change.
+
+- **[An Outlook.com or Hotmail mailbox connects with a Microsoft account](docs/howto/microsoft-oauth-client.md).**
+  The new `angee.integrate_microsoft` addon owns the `microsoft` provider preset
+  (`MicrosoftType`: the Microsoft identity platform's endpoints for personal
+  accounts, `offline_access` among the default scopes, Outlook's IMAP server and
+  scope as its `imap_access`) and seeds the deployment's bare `microsoft` client.
+  The IMAP channel's account connect offers it once the client is registered; no
+  IMAP or connect code changed. A host enabling it adds the addon and provisions.
+
+- **People's citations of a retired subject may follow its replacement.** A
+  subject owner overrides `StatementsMixin.statement_recite_blocker(to)`, which
+  refuses by default; then `subject.recite_citations(to, actor=actor, reason=...)`
+  points each person's statement citing the subject as evidence
+  (`recitable_citations()`) at `to`, or drops the reference where it already
+  cites `to`. Values, source, status and time stay; each change is recorded in
+  the statement history with the reason. The actor needs `delete` on the subject
+  and `read` on `to`. Other sources' citations stay and keep the subject cited;
+  `cited_by_statements(besides_recitable=True)` leaves people's citations out,
+  and `evidence_citations()` lists the citing statements by table. No migration
+  or stack re-render.
+
+- **[Operator Workers](src/angee/operator_jobs/README.md).** The new
+  `angee.operator_jobs` bridge adds read-only worker coverage, queues,
+  in-flight counts, recent failures and beat history. Refresh releases the
+  request's idle database connection, keeps timed-out collectors visible and
+  uses a versioned cache. Only fresh observations can indicate draining.
+  The console uses enum codes for translated labels and shows **Unknown**
+  for unfamiliar codes. Regenerate console clients with the updated schema.
+  New full-profile projects include it. Existing hosts enable the addon,
+  update dependency locks and restart the application. No migration or
+  further stack re-render is needed once the worker layout is deployed.
+- **[Job maintenance reports](src/angee/jobs/README.md#maintenance-reports).**
+  `jobs status` adds database time, beat history and in-flight counts.
+  `--report quiesced` and `--report drained=<queue> --since <time>` list
+  blockers and manual fences. Pass the current render with `--layout-from`.
+  Both reports exclude dormant READY steps on terminal runs. Live bridge
+  sessions remain visible without blocking a hold. Only a drain requires
+  valid bridge occurrence timestamps. Exit 0 describes one sample only. Keep the
+  manual checks until all workers are upgraded and `angee stack update
+  --template` has rendered the layout. Mixed versions give exit 2.
+  No migration or additional re-render after the coverage rollout.
+
+- **[Jobs status and worker coverage](src/angee/jobs/README.md#worker-coverage).**
+  `python manage.py jobs status --check coverage --layout-from angee.yaml`
+  verifies live workers against the applied render and exits 2 if the
+  checker still uses an old layout or routing. Broker evidence requires
+  Kombu 5.7.0 and Redis ack emulation. Re-render with
+  `angee stack update --template` and restart all workers. Keep the
+  manual subscription checks until the layout is present and all workers
+  are upgraded. Mixed versions give exit 2. No migration or routing change.
+
+- **[Chat shows Stopping…](src/angee/agents/README.md#stop-and-acknowledgement).**
+  Stop stays disabled while the turn winds down. ACP v2 also tells other
+  tabs when the foreground turn is stopping, including on resume and replay.
+  Deploy ASGI and the web bundle in either order. Older clients ignore the
+  flag and older servers give feedback only in the requesting tab.
+  No migration or stack re-render is needed.
+
+- **[ACP delivery recovery](src/angee/agents/README.md#acp-prompts).**
+  Internal delivery failures now close the socket with 1011 instead of
+  returning `-32603` or leaving the transcript stalled. Prompts waiting on
+  the connection lock stop when the socket closes. Every 30 seconds idle
+  v2 viewers recover missed turns and v1 checks only the newest turn.
+  Restart ASGI normally. No migration, stack re-render or web update is
+  required.
+
+- **[Stop requests cancellation of remote MCP calls](src/angee/agents/README.md#tool-effects).**
+  Workers send `notifications/cancelled` for plain calls in flight. Tools
+  with optional task support now run as plain calls subject to the session
+  read timeout (five minutes by default). Tools that require tasks remain
+  available without wire cancellation. Unconfirmed effects
+  still read **Result unknown**. Old and new workers can run together.
+  No migration or stack re-render is needed.
+
+- **[Faster Stop and live tool results](src/angee/agents/README.md#stop-and-acknowledgement).**
+  Healthy workers check for Stop every second during silent inference,
+  save tool results promptly and bound each progress broadcast to one
+  second. Text and thought trigger timed saves at most once per second.
+  After a failed save, progress and tool results wait one second before
+  retrying. Stop polls leave the SQLite writer free and summarize
+  repeated failures once per renewal period.
+  Roll out with a graceful worker restart. Older workers still check at
+  renewal, about every five seconds. No migration or stack re-render.
+
+- **[Stage Celery lanes before routing](docs/howto/getstarted.md#stage-celery-lane-changes).**
+  On Step 4 stacks, `angee stack update --template` leaves routing off.
+  Verify subscriptions before enabling it. New stacks pass
+  `--input celery_lane_routing=true`. Use `celery_staged_lane` for later
+  changes to one lane. Expand the general worker before retiring a lane.
+  By default even dev stacks add a full agents process with eight threads
+  (about 550 MiB, up to eight task connections and one keeper connection).
+  Bulk stays off until explicitly enabled
+  after deploying drain-aware bridge sync (#807) everywhere. No migration.
+  `celery_queues` rejects empty entries, duplicates and all five reserved
+  names, including `workflows` even at zero workflow capacity.
+  Missing enabled lanes (`jobs.E003`) or declared live queues (`integrate.E005`)
+  block provision and stack startup. Blank session queues warn by backend.
+- **[Bridge recovery](src/angee/integrate/README.md)** preserves queued
+  occurrences across resends and gives abandoned attempts a new token.
+  The live reconciler retains desired live sessions. Immediate continuation
+  after a drain or timeout now applies to every stream bridge, extending
+  the previous mount behavior. While paused, only an explicitly requested
+  sync gets a continuation. Further continuations require progress and
+  never start a polling interval. No migration or stack re-render is needed
+  for the recovery changes.
+- **[Turn lease tests](src/angee/agents/README.md#turn-leases) control renewal and expiry.**
+  Long turns cross several lease periods without waiting for a background
+  thread to win a timing race. Worker lifecycle tests observe committed
+  renewals with the normal lease. No migration or stack re-render.
+- **Bridge syncs honor worker drain.** Running pages commit their cursors before
+  stopping. The next due poll resumes unfinished work, and sync progress records
+  the shutdown without a failure. No migration or stack re-render is required.
+
+- **[Jobs routes by kind](src/angee/jobs/README.md#workers-and-routing).**
+  Addons register exact task names. A host's own `CELERY_TASK_ROUTES`
+  disables kind routing unless it includes `angee.jobs.lanes.route`.
+  The workflow adapter's `workflow_queue()` and the agents, webforms and
+  workflow checklists autoconfig `settings(namespace)` hooks were removed.
+  Hosts with a workflow queue and no control lane now receive
+  `workflows.tick` on `celery`. Restart beat to refresh stored routes.
+  Workers refuse unsupported pools, incompatible subscriptions and insufficient
+  declared stop grace for turns. Decision mail's final channel retry waits
+  40 minutes. Redis visibility stays at 3,600 seconds.
+  No migration is required.
+- **[Workflow steps can declare a bulk workload](src/angee/workflows_celery/README.md).**
+  Celery can route stream stages, rescans and archive execution to a separate
+  prefork queue on initial delivery and recovery. If classification reads
+  fail, the batch still goes to the workflow queue. Bulk routing is off
+  by default. No migration or stack re-render is required for this change.
 - **A subject's owner may let its statements leave with it.** Statements stay
   retained by default, and a subject carrying them still cannot be deleted. A
   subject owner whose own hard deletion is admitted overrides
@@ -255,6 +886,44 @@ live in code docstrings.
   them to the native policy compiler. This is the second retirement of
   `angee.E054`. The width check reused the ID after messaging retired its
   webform migration check. Never reuse this ID.
+- **Slack messages can arrive live; Slack sender emails are kept.** A
+  connected Slack channel now runs a live session on the `slack` queue
+  (`SlackSession`). The session runs the channel's cursor-based stream sync when
+  it starts and then on each `poll_interval`. Give the channel an app-level
+  token (`xapp-`, scope `connections:write`) at connect time or later with
+  `update_slack_app_token`. The session then also opens Socket Mode, and each
+  pushed `message` event lands within seconds. Events are acknowledged on
+  receipt, so one that fails to land, or one missed during a disconnect, is
+  read by the next timed sync; a transient failure landing one (a dropped
+  database connection, Slack not answering) ends the session instead. The
+  session reports itself paired once its first sync succeeds. A failed sync
+  ends the session. A transient failure (a read timeout, a dropped
+  connection, a Slack server error or an exhausted rate limit, which keeps
+  Slack's `Retry-After` as its `retry_after`) leaves the channel healthy, and
+  the live-session reconciler restarts the session after `live_retry_at` on
+  its doubling backoff, which keeps doubling until a sync succeeds. A refusal
+  of the user token or its scopes ends it with a runtime error that names the
+  token. Slack refusing the app-level token does not: the session keeps
+  syncing on its interval and its pairing report says why. A running session
+  notices a new or cleared app-level token within one wake and ends cleanly;
+  the reconciler starts it again with the change. The manifest is now named
+  Angee Automations. It enables Socket Mode, subscribes the installing user's `message.channels`,
+  `message.groups`, `message.im` and `message.mpim` events, and adds
+  `users:read.email`, whose address lands on the sender's Slack handle as
+  `metadata.email`.
+  **Upgrade:** add `slack` to the stack's `celery_queues` so its threads worker
+  hosts the session; without it, a Slack channel is no longer read. Then
+  reinstall the Slack app from the updated manifest to grant the new scope and
+  events.
+- **A transiently failed partition no longer makes a bridge sync permanent.**
+  `BridgeSyncError` is transient when `is_transient_failure` says every
+  partition's cause is, so a raw read timeout or reset connection counts like a
+  declared transient `IntegrationError`. `is_transient_failure` also judges a
+  urllib `URLError` by the failure it wraps. `Bridge.record_sync_error` leaves a
+  live-desired bridge's runtime health alone on a transient failure: the live
+  session's runner (`Bridge.record_live_session_failure`) owns that outcome and
+  defers the restart through `live_retry_at` instead of finding the bridge
+  latched broken.
 - **A Slack conversation the token cannot read no longer fails the sync.**
   `conversations.history`, `conversations.replies` or `conversations.members`
   refusing one conversation (`channel_not_found`, `not_in_channel`,

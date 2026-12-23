@@ -5,7 +5,7 @@ from typing import Any
 from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import transaction
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from rebac import PermissionDenied, RebacMixin, actor_context, system_context
 
 from angee.base.models.identity import public_id_of
@@ -22,6 +22,9 @@ from angee.workflows.steps import Done, Settlement, Step, StepMode
 def apply_proposals(decision: Any, *, actor: Any, ctx: Any = None) -> str:
     """Apply one verdict in authored order through each record's write owner.
 
+    A chosen alternative that ``creates`` records is refused: a new record is its
+    asker's to create, from the answer's values.
+
     On a record that keeps statements, the fields a chosen action sets are the
     applying person's statement, whether or not a value changed, and cite the
     decision. A reader tells an override by decision from a manual edit by that
@@ -34,11 +37,13 @@ def apply_proposals(decision: Any, *, actor: Any, ctx: Any = None) -> str:
         if decision.verdict == []:
             raise ValidationError("A withdrawn decision cannot be applied.")
         selected = DecisionProposal.model_validate(decision.proposal).choose(
-            decision.verdict, values=decision.verdict_values,
+            decision.verdict, values=decision.verdict_values, items=decision.verdict_items,
         )
         links = {link.record_public_id: link for link in decision.records.with_actor(actor).all()}
         for alternative in selected:
             outcomes.add(alternative.outcome)
+            if alternative.creates:
+                raise ValidationError("Applying a verdict writes concerned records; its asker creates new ones.")
             for identity, actions in alternative.actions.items():
                 link = links.get(identity)
                 reference = link.record if link is not None else None
@@ -142,6 +147,14 @@ class DecisionConfig(BaseModel):
     proposal: DecisionProposal
     requester: str | None = None
     context: DecisionContext = Field(default_factory=DecisionContext)
+
+    @field_validator("proposal")
+    @classmethod
+    def validate_applied(cls, proposal: DecisionProposal) -> DecisionProposal:
+        """A configured question is applied by :func:`apply_proposals`, which creates no record."""
+        if any(alternative.creates for alternative in proposal.alternatives):
+            raise ValueError("A configured question writes its concerned record; it creates none.")
+        return proposal
 
 
 class AskDecision(DecisionStep[None, None, DecisionConfig]):

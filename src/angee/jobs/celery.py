@@ -13,7 +13,7 @@ from celery.signals import worker_init
 from django.conf import settings
 
 from angee.jobs import drain
-from angee.jobs.bootsteps import DrainStep, RequireProvisioned
+from angee.jobs.bootsteps import DrainStep, LaneCheck, RequireProvisioned
 
 if TYPE_CHECKING:
     from celery.worker import WorkController
@@ -26,7 +26,7 @@ app.config_from_object("django.conf:settings", namespace="CELERY")
 app.autodiscover_tasks()
 
 # __init__ gates the entire blueprint; start-order dependencies cannot provide that guarantee.
-app.steps["worker"].update({RequireProvisioned, DrainStep})
+app.steps["worker"].update({RequireProvisioned, LaneCheck, DrainStep})
 
 
 @worker_init.connect

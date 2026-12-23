@@ -118,7 +118,10 @@ class OAuthClientCredentialMixin(HeldValueMixin, models.Field):
         return value
 
     def get_db_prep_save(self, value: Any, connection: Any) -> Any:
-        """Refuse a written value the rule refuses, and any expression but the column written as itself."""
+        """Refuse a written value the rule refuses, and any expression but the column written as itself.
+
+        A history copy (``HeldValueMixin.checks_writes`` off) records the value its row stored.
+        """
 
         if isinstance(value, Col) and value.target is self:
             return value
@@ -130,6 +133,7 @@ class OAuthClientCredentialMixin(HeldValueMixin, models.Field):
             )
         if isinstance(value, str):
             value = value.strip()
+        if isinstance(value, str) and self.checks_writes:
             try:
                 self.run_validators(value)
             except ValidationError as error:

@@ -26,7 +26,11 @@
       CACHE_URL: "{{ redis_url }}"
       CELERY_BROKER_URL: "{{ celery_broker_url }}"
 {% if control_queue %}      ANGEE_CONTROL_QUEUE: "{{ control_queue }}"
-{% endif %}{% if workflow_queue %}      ANGEE_WORKFLOW_QUEUE: "{{ workflow_queue }}"
+      ANGEE_JOB_QUEUES: "celery,{{ control_queue }},workflows,agents,bulk{% if celery_queues %},{% include "../_shared/celery-queues.jinja" %}{% endif %}"
+{% if role != "beat" %}      ANGEE_JOB_LAYOUT: "{% for role in celery_roles|split:"," %}{% if role != "beat" %}{% if not forloop.First %};{% endif %}{{ role }}={% include "../_shared/celery-role-pool.jinja" %}:{% include "../_shared/celery-role-queues.jinja" %}{% endif %}{% endfor %}"
+{% endif %}{% endif %}{% if workflow_queue %}      ANGEE_WORKFLOW_QUEUE: "{{ workflow_queue }}"
+{% endif %}{% if agent_queue %}      ANGEE_AGENT_QUEUE: "{{ agent_queue }}"
+{% endif %}{% if bulk_queue %}      ANGEE_BULK_QUEUE: "{{ bulk_queue }}"
 {% endif %}{% if mailpit_smtp_url %}      ANGEE_MAILPIT_SMTP_URL: "{{ mailpit_smtp_url }}"
 {% endif %}{% if public_origin %}      ANGEE_PUBLIC_ORIGIN: "{{ public_origin }}"
 {% endif %}{% if ingress_domain_value == "localhost" %}{% else %}{% if effective_serve_mode == "production" %}      # A public production host overrides the project's development defaults: no

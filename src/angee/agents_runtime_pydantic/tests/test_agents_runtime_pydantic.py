@@ -67,7 +67,7 @@ from angee.agents_runtime_pydantic.acp import ToolEvents
 from angee.agents_runtime_pydantic.runner import PydanticAISessionRunner, SessionOutput, _usage_limits
 from angee.agents_runtime_pydantic.tests.drivers import run_prepared
 from angee.agents_runtime_pydantic.tests.test_restricted_chat import _chat as restricted_chat
-from angee.agents_runtime_pydantic.toolsets import ToolRefused, _transport_for
+from angee.agents_runtime_pydantic.toolsets import ToolRefused, _MCPCalls, _transport_for
 from angee.iam.testing import create_platform_admin
 from angee.integrate.credentials import CredentialKind
 
@@ -706,7 +706,7 @@ def test_external_mcp_transport_sends_the_same_authorization_as_the_provisioned_
         agent.mcp_servers.add(server)
         provisioned = agent.mcp_secrets()[agent.mcp_secret_name(server)]
         rendered = agent.mcp_config()["mcpServers"]["external"]["headers"]
-        transport = _transport_for(server, agent)
+        transport = _transport_for(server, agent, _MCPCalls(str(server.sqid)))
 
     assert transport.url == "http://angee.test/mcp"
     assert transport.headers == {"Authorization": authorization}
@@ -730,7 +730,7 @@ def test_internal_mcp_transport_sends_the_per_agent_bearer() -> None:
         server.save()
         agent = Agent.objects.create(name="Internal transport agent", owner=owner)
         agent.mcp_servers.add(server)
-        transport = _transport_for(server, agent)
+        transport = _transport_for(server, agent, _MCPCalls(str(server.sqid)))
         provisioned = agent.mcp_secrets()[agent.mcp_secret_name(server)]
         bearer = server.bearer_for(agent)
 

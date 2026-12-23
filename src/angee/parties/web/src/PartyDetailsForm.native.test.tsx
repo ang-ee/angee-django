@@ -21,7 +21,7 @@ const party = testDataResource("parties.Party", {
 const { Provider, clearClients } = createUiTestProviders({ resources: [party], router: true });
 const containers = containersFromChildren(FORM_CONTAINERS, {
   "parties.Party#sections": {
-    "nexus.network": { content: <Tab id="network" label="Network"><p>Party network extension</p></Tab> },
+    "example.network": { content: <Tab id="network" label="Network"><p>Party network extension</p></Tab> },
   },
 });
 const id = "party-1";

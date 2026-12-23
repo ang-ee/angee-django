@@ -13,6 +13,7 @@ from django.db import transaction
 from rebac import actor_context, system_context
 
 from angee.base.signals import mute_changes
+from angee.jobs.testing import routed_tasks as routed_tasks
 from angee.messaging import delivery
 from angee.messaging.backends import DeliveryOutcome, ManualChannelBackend
 from angee.messaging.tests.test_messaging import channel as channel
@@ -89,6 +90,26 @@ def test_queued_delivery_waits_for_commit_and_persists_status(
         message.refresh_from_db()
         assert message.status == Message.MessageStatus.SENT
         assert message.sent_at is not None
+
+
+@pytest.mark.django_db(transaction=True)
+def test_delivery_routes_to_pinned_prefork_queue(channel, settings, routed_tasks):
+    settings.ANGEE_CONTROL_QUEUE = "control"
+    settings.ANGEE_AGENT_QUEUE = "agents"
+    settings.ANGEE_WORKFLOW_QUEUE = "workflows"
+    settings.ANGEE_BULK_QUEUE = "bulk"
+    # Even a conflicting host route cannot move delivery to threads.
+    settings.ANGEE_JOB_KINDS = {**settings.ANGEE_JOB_KINDS, "messaging.deliver_message": "agent"}
+    with system_context(reason="messaging delivery setup"), mute_changes():
+        message = Message.objects.create(
+            channel_id=channel.pk,
+            platform="email",
+            direction="outbound",
+            status="draft",
+            external_id="pinned",
+        )
+        assert delivery.queue_message_delivery(message)
+    assert ("messaging.deliver_message", "celery") in routed_tasks
 
 
 def test_reserve_delivery_leases_a_due_draft_once_and_publishes_nothing(

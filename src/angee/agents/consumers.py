@@ -127,7 +127,7 @@ class _AgentACPConsumer(AsyncWebsocketConsumer):
         self.transport = WebsocketTransport(self)
 
         def build(connection: Any, adapter: type[SessionAgent]) -> Any:
-            self.adapter = adapter(connection, self.scope["user"], agent, self.transport.close)
+            self.adapter = adapter(connection, self.scope["user"], agent, self.transport)
             return self.adapter
 
         self.connection = AgentProtocolRouter(

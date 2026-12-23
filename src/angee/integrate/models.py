@@ -99,7 +99,7 @@ from angee.base.serialization import canonical_json, canonical_json_sha256, json
 from angee.graphql.capabilities import held_permissions
 from angee.graphql.mixins import ImplementationChoicesMixin
 from angee.integrate import fields as credential_fields
-from angee.integrate.constants import DISCOVERY_ATTEMPT_LIMIT, DISCOVERY_TASK, DISCOVERY_TASK_EXPIRES
+from angee.integrate.constants import DISCOVERY_ATTEMPT_LIMIT, DISCOVERY_TASK, DISCOVERY_TASK_EXPIRES, SYNC_BRIDGE_TASK
 from angee.integrate.credentials import CredentialKind, CredentialKindHandler, credential_liveness
 from angee.integrate.discovery import ConnectionDiscovery, DerivedCredential
 from angee.integrate.errors import (
@@ -197,6 +197,7 @@ _INTEGRATION_FAILURE_MESSAGE = INTEGRATION_FAILURE_MESSAGE
 _WEBHOOK_FAILURE_MESSAGE = "Webhook delivery failed."
 _DISCOVERY_RETRY_EXHAUSTED_MESSAGE = "Connection discovery exhausted its retries; retry discovery to continue."
 _DISCOVERY_REQUIRED_MESSAGE = "Connection discovery must finish before syncing."
+_RECONNECT_REQUIRED_MESSAGE = "Reconnect this account before syncing."
 _DISCOVERY_FAILED_MESSAGE = "Connection discovery did not succeed; retry discovery to continue."
 _DISCOVERY_ON_RECONNECT_MESSAGE = "Connection discovery runs when this integration is connected again."
 # Times the served integrations and their credential are locked again before the set must settle.
@@ -604,14 +605,21 @@ class OAuthClient(ImplementationChoicesMixin, ImplDefaultsMixin, AuditMixin, Ang
 
         return self._string_list(self.scopes_catalogue)
 
+    def scope_label(self, scope: str) -> str:
+        """Name ``scope`` as a person grants it: its provider preset's label (``scope_labels``), else the scope."""
+
+        return self.provider.scope_labels.get(scope, scope)
+
     def requested_scopes(self, oauth_scopes: Iterable[str] = (), *, granted: Iterable[str] = ()) -> list[str]:
         """Return this client's default scopes followed by a consumer's ``oauth_scopes``.
 
         One registration serves every consumer of a provider (``OAuthConnectIntent``).
         A consumer may ask only for scopes the registration offers in
         ``scopes_catalogue``; anything else is refused before the provider redirect.
-        ``granted`` are the scopes the account's current grant holds; the offered
-        ones are asked for again, so one consumer never narrows another's grant.
+        ``granted`` are scopes to keep asking for without requiring them: those the
+        account's current grant holds, or for an account connect those the user's
+        grants at this client serve; the offered ones are asked for again, so one
+        consumer never narrows another's grant.
         """
 
         defaults = self.default_scope_values
@@ -1072,6 +1080,12 @@ def _records_permanent_refusal(error: Exception) -> bool:
     return not is_transient_failure(error)
 
 
+def _refuses_grant(error: Exception) -> bool:
+    """Return whether a refresh refusal refuses the grant itself (:attr:`OAuthFlowError.refuses_grant`)."""
+
+    return isinstance(error, OAuthFlowError) and error.refuses_grant
+
+
 class CredentialQuerySet[CredentialT: Credential](AngeeHistoryQuerySet[CredentialT]):
     """REBAC-scoped reads for credential health and connected accounts."""
 
@@ -1287,8 +1301,8 @@ class CredentialManager[CredentialT: Credential](_CredentialManagerBase[Credenti
         if self.filter(pk=credential_pk).lock_if_supported().first() is not None:
             self.unattached().filter(pk=credential_pk).delete()
 
-    def served_integrations(self, credential_pk: int) -> models.QuerySet[Any]:
-        """Return the integrations ``credential_pk`` serves, in lock order.
+    def served_integrations(self, *credential_pks: int) -> models.QuerySet[Any]:
+        """Return the integrations ``credential_pks`` serve, in lock order.
 
         An integration serves the credential it attaches and the grant its
         discovered material derives from (``Integration.discovery_credential``).
@@ -1297,9 +1311,36 @@ class CredentialManager[CredentialT: Credential](_CredentialManagerBase[Credenti
 
         return (
             apps.get_model("integrate", "Integration")
-            ._base_manager.filter(Q(credential_id=credential_pk) | Q(discovery_credential_id=credential_pk))
+            ._base_manager.filter(Q(credential_id__in=credential_pks) | Q(discovery_credential_id__in=credential_pks))
             .order_by("pk")
         )
+
+    @staticmethod
+    def scopes_served(integrations: Iterable[Any], oauth_client: Any) -> set[str]:
+        """Return the scopes ``integrations`` need from ``oauth_client`` (``Integration.oauth_scopes_for``)."""
+
+        return set().union(*(integration.oauth_scopes_for(oauth_client) or () for integration in integrations))
+
+    def any_reconnect_required(self, user: Any, oauth_client: Any) -> bool:
+        """Whether a grant ``user`` holds at ``oauth_client`` :attr:`Credential.is_reconnect_required`."""
+
+        with system_context(reason="integrate.connections.reconnect_required"):
+            rows = self.filter(user=user, oauth_client=oauth_client).select_related("oauth_client")
+            return any(row.is_reconnect_required for row in rows)
+
+    def scopes_to_renew(self, user: Any, oauth_client: Any) -> set[str]:
+        """Return what a new consent at ``oauth_client`` asks for so ``user``'s grants there keep serving.
+
+        The scopes the integrations served by every credential ``user`` holds at
+        that client need (:meth:`scopes_served`): an account connect does not know
+        which account the person picks, and :meth:`upsert_for_user` requires the
+        chosen credential's own needs, so one renewal restores every connection on
+        it. They are asked for, never required of another account.
+        """
+
+        with system_context(reason="integrate.connections.renewal_scopes"):
+            credential_pks = self.filter(user=user, oauth_client=oauth_client).values_list("pk", flat=True)
+            return self.scopes_served(self.served_integrations(*credential_pks), oauth_client)
 
     def lock_with_served_integrations(self, credential_pk: int) -> tuple[Any, list[Any]]:
         """Lock the integrations ``credential_pk`` serves, then the credential; return both, locked.
@@ -1421,12 +1462,14 @@ class CredentialManager[CredentialT: Credential](_CredentialManagerBase[Credenti
         connects, never orphaned beside a new one. The row is updated under its own
         lock with what the kind carries forward over its stored material
         (:meth:`CredentialKindHandler.carry_forward`: an OAuth grant without a
-        refresh token keeps the stored one). ``require_refresh_token`` refuses
+        refresh token keeps the stored one, except a reconnect over an inactive
+        grant, which keeps nothing of it). ``require_refresh_token`` refuses
         (``consent_required``) a grant that would leave a refreshable client's
         credential without one. A grant that reports its scopes must cover
         ``required_scopes`` and those of every integration the credential serves
-        (``scope_not_granted``). A refusal writes nothing. A reconnect re-attaches
-        the integrations whose discovered material derives from the replaced grant.
+        (``scope_not_granted``, naming what is missing by :meth:`OAuthClient.scope_label`).
+        A refusal writes nothing. A reconnect re-attaches the integrations whose
+        discovered material derives from the replaced grant.
         """
 
         handler = CredentialKind(kind).handler
@@ -1460,7 +1503,10 @@ class CredentialManager[CredentialT: Credential](_CredentialManagerBase[Credenti
                     instance, integrations = self.lock_with_served_integrations(instance.pk)
                 else:
                     instance = self.lock_if_supported().get(pk=instance.pk)
-                stored = handler.carry_forward(material, instance.reveal())
+                # An inactive grant (its refresh token expired or was revoked) carries
+                # nothing forward into its re-consent: the new grant must bring its own.
+                lapsed = reconnect and instance.status != CredentialStatus.ACTIVE
+                stored = handler.carry_forward(material, {} if lapsed else instance.reveal())
                 values = {"kind": handler.kind, "material": self.model.encode_material(stored), **update_values}
                 for name, value in values.items():
                     setattr(instance, name, value)
@@ -1471,11 +1517,13 @@ class CredentialManager[CredentialT: Credential](_CredentialManagerBase[Credenti
             if "granted_scopes" in update_values:
                 if any(not integration.served_by(oauth_client) for integration in integrations):
                     raise OAuthFlowError(OAUTH_CLIENT_NOT_CONNECTABLE, 409)
-                needed = set(required_scopes).union(
-                    *(integration.oauth_scopes_for(oauth_client) or () for integration in integrations),
-                )
+                needed = set(required_scopes) | self.scopes_served(integrations, oauth_client)
                 if missing := sorted(needed - set(update_values["granted_scopes"])):
-                    raise OAuthFlowError(SCOPE_NOT_GRANTED, 409, f"Scope(s) not granted: {', '.join(missing)}")
+                    labels = ", ".join(dict.fromkeys(oauth_client.scope_label(scope) for scope in missing))
+                    raise OAuthFlowError(
+                        SCOPE_NOT_GRANTED, 409, f"Scope(s) not granted: {', '.join(missing)}",
+                        detail=f"Not granted: {labels}.",
+                    )
             if reconnect and not created:
                 for integration in integrations:
                     if integration.credential_id == instance.pk:
@@ -2065,7 +2113,11 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
         grant — is a no-op. Concurrent consumers serialize in :meth:`_refresh_locked`:
         one exchanges the grant and the others adopt its persisted token. A permanent
         refresh refusal records ``last_refresh_status="failed"`` and leaves the existing
-        token for the consumer to try. Transient refusals propagate so its retry owner can
+        token for the consumer to try; a refusal of the grant itself
+        (:attr:`OAuthFlowError.refuses_grant`, an expired or revoked ``invalid_grant``)
+        also marks the credential ``EXPIRED``, so it is exchanged and logged once and
+        waits for new consent (:meth:`CredentialManager.upsert_for_user`), which
+        reactivates it. Transient refusals propagate so its retry owner can
         reschedule without prompting for consent once the access token has expired.
         Before expiry the existing token remains usable. Unexpected errors also propagate.
         A refresh it must run inside ``transaction.atomic`` raises ``RuntimeError``: the
@@ -2128,7 +2180,8 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
 
         ``force`` renews regardless of expiry for an explicit refresh, and raises
         ``ValueError`` when the row it reads is inactive or cannot refresh; the lazy
-        path leaves an inactive row's token alone.
+        path leaves an inactive row's token alone, so a grant the provider refused
+        (marked ``EXPIRED``) is exchanged once, not on every use.
         """
 
         def due(current: Self) -> bool:
@@ -2162,7 +2215,7 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
                 reconnect=False,
             )
 
-        self._renew_locked(due=due, exchange=exchange, apply=apply)
+        self._renew_locked(due=due, exchange=exchange, apply=apply, expires_grant=_refuses_grant)
 
     def _renew_locked[T](
         self,
@@ -2171,6 +2224,7 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
         exchange: Callable[[Self], T],
         apply: Callable[[Self, T], None],
         records_failure: Callable[[Exception], bool] = _records_permanent_refusal,
+        expires_grant: Callable[[Exception], bool] = lambda error: False,
     ) -> T | None:
         """Run one grant exchange outside any transaction, then persist it under a fence.
 
@@ -2183,7 +2237,8 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
         admits (by default every refusal that is not transient) as
         ``last_refresh_status="failed"``, only while :attr:`refresh_fence` still
         names the material that was exchanged, so a reconnect, revocation or
-        material edit during the exchange wins. Every refusal propagates. The
+        material edit during the exchange wins. A recorded refusal ``expires_grant``
+        admits also marks the credential ``EXPIRED``. Every refusal propagates. The
         instance reloads the persisted row either way. Returns the exchange
         result, or ``None`` when the re-read row was no longer due.
         """
@@ -2210,7 +2265,11 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
                         locked = rows.lock_if_supported().get(pk=self.pk)
                         if locked.refresh_fence == fence:
                             locked.last_refresh_status = "failed"
-                            locked.save(update_fields=["last_refresh_status", "updated_at"])
+                            fields = ["last_refresh_status", "updated_at"]
+                            if expires_grant(error):
+                                locked.status = CredentialStatus.EXPIRED
+                                fields.append("status")
+                            locked.save(update_fields=fields)
                 self.refresh_from_db()
                 raise
             with transaction.atomic():
@@ -2352,13 +2411,18 @@ class IntegrationQuerySet[IntegrationT: Integration](AngeeHistoryQuerySet[Integr
     def due_for_enqueue(self, *, timestamp: datetime, stale_before: datetime) -> Self:
         """Return bridge rows due for a new queue attempt or stale recovery."""
 
+        queued = Q(sync_stage=Bridge.SyncStage.QUEUED)
+        syncing = Q(sync_stage=Bridge.SyncStage.SYNCING)
+        # A missing JSON key is SQL NULL. Ordinary polling bridges have no desired state.
+        polling = Q(subscription_state__desired__isnull=True) | ~Q(subscription_state__desired=Bridge.LiveState.LIVE)
+        recovery = Q(sync_run_id__isnull=True, updated_at__lte=stale_before) & (queued | syncing)
+        due = Q(next_sync_at__lte=timestamp) & ~(queued | syncing)
+        continuation = Q(sync_stage=Bridge.SyncStage.COMPLETED, sync_progress__has_key="continuation")
+        paused_request = Q(lifecycle=IntegrationLifecycle.PAUSED, sync_progress__requested=True)
         return self.ready_for_work().filter(
-            Q(lifecycle=IntegrationLifecycle.CONNECTED, next_sync_at__lte=timestamp)
-            | Q(
-                lifecycle__in=(IntegrationLifecycle.CONNECTED, IntegrationLifecycle.PAUSED),
-                sync_stage="queued",
-                updated_at__lte=stale_before,
-            )
+            polling,
+            (Q(lifecycle=IntegrationLifecycle.CONNECTED) & (due | recovery))
+            | (paused_request & ((due & continuation) | recovery)),
         )
 
     def pending_discoveries(self, *, now: datetime) -> Self:
@@ -3098,7 +3162,11 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         return self.lifecycle_transitions.can_run(self, "disconnect")
 
     def can_resume(self) -> bool:
-        """Operator Resume reuses an attached grant and never substitutes for consent."""
+        """Operator Resume reuses an attached grant and never substitutes for consent.
+
+        A grant that needs reconnecting or lacks scopes the capability needs is
+        offered Connect instead (:meth:`can_connect`), so a row never offers both.
+        """
 
         return (
             "write"
@@ -3108,6 +3176,7 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
                 model=apps.get_model("integrate", "Integration"),
             )
             and not self.is_reconnect_required
+            and not self.lacks_oauth_scopes
             and (
                 self.lifecycle == IntegrationLifecycle.PAUSED
                 or (self.lifecycle == IntegrationLifecycle.DISCONNECTED and self.credential_id is not None)
@@ -3251,6 +3320,17 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
             return str(self.__dict__["_connection_status"] or "")
         credential = self._credential_health()
         return "" if credential is None else str(credential.status)
+
+    @property
+    def credential_inactive(self) -> bool:
+        """Whether the attached credential is no longer active: its grant expired or was revoked.
+
+        Nothing that needs the grant runs until new consent reactivates it; an
+        active credential whose last refresh failed for another reason keeps
+        retrying, since fixing the deployment heals it.
+        """
+
+        return self.credential_status not in ("", CredentialStatus.ACTIVE)
 
     def load_connection_credential(self) -> Credential | None:
         """Load the attached credential with its OAuth client in one query, keeping Django's relation cache."""
@@ -3709,10 +3789,12 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
 
         The row's account binding first (:meth:`account_binding_blocker`), then the
         capability's admission (``OAuthConnectIntent.credential_blockers``, in one
-        pass): the connect picker shows it beside each account the user could
-        choose (``ConnectWithAccount``), so an account that cannot be chosen is
-        listed as refused rather than refused only once picked. A row without a
-        capability admits any credential.
+        pass), then a credential that :attr:`Credential.is_reconnect_required`, in
+        its kind's words (``CredentialKindHandler.reconnect_refusal``): chosen as it
+        is it would sign in with dead material, so the person renews it. The connect
+        picker shows the refusal beside each account the user could choose
+        (``ConnectWithAccount``), so an account that cannot be chosen is listed as
+        refused rather than refused only once picked.
         """
 
         admitted = (
@@ -3721,7 +3803,9 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         )
         bound = self.bound_identity()
         return [
-            self._binding_refusal(credential.external_account, bound) or reason
+            self._binding_refusal(credential.external_account, bound)
+            or reason
+            or (credential.handler.reconnect_refusal if credential.is_reconnect_required else None)
             for credential, reason in zip(credentials, admitted, strict=True)
         ]
 
@@ -3732,12 +3816,16 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         no path (connect, the console's credential patch, a reconnect) skips it.
         The implementation raises its admission answer, under a lock where its
         rule needs one (``IntegrationImpl.admit_credential``); the account binding is
-        :meth:`attach_connection`'s own.
+        :meth:`attach_connection`'s own. A credential that
+        :attr:`Credential.is_reconnect_required` is then refused in its kind's words,
+        as the picker lists it (:meth:`credential_blockers`): it is renewed before it
+        attaches.
         """
 
-        if not self.has_capability:
-            return
-        self.capability_impl.admit_credential(credential)
+        if self.has_capability:
+            self.capability_impl.admit_credential(credential)
+        if credential.is_reconnect_required:
+            raise ValidationError({"credential": credential.handler.reconnect_refusal})
 
     @transition(
         lifecycle,
@@ -4260,10 +4348,7 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
     sync_progress = models.JSONField(default=dict, blank=True)
     last_sync_summary = models.JSONField(default=dict, blank=True)
     next_sync_at = models.DateTimeField(null=True, blank=True, db_index=True)
-    """Next scheduler poll. NULL means unscheduled: a bridge enters the poll loop
-    when its first connected sync records a result; paused one-shot syncs keep it
-    NULL. The scheduler claims a connected due row by pushing this one interval
-    out for the duration of the run."""
+    """Next poll or unfinished sync continuation. Paused requests claim no interval."""
 
     class Meta:
         """Django model options for abstract bridge inheritance."""
@@ -4345,9 +4430,21 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
 
     @property
     def sync_budget_exhausted(self) -> bool:
-        """Whether the retained attempt reported stopping at its time budget, its work unfinished."""
+        """Whether the retained attempt stopped early at its time budget or a worker drain, its work unfinished."""
         details = self._sync_activity.get("details")
         return isinstance(details, Mapping) and details.get("budget_exhausted") is True
+
+    def _sync_checkpoint(self) -> str | None:
+        """Fingerprint durable positions at a budget stop, even when discovery opened no streams.
+
+        A page can repeat a count or touch last_advanced_at without moving the cursor.
+        A bridge that enforces progress itself can return None.
+        """
+
+        positions = self.sync_streams.model.objects.current_for_bridge(self).values_list(
+            "pk", "phase", "state", "cursor", "reconcile_state"
+        )
+        return canonical_json_sha256(chunks=(canonical_json(position) for position in positions.iterator()))
 
     @property
     def _sync_activity(self) -> Mapping[str, Any]:
@@ -4395,10 +4492,15 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
     def live_implementation_keys(cls) -> tuple[str, ...]:
         """Return the registered implementation keys that can host a live session."""
 
+        return tuple(cls.live_implementations())
+
+    @classmethod
+    def live_implementations(cls) -> dict[str, type[LiveBridgeImpl]]:
+        """Resolve live backends for session scheduling and queue checks without reading rows."""
         field = cls.live_implementation_field()
         if field is None:
-            return ()
-        keys = []
+            return {}
+        implementations = {}
         for key in field.registered_keys():
             try:
                 impl_class = field.resolve_class(key)
@@ -4406,8 +4508,8 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
                 logger.exception("Skipping unresolvable %s live implementation key %r.", cls._meta.label_lower, key)
                 continue
             if issubclass(impl_class, LiveBridgeImpl):
-                keys.append(key)
-        return tuple(keys)
+                implementations[key] = impl_class
+        return implementations
 
     def reconcile_live_session(self, *, cross_process: bool) -> str | None:
         """Dispatch a missing session; return its queue when the queue looks starved.
@@ -4790,6 +4892,7 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
         self.sync_stage = self.SyncStage.FAILED
         self.sync_error = failure.message
         self.sync_progress = self._sync_marker(error=failure.message)
+        self.sync_progress.pop("continuation", None)
         return failure
 
     @staticmethod
@@ -4802,7 +4905,7 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
             progress["details"] = {key: value for key, value in details.items() if key != "pairing"}
         return progress
 
-    _SYNC_OUTCOME_KEYS = ("error", "items", "completed_at")
+    _SYNC_OUTCOME_KEYS = ("error", "items", "completed_at", "interrupted_at")
     """Marker keys that describe one run's outcome; a new marker starts without them."""
 
     def report_progress(
@@ -4866,13 +4969,18 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
         return {**kept, **values}
 
     def mark_sync_started(self, *, now: datetime) -> bool:
-        """Admit one attempt under the connection gate, preserving repeated starts."""
+        """Admit one attempt under the connection gate, preserving repeated starts.
+
+        A task queued before its credential became inactive is refused here.
+        """
 
         fields = ["last_sync_started_at", "sync_error", "sync_progress", "sync_stage"]
         with system_context(reason="integrate.bridge.start"), transaction.atomic():
             row = self.lock_capability()
             if not row.discovery_ready:
                 return False
+            if row.credential_inactive:
+                raise IntegrationError(_RECONNECT_REQUIRED_MESSAGE)
             if row.sync_stage == row.SyncStage.SYNCING and row.last_sync_started_at == now:
                 return True
             row.last_sync_started_at = now
@@ -4908,7 +5016,7 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
         if persist and not self.mark_sync_queued(now=timestamp):
             return False
         enqueue_task(
-            "integrate.sync_bridge_now",
+            SYNC_BRIDGE_TASK,
             kwargs={
                 "model_label": self._meta.label_lower,
                 "pk": self.pk,
@@ -4922,45 +5030,97 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
 
         with system_context(reason="integrate.bridge.queue"), transaction.atomic():
             row = self.lock_capability()
-            admitted = row._queue_sync(now=now)
+            admitted = row._queue_sync(now=now) is not None
         self.sync_stage, self.sync_error, self.sync_progress = row.sync_stage, row.sync_error, row.sync_progress
         self.sync_run_id = row.sync_run_id
         return admitted
 
-    def _queue_sync(self, *, now: datetime, claim_interval: bool = False) -> bool:
-        """Decide and persist admission from this already-locked capability row."""
+    def _queue_sync(self, *, now: datetime, scheduled: bool = False) -> datetime | None:
+        """Return the occurrence to publish from this locked row, or None if owned or waiting for consent.
+
+        A sync needs the attached grant: while it is :attr:`credential_inactive`, a
+        requested sync is refused and a scheduled one is not admitted
+        (:meth:`_await_consent`). New consent reactivates the credential
+        (:meth:`CredentialManager.upsert_for_user`) and the next interval syncs again.
+        """
 
         if not self.discovery_ready:
             raise IntegrationError(_DISCOVERY_REQUIRED_MESSAGE)
-        recovering = self.sync_stage == self.SyncStage.QUEUED
-        admitted = not (self.sync_is_dispatched or self.is_syncing)
+        if self.credential_inactive:
+            if not scheduled:
+                raise IntegrationError(_RECONNECT_REQUIRED_MESSAGE)
+            self._await_consent(now=now)
+            return None
+        resend = scheduled and self.sync_stage == self.SyncStage.QUEUED
+        interrupted = scheduled and self.sync_stage == self.SyncStage.SYNCING
+        continuing = scheduled and self.sync_stage == self.SyncStage.COMPLETED and "continuation" in self.sync_progress
+        if scheduled and self.lifecycle == IntegrationLifecycle.PAUSED:
+            if not (continuing or interrupted or resend) or self.sync_progress.get("requested") is not True:
+                return None
+        owned = self.sync_is_dispatched or self.is_syncing
         fields: list[str] = []
-        if admitted:
-            self.sync_stage = self.SyncStage.QUEUED
-            self.sync_error = ""
-            self.sync_run_id = None
-            self.sync_progress = self._sync_marker(queued_at=now.isoformat())
-            fields.extend(("sync_error", "sync_run_id", "sync_progress", "sync_stage"))
-        if claim_interval and not (admitted and recovering):
+        if scheduled and not (resend or interrupted):
+            if owned and continuing:
+                # A tick can see the completion before the worker releases its lock.
+                return None
             self.next_sync_at = self._next_sync_at(now=now)
             fields.append("next_sync_at")
-        if fields:
-            self.save(update_fields=[*fields, "updated_at"])
-        return admitted
+        if owned:
+            if fields:
+                self.save(update_fields=[*fields, "updated_at"])
+            return None
 
-    def admit_due_sync(self, *, now: datetime) -> bool:
-        """Admit scheduled sync from the scheduler's locked row inside its system transaction.
+        if resend and (token := self.sync_queue_occurrence):
+            # The original may still be waiting in the broker. Any copy can win.
+            self.save(update_fields=["updated_at"])
+            return datetime.fromisoformat(token)
 
-        A fresh or declined admission claims the next interval. Recovery of a
-        stale queue retains its existing claim. The scheduler already holds the
-        capability row lock; this verb takes no second lock or savepoint.
+        self.sync_stage = self.SyncStage.QUEUED
+        self.sync_error = ""
+        self.sync_run_id = None
+        self.sync_progress = self._sync_marker(queued_at=now.isoformat())
+        if not (continuing or interrupted or resend):
+            self.sync_progress.pop("continuation", None)
+            self.sync_progress["requested"] = not scheduled
+        if interrupted:
+            self.sync_progress["interrupted_at"] = now.isoformat()
+        self.save(update_fields=[*fields, "sync_error", "sync_run_id", "sync_progress", "sync_stage", "updated_at"])
+        return now
+
+    def _await_consent(self, *, now: datetime) -> None:
+        """Keep a scheduled sync off this locked row's inactive credential, quietly.
+
+        Its interval advances without a run, a failure or a log line (a paused row
+        keeps its unscheduled interval), and a queue claim no worker holds is
+        settled, so stale-queue recovery does not keep selecting it.
         """
 
-        return self._queue_sync(now=now, claim_interval=True)
+        fields: list[str] = []
+        if self.lifecycle != IntegrationLifecycle.PAUSED:
+            self.next_sync_at = self._next_sync_at(now=now)
+            fields.append("next_sync_at")
+        claimed = self.sync_stage in (self.SyncStage.QUEUED, self.SyncStage.SYNCING)
+        if claimed and not (self.sync_is_dispatched or self.is_syncing):
+            self.sync_stage = self.SyncStage.COMPLETED if self.last_sync_completed_at else self.SyncStage.IDLE
+            self.sync_progress = {
+                key: value for key, value in self._sync_marker().items()
+                if key not in ("queued_at", "started_at", "requested", "continuation")
+            }
+            fields += ["sync_stage", "sync_progress"]
+        if fields:
+            self.save(update_fields=[*fields, "updated_at"])
+
+    def admit_due_sync(self, *, now: datetime) -> datetime | None:
+        """Admit from the scheduler's locked row, preserving the interval on recovery."""
+
+        return self._queue_sync(now=now, scheduled=True)
 
     def reset_sync_queue(self, *, now: datetime) -> None:
         """Make a failed queue dispatch due again for the next scheduler pass."""
 
+        # A paused request has no periodic poll. Leave its token for stale recovery.
+        if self.lifecycle == IntegrationLifecycle.PAUSED:
+            return
         self.next_sync_at = now
         self.sync_stage = self.SyncStage.IDLE
         self.sync_progress = {}
@@ -5056,7 +5216,7 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
         self.save(update_fields=["next_sync_at", "updated_at"])
 
     def record_sync(self, result: int, *, now: datetime) -> None:
-        """Persist one successful scheduler sync result and healthy status report."""
+        """Settle a healthy attempt, including work interrupted at a shutdown or budget boundary."""
 
         self.last_sync_completed_at = now
         self.last_sync_items = result
@@ -5079,7 +5239,20 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
                     "lifecycle",
                 ]
             )
+            previous = self.sync_progress.pop("continuation", None)
             self.next_sync_at = self._next_sync_at(now=now)
+            if self.sync_budget_exhausted and self.discovery_ready:
+                # A stalled shutdown is healthy, but cannot keep a paused request running.
+                paused_request = (
+                    self.lifecycle == IntegrationLifecycle.PAUSED
+                    and self.sync_progress.get("requested") is True
+                    and not self._sync_activity["details"].get("stalled")
+                )
+                if self.lifecycle == IntegrationLifecycle.CONNECTED or paused_request:
+                    checkpoint = self._sync_checkpoint()
+                    if checkpoint is None or checkpoint != previous:
+                        self.sync_progress["continuation"] = checkpoint
+                        self.next_sync_at = now
             if self.discovery_ready:
                 self.report_status(status=IntegrationRuntimeStatus.OK)
             self.save(
@@ -5096,7 +5269,13 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
             )
 
     def record_sync_error(self, error: Exception, *, now: datetime) -> None:
-        """Persist one failed scheduler sync result and error status report."""
+        """Persist one failed sync result and, unless a live session owns the outcome, an error status report.
+
+        A live-desired bridge's runtime health is its live session's
+        (:meth:`record_live_session_failure`): a transient failure leaves health
+        as it is, so the session's runner can still defer the restart instead of
+        finding the account latched broken.
+        """
 
         failure = self._mark_sync_failed(error)
         with transaction.atomic():
@@ -5107,12 +5286,14 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
                     "discovery_generation",
                     "discovery_completed_at",
                     "lifecycle",
+                    "subscription_state",
                 ]
             )
             self.next_sync_at = self._next_sync_at(now=now)
             if self.next_sync_at is not None and isinstance(error, IntegrationError) and error.retry_after is not None:
                 self.next_sync_at = max(self.next_sync_at, max(now, timezone.now()) + error.retry_after)
-            if self.discovery_ready:
+            live = self.subscription_state.get("desired") == self.LiveState.LIVE
+            if self.discovery_ready and not (live and is_transient_failure(error)):
                 self.report_status(status=IntegrationRuntimeStatus.ERROR, error=failure)
             self.save(
                 update_fields=[

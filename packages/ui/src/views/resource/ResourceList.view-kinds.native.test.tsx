@@ -47,8 +47,8 @@ function composed(
   children: Parameters<typeof containersFromChildren>[1] = {},
 ): ComposedContainers {
   const containers = containersFromChildren(RESOURCE_CONTAINERS, {
-    "notes.Note#views": { "nexus.graph": { content: graph, sequence: 15 } },
-    "tasks.Task#views": { "nexus.timeline": { content: { ...graph, label: "Timeline" } } },
+    "notes.Note#views": { "insights.graph": { content: graph, sequence: 15 } },
+    "tasks.Task#views": { "insights.timeline": { content: { ...graph, label: "Timeline" } } },
     ...children,
   });
   return { ...containers, rules: rules.length ? { "resource#views": rules.map((rule, index) => ({ rank: index, ...rule, exempt: [] })) } : {} };
@@ -88,7 +88,7 @@ test("the switcher offers the model's contributed kinds among the framework's, i
 test("a contributed kind renders its body under the shared toolbar", async () => {
   renderCollection(composed());
   fireEvent.click(await screen.findByRole("button", { name: "Graph" }));
-  expect(await screen.findByText("Graph of notes.Note as nexus.graph")).toBeTruthy();
+  expect(await screen.findByText("Graph of notes.Note as insights.graph")).toBeTruthy();
   expect(screen.queryByText("First note")).toBeNull();
   expect(screen.getByRole("button", { name: "Graph" }).getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "List view" }));
@@ -96,10 +96,10 @@ test("a contributed kind renders its body under the shared toolbar", async () =>
 });
 
 test("layers narrow the offered kinds: only, except and hide, each where its condition holds", async () => {
-  renderCollection(composed([{ layer: "notes", only: ["list", "nexus.graph"] }]));
+  renderCollection(composed([{ layer: "notes", only: ["list", "insights.graph"] }]));
   await waitFor(async () => expect(await switcherLabels()).toEqual(["List view", "Graph"]));
   cleanup();
-  renderCollection(composed([{ layer: "notes", except: ["board", "dashboard"] }, { layer: "product", hide: ["nexus.graph"] }]));
+  renderCollection(composed([{ layer: "notes", except: ["board", "dashboard"] }, { layer: "product", hide: ["insights.graph"] }]));
   await screen.findByText("First note");
   // A single remaining kind needs no switcher.
   expect(screen.queryByRole("group", { name: "View switcher" })).toBeNull();

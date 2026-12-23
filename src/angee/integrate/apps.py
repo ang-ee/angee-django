@@ -13,12 +13,13 @@ class IntegrateConfig(AppConfig):
     name = "angee.integrate"
 
     def ready(self) -> None:
-        """Register the credential permission and Expat checks and connect integrate's model receivers."""
+        """Register integration checks and connect model receivers."""
 
         from angee.integrate import signals
-        from angee.integrate.checks import check_replace_secret_permissions
+        from angee.integrate.checks import check_live_queues, check_replace_secret_permissions
         from angee.integrate.xml import check_expat_version
 
+        checks.register(check_live_queues, "jobs")
         checks.register(check_replace_secret_permissions, checks.Tags.security)
         checks.register(check_expat_version, checks.Tags.security)
         signals.connect()

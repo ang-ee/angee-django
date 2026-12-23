@@ -43,4 +43,5 @@ def _refresh_handle_suggestions() -> int:
         shared = parties.shared_sender_ids()
         changed = int(parties.reconcile_suggestions(shared=shared))
         changed += int(parties.reconcile_same_as(shared=shared))
+        changed += int(parties.reconcile_same_numbers(shared=shared))
     return changed

@@ -63,6 +63,9 @@ class CredentialKindHandler:
     mints_per_scope: ClassVar[bool] = False
     """Whether this kind mints one access token per scope set through
     :meth:`mint_access_token` (``Credential.scoped_access_token``)."""
+    reconnect_refusal: ClassVar[str] = "This credential must be reconnected: enter it again."
+    """The public refusal of a credential of this kind that ``is_reconnect_required``,
+    in the words of how a person renews it (``Integration.credential_blockers``)."""
 
     def input_material_fields(self) -> tuple[str, ...]:
         """Return the credential-input field names this kind reads into its material."""
@@ -175,6 +178,7 @@ class OAuthCredentialHandler(CredentialKindHandler):
 
     kind = "oauth"
     material_field = "access_token"
+    reconnect_refusal = "This account's sign-in has expired: connect it again."
 
     def secret_material_fields(self) -> tuple[str, ...]:
         """Return every token a grant stores: the access token, and the refresh and identity tokens beside it."""

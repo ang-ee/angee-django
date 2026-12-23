@@ -160,7 +160,7 @@ describe("GraphView interactions", () => {
   });
 
   test("survives a consumer that sets state from selection with inline layout", async () => {
-    // Regression: the nexus graph page passes `layout` as an inline literal and
+    // Regression: a consumer graph page passed `layout` as an inline literal and
     // stores every selection emission as fresh state. Re-emitting an unchanged
     // selection after each store resync looped until React threw "Maximum
     // update depth exceeded" in xyflow's StoreUpdater.

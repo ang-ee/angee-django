@@ -78,6 +78,10 @@ Grant reconciliation contract
    Marked acquisition in ``write_grants`` and release in ``release_grants`` use
    the same per-tuple steps. ``write_grants`` still writes and audits every
    addition.
+9. ``move_subject_grants`` re-points one subject's tuples as a single write
+   under these rules: it locks the source tuples and their re-pointed keys in
+   one canonical pass, reads their claims after the lock, guards once, revokes
+   the sources and acquires each claim with the same per-tuple steps.
 """
 
 from __future__ import annotations
@@ -85,6 +89,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from contextlib import ExitStack
 from contextvars import ContextVar
+from dataclasses import replace
 from functools import partial
 from typing import Any, Protocol
 
@@ -485,3 +490,62 @@ def release_grants(mark: str, *, origin: str) -> int:
     write = _GrantWrite(origin)
     with transaction.atomic(using=write.using), write.contexts:
         return write.release(mark, write.lock(write.marked(mark)))
+
+
+def move_subject_grants(
+    source: SubjectRef, target: SubjectRef, *, origin: str, keep: Iterable[ObjectRef] = (),
+) -> None:
+    """Re-grant every stored tuple naming ``source`` as its subject to ``target``, then revoke the source's.
+
+    One locked write: the source tuples and their re-pointed identities are
+    locked in canonical order and their claims read after the lock (rules 3 and
+    6 above). Each tuple keeps its caveat, expiry and every lifecycle claim, so a
+    later release of a claim revokes the moved grant too; a claimless tuple
+    moves as a standing share. A tuple ``target`` already holds on the same
+    terms only gains the claims; one it holds on different terms raises
+    ``ValueError`` and nothing changes. Tuples on a ``keep`` resource, or on
+    ``target`` itself, stay with ``source``. Callers retain their admission, as
+    for :func:`write_grants`; ``pre_grant_write`` guards the change.
+    """
+
+    _validate(origin)
+    skipped = {(ref.resource_type, ref.resource_id) for ref in (*keep, target.object)}
+    write = _GrantWrite(origin)
+    with transaction.atomic(using=write.using), write.contexts:
+        rows = write.rows.filter(subject_type=source.subject_type, subject_id=source.subject_id)
+        moving = {key: row for key, row in _observed(rows).items() if key[:2] not in skipped}
+        moved = {key: _moved(_tuple(row), target) for key, row in moving.items()}
+        locked = write.lock({**moving, **_observed(write.matching(map(_key, moved.values())))})
+        moving = {key: row for key, row in locked.items() if key in moving}
+        owners = write.owners(row.pk for row in moving.values())
+        # A tuple's first mark creates it; its later marks, and a tuple target already holds, only claim.
+        created: dict[str, list[RelationshipTuple]] = {}
+        claimed: dict[str, list[_Key]] = {}
+        for key, row in sorted(moving.items()):
+            old, new = _tuple(row), moved[key]
+            held = locked.get(_key(new))
+            if held is not None and _terms(_tuple(held)) != _terms(old):
+                raise ValueError(f"Grant {new} is already held on different terms.")
+            first, *later = sorted(owners[row.pk]) or [""]
+            if held is None:
+                created.setdefault(first, []).append(new)
+            else:
+                later.append(first)
+            for mark in later:
+                claimed.setdefault(mark, []).append(_key(new))
+        revoked = tuple(_tuple(row) for row in moving.values())
+        write.guard(tuple(grant for grants in created.values() for grant in grants), revoked)
+        for grant in revoked:
+            write.revoke(grant, [grant])
+        for mark in sorted(created.keys() | claimed.keys()):
+            existing = [row.pk for row in write.matching(claimed.get(mark, ()))]
+            write.acquire(tuple(created.get(mark, ())), mark or None, existing)
+
+
+def _moved(grant: RelationshipTuple, target: SubjectRef) -> RelationshipTuple:
+    subject = SubjectRef.of(target.subject_type, target.subject_id, grant.subject.optional_relation)
+    return replace(grant, subject=subject)
+
+
+def _terms(grant: RelationshipTuple) -> tuple[Any, ...]:
+    return grant.caveat_name, grant.caveat_context, grant.expires_at

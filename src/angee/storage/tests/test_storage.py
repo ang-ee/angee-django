@@ -1584,6 +1584,56 @@ def test_users_get_a_trash_smart_folder(db: None) -> None:
     assert folders.get().drive_id is None
 
 
+def test_an_account_merge_keeps_one_trash_smart_folder(db: None) -> None:
+    """Both accounts own a Trash; the merged account's is the same folder, so the kept account keeps only its own."""
+
+    del db
+    users = get_user_model().objects
+    kept, merged = (
+        users.create_user(username=f"storage-{name}", email=f"{name}@example.com", audience="member")
+        for name in ("kept", "merged")
+    )
+    trash = Folder._base_manager.get(owner=kept, is_virtual=True)
+    admin = create_platform_admin("storage-merge-admin")
+
+    with actor_context(admin):
+        kept.with_actor(admin).merge(records=[merged.public_id])
+
+    assert list(Folder._base_manager.filter(owner__in=(kept, merged), is_virtual=True)) == [trash]
+
+
+def test_an_account_merge_moves_its_drive_folders_and_files_to_the_kept_account(drive: Any) -> None:
+    """Folders, filed and trashed files and the drive follow the account; its Trash collapses into the kept one's."""
+
+    merged = drive.alice
+    kept = get_user_model().objects.create_person_as_system(
+        username="storage-kept", email="kept@example.com", audience="member", reason="tests.storage.kept",
+    )
+    with system_context(reason="tests.storage.merge.fixture"):
+        folder = Folder._base_manager.create(drive=drive, name="Docs", created_by=merged, owner=merged)
+        child = Folder._base_manager.create(drive=drive, parent=folder, name="Notes", created_by=merged, owner=merged)
+        filed, _ = File.objects.ingest_bytes(
+            b"filed", filename="filed.txt", drive_id=str(drive.sqid), folder_id=str(child.sqid), owner_id=merged.pk,
+        )
+        trashed, _ = File.objects.ingest_bytes(
+            b"gone", filename="gone.txt", drive_id=str(drive.sqid), owner_id=merged.pk,
+        )
+        trashed.delete()
+    trash = Folder._base_manager.get(owner=kept, is_virtual=True)
+    admin = create_platform_admin("storage-drive-merge-admin")
+
+    with actor_context(admin):
+        kept.with_actor(admin).merge(records=[merged.public_id])
+
+    assert set(Folder._base_manager.filter(owner=merged).values_list("pk", flat=True)) == set()
+    assert {row.pk for row in Folder._base_manager.filter(owner=kept)} == {folder.pk, child.pk, trash.pk}
+    owners = File._base_manager.filter(pk__in=(filed.pk, trashed.pk)).values_list("owner_id", flat=True)
+    assert set(owners) == {kept.pk}
+    assert File._base_manager.get(pk=trashed.pk).trashed_at is not None
+    assert File._base_manager.get(pk=filed.pk).folder_id == child.pk
+    assert apps.get_model("storage", "Drive")._base_manager.get(pk=drive.pk).owner_id == kept.pk
+
+
 @pytest.mark.parametrize("schema_name", ["public", "console"])
 def test_folder_kind_projects_native_null_and_enum(drive: Any, schema_name: str) -> None:
     """Real folders persist absence as NULL and smart folders expose their enum."""

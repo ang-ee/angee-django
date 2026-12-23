@@ -36,7 +36,7 @@ describe("ConnectSlackChannelAction", () => {
       kind: "mutation",
       i18nPrefix: "channel.slack",
     });
-    expect(declaredFields.map((field) => field.name)).toEqual(["name", "token"]);
+    expect(declaredFields.map((field) => field.name)).toEqual(["name", "token", "app_token"]);
     render(<>{declaredFields[1]?.description}</>);
     expect(
       screen.getByRole("link", { name: "channel.slack.appsLink" }).getAttribute("href"),
@@ -44,6 +44,12 @@ describe("ConnectSlackChannelAction", () => {
     expect(parseValues({ name: " Acme ", token: " xoxp-user-token " })).toEqual({
       name: "Acme",
       token: "xoxp-user-token",
+      app_token: "",
+    });
+    expect(parseValues({ name: "Acme", token: "xoxp-user-token", app_token: " xapp-1 " })).toEqual({
+      name: "Acme",
+      token: "xoxp-user-token",
+      app_token: "xapp-1",
     });
   });
 });

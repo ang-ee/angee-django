@@ -6,7 +6,7 @@ export { formatNumber, numberFormatter, type NumberInput } from "./format-number
 export { appLabelTitle, titleCase } from "./titleCase";
 export { optionGroups } from "./option-groups";
 export { rowValueAtPath } from "@angee/metadata";
-export { isLabelKey, resolveLabelKey, statusLabel, type LabelKey, type LabelKeyResolver } from "./labels";
+export { isLabelKey, modelDisplayLabel, resolveLabelKey, statusLabel, type LabelKey, type LabelKeyResolver } from "./labels";
 export { tv, recipeAxes, type VariantProps } from "./variants";
 export { ANGEE_TW_MERGE_CONFIG } from "./tailwind-merge-config";
 export {

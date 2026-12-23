@@ -21,6 +21,18 @@ catalogue handles: decision models become Decision, embedding models become Embe
 becomes Multimodal, and text completion becomes Chat. When capabilities are
 unavailable or unrecognized, refresh preserves curated model uses.
 
+Ollama refresh also records where each model runs. Native `/api/tags` reports a
+`remote_host` and `remote_model` for a model the server forwards upstream, such
+as a pulled cloud model. Refresh stores that host as `config.remote_host` on both
+catalogue handles, or an empty string for a model the server runs itself.
+[`InferenceModel.runs_locally`](../../src/angee/agents/models.py) reads it:
+`True` when the provider endpoint serves the model, `False` when it forwards
+requests to `remote_host`, and `None` when placement is unknown because the read
+failed, omitted the model or the backend reports none. Content that must stay on
+the provider's own host requires `runs_locally is True`. Refresh never infers
+placement from a `-cloud` or `:cloud` name, and an unanswered refresh resets a
+model to unknown.
+
 The integration's **Test connection** action reads the selected backend's live
 model catalogue without updating catalogue rows or generating inference. An
 empty catalogue still proves connectivity. The manual backend reports that it

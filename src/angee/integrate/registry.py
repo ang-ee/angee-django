@@ -45,3 +45,17 @@ def models_with(
             key=lambda model: model._meta.label_lower,
         )
     )
+
+
+def live_session_queues(*, undeclared: set[str] | None = None) -> set[str]:
+    """Return physical queues, optionally identifying backends missing their declaration."""
+    from angee.integrate.models import Bridge
+
+    queues = set()
+    for model in models_with(base=Bridge):
+        for impl in model.live_implementations().values():
+            if impl.session_queue.strip():
+                queues.add(impl.session_queue)
+            elif undeclared is not None:
+                undeclared.add(f"{impl.__module__}.{impl.__qualname__}")
+    return queues

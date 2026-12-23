@@ -106,7 +106,8 @@ class ProjectHistory:
 
         ``pins`` maps a placeholder migration name to the history's own. Without
         ``declarations`` the copy writes each removal the template declares as
-        Django's ``RemoveField``, as a copy taken before the template declared it.
+        Django's ``RemoveField`` or ``DeleteModel``, as a copy taken before the
+        template declared it.
         """
 
         source = inspect.getsource(template)
@@ -114,8 +115,10 @@ class ProjectHistory:
             assert f'"{placeholder}"' in source, f"{template.__name__} names no placeholder {placeholder}"
             source = source.replace(f'"{placeholder}"', f'"{pinned}"')
         if not declarations:
-            assert "IntendedRemoveField(" in source, f"{template.__name__} declares no removal"
+            declared = ("IntendedRemoveField(", "IntendedDeleteModel(")
+            assert any(declaration in source for declaration in declared), f"{template.__name__} declares no removal"
             source = source.replace("IntendedRemoveField(", "migrations.RemoveField(")
+            source = source.replace("IntendedDeleteModel(", "migrations.DeleteModel(")
         (self.folder / label / f"{name}.py").write_text(source)
         importlib.invalidate_caches()
 

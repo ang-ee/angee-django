@@ -73,6 +73,8 @@ export interface AuthoredQueryOptions extends AuthoredOperationOptions {
   relatedModels?: readonly string[];
   /** Native TanStack Query polling policy for durable external operations. */
   refetchInterval?: number | false | ((query: Pick<Query<unknown, Error>, "state">) => number | false | undefined);
+  /** Request a new observation on open even during the app's fresh window. */
+  refetchOnMount?: boolean | "always";
   /**
    * Exact canonical model labels this bespoke read depends on; local writes and
    * live changes refetch it. This metadata-free package does no alias resolution:
@@ -110,6 +112,7 @@ export function useAuthoredQuery<TDocument extends AuthoredDocument>(
     ...configured,
     enabled: options.enabled ?? true,
     refetchInterval: options.refetchInterval,
+    ...(options.refetchOnMount !== undefined && { refetchOnMount: options.refetchOnMount }),
   });
   useAuthoredLiveInterest(options.enabled ?? true, models);
   useAuthoredErrorPolicy([configured.queryKey], { notify: options.errorNotification !== false });

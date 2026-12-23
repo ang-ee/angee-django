@@ -264,15 +264,6 @@ def test_web_runtime_projects_package_ancestry_through_backend_only_addons() -> 
     }
 
 
-def test_nexus_aggregation_dependencies_reach_web_runtime() -> None:
-    """Nexus alone selects every web package whose menu it includes."""
-
-    configs = enabled_apps(("angee.nexus",), group="angee.addons").app_configs
-    manifest = _web_runtime(configs).manifest
-    nexus = next(entry for entry in manifest["addonPackages"] if entry["app"] == "angee.nexus")
-    assert {"angee.messaging", "angee.parties", "angee.spaces", "angee.posts"} <= set(nexus["dependsOn"])
-
-
 def _codegen_document_files(schema_name: str) -> tuple[str, ...]:
     """Return the files host codegen reads ``schema_name``'s documents from (``documentFiles``, web-codegen.mjs)."""
 

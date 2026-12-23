@@ -17,9 +17,10 @@ class MessagingConfig(AppConfig):
         from django.db.models.signals import pre_delete
 
         from angee.base.signals import connect_for_models, record_access_revoked
+        from angee.integrate.signals import discovery_finished
         from angee.messaging.authorship import invalidate_removed_content
         from angee.messaging.checks import check_error_mail, check_messaging_seals, check_transport_mailer
-        from angee.messaging.events import end_unreadable_follows
+        from angee.messaging.events import claim_channel_addresses, end_unreadable_follows
         from angee.messaging.models import Fragment, Part, ThreadedModelMixin
         from angee.storage.models import File
         from angee.storage.signals import file_content_replacing
@@ -28,6 +29,7 @@ class MessagingConfig(AppConfig):
         checks.register(check_transport_mailer, checks.Tags.mail, deploy=True)
         checks.register(check_error_mail, checks.Tags.mail)
 
+        discovery_finished.connect(claim_channel_addresses, dispatch_uid="messaging.channel.claim_own_addresses")
         connect_for_models(
             record_access_revoked,
             end_unreadable_follows,

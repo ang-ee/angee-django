@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import nullcontext
 from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass
@@ -56,7 +57,7 @@ from angee.base.prefetch import ReaderMemo
 from angee.base.querysets import by_key, query_batch_size
 from angee.base.validators import validate_value
 from angee.provenance.bases import ChangesetHistory
-from angee.provenance.context import current_changeset
+from angee.provenance.context import changeset, current_changeset
 from angee.provenance.contrib.angee.history import HistoryDocumentMixin, HistoryMixin, ModelHistory
 from angee.provenance.contrib.angee.managers import AngeeHistoryUnscopedManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet, AngeeHistoryUnscopedQuerySet
@@ -71,6 +72,9 @@ from angee.provenance.evidence import (
 RETAINED_STATEMENTS = "Statements are retained; withdraw them instead."
 """The refusal of every statement delete outside ``StatementsMixin.purge_statements``."""
 
+RETAINED_CITATIONS = "Evidence stays with the record it cites."
+"""The refusal of ``StatementsMixin.recite_citations`` unless the cited subject's owner admits it."""
+
 _PURGING: ContextVar[Mapping[type[models.Model], frozenset[Any]]] = ContextVar(
     "angee_statement_purge", default={},
 )
@@ -81,6 +85,16 @@ def _statement_tables() -> Iterator[type[Statement]]:
     """Every installed statement table."""
 
     return (model for model in apps.get_models() if issubclass(model, Statement))
+
+
+def _citable(ref: EvidenceReference) -> bool:
+    """Whether the model a reference names lets statements cite its rows (``statement_citable``)."""
+
+    try:
+        model = apps.get_model(ref.model)
+    except (LookupError, ValueError):
+        return True
+    return bool(getattr(model, "statement_citable", True))
 
 
 def _statement_column(model: type[models.Model], name: str) -> models.Field:
@@ -432,6 +446,8 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
         if set(values) - set(declaration.fields) or (snak != self.model.StatementSnak.VALUE and values):
             raise ValidationError("Only value snaks carry the declared aspect's values.")
         refs = validate_value(list[EvidenceReference], list(evidence), field="evidence")
+        if uncitable := sorted({ref.model for ref in refs if not _citable(ref)}):
+            raise ValidationError(f"{', '.join(uncitable)} rows are never cited as evidence.")
         if kind == SourceKind.PERSON:
             readable_records(refs, (source,))
         members = declaration.coerce_members(self.model, source, member_key, kind=SourceKind(kind))
@@ -630,13 +646,25 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
                 )
 
     def merge(self, reference: Any, rows: models.QuerySet[Any], *, survivor: Any) -> None:
-        """Retain both assertions on key collisions, then resolve the moved subject.
+        """Retain both stances on a key collision, then resolve every subject the rows moved to.
 
-        A move re-keys a stance without changing it, so each row keeps its
-        recency (``updated_at``) and the trust ordering ranks it as before.
+        A move re-keys the rows to the record that is kept, or, when their
+        asserting principal merges (``asserted_by``), to the principal that is
+        kept. A moved row collides with the current row holding the same key
+        at the destination. One stays current; the other is superseded
+        by it and keeps its values and history. A stance the source has not
+        withdrawn stays current over one it withdrew, whichever record survives:
+        withdrawing its stance on one record takes no stance against what the
+        source still holds on the other, so a person's deny outlasts their
+        withdrawn confirmation. Between two stances of one standing the trust
+        ordering (:meth:`Statement.sort_key`) keeps the better. A move re-keys a
+        stance without changing it, so each row keeps its recency
+        (``updated_at``) and the trust ordering ranks it as before. Each subject
+        a row moved to is then resolved over every aspect.
         """
         target = reference.lookup(survivor) if reference is not None else {"subject_id": survivor.pk}
         columns = reference.columns if reference is not None else ("subject",)
+        withdrawn = self.model.StatementStatus.WITHDRAWN
         subjects = set()
         if self.model.statement_link:
             rows = rows.select_related("link")
@@ -646,7 +674,7 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
                 key.update(target)
                 kept = self.model._base_manager.filter(**key).exclude(pk=row.pk).first()
                 if kept is not None:
-                    winner = min((kept, row), key=lambda item: item.sort_key())
+                    winner = min((kept, row), key=lambda item: (item.status == withdrawn, item.sort_key()))
                     loser = row if winner is kept else kept
                     loser.superseded = winner
                     loser.applied = False
@@ -1023,6 +1051,16 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
                     )
             return count
 
+    statement_citable: ClassVar[bool] = True
+    """Whether another source's statement may cite this row as evidence.
+
+    An owner whose rows are never anyone's evidence (an edge that carries only
+    its own statements, say) sets ``False`` on the model its references name,
+    before any row is cited. Stating evidence that names such a row is then
+    refused, and so is reciting citations onto one, which lets its purge skip
+    the scan of every statement table's evidence (:meth:`evidence_citations`).
+    """
+
     def statement_purge_blocker(self) -> str | None:
         """Why this subject's statements stay; ``None`` lets :meth:`purge_statements` delete them.
 
@@ -1054,13 +1092,15 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
 
         return any(rows.exclude(self.withdrawn_claims(model)).exists() for model, rows in self.asserted_claims())
 
-    def cited_by_statements(self) -> bool:
+    def cited_by_statements(self, *, besides_recitable: bool = False) -> bool:
         """Whether another source's statement names this row in a column, pairs it, or cites it as evidence.
 
         Read outside any actor scope across the row's MTI lineage. The row's own
         statements do not count: they name it as their subject. Nor do its own
         claims on other records (:meth:`asserted_claims`): its purge removes the
-        withdrawn ones and refuses while it holds a live one.
+        withdrawn ones and refuses while it holds a live one. With
+        ``besides_recitable``, the citations :meth:`recite_citations` would point
+        elsewhere do not count either.
         """
 
         own = set(self.statement_models())
@@ -1074,22 +1114,114 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
                     rows = rows.exclude(asserted_by=source)
                 if rows.exists():
                     return True
+        return any(
+            (rows.exclude(source_kind=SourceKind.PERSON) if besides_recitable else rows).exists()
+            for _model, rows in self.evidence_citations()
+        )
+
+    def evidence_citations(self) -> Iterator[tuple[type[Statement], models.QuerySet[Any]]]:
+        """Another source's statements that cite this row as evidence, table by table, outside any actor scope.
+
+        The row's own statements and its own claims on other records do not count,
+        as in :meth:`cited_by_statements`. A row whose model is not ``statement_citable``
+        has none, and no table is scanned.
+        """
+
+        if not _citable(EvidenceReference.of(self)):
+            return
+        own = set(self.statement_models())
+        source = str(to_subject_ref(self))
         cited = EvidenceReference.of(self)
         for model in _statement_tables():
             rows = model._base_manager.filter(evidence__icontains=cited.id).exclude(asserted_by=source)
             if model in own:
                 rows = rows.exclude(subject_id=self.pk)
-            for evidence in rows.values_list("evidence", flat=True).iterator():
+            ids = [
+                pk for pk, evidence in rows.values_list("pk", "evidence").iterator()
                 if any(EvidenceReference.model_validate(value).named_record == cited.named_record
-                       for value in evidence):
-                    return True
-        return False
+                       for value in evidence)
+            ]
+            if ids:
+                yield model, model._base_manager.filter(pk__in=ids)
 
-    def purge_statements(self, *, actor: Any) -> int:
+    def recitable_citations(self) -> Iterator[tuple[type[Statement], models.QuerySet[Any]]]:
+        """The citations :meth:`recite_citations` points elsewhere: those a person stated, table by table."""
+
+        for model, rows in self.evidence_citations():
+            rows = rows.filter(source_kind=SourceKind.PERSON)
+            if rows.exists():
+                yield model, rows
+
+    def statement_recite_blocker(self, to: models.Model) -> str | None:
+        """Why people's citations of this subject stay; ``None`` lets :meth:`recite_citations` point them at ``to``.
+
+        A person's statement cites the record they looked at, so its evidence stays.
+        A subject owner that retires this row in favour of ``to``, the same thing
+        recorded again, overrides this to let the citations follow it. The verb
+        asks under the subject's lock, in its caller's context.
+        """
+
+        return RETAINED_CITATIONS
+
+    def recite_citations(self, to: models.Model, *, actor: Any, reason: str) -> dict[str, int]:
+        """Point people's evidence citations of this subject at ``to``; return how many statements changed, by table.
+
+        The explicit ``actor`` needs ``delete`` on the subject and ``read`` on
+        ``to``, and the subject's owner must admit it
+        (:meth:`statement_recite_blocker`). Each person's statement citing the
+        subject (:meth:`recitable_citations`) then cites ``to`` in its place, with
+        the same pointer, or drops the reference when it already cites ``to``. Only
+        the evidence changes: the stance's values, source, status and time stay. Each
+        change is recorded in the statement history under its own changeset, with
+        ``reason``. Another source's citations stay, and keep the subject cited
+        (:meth:`cited_by_statements`).
+        """
+        if actor is None:
+            raise PermissionDenied("Reciting a subject's citations requires an explicit actor.")
+        if not reason:
+            raise ValidationError("Reciting a subject's citations requires a reason.")
+        with transaction.atomic():
+            with system_context(reason="statements.recite_citations"):
+                subject = most_derived_concrete(self).lock_subject()
+            cast(AngeeModel, subject).require_access("delete", actor)
+            cast(AngeeModel, to).require_access("read", actor)
+            if EvidenceReference.of(to).named_record == EvidenceReference.of(subject).named_record:
+                raise ValidationError("A subject's citations cannot be pointed at the subject itself.")
+            if not _citable(EvidenceReference.of(to)):
+                raise ValidationError(f"{to._meta.label} rows are never cited as evidence.")
+            if (blocked := subject.statement_recite_blocker(to)) is not None:
+                raise ValidationError(blocked)
+            cited, target = EvidenceReference.of(subject), EvidenceReference.of(to)
+            counts: dict[str, int] = {}
+            with (
+                actor_context(actor), system_context(reason="statements.recite_citations"),
+                changeset(change_reason=reason, fresh=True),
+            ):
+                for model, rows in subject.recitable_citations():
+                    for row in rows.select_for_update().order_by("pk"):
+                        evidence = [EvidenceReference.model_validate(value) for value in row.evidence]
+                        holds_target = any(ref.named_record == target.named_record for ref in evidence)
+                        moved: list[EvidenceReference] = []
+                        for ref in evidence:
+                            if ref.named_record != cited.named_record:
+                                moved.append(ref)
+                            elif not holds_target:
+                                moved.append(EvidenceReference.of(to, pointer=ref.pointer))
+                                holds_target = True
+                        row.evidence = [ref.model_dump(mode="json") for ref in moved]
+                        row.save(update_fields=("evidence",))
+                        counts[model._meta.label] = counts.get(model._meta.label, 0) + 1
+            return counts
+
+    def purge_statements(self, *, actor: Any = None) -> int:
         """Delete this subject's own statements and withdrawn claims ahead of its deletion; return how many left.
 
-        The explicit ``actor`` needs ``delete`` on the subject, and the subject
-        owner must admit the purge (:meth:`statement_purge_blocker`). The purge
+        An explicit ``actor`` needs ``delete`` on the subject. Without one, the
+        caller's audited system scope must carry a reason the subject's model
+        trusts (``system_write_reasons``): a record-reference edge's
+        ``teardown_for_target`` purges its rows this way, because a target's
+        deletion carries no actor and never waits on its edges. Either way the
+        subject owner must admit the purge (:meth:`statement_purge_blocker`). The purge
         takes the subject's statements in every MTI table and its own withdrawn,
         unapplied claims on other records, so nothing is left citing it. A claim
         the subject still holds on another record (:meth:`holds_live_claims`), or a
@@ -1099,15 +1231,21 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
         is recorded in the statement history. The caller deletes the subject in the
         same transaction.
         """
-        if actor is None:
-            raise PermissionDenied("Purging a subject's statements requires an explicit actor.")
+        caller_reason = system_write_reason(self) if actor is None else None
         with transaction.atomic():
             with system_context(reason="statements.purge_subject"):
                 subject = most_derived_concrete(self).lock_subject()
-            cast(AngeeModel, subject).require_access("delete", actor)
+            if actor is not None:
+                cast(AngeeModel, subject).require_access("delete", actor)
+            elif not type(subject).accepts_system_reason(caller_reason):
+                raise PermissionDenied(
+                    "Purging a subject's statements requires an explicit actor or a system scope its model trusts.",
+                )
             if (reason := subject.statement_purge_blocker()) is not None:
                 raise ValidationError(reason)
-            with actor_context(actor), system_context(reason="statements.purge_subject"):
+            with actor_context(actor) if actor is not None else nullcontext(), system_context(
+                reason="statements.purge_subject",
+            ):
                 if subject.cited_by_statements():
                     raise ValidationError("Another record's statement cites this subject; it stays retained.")
                 if subject.holds_live_claims():
@@ -1544,6 +1682,8 @@ class Statement(MergeContractMixin, HistoryMixin, ChangesetHistory, SqidMixin, T
     statement_subject_model: type[StatementsMixin]
     statement_aspects: dict[str, Aspect]
     statement_link: str | None
+    merge_subject_fields = ("asserted_by",)
+    """A merged principal's stances become the survivor's, through :meth:`merge_contract`."""
     subject: models.ForeignKey[Any, Any]
     asserted_by = models.TextField()
     source_kind = StateField(choices_enum=SourceKind)
@@ -1676,7 +1816,8 @@ class Statement(MergeContractMixin, HistoryMixin, ChangesetHistory, SqidMixin, T
         """The one trust ordering: preferred rank, source precedence, confidence, ties, recency, identity.
 
         Survivorship, cross-subject member resolution and merge collapse all sort
-        by this key.
+        by this key; merge collapse first keeps a stance its source still holds
+        over one it withdrew (:meth:`StatementManager.merge`).
         Recency is ``updated_at``, when the source last changed its stance
         (:meth:`save`).
         """

@@ -27,6 +27,7 @@ from rebac.resources import model_resource_type
 from strawberry import auto
 from strawberry_django.utils.requests import get_request
 
+from angee.base.models.base import record_display_label_relations
 from angee.base.models.identity import instance_from_public_id
 from angee.base.models.trash import TrashQuerySet
 from angee.graphql.actions import (
@@ -667,8 +668,8 @@ class ThreadType(TaggedNode, AngeeNode):
 
     display_name: str = strawberry_django.field(
         resolver=AngeeNode.display_name,
-        only=Thread.display_title_fields(),
-        select_related=["title"],
+        only=Thread.record_display_label_fields(),
+        select_related=record_display_label_relations(Thread),
         description=NODE_DISPLAY_NAME_DESCRIPTION,
     )
 

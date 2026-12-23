@@ -16,13 +16,12 @@ from rebac import RelationshipTuple, actor_context, system_context, to_object_re
 from angee.base.identity import public_subject_ref
 from angee.graphql.publishing import change_feed
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
-from angee.graphql.testing.documents import assert_private_hasura_insert_access, execute_schema
+from angee.graphql.testing.documents import execute_schema
 from angee.graphql.testing.documents import result_data as _data
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.iam.testing import create_platform_admin as _platform_admin
 
 Address = apps.get_model("parties", "Address")
-Circle = apps.get_model("parties", "Circle")
 Directory = apps.get_model("parties", "Directory")
 Handle = apps.get_model("parties", "Handle")
 Organization = apps.get_model("parties", "Organization")
@@ -30,7 +29,6 @@ Party = apps.get_model("parties", "Party")
 Person = apps.get_model("parties", "Person")
 
 Address = Address
-Circle = Circle
 Organization = Organization
 Person = Person
 Handle = Handle
@@ -775,50 +773,6 @@ def test_party_record_names_a_survivor_only_to_who_reads_both_records(
 
     expected = {"id": survivor.sqid, "concrete_kind": "PERSON"} if resolves else None
     assert result["party_record"] == expected
-
-
-def test_circle_console_insert_establishes_private_creator_access(
-    db: None,
-) -> None:
-    """A non-admin creator can create/read/write its private circle; an outsider cannot read it."""
-
-    del db
-    creator = User.objects.create_user(audience="member", username="circle-creator")
-    outsider = User.objects.create_user(audience="member", username="circle-outsider")
-    schema = _schema("console")
-
-    created, readable, updated = assert_private_hasura_insert_access(
-        schema,
-        creator=creator,
-        outsider=outsider,
-        create_mutation="""
-            mutation CreateCircle {
-              insert_circles_one(object: {name: "Friends"}) {
-                id
-                name
-              }
-            }
-            """,
-        create_root="insert_circles_one",
-        detail_query="""
-            query Circle($id: String!) {
-              circles_by_pk(id: $id) { id name description }
-            }
-            """,
-        detail_root="circles_by_pk",
-        update_mutation="""
-            mutation UpdateCircle($id: String!) {
-              update_circles_by_pk(
-                pk_columns: {id: $id}
-                _set: {description: "Creator write"}
-              ) { id description }
-            }
-            """,
-        update_root="update_circles_by_pk",
-    )
-    assert created["name"] == "Friends"
-    assert readable == {"id": created["id"], "name": "Friends", "description": ""}
-    assert updated == {"id": created["id"], "description": "Creator write"}
 
 
 def _schema(name: str) -> Any:

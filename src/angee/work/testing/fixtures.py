@@ -77,7 +77,7 @@ class WorkCase(TransactionTestCase):
                 group=(queue or self.queue).group_ptr,
                 party=self.Person._base_manager.get(user=user),
                 role=role,
-                is_confirmed=True,
+                status="confirmed",
                 **fields,
             )
 

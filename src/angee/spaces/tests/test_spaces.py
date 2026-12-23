@@ -221,7 +221,7 @@ def test_group_crud_slug_uniqueness_and_unscoped_hierarchy(db: None) -> None:
     owner, person = _person_for("spaces-child-owner")
     with system_context(reason="fixtures.load"):
         queue = Queue.objects.create(name="Dispatch", key="DSP", created_by=owner)
-        Membership.objects.create(group=queue, party=person, is_confirmed=True)
+        Membership.objects.create(group=queue, party=person, status="confirmed")
         assert Queue._meta.get_field("owner").model is Group
         assert queue.owner_id == owner.pk
         assert [entry.party_id for entry in queue.thread_audience()] == [person.pk]
@@ -288,8 +288,7 @@ def test_membership_lifecycle_filters_live_roles(
             "kind": "fk",
             "path": "memberships__party__person__user",
             "filters": {
-                "memberships__is_confirmed": True,
-                "memberships__is_dismissed": False,
+                "memberships__status": "confirmed",
                 "memberships__role": role,
             },
         }
@@ -391,7 +390,7 @@ def test_provisioned_seat_requires_system_context_and_is_idempotent(db: None) ->
     holder, person = _person_for("spaces-provisioned-holder")
     with system_context(reason="fixtures.load"):
         group = Group.objects.create(name="Provisioned", slug="provisioned")
-        suggestion = Membership.objects.create(group=group, party=person, is_dismissed=True)
+        suggestion = Membership.objects.create(group=group, party=person, status="dismissed")
     with actor_context(holder), pytest.raises(PermissionDenied):
         Membership.objects.provision_confirmed(
             group=group, party=person, role=Membership.MembershipRole.OWNER, provisioned_by=holder
@@ -402,8 +401,8 @@ def test_provisioned_seat_requires_system_context_and_is_idempotent(db: None) ->
         )
         assert seat.pk == suggestion.pk
         confirmed = Membership._base_manager.get(pk=seat.pk)
-        assert (confirmed.role, confirmed.is_confirmed, confirmed.is_dismissed, confirmed.confidence) == (
-            Membership.MembershipRole.OWNER, True, False, 1.0
+        assert (confirmed.role, confirmed.status, confirmed.confidence) == (
+            Membership.MembershipRole.OWNER, Membership.MembershipStatus.CONFIRMED, 1.0
         )
         again = Membership.objects.provision_confirmed(
             group=group, party=person, role=Membership.MembershipRole.OWNER, provisioned_by=holder
@@ -415,7 +414,7 @@ def test_provisioned_seat_requires_system_context_and_is_idempotent(db: None) ->
         created = Membership.objects.provision_confirmed(
             group=group, party=newcomer_person, role="member", provisioned_by=holder
         )
-    assert (created.created_by_id, created.updated_by_id, created.is_confirmed) == (holder.pk, holder.pk, True)
+    assert (created.created_by_id, created.updated_by_id, created.status) == (holder.pk, holder.pk, "confirmed")
 
 
 def test_visibility_reads_persisted_facts_including_bulk_writes(db: None) -> None:
@@ -555,7 +554,7 @@ def test_team_member_clones_an_ownerless_template_vault(db: None) -> None:
     outsider = create_user("spaces-template-outsider")
     with system_context(reason="fixtures.load"):
         group = Group.objects.create(name="Managers", slug="managers")
-        Membership.objects.create(group=group, party=person, is_confirmed=True)
+        Membership.objects.create(group=group, party=person, status="confirmed")
         template = Vault.objects.create(name="Intake template", team=group)
         MarkdownPage.objects.create(vault=template, title="Checklist", kind=Page.PageKind.TEMPLATE)
     assert template.owner_id is None

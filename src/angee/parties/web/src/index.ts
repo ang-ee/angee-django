@@ -1,6 +1,6 @@
 import { defineBaseAddon, resourcePageRoutes } from "@angee/app";
 import { lazyRouteComponent } from "@tanstack/react-router";
-import { AtSign, Building2, CircleDot, Contact, HeartHandshake, LayoutDashboard, UserCheck, Users } from "lucide-react";
+import { AtSign, Building2, Contact, HeartHandshake, LayoutDashboard, UserCheck, Users } from "lucide-react";
 import { enPartiesMessages } from "./i18n";
 import { directoryForm } from "./DirectoryForm";
 import { folderForm } from "./FolderForm";
@@ -32,7 +32,6 @@ const parties = defineBaseAddon({
       lazyRouteComponent(() => import("./OrganizationsPage"), "OrganizationsPage"),
       "parties.Organization",
     ),
-    ...resourcePageRoutes("parties.circles", "/parties/circles", lazyRouteComponent(() => import("./CirclesPage"), "CirclesPage"), "parties.Circle"),
     ...resourcePageRoutes(
       "parties.relationships",
       "/parties/relationships",
@@ -73,7 +72,6 @@ const parties = defineBaseAddon({
     "parties.overview": { parent: "parties", label: "Overview", route: "parties.overview", icon: "overview", hide: true },
     "parties.people": { parent: "parties", label: "People", route: "parties.people", icon: "parties", sequence: 10 },
     "parties.organizations": { parent: "parties", label: "Organizations", route: "parties.organizations", icon: "organization", sequence: 20 },
-    "parties.circles": { parent: "parties", label: "Circles", route: "parties.circles", icon: "circle", sequence: 30 },
     "parties.relationships": { parent: "parties", label: "Relationships", route: "parties.relationships", icon: "relationship", hide: true },
     "parties.handles": { parent: "parties", label: "Handles", route: "parties.handles", icon: "handle", hide: true },
     "parties.review": { parent: "parties", label: "Review", route: "parties.review", icon: "user-check", sequence: 40 },
@@ -88,7 +86,6 @@ const parties = defineBaseAddon({
     organization: Building2,
     "address-book": Contact,
     handle: AtSign,
-    circle: CircleDot,
     relationship: HeartHandshake,
     "user-check": UserCheck,
   },

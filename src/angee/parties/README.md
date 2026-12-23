@@ -75,6 +75,10 @@ becomes a secondary address when it has one, and an address it already holds
 (`AddressManager.identity_key`) folds into its row with every statement
 (`Address.merge_collapse`), the copy left in the trash on the merged party. A
 later landing restates the row the merge left and displaces no live primary.
+An account merge ([IAM](../iam/README.md#merging-accounts)) keeps one person per
+account (`Person.merge_contract`): the merged account's person links to the kept
+account, or folds into the kept account's own person through the party merge,
+with its refusals.
 
 A party's `created_at` is the earliest time its provenance states. A contact
 carries the time its source says the record was created (`ParsedContact.created_at`,
@@ -246,7 +250,8 @@ resolves to, a lapsed holder, and an account's person when it is an account's
 sign-in address. An account takes its own sign-in address whoever holds it, and
 nobody may while the account has no person. The refusal is one message whoever
 holds the address. Taking control itself never refuses: signing in (OIDC),
-connecting a directory and attributing a user's own message all call
+connecting a directory or a mail channel (its account's own addresses) and
+attributing a user's own message all call
 `claim_control`, which, where the rule would refuse, states the address for the
 user's person as a claim for review at `Party.CLAIM_CONFIDENCE` and leaves control
 and the holding as they are. A claim lends the directory's contact
@@ -474,7 +479,51 @@ them together, and so does the key repair, alone. The rules
 own keys from its value, so a row the key repair has not reached decides as it
 will; `PartyManager`'s readers of the person-matching key (the twins
 `suggest_for` proposes, the holders read, `_land_handles`, the same-person links)
-read the stored column, which is current once provision has run. Changing
+read the stored column, which is current once provision has run.
+
+Twins span an address family (`Handle.address_family`): one email address is
+one address on email and iMessage, and one E.164 number one address on phone,
+WhatsApp, iMessage, Signal and Telegram, so a contact card's number suggests its
+party for the WhatsApp or Signal account on it. Signal and Telegram read a value
+as a number only when it starts with `+`; a username or account id, like the
+phone rule's fallback digits, is an address on its own platform only. Twins are
+the resolved handles of one live party in the handle creator's partition
+(`HandleQuerySet.address_twins`): one such party is suggested at `1.0`, which
+decides the handle's party; several holding the address (a household line, a
+switchboard) are each a `0.3` suggestion for review. The scheduled
+`reconcile_suggestions` runs the same rule (`_reconcile_twins`) for unresolved
+handles it has not yet judged, so addresses imported history brought in without
+asking are reached too. A judged handle is asked again only when the rule judged
+it ambiguous, its twins now name one live party and every current stance of the
+rule on it names that party with none applying: the parties sharing the address
+were merged, and the merge collapsed their stances onto the survivor. The rule
+then states the one holder at `1.0` and the link applies. A stance left on a
+trashed holder or on one that stopped holding the address keeps the handle as
+judged, so trashing one holder of a shared line links nothing. Otherwise a judged
+handle is never asked again, and a person's dismissal, their own stance,
+outranks the rule's either way. The family is a signal for suggestions and for
+the same-number pairs (below) only: the holders read, the holding blocker and the
+same-person links still compare one platform's addresses.
+
+A number an address book stores without its `+`, as it is dialled at home
+(`020 7946 0958`) or as bare international digits, has the phone rule's
+fallback digits for its key (`Handle.fallback_key_filter` is that rule in SQL),
+so it is no twin of the same person's WhatsApp account. No country is assumed
+for it. The scheduled `reconcile_suggestions` reads each such number in every
+region of its creator's international numbers (`Handle.national_readings`,
+`Handle.phone_region`), the only regions in which a reading can be a number the
+creator has a handle of. When exactly one reading is, each live party in the
+creator's partition (`HandleQuerySet.held_in_partition`) holding one side is
+suggested for the unresolved handles on the other side by the `national_number`
+rule, at `0.3`, citing the side that carries the party
+(`PartyManager._reconcile_national_numbers`). Readings that match several of the
+creator's numbers say nothing about which number it is and suggest nothing. The
+suggestion stays below review confidence: a person accepts or dismisses it on
+the Review page, and nothing is linked silently. As for twins, a handle already
+resolved is left as it is; two parties holding the two sides are a
+same-person pair for review (below). A suggestion the readings no longer support is withdrawn, and
+a pair any statement already asserts, a dismissal included, is never stated
+again. Changing
 what `Handle.spelling_key_of`, `Handle.normalize_value` or
 `Handle.normalize_email_domain` returns means bumping
 `Handle.NORMALIZATION_VERSION`; a test pins the rule's outputs for a fixed
@@ -659,7 +708,6 @@ handle statements below the Party's review threshold remain pending review.
 Review and Identity read through the Party, with independent Handle and evidence
 gates. Once asserted, subjects leave active use only through trash;
 retained statements protect their subjects and Handle evidence from deletion.
-Circle and spaces memberships keep plain acceptance/rejection decisions.
 
 The interim policy shares a canonical Party through `viewer`, `commenter`,
 `editor` and `manager`, gated by `share`. Person and Organization rows follow
@@ -696,7 +744,7 @@ nothing. An address more than `PartyManager.SHARED_ADDRESS_LIMIT` parties are
 linked to (a switchboard, a family line) is shared and pairs nobody, as is one the
 shared-sender providers name. A pair needs two sources: two parties whose only
 links to the address one source states are that source's distinct records (two
-cards of one address book), so they are not proposed. A holding counts as the
+cards of one address book), so this rule does not propose them. A holding counts as the
 source of the statement that decides it; a source's claim and a holder found on its
 row name no single source, so each is a source of its own. The job finds the
 candidate addresses in SQL and reads only their links. Pairs follow from the
@@ -714,8 +762,32 @@ checks that each cited handle links one of the two and that they share a cited
 address, states the same rule's statement, names no caller and never merges; the
 job heals a proposal it missed. A pair locks both parties in one identity pass
 (`Party.lock_subjects`, the provenance pair-lock hook), Handles before Parties, as
-a merge does. A
-preferred no_value is the symmetric anti-link; preferred value
+a merge does.
+
+One phone number two live parties hold is evidence of its own
+(`PartyManager.reconcile_same_numbers`, which the scheduled task runs after
+`reconcile_same_as`): a card's number on one contact and the WhatsApp account on
+it resolved to another, or two cards of one address book carrying one number.
+Within one owner's partition (`HandleQuerySet.held_in_partition`), a handle
+carries a number when its key is one, or when its national-format value reads as
+exactly one international number its creator has a handle of
+(`PartyManager.carried_number`, which the `national_number` rule reads too). When
+exactly two parties carry a number (`PartyManager.SAME_NUMBER_HOLDER_LIMIT`; a
+third holder is a household line or a switchboard), they are
+`PartyManager.pairable` (one kind, not both an account's own person) and their
+merge would not set two contacts of one pull-only directory on one person
+(`PartyManager.directory_merge_blocker`), the `same_number` rule states their
+pair, citing a handle of each. Its confidence, `0.4`, or `0.3` when a side only
+reads as the number, ranks this evidence below a source's own; a pair statement
+applies whatever its confidence, so the pair joins the same-as review either
+way, where a person merges or dismisses it. A person and an organization holding
+one number (a person and where they work), or a number on a shared sender, pair
+nobody. A pair holding any other current assertion, a keep-separate decision
+included, is never stated again; a pair the address-pair rule supports is that
+rule's, which withdraws the `same_number` statement as it states its own; and
+the rule's statement is withdrawn when no number supports the pair any more.
+
+A preferred no_value is the symmetric anti-link; preferred value
 awaits a person's survivor choice. `survivor.merge` owns the changeset and redirect;
 pointing owners union statements, retaining collisions as superseded. Where the
 records disagree on a merge field, the merging person confirms the value kept
@@ -740,7 +812,14 @@ gives every group its read matches, each a set, listed page by page through the
 list resource's own groups read (at most 1,000 a confirm). The dialog lists the
 sets before anything merges. `PartyManager.batch_mergeable` admits only a person
 who holds `manage` on every member. A service or agent account merges nothing
-through this batch verb, and no agent tool offers it. A set never holds an account's
+through this batch verb, and no agent tool offers it. An agent helping a person
+review works pair by pair as that person, through the parties MCP tools
+(`list_review_queue`, `list_same_as_pairs`, `merge_parties`,
+`confirm_party_statement`, `dismiss_party_statement`, `dismiss_same_as`,
+`update_party` in [mcp_tools.py](mcp_tools.py)), each the console GraphQL verb
+under the caller's actor, and only on the person's explicit approval; a survivor's
+chosen name travels with the merge as `field_overrides`; the
+[parties-review](skills/parties-review/SKILL.md) skill is the procedure. A set never holds an account's
 own person (merged by hand, on the compare page), records of two kinds (a person
 and an organization), a trashed or merged record, or two records a person kept apart; each is refused for that set
 with its reason, and a set merges exactly as the person confirmed it or not at all.

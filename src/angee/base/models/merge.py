@@ -11,7 +11,10 @@ much as Django's ``on_delete`` decides what a delete does to such rows:
   the pointing model's ``merge_policies`` names a key whose policy differs;
 - a polymorphic edge (:class:`~angee.base.models.refs.RecordRefMixin`) follows its
   model's ``merge_policy``, which blocks unless the edge declares another;
-- any other generic foreign key has no declared policy and blocks.
+- any other generic foreign key has no declared policy and blocks;
+- a text column a model declares in ``merge_subject_fields`` (a statement's
+  ``asserted_by``) points at a principal by its REBAC subject reference and
+  moves like a foreign key unless its ``merge_policies`` entry differs.
 
 A row that names a record in a form no reference reads (a resource ledger's
 public id), or work that retiring the record would cancel (an unfinished workflow
@@ -28,8 +31,11 @@ other unique collision refuses the merge, including one under a rule no field se
 describes (an expression constraint). The merged record's own many-to-many
 rows are its data, not references: they leave with it unless
 :meth:`MergeableMixin.merge_fields` carries them over. Stored REBAC
-relationships naming a merged record (a share, a membership) refuse the merge:
-retiring the record would drop them, and no merge moves them yet.
+relationships naming a merged record (a share, a membership) refuse the merge of
+a record that is not retained: retiring it would drop them. A model whose records
+hold grants as subjects moves them in :meth:`MergeableMixin.move_merged_grants`
+(an account's memberships and roles, through
+:func:`~angee.base.grants.move_subject_grants`); no other merge moves them.
 
 Every merge shares one system fold, :meth:`MergeableMixin._fold`: its refusals, the
 moves (and the identity copies they drop) as named system work, and the merge
@@ -102,8 +108,9 @@ class MergeableMixin(AngeeModel):
     actor, then folds them (:meth:`MergeableMixin._fold`): the fold refuses a record a
     :meth:`merge_blockers` condition, a stored relationship or a merge guard
     holds, :meth:`validate_merge` adds the model's own refusals,
-    :meth:`merge_fields` carries values over, references move as named system
-    work and :meth:`retire_merged` retires each merged record. A model adapts the
+    :meth:`merge_fields` carries values over, references and
+    :meth:`move_merged_grants` move as named system work and :meth:`retire_merged`
+    retires each merged record. A model adapts the
     merge by overriding those hooks and calling ``super()``.
     """
 
@@ -113,7 +120,7 @@ class MergeableMixin(AngeeModel):
     retains_merged: ClassVar[bool] = False
     """Keep every merged record as a redirect, even one no other row names."""
     merge_moves_references: ClassVar[bool] = True
-    """Whether a fold re-points ``MOVE`` references.
+    """Whether a fold re-points ``MOVE`` references and calls :meth:`move_merged_grants`.
 
     ``False`` keeps them on the retired record, which readers resolve through
     :meth:`canonical`.
@@ -137,6 +144,18 @@ class MergeableMixin(AngeeModel):
         if pk is None:
             raise type(self).DoesNotExist("The merge survivor no longer exists.")
         return type(self)._base_manager.get(pk=pk)
+
+    def successor(self) -> Self:
+        """The record that now stands for this one: its survivor when merging moved its references, else itself.
+
+        A merge that moves references makes one identity of its records, so a
+        pointer kept as history (what a keyed write created) answers as the
+        survivor. A record whose merge leaves references in place (a source copy)
+        keeps its own identity and answers as itself. As with :meth:`canonical`,
+        the caller gates what it then reads.
+        """
+
+        return self.canonical() if self.merge_moves_references else self
 
     @classmethod
     def canonical_ids(cls, ids: Iterable[Any]) -> dict[Any, Any]:
@@ -259,6 +278,23 @@ class MergeableMixin(AngeeModel):
         system producers; user entrypoints use :meth:`merge`.
         """
 
+        return self._system_fold(merged, unite=False, **options)
+
+    def unite(self, merged: Self) -> Self:
+        """Fold ``merged``, the row a ``UNITE`` reference move paired with this one, as system work.
+
+        The pair shares every value of a unique set but the moved reference: one
+        record on each side of the merge it follows (one key in two owners'
+        trees). The fold is this model's own, with :meth:`validate_unite` in place
+        of :meth:`validate_merge`, so its contracts settle what pointed at
+        ``merged``.
+        """
+
+        return self._system_fold([merged], unite=True)
+
+    def _system_fold(self, merged: Sequence[Self], *, unite: bool, **options: Any) -> Self:
+        """Lock and fold ``merged`` into this record inside the caller's system boundary."""
+
         if not is_sudo():
             raise PermissionDenied("A system fold requires a system boundary.")
         if not merged or len(merged) > MERGE_LIMIT:
@@ -279,18 +315,21 @@ class MergeableMixin(AngeeModel):
             survivor = locked[self.pk]
             duplicates = [locked[pk] for pk in ids]
 
-            survivor._fold(duplicates, join=True, **options)
+            survivor._fold(duplicates, join=True, unite=unite, **options)
         self.refresh_from_db()
         return self
 
-    def _fold(self, merged: Sequence[Self], *, join: bool, **options: Any) -> None:
+    def _fold(self, merged: Sequence[Self], *, join: bool, unite: bool = False, **options: Any) -> None:
         """Fold already locked rows through this model's guards, carry and retirement."""
 
         survivor = self
         model = type(survivor)
         with ExitStack() as contexts:
             pre_merge.send(sender=model, survivor=survivor, join=join, contexts=contexts)
-            self.validate_merge(merged)
+            if unite:
+                self.validate_unite(merged)
+            else:
+                self.validate_merge(merged)
             self.merge_fields(merged, **options)
             moving = model.moved_references()
             with system_context(reason=MERGE_REASON), _maintaining():
@@ -309,6 +348,8 @@ class MergeableMixin(AngeeModel):
                             )
                         if pointing.exists():
                             reference.move(pointing, survivor=survivor)
+                    if model.merge_moves_references:
+                        survivor.move_merged_grants(record)
             for record in merged:
                 self.retire_merged(record)
 
@@ -317,15 +358,18 @@ class MergeableMixin(AngeeModel):
         """Return the references a fold of this model re-points at the survivor.
 
         The one list the fold moves and the history contract checks
-        (``angee.E053``): every ``MOVE`` reference, unless the model keeps
-        references on the retired record (:attr:`merge_moves_references`).
+        (``angee.E053``): every ``MOVE`` and ``UNITE`` reference, unless the
+        model keeps references on the retired record (:attr:`merge_moves_references`).
         """
 
         if not cls.merge_moves_references:
             return ()
         # Owners can re-project a moved fact; generic moves handle references still pointing at the retired record.
         return tuple(sorted(
-            (reference for reference in references(cast(Any, cls)) if reference.policy == MergePolicy.MOVE),
+            (
+                reference for reference in references(cast(Any, cls))
+                if reference.policy in (MergePolicy.MOVE, MergePolicy.UNITE)
+            ),
             key=lambda reference: (reference.merge_contract is None, reference.model._meta.label, reference.name),
         ))
 
@@ -339,7 +383,51 @@ class MergeableMixin(AngeeModel):
     def lock_for_merge(self) -> None:
         """Acquire domain locks that must precede the core record locks."""
 
+    @classmethod
+    def move_refusals(cls, reference: Reference) -> dict[str, str]:
+        """Why this model's merges cannot move ``reference``, by the column it names.
+
+        The reference's own write rules under the merge's reason
+        (:meth:`Reference.move_refusals`), and for a ``UNITE``, what needs both
+        sides: the pointing model folds its pairs (it is mergeable), and a pair's
+        retired row, which stays on the merged record, keeps a record this merge
+        keeps. ``angee.E061`` asks it for every moved reference.
+        """
+
+        refusals = reference.move_refusals(MERGE_REASON)
+        if reference.policy != MergePolicy.UNITE:
+            return refusals
+        pointing = reference.model
+        if not issubclass(pointing, MergeableMixin):
+            return dict.fromkeys(reference.columns, "A UNITE move folds pairs: the model is mergeable.")
+        if pointing.keeps_merged() and not cls.keeps_merged():
+            return dict.fromkeys(
+                reference.columns, "A UNITE pair's retired row stays with the merged record, which this merge drops.",
+            )
+        return refusals
+
+    @classmethod
+    def keeps_merged(cls) -> bool:
+        """Whether every merged record of this model stays, retired, rather than being deleted (:meth:`retains`)."""
+
+        return cls.retains_merged or issubclass(cls, TrashMixin)
+
     def validate_merge(self, merged: Sequence[Self]) -> None:
+        """Refuse a merge: every fold's refusals (:meth:`validate_fold`) and the model's own, added by overrides."""
+
+        self.validate_fold(merged)
+
+    def validate_unite(self, merged: Sequence[Self]) -> None:
+        """Refuse a fold a ``UNITE`` move pairs (:meth:`unite`); by default, as a merge (:meth:`validate_merge`).
+
+        A model whose merge refuses what a pair may be (two owners' rows, rows
+        its rule keeps) overrides this with the refusals a pair still meets,
+        calling :meth:`validate_fold`.
+        """
+
+        self.validate_merge(merged)
+
+    def validate_fold(self, merged: Sequence[Self]) -> None:
         """Read canonical, reference and addon refusals without mutating records."""
 
         if any(
@@ -370,6 +458,15 @@ class MergeableMixin(AngeeModel):
         del merged
         if options:
             raise ValidationError(f"Unsupported merge options: {', '.join(sorted(options))}.")
+
+    def move_merged_grants(self, merged: Self) -> None:
+        """Re-point the stored grants ``merged`` holds as a subject to this record; the default holds none.
+
+        Runs as the fold's system work after the references move. A model whose
+        records act as principals (an account) overrides it.
+        """
+
+        del merged
 
     def retire_merged(self, merged: Self) -> None:
         """Retain a redirect where :meth:`retains` says so; otherwise delete through its lock."""

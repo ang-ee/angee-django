@@ -41,6 +41,7 @@ dependencies = [
     "angee-integrate-github==3.0.0",
     "angee-integrate-google==3.0.0",
     "angee-integrate-iphone==3.0.0",
+    "angee-integrate-microsoft==3.0.0",
     "angee-integrate-vcs==3.0.0",
     "angee-jobs==3.0.0",
     "angee-knowledge==3.0.0",
@@ -53,8 +54,8 @@ dependencies = [
     "angee-messaging-integrate-slack==3.0.0",
     "angee-messaging-templates==3.0.0",
     "angee-money==3.0.0",
-    "angee-nexus==3.0.0",
     "angee-operator==3.0.0",
+    "angee-operator-jobs==3.0.0",
     "angee-parties==3.0.0",
     "angee-parties-integrate-carddav==3.0.0",
     "angee-parties-integrate-hubspot==3.0.0",
@@ -128,7 +129,7 @@ dev = [
     {include-group = "checks"},
     "angee-base[testing]==3.0.0",
     "daphne>=4.0",
-    "django-zed-rebac[caveats]>=0.50.4,<0.51",
+    "django-zed-rebac[caveats]>=0.50.9,<0.51",
     "faker>=30.0",
     "hypothesis>=6.100",
     "html5lib>=1.1,<2",
@@ -186,6 +187,7 @@ angee-integrate = {workspace = true}
 angee-integrate-github = {workspace = true}
 angee-integrate-google = {workspace = true}
 angee-integrate-iphone = {workspace = true}
+angee-integrate-microsoft = {workspace = true}
 angee-integrate-vcs = {workspace = true}
 angee-jobs = {workspace = true}
 angee-knowledge = {workspace = true}
@@ -198,8 +200,8 @@ angee-messaging-integrate-imap = {workspace = true}
 angee-messaging-integrate-slack = {workspace = true}
 angee-messaging-templates = {workspace = true}
 angee-money = {workspace = true}
-angee-nexus = {workspace = true}
 angee-operator = {workspace = true}
+angee-operator-jobs = {workspace = true}
 angee-parties = {workspace = true}
 angee-parties-integrate-carddav = {workspace = true}
 angee-parties-integrate-hubspot = {workspace = true}
@@ -339,6 +341,15 @@ ignore_imports = [
 ]
 
 [[tool.importlinter.contracts]]
+name = "Jobs does not import its in-flight providers or the console"
+type = "forbidden"
+source_modules = ["angee.jobs"]
+forbidden_modules = [
+  "angee.agents", "angee.integrate", "angee.workflows", "angee.workflows_celery",
+  "angee.operator", "angee.operator_jobs", "angee.graphql", "angee.iam", "angee.web", "strawberry",
+]
+
+[[tool.importlinter.contracts]]
 name = "Integrate does not import workflows"
 type = "forbidden"
 source_modules = ["angee.integrate"]
@@ -398,7 +409,7 @@ forbidden_modules = ["angee.messaging", "angee.intake", "angee.webforms_messagin
 [[tool.importlinter.contracts]]
 name = "OAuth and its vendor presets do not import the login addon"
 type = "forbidden"
-source_modules = ["angee.integrate", "angee.integrate_google"]
+source_modules = ["angee.integrate", "angee.integrate_google", "angee.integrate_microsoft"]
 forbidden_modules = ["angee.iam_integrate_oidc"]
 
 [[tool.importlinter.contracts]]

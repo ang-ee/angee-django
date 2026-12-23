@@ -25,8 +25,8 @@ const resources = [
     typeNames: { node: "SpaceMembershipType", filter: "space_memberships_bool_exp", order: "space_memberships_order_by" },
     fields: [field("id"), choices("role", ["OWNER", "MODERATOR", "MEMBER", "VIEWER"]),
       choices("notification_policy", ["INBOX", "EMAIL", "MUTED"]), field("viewer_is_holder", "Boolean"),
-      field("is_confirmed", "Boolean"), field("is_dismissed", "Boolean"), field("created_at", "DateTime")],
-    query: queryFields(["id", "group", "party.display_name", "role", "viewer_is_holder", "is_confirmed", "is_dismissed", "created_at"]),
+      choices("status", ["SUGGESTED", "CONFIRMED", "DISMISSED"]), field("created_at", "DateTime")],
+    query: queryFields(["id", "group", "party.display_name", "role", "viewer_is_holder", "status", "created_at"]),
   }),
   testDataResource("spaces.GroupThread", {
     capabilities: ["list", "detail"],
@@ -45,15 +45,15 @@ const resources = [
 ];
 
 const memberships = [
-  { id: "mem_ada", party: { display_name: "Ada Lovelace" }, role: "MEMBER", is_confirmed: true, is_dismissed: false, created_at: "2026-10-01T09:00:00Z",
+  { id: "mem_ada", party: { display_name: "Ada Lovelace" }, role: "MEMBER", status: "CONFIRMED", created_at: "2026-10-01T09:00:00Z",
     permissions: ["write", "write__role", "delete"], viewer_is_holder: false, notification_policy: "INBOX", subtype_keys: [] },
-  { id: "mem_self", party: { display_name: "Grace Hopper" }, role: "OWNER", is_confirmed: true, is_dismissed: false, created_at: "2026-10-02T09:00:00Z",
+  { id: "mem_self", party: { display_name: "Grace Hopper" }, role: "OWNER", status: "CONFIRMED", created_at: "2026-10-02T09:00:00Z",
     permissions: [], viewer_is_holder: true, notification_policy: "EMAIL", subtype_keys: ["comment"] },
-  { id: "mem_suggested", party: { display_name: "Suggested member" }, role: "MEMBER", is_confirmed: false, is_dismissed: false,
+  { id: "mem_suggested", party: { display_name: "Suggested member" }, role: "MEMBER", status: "SUGGESTED",
     permissions: ["write"], viewer_is_holder: false, notification_policy: "INBOX", subtype_keys: [] },
-  { id: "mem_dismissed", party: { display_name: "Dismissed member" }, role: "MEMBER", is_confirmed: false, is_dismissed: true,
+  { id: "mem_dismissed", party: { display_name: "Dismissed member" }, role: "MEMBER", status: "DISMISSED",
     permissions: ["write"], viewer_is_holder: false, notification_policy: "INBOX", subtype_keys: [] },
-  { id: "mem_readonly", party: { display_name: "Read-only suggestion" }, role: "MEMBER", is_confirmed: false, is_dismissed: false,
+  { id: "mem_readonly", party: { display_name: "Read-only suggestion" }, role: "MEMBER", status: "SUGGESTED",
     permissions: [], viewer_is_holder: false, notification_policy: "INBOX", subtype_keys: [] },
 ];
 const threadsByGroup: Record<string, readonly Record<string, unknown>[]> = {
@@ -79,8 +79,8 @@ function groupSchemas(requests: GraphQLWireRequest[]) {
     space_memberships_aggregate: () => count(memberships),
     update_space_memberships_by_pk: (args) => ({ id: (args.pk_columns as { id: string }).id, role: (args._set as { role: string }).role }),
     set_membership_notifications: (args) => ({ id: args.id, notification_policy: args.policy, subtype_keys: args.subtype_keys }),
-    confirm_membership: (args) => ({ id: args.id, is_confirmed: true, is_dismissed: false }),
-    dismiss_membership: (args) => ({ id: args.id, is_confirmed: false, is_dismissed: true }),
+    confirm_membership: (args) => ({ id: args.id, status: "CONFIRMED" }),
+    dismiss_membership: (args) => ({ id: args.id, status: "DISMISSED" }),
     space_threads: scoped,
     space_threads_aggregate: (args) => count(scoped(args)),
     space_threads_by_pk: (args) => Object.values(threadsByGroup).flat().find((thread) => thread.id === args.id) ?? null,

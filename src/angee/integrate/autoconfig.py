@@ -5,11 +5,14 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import TypedDict
 
-from angee.integrate.constants import ENSURE_SESSIONS_TASK, RECONCILER_INTERVAL
+from angee.integrate.constants import ENSURE_SESSIONS_TASK, RECONCILER_INTERVAL, RUN_SESSION_TASK, SYNC_BRIDGE_TASK
 
 _Settings = TypedDict(
     "_Settings",
     {
+        "ANGEE_JOB_INFLIGHT:append": dict[str, str],
+        "ANGEE_JOB_KINDS:append": dict[str, str],
+        "ANGEE_JOB_EXPLICIT_QUEUES:append": dict[str, str],
         "CELERY_BEAT_SCHEDULE:append": dict[str, dict[str, object]],
         "ANGEE_INTEGRATE_OAUTH_CLIENTS": Sequence[Mapping[str, object]] | Mapping[str, Mapping[str, object]],
         "ANGEE_INTEGRATE_OAUTH_STATE_TTL": int,
@@ -25,6 +28,9 @@ _Settings = TypedDict(
 )
 
 SETTINGS: _Settings = {
+    "ANGEE_JOB_INFLIGHT:append": {"integrate": "angee.integrate.jobs.inflight"},
+    "ANGEE_JOB_KINDS:append": {SYNC_BRIDGE_TASK: "bulk", RUN_SESSION_TASK: "live"},
+    "ANGEE_JOB_EXPLICIT_QUEUES:append": {"live": "angee.integrate.registry.live_session_queues"},
     "CELERY_BEAT_SCHEDULE:append": {
         "integrate.sync_due_bridges": {
             "task": "integrate.sync_due_bridges",

@@ -28,7 +28,7 @@ from rebac import (
 from rebac.models import PermissionAuditEvent
 from rebac.testing import install_schema
 
-from angee.base.grants import GrantStage, reconcile_grants, release_grants, write_grants
+from angee.base.grants import GrantStage, move_subject_grants, reconcile_grants, release_grants, write_grants
 from angee.base.models import GrantOrigin
 from angee.base.signals import pre_grant_write
 from angee.base.testing.fixtures import relationship_storage
@@ -329,6 +329,58 @@ def test_claimless_standing_share_survives_a_marked_release(grants, claims):
     assert write_grants(revocations=[untouched], release=MARK, origin=ORIGIN) == 0
     reconcile_grants(lambda stage: None, mark=MARK, origin=ORIGIN)
     assert claims() == {str(standing): {""}, str(untouched): set()}
+
+
+def test_moving_a_subject_s_grants_carries_every_claim(grants, claims):
+    """A merged principal's grants become the kept one's, each keeping its claims; a release still revokes it."""
+
+    marked, held, standing = grants
+    source, target = marked.subject, held.subject
+    write_grants(grants=[marked], mark=MARK, origin="tests.seed")
+    write_grants(grants=[held, standing], origin="tests.seed")
+    write_grants(grants=[replace(held, subject=source)], mark=OTHER, origin="tests.seed")
+
+    move_subject_grants(source, target, origin=ORIGIN)
+
+    def moved(grant):
+        return replace(grant, subject=target)
+
+    assert claims() == {str(moved(marked)): {MARK}, str(held): {"", OTHER}, str(moved(standing)): set()}
+    write_grants(revocations=[moved(marked)], release=MARK, origin=ORIGIN)
+    assert str(moved(marked)) not in claims()
+
+
+def test_moving_leaves_grants_on_kept_resources(grants, claims):
+    """A grant on a ``keep`` resource stays with the source; the others move."""
+
+    kept, held, moved = grants
+    source, target = kept.subject, held.subject
+    write_grants(grants=[kept, moved], origin="tests.seed")
+
+    move_subject_grants(source, target, origin=ORIGIN, keep=[kept.resource])
+
+    assert claims() == {str(kept): set(), str(replace(moved, subject=target)): set()}
+
+
+def test_moving_refuses_a_grant_both_subjects_hold_on_different_terms(grants, claims):
+    """The same tuple with another expiry is not the same grant; nothing moves."""
+
+    install_schema("""
+        use expiration
+        definition auth/user {}
+        definition projects/project {
+            relation viewer: auth/user with expiration
+        }
+    """)
+    marked, held, _ = grants
+    write_grants(grants=[held, replace(held, subject=marked.subject, expires_at=timezone.now() + timedelta(days=1))],
+                 origin="tests.seed")
+    before = claims()
+
+    with pytest.raises(ValueError, match="different terms"):
+        move_subject_grants(marked.subject, held.subject, origin=ORIGIN)
+
+    assert claims() == before
 
 
 @pytest.mark.django_db(transaction=True)

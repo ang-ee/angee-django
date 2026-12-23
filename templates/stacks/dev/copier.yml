@@ -577,8 +577,9 @@ enable_celery:
 
 # Extra Celery queues, comma-separated; they share one `celery-queues` worker
 # service (threads pool, 8 threads per queue) beside the shared worker. An addon
-# running long-lived tasks names its queue here — e.g. `whatsapp,telegram` for
-# live channel sessions (messaging_integrate_whatsapp, messaging_integrate_telegram).
+# running long-lived tasks names its queue here — e.g. `whatsapp,telegram,slack`
+# for live channel sessions (messaging_integrate_whatsapp, messaging_integrate_telegram,
+# messaging_integrate_slack).
 celery_queues:
   type: str
   default: ""
@@ -591,6 +592,29 @@ celery_concurrency:
   default: 2
   validator: '{% if celery_concurrency < 1 %}Run at least one worker process.{% endif %}'
   help: Number of prefork processes of the shared Celery worker; each loads the whole application.
+
+celery_agents_concurrency:
+  type: int
+  default: 8
+  validator: '{% if celery_agents_concurrency < 0 or celery_agents_concurrency > 8 %}Choose between 0 and 8 agent threads.{% endif %}'
+  help: Agent worker threads. Zero uses the shared worker.
+
+celery_bulk_concurrency:
+  type: int
+  default: 0
+  validator: '{% if celery_bulk_concurrency < 0 %}Use a nonnegative bulk worker concurrency.{% endif %}'
+  help: Dedicated prefork processes for bulk work. Set to 1 only after deploying drain-aware bridge sync.
+
+celery_lane_routing:
+  type: bool
+  default: false
+  help: Enable on new stacks. On upgrades, verify dedicated subscriptions before enabling routing.
+
+celery_staged_lane:
+  type: str
+  default: none
+  choices: [none, agents, bulk, workflows]
+  help: With routing enabled, keep this lane on the general worker while adding or removing its dedicated worker.
 
 celery_workflow_concurrency:
   type: int

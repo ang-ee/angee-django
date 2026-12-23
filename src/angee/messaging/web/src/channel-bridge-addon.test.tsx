@@ -2,6 +2,7 @@
 
 import { composeAddons, type AddonManifest } from "@angee/app";
 import integrate, {
+  INTEGRATION_CONNECT_ACTION_ID,
   INTEGRATION_DISCONNECT_ACTION_ID,
   INTEGRATION_MODEL,
   INTEGRATION_RESUME_ACTION_ID,
@@ -120,10 +121,12 @@ describe("defineChannelBridgeAddon live bridges", () => {
     expect(manifest.menus).toBeUndefined();
     expect(channelToolbar(manifest)).toEqual([{ id: `${VENDOR}.connect`, sequence: 22 }]);
 
-    // On the vendor's own rows: its pairing verbs join integrate's, and its
+    // On the vendor's own rows: its pairing verbs join integrate's (whose OAuth
+    // Connect shows only where the server says the row ``can_connect``), and its
     // variants stand in for integrate's resume and disconnect.
     const own = channelVerbs(manifest, "example");
     expect(summary(own.toolbar)).toEqual([
+      { id: INTEGRATION_CONNECT_ACTION_ID, sequence: 10 },
       { id: `${VENDOR}.connect`, sequence: 10 },
       { id: `${VENDOR}.pairing`, sequence: 10 },
       { id: "integrate.lifecycle.pause", sequence: 11 },
@@ -138,9 +141,13 @@ describe("defineChannelBridgeAddon live bridges", () => {
     ]);
     expect(own.menu[0]?.variant).toEqual({ of: INTEGRATION_DISCONNECT_ACTION_ID, impl: "example" });
 
-    // Another backend's rows keep integrate's verbs untouched.
+    // Another backend's rows keep integrate's verbs untouched, its OAuth Connect included.
     const other = channelVerbs(manifest, "imap");
-    expect(other.toolbar.map((child) => child.id)).toEqual(["integrate.lifecycle.pause", INTEGRATION_RESUME_ACTION_ID]);
+    expect(other.toolbar.map((child) => child.id)).toEqual([
+      INTEGRATION_CONNECT_ACTION_ID,
+      "integrate.lifecycle.pause",
+      INTEGRATION_RESUME_ACTION_ID,
+    ]);
     expect(other.menu.map((child) => child.id)).toEqual([INTEGRATION_DISCONNECT_ACTION_ID, "integrate.connection.test", INTEGRATION_RETRY_DISCOVERY_ACTION_ID]);
 
     render(childContent(own.menu, `${VENDOR}.disconnect`) as React.ReactElement);
@@ -269,6 +276,6 @@ describe("defineChannelPollBridgeAddon poll bridges", () => {
     expect(channelToolbar(manifest)).toEqual([{ id: `${VENDOR}.connect`, sequence: 22 }]);
     // Integrate's lifecycle verbs reach the vendor's rows unspecialized.
     const { toolbar, menu } = channelVerbs(manifest, "example");
-    expect([...toolbar, ...menu].map((child) => child.owner)).toEqual(["integrate", "integrate", "integrate", "integrate", "integrate"]);
+    expect([...toolbar, ...menu].map((child) => child.owner)).toEqual(["integrate", "integrate", "integrate", "integrate", "integrate", "integrate"]);
   });
 });

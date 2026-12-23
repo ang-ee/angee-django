@@ -1,0 +1,271 @@
+[
+  {
+    "connect": true,
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "method": "initialize",
+      "params": {
+        "capabilities": {},
+        "info": {
+          "name": "test",
+          "version": "1"
+        },
+        "protocolVersion": 2
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "result": {
+        "capabilities": {
+          "session": {}
+        },
+        "info": {
+          "name": "angee",
+          "version": "<version>"
+        },
+        "protocolVersion": 2
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 2,
+      "jsonrpc": "2.0",
+      "method": "session/new",
+      "params": {
+        "cwd": "/ignored",
+        "mcpServers": []
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 2,
+      "jsonrpc": "2.0",
+      "result": {
+        "configOptions": [],
+        "sessionId": "S1"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "local": "optimistic",
+    "message": "O1",
+    "request": 3,
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 3,
+      "jsonrpc": "2.0",
+      "method": "session/prompt",
+      "params": {
+        "_meta": {
+          "angee": {
+            "idempotencyKey": "K1"
+          }
+        },
+        "prompt": [
+          {
+            "text": "Once",
+            "type": "text"
+          }
+        ],
+        "sessionId": "S1"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": [
+            {
+              "text": "Once",
+              "type": "text"
+            }
+          ],
+          "messageId": "T1:user",
+          "sessionUpdate": "user_message"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 3,
+      "jsonrpc": "2.0",
+      "result": {
+        "messageId": "T1:user"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "_meta": {
+            "angee": {
+              "turnId": "T1"
+            }
+          },
+          "sessionUpdate": "state_update",
+          "state": "running"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "content": {
+            "text": "Reply",
+            "type": "text"
+          },
+          "messageId": "T1:agent:0",
+          "sessionUpdate": "agent_message_chunk"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "S1",
+        "update": {
+          "sessionUpdate": "state_update",
+          "state": "idle",
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "local": "optimistic",
+    "message": "O2",
+    "request": 4,
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 4,
+      "jsonrpc": "2.0",
+      "method": "session/prompt",
+      "params": {
+        "_meta": {
+          "angee": {
+            "idempotencyKey": "K1"
+          }
+        },
+        "prompt": [
+          {
+            "text": "Once",
+            "type": "text"
+          }
+        ],
+        "sessionId": "S1"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "id": 4,
+      "jsonrpc": "2.0",
+      "result": {
+        "_meta": {
+          "angee": {
+            "settled": "end_turn"
+          }
+        },
+        "messageId": "T1:user"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "local": "optimistic",
+    "message": "O3",
+    "request": 5,
+    "socket": "A"
+  },
+  {
+    "dir": "out",
+    "message": {
+      "id": 5,
+      "jsonrpc": "2.0",
+      "method": "session/prompt",
+      "params": {
+        "_meta": {
+          "angee": {
+            "idempotencyKey": "K1"
+          }
+        },
+        "prompt": [
+          {
+            "text": "Edited",
+            "type": "text"
+          }
+        ],
+        "sessionId": "S1"
+      }
+    },
+    "socket": "A"
+  },
+  {
+    "dir": "in",
+    "message": {
+      "error": {
+        "code": -32000,
+        "data": {
+          "code": "CREATION_KEY_CONFLICT"
+        },
+        "message": "CREATION_KEY_CONFLICT"
+      },
+      "id": 5,
+      "jsonrpc": "2.0"
+    },
+    "socket": "A"
+  }
+]

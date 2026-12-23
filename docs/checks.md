@@ -99,6 +99,7 @@ locked dependencies from `pyproject.toml`/`uv.lock`:
 | Parent access point/scope/full-policy equivalence for every declared verb and the SQLite production SQL width budget | `python -m angee.base.testing.host angee.extraction ./tests/test_parent_reads.py` |
 | Populated parent-link upgrade across all eight templates, migration drift, lineage and deterministic policy output in an isolated composed host | `python -m pytest -q tests/test_parent_link_migrations.py` |
 | Populated chatter-kind upgrade and reversal, preserving source links and thread identity in native project history | `python -m pytest -q tests/test_chatter_kind_migrations.py` |
+| Populated message-family access-parent backfill, its refusal and resumption in native project history | `python -m pytest -q tests/test_parent_backfill_migrations.py` |
 | Declaration pre-flight in a lane: the addon host's system checks only, with no database and no tests, including the `resources` check of every declared row (workflows among them) as its load would refuse it; an addon without tests may run it, and `--app` adds roots | `uv run --locked python -m angee.base.testing.host <addon> [--app <root>] --checks-only` |
 | Framework test plan for an exact checkout comparison | `uv run --locked python scripts/changed_path_selection.py framework --base <base-sha> --head <checkout-sha>` |
 | Full framework test plan, including every declared addon host | `uv run --locked python scripts/changed_path_selection.py framework` |
@@ -110,6 +111,7 @@ locked dependencies from `pyproject.toml`/`uv.lock`:
 | Message template mutations: drop or widen each rule that keeps a value text, and see that the value properties fail on generated examples alone where the mutation is a real break; run when those rules or their generator change, in a slot whose addon holds no uncommitted change (it restores the files) | `env -u DATABASE_URL uv run --locked python scripts/messaging_templates_mutations.py` |
 | Message templates console story fixture (`src/angee/messaging_templates/web/src/fixtures.recorded.json`), recorded from the test host: the test fails when the server's rows, words or schema drift from it; re-record it with the variable whenever they change, and review its diff. The recording and its check are SQLite's: a PostgreSQL host offers the `similar` and `notSimilar` filters on string fields, so the test skips there | `ANGEE_RECORD_FIXTURES=1 env -u DATABASE_URL uv run --locked python -m angee.base.testing.host angee.messaging_templates -q ./tests/test_messaging_templates_console_fixture.py` |
 | Messaging composer story fixture (`src/angee/messaging/web/src/compose.fixtures.recorded.json`), recorded from the test host through the page's own documents: the test fails when the server's answers, words or schema drift from it; re-record it with the variable whenever they or a document of the page change, and review its diff; the recording and its check are SQLite's, and the module skips on PostgreSQL | `ANGEE_RECORD_FIXTURES=1 env -u DATABASE_URL uv run --locked python -m angee.base.testing.host angee.messaging -q ./tests/test_messaging_compose_console_fixture.py` |
+| ACP socket fixtures for [web replay](../src/angee/agents/web/src/acp-wire.test.ts). Omit the flag to check byte identity. Review the recorded changes before accepting a protocol change. | `ANGEE_ACP_WIRE_UPDATE=1 env -u DATABASE_URL uv run --locked python -m angee.base.testing.host angee.agents_runtime_pydantic -q ./tests/test_agents_acp.py ./tests/test_acp_wire.py` |
 | Python lint | `uv run --locked python -m ruff check . --no-cache` |
 | Python import boundaries | `uv run --locked lint-imports` |
 | Python types | `PYTHONPATH=src uv run --locked python -m mypy src` |
@@ -421,8 +423,8 @@ order so pytest-django cannot shadow the shared `django_db_setup` override.
 Hosts installing provenance also register
 [`angee.provenance.testing.fixtures`](../src/angee/provenance/testing/fixtures.py),
 after the base plugin: it adds test attribution and loads every installed addon's
-install-tier statement principals (`provenance.Rule` and `Seed` rows and their
-grants) into the session baseline.
+install-tier statement principals (`provenance.Rule`, `Seed` and `Extractor` rows
+and their grants) into the session baseline.
 
 A test that runs under both REBAC relationship storages switches with
 [`relationship_storage(mode)`](../src/angee/base/testing/fixtures.py), never by
@@ -758,7 +760,7 @@ selection. The two aggregate checks wait for their workers.
   `-n auto --dist loadfile` with migrations enabled and `DATABASE_URL` unset.
   A reached composed profile boots once and reports its tests as subtests.
   The [composed examples](../tests/test_composed_examples.py) profile selects
-  its native Notes and Nexus roots and their prerequisites. Global emitted
+  its native Notes, Spaces and Posts roots and their prerequisites. Global emitted
   registry contracts run without provisioning a database.
 - **PostgreSQL:** [declared contracts](../.github/postgres-selection.txt) are
   intersected with reached shared paths and isolated addon hosts. The shared
@@ -917,7 +919,7 @@ activation roots. Framework and bridge CI use the full profile:
 
 ```sh
 framework="$PWD/workspaces/src/angee"
-angee stack init "$framework/templates/stacks/dev" "$PWD" --force --yes \
+angee stack init "$framework/templates/stacks/dev" "$PWD" --force --yes --input celery_lane_routing=true \
   --input project_name=ci-stack --input "addons_profile=$profile"
 UV_PYTHON_PREFERENCE=only-managed UV_PYTHON="$(cat "$framework/.python-version")" \
   python3 "$framework/.github/actions/prepare-checks/prepare.py" "$slot" --profile "$profile" \

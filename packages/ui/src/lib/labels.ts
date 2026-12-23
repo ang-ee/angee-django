@@ -17,7 +17,10 @@ export function groupFieldLabel(field: string): string {
   return label.endsWith(" At") ? label.slice(0, -3) : label;
 }
 
-/** Use a model's scoped vocabulary label before humanizing its model name (`parties.Person` -> `Person`). */
+/** Use a model's scoped vocabulary label before humanizing its model name (`parties.Person` -> `Person`).
+ * @kind null
+ * @reason Format utility: converts data to display or storage text.
+ */
 export function modelDisplayLabel(model: Pick<ModelMetadata, "label"> | null | undefined, resource: string): string {
   return model?.label ?? titleCase(modelLabelSegment(resource));
 }

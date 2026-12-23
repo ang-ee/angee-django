@@ -83,7 +83,6 @@ INSTALLED_APPS:
   - angee.proposals_work
   - angee.portfolio
   - angee.messaging_integrate_imap
-  - angee.nexus
   - angee.spaces
   - angee.tags
   # Brand kits: the deployment's brand name, logos, colours and fonts.
@@ -128,6 +127,9 @@ INSTALLED_APPS:
   - angee.platform_integrate_operator
 {% endif %}
   - angee.operator
+{% if addons_profile == "full" %}
+  - angee.operator_jobs
+{% endif %}
   # Consumer addons land here as they are built.
   # - {{ addon_namespace }}.example
 {% for root in roots|split:"," %}{% if root %}

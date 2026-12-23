@@ -17,6 +17,15 @@ contract in the node config; execution uses that frozen contract. A child outcom
 outside it fails the await step. Publishing returns the version and the readable
 published parent workflow keys that should be republished to adopt a changed child
 contract.
+`Workflow.objects.unpublish(workflow, actor=...)` withdraws the published version, so
+the workflow cannot start, disables its enabled triggers with their reason and grants
+released, and names the readable published parents that await it. The draft, versions,
+runs and history stay; runs already started finish on their own version, and publishing
+again composes the extensions the withdrawn version carried
+(`Workflow.retained_extensions`). It retires a workflow that a removed addon installed: when its published
+version names step keys no addon registers any more (`workflows.W003`), a trusted
+operator runs `manage.py unpublish_workflow <key>` instead of keeping the steps
+registered.
 A person's draft save and publication also validate each node's config with
 `{"actor": actor}` as Pydantic validation context, so a typed config field can
 admit its value for that person (`inference_model_field` admits a configured
@@ -181,7 +190,7 @@ open work. Deferred cancellation retains the requesting actor and rechecks
 `cancel` at delivery. Retry, operator resumption and reprocess still require
 workflow `write`; answering a question requires the decision's own `write`.
 Unpublished drafts, draft revisions and layout also
-require `write`; publishing requires `publish`, the workflow's own editors and
+require `write`; publishing and unpublishing require `publish`, the workflow's own editors and
 managers. Execution rows and record links remain system written even when their
 workflow grants an actor `write`; the console dispatches operations through the
 engine's authorized action owners.
@@ -351,6 +360,8 @@ the same page. A marked idempotent effect also returns to READY but clears
 consent. Any other marked effect waits for a fresh operator confirmation.
 Pass `expected_attempt` to `StepRun.objects.retry_step` when accepting a
 possible duplicate. The locked step must still match that number.
+
+`Step.workload` defaults to `Workload.STANDARD`. Set `workload = Workload.BULK` to flag expensive steps for separate scheduling without changing mode, timeout or retry policy.
 
 `ANGEE_WORKFLOW_SCHEDULER` selects a [scheduler](scheduling.py) for the
 deployment. Workflow core can be installed and composed on its own. To execute

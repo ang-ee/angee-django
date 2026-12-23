@@ -284,6 +284,23 @@ class ProjectSetupCase(ProjectSetupFixture):
             scope=f"intake.file-task:{self.manager.pk}", key="empty",
         ).exists())
 
+    def test_filing_replays_a_merged_task_as_its_survivor_when_readable(self):
+        values = dict(queue=self.as_user(self.queue, self.manager), title="Direct request", body="Details",
+                      party=self.requester.party_ptr.with_actor(self.manager),
+                      idempotency_key="merged-filing")
+        with actor_context(self.manager):
+            filed = self.Need.objects.file_task(**values)
+        survivor = self.task(title="Survivor", owner=self.outsider, queue=None, stage=None)
+        self.assertFalse(self.as_user(survivor, self.manager).has_access("read"))
+        with system_context(reason="tests.project_setup.merge"):
+            self.Task._base_manager.get(pk=survivor.pk).fold([self.Task._base_manager.get(pk=filed.pk)])
+
+        with actor_context(self.manager), self.assertRaises(PermissionDenied):
+            self.Need.objects.file_task(**values)
+        self.share(survivor, self.manager)
+        with actor_context(self.manager):
+            self.assertEqual(self.Need.objects.file_task(**values).pk, survivor.pk)
+
     def test_graphql_filing_checks_permission_and_replays_the_task(self):
         mutation = """mutation($queue: ID!, $party: ID!) {
           file_task_with_need(queue: $queue, party: $party, title: "Request", body: "Details",

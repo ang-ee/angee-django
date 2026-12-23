@@ -15,7 +15,7 @@ bad() { echo "  ✗ $1"; FAIL=1; }
 render() { # name template inputs...
   local name="$1" tpl="$2"; shift 2
   local dir="$OUT/$name"; mkdir -p "$dir"
-  local args=(); for i in "$@"; do args+=(--input "$i"); done
+  local args=(--input celery_lane_routing=true); for i in "$@"; do args+=(--input "$i"); done
   if ! ANGEE_TEMPLATE_REGISTRY="$REGISTRY" angee init "$dir" -t "$tpl" --yes --force "${args[@]}" >/dev/null 2>"$OUT/$name.err"; then
     bad "$name: render FAILED: $(tail -1 "$OUT/$name.err")"; return 1
   fi
