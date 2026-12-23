@@ -52,6 +52,40 @@ def test_diagnostic_and_model_label_fields_normalize_instance_and_queryset_write
 
 
 @pytest.mark.django_db(transaction=True)
+def test_model_label_field_keeps_a_stored_label_of_a_removed_model_and_refuses_setting_one() -> None:
+    """A row whose model is gone saves its other fields; setting, changing to or inserting the label is refused."""
+
+    class FieldHeldLabel(models.Model):
+        note = models.CharField(max_length=20, blank=True)
+        model_label = ModelLabelField(max_length=200)
+
+        class Meta:
+            app_label = "auth"
+
+    with model_tables((FieldHeldLabel,)):
+        row = FieldHeldLabel.objects.create(model_label="auth.User")
+        # The model's addon is removed after the row stored its label.
+        FieldHeldLabel.objects.filter(pk=row.pk).update(
+            model_label=Value("gone.Model", output_field=models.CharField()),
+        )
+        stored = FieldHeldLabel.objects.get(pk=row.pk)
+        stored.note = "kept"
+        stored.full_clean()
+        stored.save()
+        assert FieldHeldLabel.objects.values_list("note", "model_label").get(pk=row.pk) == ("kept", "gone.Model")
+        stored.model_label = "gone.Other"
+        with pytest.raises(ValidationError, match="Unknown model label"):
+            stored.save()
+        with pytest.raises(ValidationError, match="Unknown model label"):
+            FieldHeldLabel.objects.create(model_label="gone.Model")
+        with pytest.raises(ValidationError, match="Unknown model label"):
+            FieldHeldLabel.objects.filter(pk=row.pk).update(model_label="gone.Model")
+        stored.model_label = "auth.group"
+        stored.save()
+        assert FieldHeldLabel.objects.get(pk=row.pk).model_label == "auth.Group"
+
+
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("secret_key", ["field-encryption-key", b"field-encryption-key"])
 @isolate_apps()
 def test_encrypted_field_round_trips_plaintext(secret_key: str | bytes) -> None:
