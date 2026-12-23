@@ -6,11 +6,11 @@ import hashlib
 from collections.abc import Iterator
 
 import pytest
-from django.db import models
+from django.db import connection, models
 from django.db.models.functions import Cast, JSONObject
-from django.test.utils import isolate_apps
+from django.test.utils import CaptureQueriesContext, isolate_apps
 
-from angee.base.expressions import JSONArraySubquery, TextSHA256
+from angee.base.expressions import LITERAL_KEYS, InArray, JSONArraySubquery, TextSHA256, keys_in
 from tests.tables import model_tables
 
 
@@ -82,3 +82,40 @@ def test_text_sha256_hashes_the_native_text_and_preserves_null(expression_models
     assert row.digest == hashlib.sha256(row.rendered.encode("utf8")).hexdigest()
     expected = hashlib.sha256(value.encode("utf8")).hexdigest() if value is not None else None
     assert row.direct_digest == expected
+
+
+def test_in_array_matches_in_and_binds_the_values_as_one_parameter(expression_models) -> None:
+    Container, Entry, _Detail = expression_models
+    first = Container._default_manager.create(title="O'Reilly ☃")
+    second = Container._default_manager.create(title="Second")
+    Container._default_manager.create(title="Other")
+    entries = [Entry._default_manager.create(container=row, position=1, title="e") for row in (first, second)]
+    rows = Container._default_manager.all()
+    for lhs, values in (
+        ("pk", [first.pk, second.pk, second.pk, None, 0]),
+        ("title", ["O'Reilly ☃", "Missing", None]),
+    ):
+        chosen = rows.filter(InArray(models.F(lhs), values))
+        assert set(chosen) == set(rows.filter(**{f"{lhs}__in": values}))
+        sql, params = chosen.query.sql_with_params()
+        assert len(params) == 1
+        assert ("= ANY(%s)" in sql) is (connection.vendor == "postgresql")
+    assert set(Entry._default_manager.filter(InArray(models.F("container_id"), [first.pk]))) == {entries[0]}
+    every = set(rows)
+    with CaptureQueriesContext(connection) as read:
+        assert not rows.filter(InArray(models.F("pk"), [None])).exists()
+        assert set(rows.exclude(InArray(models.F("pk"), []))) == every
+    # An empty membership is decided without a query; its negation reads every row.
+    assert len(read.captured_queries) == 1
+
+
+def test_keys_in_keeps_a_short_list_for_rebac_and_binds_a_long_one_once() -> None:
+    """A list REBAC bounds a scoped read to stays ``__in``; past its bound the list binds once."""
+
+    from rebac.compile import read
+
+    assert read._CANDIDATE_LIMIT == LITERAL_KEYS  # REBAC owns the bound; a change must move both
+    short = keys_in("pk", list(range(LITERAL_KEYS)))
+    long = keys_in("pk", list(range(LITERAL_KEYS + 1)))
+    assert short.children == [("pk__in", list(range(LITERAL_KEYS)))]
+    assert [type(child) for child in long.children] == [InArray]

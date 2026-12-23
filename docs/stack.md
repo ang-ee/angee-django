@@ -434,7 +434,9 @@ then fail:
   Django groups by its position in the select list is unaffected.
 - **More than 65,535 parameters in one statement.** Django does not split an `__in` list
   on PostgreSQL, so `pk__in` with more values fails with the setting on and passes with
-  it off.
+  it off. A list of thousands of values binds as one parameter through
+  [`InArray`](../src/angee/base/expressions.py), which also spares each statement holding
+  it a placeholder per value to split and parse.
 - **Several commands with parameters in one raw statement.** PostgreSQL refuses it
   ("cannot insert multiple commands into a prepared statement"); without parameters such
   a statement still runs.

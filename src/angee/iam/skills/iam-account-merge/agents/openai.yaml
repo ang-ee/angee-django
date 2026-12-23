@@ -1,0 +1,6 @@
+interface:
+  display_name: "IAM Account Merge"
+  short_description: "Merge a person's second account into the one they keep, rehearsed first."
+  default_prompt: "Use $iam-account-merge to merge my second account into the one I keep: rehearse it, list what refuses it, then apply it."
+policy:
+  allow_implicit_invocation: false

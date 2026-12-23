@@ -75,11 +75,14 @@ Six capability guides live beside the engine they extend rather than here: `mcp-
 addon-local guide on its own, so a source checkout of this repository is the
 prerequisite for loading one. Delivering the guides with the installed wheel is a
 later phase.
-One operating procedure lives beside its engine the same way: `parties-review`
+Two operating procedures live beside their engines the same way, reached from the
+`angee-design` *Read next* list and the owner index: `parties-review`
 (`src/angee/parties/skills/parties-review/SKILL.md`) has an agent review parties'
-identity suggestions with a person through the parties MCP tools, reached from the
-`angee-design` *Read next* list and the owner index.
-[`CONSTITUTION.md`](CONSTITUTION.md) maps each skill to the rule it enforces.
+identity suggestions with a person through the parties MCP tools, and
+`iam-account-merge` (`src/angee/iam/skills/iam-account-merge/SKILL.md`) has an
+administrator merge a person's second account into the one they keep, rehearsed
+in a rolled-back transaction first.
+[`CONSTITUTION.md`](CONSTITUTION.md) maps each artifact skill and capability guide to the rule it enforces; the operating procedures enforce none of their own.
 
 ## Harness permissions
 
