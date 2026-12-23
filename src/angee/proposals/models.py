@@ -449,7 +449,7 @@ class Round(
     # transfer_facilitation, which refuses a terminal round and a responder; whether a merge may
     # override that, and whether a round follows its task's merge, are undecided, so either merge
     # refuses while a round names the merged record.
-    merge_policies = {
+    merge_policies: ClassVar[Mapping[str, MergePolicy]] = {
         "opened_by": MergePolicy.KEEP, "closed_by": MergePolicy.KEEP,
         "facilitator": MergePolicy.BLOCK, "task": MergePolicy.BLOCK,
     }
