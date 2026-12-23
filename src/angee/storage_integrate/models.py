@@ -8,14 +8,14 @@ from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
+from angee.base.fields.state import StateField
 from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, PermissionDenied, ValidationError
 from django.db import DataError, models, transaction
 from django.utils.text import slugify
 from rebac import system_context
 
-from angee.base.fields.implementation import ImplClassField
-from angee.base.fields.state import StateField
+from angee.base.fields import ImplClassField
 from angee.base.implementations import resolve_impl_class
 from angee.integrate.errors import IntegrationError
 from angee.integrate.models import (

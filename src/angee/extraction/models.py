@@ -7,21 +7,21 @@ from copy import deepcopy
 from dataclasses import replace
 from typing import Any, ClassVar, Literal
 
+from angee.base.fields.state import StateField
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import models
 from rebac import GenericTarget, generic_target
 
-from angee.base.fields.implementation import ImplClassField
-from angee.base.fields.state import StateField
+from angee.base.fields import ImplClassField
 from angee.base.json import canonical_json
 from angee.base.models.append_only import AppendOnlyModel
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.derived import DerivedFrom
-from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.identity import RecordRef
+from angee.base.models.parent_access import ParentAccessMixin
 from angee.extraction.contracts import (
     DocumentPart,
     DocumentRef,

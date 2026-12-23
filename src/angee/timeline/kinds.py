@@ -13,7 +13,7 @@ from django.core.signals import setting_changed
 from django.db import models
 from django.dispatch import receiver
 
-from angee.base.hooks import resolve_hooks
+from angee.base.conf import get_callables
 
 HOOK_SETTING = "ANGEE_TIMELINE_KINDS"
 type RecordIdentity = tuple[type[models.Model], int]
@@ -122,7 +122,7 @@ def timeline_kinds() -> tuple[TimelineKind, ...]:
     """Resolve every contributed kind in sequence order; each hook returns an iterable of them."""
 
     kinds: dict[str, TimelineKind] = {}
-    for hook in resolve_hooks(HOOK_SETTING):
+    for hook in get_callables(HOOK_SETTING):
         for kind in hook():
             if not isinstance(kind, TimelineKind):
                 raise ImproperlyConfigured(f"{HOOK_SETTING}: {kind!r} is not a TimelineKind.")

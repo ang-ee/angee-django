@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from angee.graphql.deletion import DeletePreview
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -14,9 +15,8 @@ from django.test import TransactionTestCase, override_settings
 from rebac import actor_context, system_context
 from rebac.roles import grant as grant_role
 
-from angee.base.fields.implementation import impl_choices_enum
+from angee.base.fields import impl_choices_enum
 from angee.base.querysets import AngeeQuerySet, row_lock_paths
-from angee.graphql.deletion import DeletePreview
 from angee.graphql.schema import GraphQLSchemas
 from angee.jobs.enqueue import celery_app
 from angee.messaging.backends import ParsedMessage, ParsedPart

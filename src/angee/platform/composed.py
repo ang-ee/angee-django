@@ -18,7 +18,7 @@ from django_compose.components import installed_components
 from pydantic import BaseModel, PrivateAttr
 from rebac.resources import model_resource_type
 
-from angee.base.fields.implementation import ImplClassField
+from angee.base.fields import ImplClassField
 from angee.base.implementations import ImplChoice, impl_choices
 
 

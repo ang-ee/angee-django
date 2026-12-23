@@ -38,7 +38,7 @@ from django_compose.models import Composable
 from rebac import PermissionDenied, system_context
 from rebac.mixins import RebacModelBase
 
-from angee.base.fields.implementation import ImplClassField
+from angee.base.fields import ImplClassField
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.merge_references import MergePolicy

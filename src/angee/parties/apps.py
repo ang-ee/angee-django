@@ -8,13 +8,15 @@ from typing import TYPE_CHECKING
 from django.apps import AppConfig
 from django.core import checks
 
-from angee.base.hooks import check_hooks
+from angee.base.conf import check_callable_settings
 from angee.parties.management import KeyRepairIncomplete
 
 if TYPE_CHECKING:
     from django_compose.provision import ProvisionContext
 
-check_settings = partial(check_hooks, ("ANGEE_PARTIES_SHARED_SENDER_PROVIDERS", "ANGEE_PARTIES_SIGNING_PROVIDERS"))
+check_settings = partial(
+    check_callable_settings, multiple=("ANGEE_PARTIES_SHARED_SENDER_PROVIDERS", "ANGEE_PARTIES_SIGNING_PROVIDERS"),
+)
 
 
 class PartiesConfig(AppConfig):

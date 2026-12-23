@@ -28,6 +28,10 @@ from dataclasses import asdict, replace
 from datetime import datetime
 from typing import Any, ClassVar, cast
 
+from angee.base.fields.email import EmailField
+from angee.base.fields.state import StateField
+from angee.base.fields.text import ColorField
+from angee.base.lineage import concrete_child, concrete_child_models, most_derived_concrete
 from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -50,11 +54,7 @@ from rebac import (
 )
 from rebac.mixins import RebacModelBase
 
-from angee.base.fields.email import EmailField
-from angee.base.fields.implementation import ImplClassField
-from angee.base.fields.state import StateField
-from angee.base.fields.text import ColorField
-from angee.base.lineage import concrete_child, concrete_child_models, most_derived_concrete
+from angee.base.fields import ImplClassField
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.hierarchy import HierarchyMixin

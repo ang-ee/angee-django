@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from angee.base.build import extension_source_map
+from angee.base.fields.state import StateField
 from django.apps import apps
 from django.core import checks
 from django.core.checks.registry import registry
@@ -13,15 +15,13 @@ from django.test import override_settings
 from django.test.utils import isolate_apps
 
 from angee.base.apps import BaseConfig
-from angee.base.build import extension_source_map
 from angee.base.checks import (
     check_database_routers,
     check_ownership,
     check_sealed_permissions,
     check_stored_impl_keys,
 )
-from angee.base.fields.implementation import ImplClassField
-from angee.base.fields.state import StateField
+from angee.base.fields import ImplClassField
 from angee.base.implementations import check_impl_registry
 from angee.base.managers import AngeeManager
 from angee.base.models.append_only import AppendOnlyModel, AppendOnlyQuerySet

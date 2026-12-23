@@ -23,7 +23,7 @@ from simple_history.models import HistoricalRecords
 from simple_history.signals import pre_create_historical_record
 from simple_history.utils import get_change_reason_from_object, get_history_manager_for_model
 
-from angee.base.fields.implementation import ImplClassField
+from angee.base.fields import ImplClassField
 from angee.provenance.bases import ChangesetHistory as ChangesetHistory
 from angee.provenance.context import changeset, changeset_model_label, current_changeset, write_group
 from angee.provenance.querysets import HistoryQuerySet, model_history

@@ -10,6 +10,11 @@ from datetime import datetime, timedelta
 from inspect import getattr_static
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
+from angee.base.fields.text import ModelLabelField
+from angee.base.grants import write_grants
+from angee.base.rebac_schema import effective_rebac_definition
+from angee.base.signals import connect_for_models
+from angee.iam.identity import group_subject_type, user_display_label, user_label
 from django.apps import apps
 from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
@@ -40,17 +45,12 @@ from rebac.roles import is_role_type
 from rebac.schema import FieldBinding
 
 from angee.base.exceptions import exception_text
-from angee.base.fields.implementation import ImplClassField
-from angee.base.fields.text import ModelLabelField
-from angee.base.grants import write_grants
+from angee.base.fields import ImplClassField
 from angee.base.implementations import ImplBase, resolve_all_impl_classes
 from angee.base.managers import AngeeManager
 from angee.base.models.base import record_display_label
 from angee.base.models.identity import public_id_of
-from angee.base.rebac_schema import effective_rebac_definition
 from angee.base.querysets import AngeeQuerySet, by_key, ensure_evaluator_scope, row_lock_paths
-from angee.base.signals import connect_for_models
-from angee.iam.identity import group_subject_type, user_display_label, user_label
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 
 if TYPE_CHECKING:

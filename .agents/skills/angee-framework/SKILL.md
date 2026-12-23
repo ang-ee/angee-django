@@ -13,7 +13,7 @@ use the native compiler owner for generic Django composition.
 
 | Concern | Owner |
 |---|---|
-| Settings/deployment overlay | `src/angee/base/conf/__init__.py` and `django_compose.conf` |
+| Settings/deployment overlay | `src/angee/base/conf.py` and `django_compose.conf` |
 | Angee defaults and native compiler integration selection | `src/angee/base/autoconfig.py` |
 | Package capability facts and conventional contributions | `src/angee/base/addons.py` |
 | Shared callables, paths, serialization and model primitives | `src/angee/base/` |

@@ -5,9 +5,9 @@ from functools import partial
 from django.apps import AppConfig
 from django.core import checks
 
-from angee.base.hooks import check_hooks
+from angee.base.conf import check_callable_settings
 
-check_settings = partial(check_hooks, ("ANGEE_TIMELINE_KINDS",))
+check_settings = partial(check_callable_settings, multiple=("ANGEE_TIMELINE_KINDS",))
 
 
 class TimelineConfig(AppConfig):
@@ -15,12 +15,12 @@ class TimelineConfig(AppConfig):
     name = "angee.timeline"
 
     def ready(self) -> None:
+        from angee.base.signals import connect_for_models
         from django.db.models import Model
         from django.db.models.signals import pre_delete, pre_save
 
         from angee.base.changes import bulk_updated, change_published, connect_observers
         from angee.base.models.base import AngeeModel
-        from angee.base.signals import connect_for_models
         from angee.timeline.events import before_delete, before_save, kinds_for, queue_change, queue_updates
 
         checks.register(check_settings, checks.Tags.models)

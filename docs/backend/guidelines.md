@@ -192,7 +192,7 @@ Use these owners instead of maintaining another contract in an addon:
   run on a replica: a lagging replica serves grants already revoked on the
   primary.
 - **PostgreSQL JIT:** the Django connections Angee builds from `DATABASE_URL`
-  run with JIT off ([`disable_jit`](../../src/angee/base/conf/__init__.py)),
+  run with JIT off ([`disable_jit`](../../src/angee/base/conf.py)),
   unless the URL's libpq `options` set `jit` themselves. An authored `DATABASES`
   stays authoritative; `disable_jit` is public so a hand-written entry can opt
   in. It recognises only the four PostgreSQL engines django-environ selects, and
@@ -493,7 +493,7 @@ Use these owners instead of maintaining another contract in an addon:
   (`F`, `Subquery`, `Cast`, `Case`, or a `Value` inside one) is not checked; a
   lookup forgives what a person or a URL may spell. An update does not
   validate a key it is not changing
-  ([`ImplClassField.holds`](../../src/angee/base/fields/implementation.py)
+  ([`ImplClassField.holds`](../../src/angee/base/fields.py)
   answers from the key the row was loaded with, else reads the stored row):
   the row saves its other fields, the generic GraphQL
   update and a model form that leaves the column out included, and keeps the
@@ -522,7 +522,7 @@ Use these owners instead of maintaining another contract in an addon:
   stale row (loaded before its stored key moved) that would write another
   config is refused as stale (code `stale`). The resource layer derives the
   update surface once: every update input carries its model's create-only
-  selectors ([`create_only_selectors`](../../src/angee/base/fields/implementation.py),
+  selectors ([`create_only_selectors`](../../src/angee/base/fields.py),
   read by `hasura_model_resource`) and the resource metadata publishes them
   (`createOnly`), so no resource or page restates one; the model's save
   decides. Create-only therefore means: chosen on create, and once more only
@@ -560,7 +560,7 @@ Use these owners instead of maintaining another contract in an addon:
 - **Rowless implementation catalogues compose the same registry owner.**
   [`angee.base.implementations`](../../src/angee/base/implementations.py) owns registry checks, choice
   metadata for fields and settings-selected uses. Native enum projection belongs
-  to [`ImplClassField`](../../src/angee/base/fields/implementation.py).
+  to [`ImplClassField`](../../src/angee/base/fields.py).
   Callers name only the base (`resolve_impl_class(Base, key)`, `impl_choices(Base)`).
   Empty catalogues may pass checks and return no choices; projecting an enum
   requires entries. The owning addon registers a stable native Django check using

@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from angee.base.fields.implementation import ImplClassField
+from angee.base.fields import ImplClassField
 from angee.integrate.impl import BridgeImpl
 from angee.integrate.models import Bridge
 from angee.workflows_integrate.sync import SyncCycleBridge

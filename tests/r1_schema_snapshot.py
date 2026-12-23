@@ -4,6 +4,8 @@ Values were captured from ProjectState, independently of the migration operation
 Keep this historical baseline frozen; current schema changes belong to later migrations.
 """
 
+import angee.base.fields.ordering
+import angee.base.fields.state
 import django.db.models.deletion
 import django.db.models.functions.comparison
 import django.db.models.functions.text
@@ -12,9 +14,7 @@ import simple_history.models
 from django.conf import settings
 from django.db import models
 
-import angee.base.fields.implementation
-import angee.base.fields.ordering
-import angee.base.fields.state
+import angee.base.fields
 import angee.base.models.audit
 import angee.graphql.mixins
 
@@ -167,7 +167,7 @@ MODELS = {
             ("schema", models.JSONField(editable=False)),
             (
                 "profile",
-                angee.base.fields.implementation.ImplClassField(
+                angee.base.fields.ImplClassField(
                     editable=False, max_length=100, registry_setting="ANGEE_EXTRACTION_PROFILE_CLASSES"
                 ),
             ),
@@ -1264,7 +1264,7 @@ MODELS = {
             ("delivery_lease_until", models.DateTimeField(blank=True, null=True)),
             (
                 "delivery_admission_kind",
-                angee.base.fields.implementation.ImplClassField(
+                angee.base.fields.ImplClassField(
                     create_only=True,
                     default="unguarded",
                     editable=False,

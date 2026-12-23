@@ -21,6 +21,9 @@ from unittest.mock import Mock, patch
 
 import httpx2
 import pytest
+from angee.graphql.testing.documents import execute_schema
+from angee.graphql.testing.documents import result_data as _data
+from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
@@ -40,9 +43,6 @@ from angee.base.testing.tables import store_column
 from angee.graphql import records as graphql_records
 from angee.graphql.actions import ActionResult, action_guard
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
-from angee.graphql.testing.documents import execute_schema
-from angee.graphql.testing.documents import result_data as _data
-from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.iam.testing import create_platform_admin as _platform_admin
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.errors import IntegrationError
@@ -2033,8 +2033,9 @@ def test_authorize_update_called_alone_takes_no_row_lock_and_writes_nothing(db: 
 
     Feed = apps.get_model("posts", "Feed")
 
-    from angee.graphql.data.hasura import AngeeHasuraWriteBackend
     from angee.graphql.testing.documents import graphql_request
+
+    from angee.graphql.data.hasura import AngeeHasuraWriteBackend
     from angee.integrate.schema import IntegrationWriteBackend
 
     del db
@@ -2145,7 +2146,7 @@ def test_the_choices_admission_is_closed_without_its_hook_and_checked_as_an_opti
 ) -> None:
     """No hook set: nobody is admitted beyond a model's own policy, and the check finds nothing to refuse."""
 
-    from angee.graphql.checks import check_impl_choices_admission
+    from angee.graphql.apps import check_settings
 
     del db
     admin = _platform_admin("admission-closed-admin")
@@ -2156,12 +2157,12 @@ def test_the_choices_admission_is_closed_without_its_hook_and_checked_as_an_opti
 
     assert _outcome(execute_schema(schema, choices, {}, user=admin)) == "ok"
     settings.ANGEE_IMPL_CHOICES_ADMISSION = ""
-    assert check_impl_choices_admission() == []
+    assert check_settings() == []
     assert _outcome(execute_schema(schema, choices, {}, user=admin)) == _NOT_ADMITTED
     repair = execute_schema(schema, _REPAIR_CHOICES, {"record": _public_id(bridge)}, user=admin)
     assert _outcome(repair) == _NOT_ADMITTED
     settings.ANGEE_IMPL_CHOICES_ADMISSION = "angee.iam.permissions.no_such_check"
-    assert [message.id for message in check_impl_choices_admission()] == ["angee.E033"]
+    assert [message.id for message in check_settings()] == ["angee.E033"]
 
 
 @pytest.mark.parametrize("name", ["display_name", "lifecycle", "no_such_field"])

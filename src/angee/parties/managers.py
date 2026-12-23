@@ -27,6 +27,10 @@ from functools import partial
 from itertools import batched, chain, combinations
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, Self, TypedDict, cast
 
+from angee.base.fields.email import EmailField
+from angee.base.fields.identity import SqidField, public_data_id_field
+from angee.base.fields.relations import generic_pointer_model
+from angee.base.lineage import concrete_child, most_derived_concrete
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -67,12 +71,8 @@ from rebac.field_visibility import redacted_fields
 from rebac.resources import model_resource_type
 
 from angee.base.changes import collect_changes, publish_change
-from angee.base.fields.email import EmailField
-from angee.base.fields.identity import SqidField, public_data_id_field
-from angee.base.fields.relations import generic_pointer_model
-from angee.base.hooks import resolve_hooks
+from angee.base.conf import get_callables
 from angee.base.json import canonical_json
-from angee.base.lineage import concrete_child, most_derived_concrete
 from angee.base.models.hierarchy import HierarchyQuerySet
 from angee.base.models.identity import actor_user_id, instances_from_public_ids, public_id_for, public_id_of
 from angee.base.models.timestamps import auto_now_stamps
@@ -1964,7 +1964,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
 
         with system_context(reason="parties.shared_sender_ids"):
             return frozenset(
-                chain.from_iterable(provider() for provider in resolve_hooks("ANGEE_PARTIES_SHARED_SENDER_PROVIDERS"))
+                chain.from_iterable(provider() for provider in get_callables("ANGEE_PARTIES_SHARED_SENDER_PROVIDERS"))
             )
 
     @classmethod
@@ -2840,7 +2840,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             changed = self._reconcile_display_names(
                 self.shared_sender_ids() if shared is None else frozenset(shared)
             )
-            if providers := resolve_hooks("ANGEE_PARTIES_SIGNING_PROVIDERS"):
+            if providers := get_callables("ANGEE_PARTIES_SIGNING_PROVIDERS"):
                 changed += self._reconcile_signatures(chain.from_iterable(provider() for provider in providers))
         return changed
 
