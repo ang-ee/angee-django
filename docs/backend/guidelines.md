@@ -258,7 +258,7 @@ Use these owners instead of maintaining another contract in an addon:
   the hint's attribute through `prefetched(row, to_attr, build)`, which builds the
   hint only for a row loaded another way, so it reads its own value through the
   same prefetch; each hint factory declares its `to_attr` once.
-- Actorless relation reads use [`relation_read_queryset`](../../src/angee/base/permissions.py): ambient system scope reads unscoped; no actor outside system scope fails closed; read-nothing exceptions require a documented policy. A queryset's own `system_context` pin never carries to its relations, so system work composing a lazy selection builds it inside a `system_context` block; an eager scope (`scoped()`, which `scoped_relation_read` takes) keeps the block's admission after it ends, parent-access models included ([`AngeeQuerySet.scoped`](../../src/angee/base/querysets.py)).
+- Actorless relation reads use [`relation_read_queryset`](../../src/angee/base/permissions.py): ambient system scope reads unscoped; no actor outside system scope fails closed; read-nothing exceptions require a documented policy. System code builds a lazy selection whose relations it reads inside a `system_context` block: a queryset's own system pin never carries to its relations. An actorless eager scope (`scoped()`, which `scoped_relation_read` takes) keeps the block's admission after it ends, parent-access models included ([`AngeeQuerySet.scoped`](../../src/angee/base/querysets.py)); a pinned reader keeps its own scope.
 - Model-backed `hasura_model_resource(...)` surfaces expose sqid public identity. Use
   `AngeeDataModel`/`SqidMixin` for concrete rows. For third-party Django models
   that Angee exposes but does not own, pass an explicit sqid public identity

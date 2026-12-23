@@ -22,13 +22,16 @@ live in code docstrings.
   nothing more, and a display row's label is still the rendered reference. The backend
   guideline's rule now reads "Unreadable references retain identity and their declared
   display fields". No migration.
-- **An eager parent scope taken in a system block outlives the block.**
-  `AngeeQuerySet.scoped` on a parent-access model (a stored file, for one) under an
-  admitted system scope now takes REBAC's own eager scope, which pins an enclosing
-  `system_context` block's bypass as it does for every other model; it used to
-  return the lazy rows, so a subquery built in the block, such as
-  `Part.attachments()`'s file read, failed closed once the block ended. Reads by an
-  actor keep parent admission. No migration.
+- **An actorless eager scope of a parent-access model keeps its `system_context`
+  block's admission.** System code builds a lazy selection whose relations it reads
+  inside a `system_context` block; a queryset's own system pin never carries to its
+  relations. `AngeeQuerySet.scoped` on a parent-access model (a stored file, for one)
+  with no reader, inside such a block, now takes REBAC's own eager scope, which keeps
+  the block's admission after it ends as it does for every other model. It returned
+  the lazy rows, so a selection built in the block, such as `Part.attachments()`'s
+  file read, failed closed once the block ended. A pinned reader, and the reader a
+  related manager takes from its instance, keep parent admission inside the block
+  and after it. No migration.
 - **A stored model label outlives its model's addon.** `ModelLabelField` is a
   held-value column (`HeldValueMixin`): a row whose label names a model no longer
   installed saves its other fields and keeps the label, and its history copy
