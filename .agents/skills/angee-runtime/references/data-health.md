@@ -65,17 +65,19 @@ host:
 2. **Check disk headroom.** Every written row is a new tuple in every index of its
    table, and the write-ahead log grows with it until a checkpoint recycles it. Free
    space of a few times the touched tables' size, including their indexes, before
-   starting; a full disk stops PostgreSQL mid-batch.
-3. **Copy and pin every template the entry names.** Read the label's current leaf
+   starting; a full disk stops PostgreSQL mid-batch. Guard the run with the
+   free-space check in the skill's backups reference.
+3. **Back up** and verify the dump, as the skill's backups reference describes.
+4. **Copy and pin every template the entry names.** Read the label's current leaf
    with `uv run --no-sync python manage.py showmigrations <label>`, then run
    `uv run --no-sync python manage.py makemigrations --check --dry-run`.
-4. **Migrate in a quiet period**, the label to the copied migration:
+5. **Migrate in a quiet period**, the label to the copied migration:
    `uv run --no-sync python manage.py migrate <label> <next>_<name>`. A batched,
    non-atomic template resumes when rerun after an interruption.
-5. **Analyze the touched tables** (`VACUUM (ANALYZE)`, above), then rerun the
+6. **Analyze the touched tables** (`VACUUM (ANALYZE)`, above), then rerun the
    measurement: the counts it targets reach zero and the reader sees what the
    upgrade promised.
-6. **Keep the copied migration** where the host keeps its history: committed in the
+7. **Keep the copied migration** where the host keeps its history: committed in the
    stack's repository where `runtime/<label>/migrations/` is tracked, otherwise on
    the host itself.
 
