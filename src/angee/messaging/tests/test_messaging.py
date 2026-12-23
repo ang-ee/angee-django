@@ -1908,7 +1908,7 @@ def test_ingest_suggests_sender_from_organization_domain(channel: Any) -> None:
 
 
 def test_automated_senders_send_only_list_or_auto_submitted_mail(channel: Any) -> None:
-    """A sender is automated only when every message it sent carries an automation header."""
+    """A sender is automated when the messages it sent carry an automation header; a person's auto-reply is not."""
 
     mail = (
         ("list-1", "notifications@example.test", (("list-id", "<repo.example.test>"),)),
@@ -1934,6 +1934,32 @@ def test_automated_senders_send_only_list_or_auto_submitted_mail(channel: Any) -
                 "pk", flat=True
             )
         )
+
+    assert automated == expected
+
+
+def test_automated_senders_may_send_one_message_in_twenty_unmarked(channel: Any) -> None:
+    """A system's address stays automated through the odd unmarked notice; a short run must be all marked."""
+
+    def send(value: str, marked: int, unmarked: int) -> None:
+        for index in range(marked + unmarked):
+            headers = (("list-unsubscribe", "<https://example.test/u>"),) if index < marked else ()
+            parsed = ParsedMessage(
+                external_id=f"{value}-{index}",
+                platform="email",
+                subject="Notice",
+                sender=ParsedHandle(platform="email", value=value, display_name="Sender"),
+                body=ParsedPart(text=f"{value} {index}"),
+                headers=headers,
+            )
+            Message.objects.ingest([parsed], channel=channel, quote_edges=False)
+
+    with system_context(reason="test automated senders"):
+        send("alerts@example.test", marked=39, unmarked=1)
+        send("digest@example.test", marked=37, unmarked=3)
+        send("short@example.test", marked=18, unmarked=1)
+        automated = set(Message.objects.automated_sender_ids())
+        expected = set(Handle._base_manager.filter(value="alerts@example.test").values_list("pk", flat=True))
 
     assert automated == expected
 

@@ -204,6 +204,12 @@ AUTOMATED_MAIL_HEADERS: Mapping[str, models.Q] = {
 A mail channel retains these headers as header parts, and
 :meth:`MessageQuerySet.automated_sender_ids` reads them.
 """
+AUTOMATED_MAIL_UNMARKED = 20
+"""One message in this many from an automated sender may carry none of :data:`AUTOMATED_MAIL_HEADERS`.
+
+A system's address sends the odd transactional notice without a list header, and
+mail older than its sender's list headers carries none.
+"""
 
 _SUBJECT_PREFIX_RE = re.compile(r"^\s*(?:re|fwd|fw|aw|sv|vs|ref|tr|rif)\s*(?:\[\d+\])?\s*:\s*", re.IGNORECASE)
 _WS_RE = re.compile(r"\s+")
@@ -2902,15 +2908,16 @@ class MessageQuerySet[MessageT: Message](
         return self.filter(ThreadQuerySet.of_conversation_kinds_q(kinds, "thread__"))
 
     def automated_sender_ids(self) -> models.QuerySet[Any]:
-        """Return the senders whose every message here is automated mail.
+        """Return the senders whose messages here are automated mail, all but at most one in twenty.
 
         Automated mail carries a list header (RFC 2369 ``List-Unsubscribe``, RFC 2919
         ``List-Id``), an RFC 3834 ``Auto-Submitted`` other than ``no``, or
         ``Precedence: bulk``, ``list`` or ``junk`` (:data:`AUTOMATED_MAIL_HEADERS`).
         Such an address speaks for a list or a system, and its display name names
-        whoever triggered the mail. A person who sends the odd vacation auto-reply
-        still writes the rest by hand. A merged handle's messages count for its
-        survivor.
+        whoever triggered the mail; it may send a few messages unmarked
+        (:data:`AUTOMATED_MAIL_UNMARKED`), so fewer than twenty must all be marked. A
+        person who sends the odd vacation auto-reply still writes the rest by hand.
+        A merged handle's messages count for its survivor.
         """
 
         part_model = apps.get_model("messaging", "Part")
@@ -2924,8 +2931,8 @@ class MessageQuerySet[MessageT: Message](
             .annotate(_automated=models.Exists(automated), _sender=MergeableQuerySet.survivor_id("sender__"))
             .order_by()
             .values("_sender")
-            .annotate(_sent=models.Count("pk"), _automated_sent=models.Count("pk", filter=models.Q(_automated=True)))
-            .filter(_automated_sent=models.F("_sent"))
+            .annotate(_sent=models.Count("pk"), _unmarked=models.Count("pk", filter=models.Q(_automated=False)))
+            .filter(_unmarked__lte=models.F("_sent") / AUTOMATED_MAIL_UNMARKED)
             .values_list("_sender", flat=True)
         )
 
