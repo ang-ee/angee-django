@@ -1,5 +1,6 @@
 """Source identity folds channel copies into a retained redirect without moving rows."""
 
+import json
 import logging
 
 import pytest
@@ -7,6 +8,7 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
+from django.db import connection
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 from graphql import GraphQLError
@@ -175,6 +177,37 @@ def test_email_copies_fold_into_the_oldest_and_a_reader_without_it_still_reads_t
         local = Message.objects.inbox().filter(channel=other).canonical()
         assert list(local.values_list("pk", flat=True)) == [right.pk]
         assert Message.objects.inbox().for_feed(all_copies=True).count() == 2
+
+
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="PostgreSQL EXPLAIN plan contract")
+@pytest.mark.django_db(transaction=True)
+def test_an_actor_canonical_read_costs_the_survivor_probe_per_redirect_not_per_row(channel):
+    """An actor's ``canonical()`` adds its survivor probe for the redirects, not for every message it reads.
+
+    Costed into every row, the scoped probe dwarfs the read, and PostgreSQL
+    plans a whole inbox as a cross join of readable ids and threads.
+    """
+
+    other = make_integration("copy-plan", model=Channel, backend_class="manual")
+    _ingest([_parsed("plan@example.com")], channel=channel)
+    _ingest([_parsed("plan@example.com")], channel=other)
+    left, right = Message._base_manager.filter(external_id="plan@example.com").order_by("pk")
+    grant(channel.integration_ptr, "viewer", other.owner)
+    with system_context(reason="test.messaging.canonical_plan"):
+        Message._base_manager.bulk_create(
+            [Message(thread=left.thread, channel=other, status="synced", created_by=other.owner) for _ in range(2000)]
+        )
+    with connection.cursor() as cursor:
+        # Every table the actor's scope reads, so no estimate rests on autovacuum's timing.
+        cursor.execute("ANALYZE")
+    with actor_context(other.owner):
+        inbox = Message.objects.inbox()
+        canonical = inbox.canonical()
+        read, canonical_read = (
+            json.loads(rows.explain(format="json"))[0]["Plan"]["Total Cost"] for rows in (inbox, canonical)
+        )
+        assert set(canonical.values_list("pk", flat=True)) == set(inbox.values_list("pk", flat=True)) - {right.pk}
+    assert canonical_read < 2 * read, (read, canonical_read)
 
 
 def _copied(external_id, *, sender, cc, in_reply_to=""):
@@ -385,6 +418,7 @@ def test_subscribe_reuses_effective_retained_follow_and_receipt(db):
         kept = ThreadedTicket.objects.create(title="Current record")
         kept_thread = kept.message_thread()
         kept_thread.fold([old_thread])
+        survivor_post = kept.message_post("Unread on the survivor")
 
         repeated = kept.message_subscribe(user=watcher)
         assert repeated.pk == follow.pk
@@ -395,7 +429,7 @@ def test_subscribe_reuses_effective_retained_follow_and_receipt(db):
         assert repeated.last_read_message_id == first.pk
         assert repeated.created_at == follow.created_at
         unread = set(ThreadFollower.objects.unread_messages(kept_thread, user=watcher).values_list("pk", flat=True))
-        assert later.pk in unread
+        assert {later.pk, survivor_post.pk} <= unread
         assert first.pk not in unread
         messages = ThreadedTicket.thread_messages_expression(kept.pk)
         assert set(messages.unread_for(watcher).values_list("pk", flat=True)) == unread

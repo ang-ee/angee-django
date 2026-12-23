@@ -10,6 +10,9 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[An administrator can merge a person's two accounts by procedure](src/angee/iam/skills/iam-account-merge/SKILL.md),
+  and [the runtime skill covers data health on a populated stack](.agents/skills/angee-runtime/references/data-health.md).**
+  Two operating guides over existing verbs; documentation only, no migration.
 - **[A mail channel's own addresses are its owner's](src/angee/messaging_integrate_imap/README.md#the-owners-own-addresses).**
   `ChannelBackend.account_handles` names the handles a channel's account signs in
   as and is configured to send as; the base names none, and IMAP names its
