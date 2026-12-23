@@ -10,6 +10,24 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A stored model label outlives its model's addon.** `ModelLabelField` is a
+  held-value column (`HeldValueMixin`): a row whose label names a model no longer
+  installed saves its other fields and keeps the label, and its history copy
+  records it, so unpublishing a workflow a removed addon installed no longer fails
+  on its `subject_model`. Setting or changing to such a label, an insert and
+  `QuerySet.update` still refuse it. A history copy of any held-value column now
+  turns off `HeldValueMixin.checks_writes` (formerly `ImplClassField.refuses_unknown_keys`).
+  No migration.
+- **[A workflow can be unpublished](src/angee/workflows/README.md).**
+  `WorkflowManager.unpublish` withdraws a workflow's published version under the
+  `publish` permission and disables its enabled triggers, keeping its draft,
+  versions, runs and history; `manage.py unpublish_workflow <key>...` runs it as a
+  trusted operator, all keys or none. A workflow a removed addon installed, whose
+  published version names unregistered steps, is retired this way, and
+  `workflows.W003` then lists it no more; its hint names the command for a
+  published version. Publishing and narrow resource loads now recover contributed
+  extensions from the newest version (`Workflow.retained_extensions`), so a
+  republish after an unpublish keeps them. No migration.
 - **[An automated sender may send one message in twenty unmarked](src/angee/messaging/managers.py).**
   `MessageQuerySet.automated_sender_ids` no longer requires every message of an
   address to carry a list or automation header: a system's address sends the odd
