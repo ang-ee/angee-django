@@ -10,6 +10,14 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A stored model label outlives its model's addon.** `ModelLabelField` is a
+  held-value column (`HeldValueMixin`): a row whose label names a model no longer
+  installed saves its other fields and keeps the label, and its history copy
+  records it, so unpublishing a workflow a removed addon installed no longer fails
+  on its `subject_model`. Setting or changing to such a label, an insert and
+  `QuerySet.update` still refuse it. A history copy of any held-value column now
+  turns off `HeldValueMixin.checks_writes` (formerly `ImplClassField.refuses_unknown_keys`).
+  No migration.
 - **[A workflow can be unpublished](src/angee/workflows/README.md).**
   `WorkflowManager.unpublish` withdraws a workflow's published version under the
   `publish` permission and disables its enabled triggers, keeping its draft,

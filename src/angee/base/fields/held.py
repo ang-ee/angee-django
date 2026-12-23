@@ -27,7 +27,13 @@ class HeldValueMixin(models.Field):
     one changed since. Writing a refused value the row does not hold, an insert,
     ``QuerySet.update`` and ``bulk_update`` are judged as any write is. The field
     declares its rule in :meth:`refuses`.
+
+    A history copy records the value its live row stored: its owner turns
+    :attr:`checks_writes` off, so the copy writes a value the rule now refuses.
     """
+
+    checks_writes = True
+    """Whether a write is judged by the column's rule; a history copy's owner turns it off."""
 
     def refuses(self, value: Any) -> bool:
         """Whether the column's write rule refuses ``value``; the field declares it."""

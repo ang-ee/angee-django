@@ -8,6 +8,7 @@ import pytest
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.management import CommandError, call_command
+from django.db.models import CharField, Value
 from django.utils import timezone
 from rebac import actor_context, system_context
 from rebac.roles import grant as grant_role
@@ -68,6 +69,30 @@ def test_unpublishing_disables_enabled_triggers_and_releases_their_grants(execut
     assert stored.disabled_reason == "The workflow was unpublished; publish it and enable this trigger again."
     with pytest.raises(ValidationError, match="Publish the workflow before enabling its trigger"):
         Trigger.objects.enable(stored, actor=admin)
+
+
+def test_a_workflow_whose_subject_model_was_removed_unpublishes_and_keeps_its_label(
+    execution: tuple[Any, Any],
+) -> None:
+    """The stored label of a removed addon's model survives unpublishing and its history; a new one is refused."""
+    admin, _sent = execution
+    workflow = load_workflow(document("entry"), key="removed_subject", actor=admin)
+    with system_context(reason="tests.workflows.unpublish removed subject model"):
+        Workflow._base_manager.filter(pk=workflow.pk).update(
+            subject_model=Value("removed_addon.GoneModel", output_field=CharField()),
+        )
+    recorded = history_rows(workflow)
+
+    assert Workflow.objects.unpublish(workflow, actor=admin).withdrawn
+    with system_context(reason="tests.workflows.unpublish removed subject model"):
+        stored = Workflow.system_queryset().get(pk=workflow.pk)
+        latest = stored.history.order_by("-history_date", "-history_id").first()
+    assert stored.published_id is None and stored.subject_model == "removed_addon.GoneModel"
+    assert history_rows(workflow) == recorded + 1 and latest.subject_model == "removed_addon.GoneModel"
+    with system_context(reason="tests.workflows.unpublish removed subject model"), pytest.raises(
+        ValidationError, match="Unknown model label",
+    ):
+        Workflow._base_manager.filter(pk=workflow.pk).update(subject_model="removed_addon.OtherModel")
 
 
 def test_a_publication_hold_refuses_unpublishing(execution: tuple[Any, Any]) -> None:
