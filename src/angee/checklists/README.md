@@ -156,6 +156,25 @@ again; a result keeps the codes it was recorded with.
 readable result's codes as recorded: on a `stale` item they describe the
 content before the change, as its detail does.
 
+Words for a person sit with the declaration they explain. An item's
+`description` says what it checks and how; a donor declaring codes as a mapping
+says what each means, and `Checklist.code_meaning(key, code)` reads the item's
+own meaning before the one every item shares. A blank meaning is a declaration
+problem (`E004`); neither words nor labels enter the digest:
+
+```python
+super().checklist().extend(
+    items=(ChecklistItem("owner", "Owner known", category="identity", description="Compares the owner on file."),),
+    codes={"owner": {"not_on_file": "No owner is on file.", "left": "The owner on file has left."}},
+)
+```
+
+`ChecklistDeclaredItemType` (`ChecklistDeclaredItem` in the console schema)
+projects a declaration before any record is checked: each item's label,
+category, description and codes with their meanings. An owner exposes it
+through its own read, `ChecklistDeclaredItemType.declared(Model.checklist())`,
+and a subclass adds the owner's own facts about each item.
+
 For a complete evaluation, capture `checklist_revision()` in the same snapshot
 as the inputs. Publish one `ChecklistFinding` per declared item with
 `checklist_record_batch(revision=..., results=...)`. The recorder takes the
