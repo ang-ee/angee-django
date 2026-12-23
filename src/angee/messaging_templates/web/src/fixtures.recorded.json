@@ -417,7 +417,7 @@
   {
    "error": {
     "extensions": {
-     "code": "VALIDATION",
+     "code": "VALIDATION", "kind": "refusal",
      "formErrors": [
       "A shipped default has this kind, key and language: override it instead."
      ],
@@ -438,7 +438,7 @@
   {
    "error": {
     "extensions": {
-     "code": "VALIDATION",
+     "code": "VALIDATION", "kind": "refusal",
      "formErrors": [
       "This deployment already has a message template with this kind, key and language."
      ],
@@ -459,7 +459,7 @@
   {
    "error": {
     "extensions": {
-     "code": "VALIDATION",
+     "code": "VALIDATION", "kind": "refusal",
      "formErrors": [],
      "validationErrors": {
       "key": [
@@ -482,7 +482,7 @@
   {
    "error": {
     "extensions": {
-     "code": "VALIDATION",
+     "code": "VALIDATION", "kind": "refusal",
      "formErrors": [
       "parts/chain2: includes nest over 3 deep"
      ],
@@ -4990,7 +4990,7 @@
   "layout": {
    "error": {
     "extensions": {
-     "code": "VALIDATION",
+     "code": "VALIDATION", "kind": "refusal",
      "formErrors": [
       "An HTML message template has a plain-text form; a Markdown one has none."
      ],
@@ -5014,7 +5014,7 @@
   "variableDescription": {
    "error": {
     "extensions": {
-     "code": "VALIDATION",
+     "code": "VALIDATION", "kind": "refusal",
      "formErrors": [],
      "validationErrors": {
       "variables": [
@@ -5038,7 +5038,7 @@
   "variablePath": {
    "error": {
     "extensions": {
-     "code": "VALIDATION",
+     "code": "VALIDATION", "kind": "refusal",
      "formErrors": [],
      "validationErrors": {
       "variables": [
@@ -5341,7 +5341,7 @@
   {
    "error": {
     "extensions": {
-     "code": "PERMISSION_DENIED"
+     "code": "PERMISSION_DENIED", "kind": "denial"
     },
     "message": "Denied: auth/user:admin cannot write__layout messaging_templates/message_template:mtl_template_example_password_reset_en (field 'layout' requires write__layout)",
     "path": [

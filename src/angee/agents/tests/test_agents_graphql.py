@@ -868,7 +868,7 @@ def test_session_user_without_agent_ownership_cannot_delete_transcripts(db: None
         {"id": str(session.sqid)}, user=other
     )
     assert refused.errors is not None
-    assert refused.errors[0].extensions == {"code": "PERMISSION_DENIED"}
+    assert refused.errors[0].extensions == {"code": "PERMISSION_DENIED", "kind": "denial"}
     with system_context(reason="test.agents.session_user_delete.verify"):
         assert Agent.objects.filter(pk=agent.pk).exists()
         assert AgentSession.objects.filter(pk=session.pk).exists()
@@ -901,7 +901,7 @@ def test_agent_delete_refuses_active_turns_in_unreadable_sessions(db: None, stat
     mutation = "mutation Delete($id: String!) { delete_agents_by_pk(id: $id) { id } }"
     refused = execute_schema(console, mutation, {"id": str(agent.sqid)}, user=owner)
     assert refused.errors is not None
-    assert refused.errors[0].extensions == {"code": "BAD_USER_INPUT"}
+    assert refused.errors[0].extensions == {"code": "BAD_USER_INPUT", "kind": "refusal"}
     assert "Stop all active turns before deleting this agent." in refused.errors[0].message
     assert "An agent turn is still running or awaiting approval; stop it first." in refused.errors[0].message
     with system_context(reason="fixtures.load"):
@@ -979,7 +979,7 @@ def test_agent_delete_denies_before_locking_or_disclosing_session_counts(
         user=reader
     )
     assert result.errors is not None
-    assert result.errors[0].extensions == {"code": "PERMISSION_DENIED"}
+    assert result.errors[0].extensions == {"code": "PERMISSION_DENIED", "kind": "denial"}
     assert "agent sessions" not in result.errors[0].message
     assert Agent not in locks
     assert previews == []
@@ -1002,7 +1002,7 @@ def test_agent_session_delete_refuses_an_active_turn(db: None, status: str) -> N
         user=admin
     )
     assert result.errors is not None
-    assert result.errors[0].extensions == {"code": "BAD_USER_INPUT"}
+    assert result.errors[0].extensions == {"code": "BAD_USER_INPUT", "kind": "refusal"}
     assert result.errors[0].message == "An agent turn is still running or awaiting approval; stop it first."
     with system_context(reason="test.agents.active_session_delete.verify"):
         assert AgentSession.objects.filter(pk=session.pk).exists()
@@ -1840,7 +1840,7 @@ def test_update_inference_provider_backend_is_create_only(db: None) -> None:
     )
     assert result.errors is not None
     assert result.errors[0].extensions == {
-        "code": "VALIDATION",
+        "code": "VALIDATION", "kind": "refusal",
         "validationErrors": {"backend_class": ["Implementation selection is create-only."]},
         "formErrors": [],
     }

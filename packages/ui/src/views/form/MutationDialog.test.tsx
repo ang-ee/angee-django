@@ -514,7 +514,7 @@ describe("MutationDialog", () => {
     ["a lost answer says it may not have been sent", () => boundedGraphQLTransportError(new TypeError("Failed to fetch")),
       "The answer was lost, so it may not have been sent. Check before you send it again."],
     ["a refusal says the server's reason", () => boundedGraphQLTransportError({ request: {}, response: { status: 200, errors: [{
-      message: "Name is taken.", extensions: { code: "VALIDATION", validationErrors: {}, formErrors: ["Name is taken."] } }] } }), "Name is taken."],
+      message: "Name is taken.", extensions: { code: "VALIDATION", kind: "refusal", validationErrors: {}, formErrors: ["Name is taken."] } }] } }), "Name is taken."],
   ])("a failed send whose dialog went away while it ran is still reported: %s", async (_name, failure, description) => {
     let fail!: (error: unknown) => void;
     function Host(): ReactElement {
@@ -605,7 +605,7 @@ describe("MutationDialog", () => {
   test("a keyed dialog whose submission returns its failures as results ends a spent key's draft: lost, then conflict, then a new key", async () => {
     const sent: string[] = [];
     const conflict = boundedGraphQLTransportError({ request: {}, response: { status: 200, errors: [{
-      message: "CREATION_KEY_CONFLICT", extensions: { code: "CREATION_KEY_CONFLICT" } }] } });
+      message: "CREATION_KEY_CONFLICT", extensions: { code: "CREATION_KEY_CONFLICT", kind: "refusal" } }] } });
     const answers: unknown[] = [boundedGraphQLTransportError(new TypeError("Failed to fetch")), conflict];
     render(<AppRuntimeProvider runtime={{ widgets: defaultWidgets }}>
       <MutationDialog trigger={<button type="button">New dashboard</button>} title="Create" fields={[]} submitLabel="Create"
@@ -1173,7 +1173,7 @@ test("the dialog submission owner displays the successful result's message once"
 
 test("a refusal bound to a field is reported once: under the field, with no banner and no toast", async () => {
   const refusal = { graphQLErrors: [{ message: "The calendar feed address is not allowed.", extensions: {
-    code: "VALIDATION", validationErrors: { url: ["The calendar feed address is not allowed."] },
+    code: "VALIDATION", kind: "refusal", validationErrors: { url: ["The calendar feed address is not allowed."] },
   } }] };
   const mutation = vi.fn().mockRejectedValue(refusal);
   render(<AppRuntimeProvider runtime={{ widgets: defaultWidgets }}>

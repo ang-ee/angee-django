@@ -252,7 +252,7 @@ test("a failed facet read checks auth and opens no notice: the facet says why wh
 test("a facet whose read is refused carries its own error while the other facets keep their counts", async () => {
   // The server refuses to group by one column and answers the other: each facet is its own read.
   const refusal = Object.assign(new Error("A record holds an implementation that is not registered."), {
-    response: { errors: [{ message: "A record holds an implementation that is not registered.", extensions: { code: "BAD_USER_INPUT" } }] },
+    response: { errors: [{ message: "A record holds an implementation that is not registered.", extensions: { code: "BAD_USER_INPUT", kind: "refusal" } }] },
   });
   const f = fixture(vi.fn().mockImplementation(async (request: unknown) => {
     if (JSON.stringify(request).includes("BACKEND")) throw refusal;

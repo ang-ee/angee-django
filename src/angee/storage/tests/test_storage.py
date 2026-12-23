@@ -663,7 +663,7 @@ def test_folder_delete_preview_requires_delete_permission(drive: Any, confirm: b
         user=reader,
     )
     assert result.errors is not None
-    assert result.errors[0].extensions == {"code": "PERMISSION_DENIED"}
+    assert result.errors[0].extensions == {"code": "PERMISSION_DENIED", "kind": "denial"}
     assert result.data is None
     assert Folder.objects.as_user(drive.alice).filter(pk=target.pk).exists()
 

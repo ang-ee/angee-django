@@ -26,14 +26,14 @@ test("a story's failed read is retried by the app's rule, so a refused one is no
 
   // The app's own function, not a copy of it: the workshop cannot drift from the app.
   expect(client?.getDefaultOptions().queries?.retry).toBe(retryAppQuery);
-  const refusal = { response: { status: 200, errors: [{ message: "Not allowed.", extensions: { code: "PERMISSION_DENIED" } }] } };
+  const refusal = { response: { status: 200, errors: [{ message: "Not allowed.", extensions: { code: "PERMISSION_DENIED", kind: "denial" } }] } };
   expect(retryAppQuery(0, refusal)).toBe(false);
 });
 
 const ARCHIVE = gql("mutation ArchiveNote($id: ID!) { archive_note(id: $id) { ok } }") as TypedDocumentNode<{ archive_note: { ok: boolean } }, { id: string }>;
 // The server refuses the write; the wire fake answers the refusal as a public GraphQL error.
 const refusingSchemas = storySchema({ archive_note: () => {
-  throw new GraphQLError("Not allowed.", { extensions: { code: "PERMISSION_DENIED" } });
+  throw new GraphQLError("Not allowed.", { extensions: { code: "PERMISSION_DENIED", kind: "denial" } });
 } });
 
 function Write({ onWrite }: { onWrite: (write: AuthoredMutate<typeof ARCHIVE>) => void }): null {

@@ -216,7 +216,7 @@ describe("Angee app auth provider", () => {
 
   test.each([
     [{ response: { status: 401 } }, "Invalid username or password."],
-    [{ response: { errors: [{ message: "denied", extensions: { code: "UNAUTHENTICATED" } }] } }, "Invalid username or password."],
+    [{ response: { errors: [{ message: "denied", extensions: { code: "UNAUTHENTICATED", kind: "denial" } }] } }, "Invalid username or password."],
     [new Error("query and secret variables"), "Sign-in request failed. Please try again."],
   ])("maps auth failures to bounded user-facing copy", async (caught, expected) => {
     const provider = createAngeeAuthProviderFromRequest(async () => { throw caught; });
@@ -319,7 +319,7 @@ describe("Angee app auth provider", () => {
   test.each([
     Object.assign(new Error("forbidden"), { response: { status: 403 } }),
     Object.assign(new Error("permission denied"), {
-      response: { errors: [{ message: "Permission denied.", extensions: { code: "FORBIDDEN" } }] },
+      response: { errors: [{ message: "Permission denied.", extensions: { code: "FORBIDDEN", kind: "denial" } }] },
     }),
   ])("reports permission failures without probing identity or logging out", async (error) => {
     const request = vi.fn();

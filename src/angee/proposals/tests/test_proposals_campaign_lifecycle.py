@@ -58,7 +58,7 @@ def test_hasura_proposal_delete_preserves_domain_refusals(
     if touched:
         assert result.errors is not None and len(result.errors) == 1
         assert result.errors[0].message == "Only an untouched draft proposal can be deleted."
-        assert result.errors[0].extensions == {"code": "BAD_USER_INPUT"}
+        assert result.errors[0].extensions == {"code": "BAD_USER_INPUT", "kind": "refusal"}
     else:
         assert result.errors is None
         assert result.data == {"delete_proposals_by_pk": {"id": proposal.public_id}}

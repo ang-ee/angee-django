@@ -24,9 +24,9 @@ test("each root field answers from its handler with arguments resolved against t
 });
 
 test("a handler's GraphQLError answers the request with that error", async () => {
-  const fetch = graphqlWireFetch({ decide: () => { throw new GraphQLError("Changed.", { extensions: { code: "STALE_REVISION" } }); } });
+  const fetch = graphqlWireFetch({ decide: () => { throw new GraphQLError("Changed.", { extensions: { code: "STALE_REVISION", kind: "refusal" } }); } });
   const response = await fetch("/graphql/", post("mutation { decide { ok } }"));
-  expect(await response.json()).toEqual({ data: null, errors: [{ message: "Changed.", extensions: { code: "STALE_REVISION" } }] });
+  expect(await response.json()).toEqual({ data: null, errors: [{ message: "Changed.", extensions: { code: "STALE_REVISION", kind: "refusal" } }] });
 });
 
 test.each([

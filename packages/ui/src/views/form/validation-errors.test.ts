@@ -332,7 +332,7 @@ describe("validationErrorsFromError", () => {
         errors: [{
           message: "Fix this field.",
           extensions: {
-            code: "VALIDATION",
+            code: "VALIDATION", kind: "refusal",
             validationErrors: { "config.local_root": ["Required."] },
             formErrors: ["Check the form."],
           },
@@ -367,7 +367,7 @@ describe("validationErrorsFromError", () => {
           {
             message: "validation failed",
             extensions: {
-              code: "VALIDATION",
+              code: "VALIDATION", kind: "refusal",
               validationErrors: {
                 "config.local_root": ["This field cannot be blank."],
                 clientId: ["This field cannot be blank."],
@@ -393,11 +393,11 @@ describe("validationErrorsFromError", () => {
       graphQLErrors: [
         {
           message: "Validation failed.",
-          extensions: { code: "VALIDATION", validationErrors: { slug: ["Required."] } },
+          extensions: { code: "VALIDATION", kind: "refusal", validationErrors: { slug: ["Required."] } },
         },
         {
           message: "Validation failed.",
-          extensions: { code: "VALIDATION", validationErrors: { slug: ["Too short."] } },
+          extensions: { code: "VALIDATION", kind: "refusal", validationErrors: { slug: ["Too short."] } },
         },
       ],
     };
@@ -549,7 +549,7 @@ test.each<[string, ActionOutcome, ValidationErrors]>([
 });
 
 test.each(["STALE_REVISION", "CREATION_KEY_CONFLICT"] as const)("decodes %s as the shared form conflict, carrying its code", (code) => {
-  const error = { graphQLErrors: [{ message: "Record changed", extensions: { code } }] };
+  const error = { graphQLErrors: [{ message: "Record changed", extensions: { code, kind: "refusal" } }] };
   expect(formSubmitError(error)).toEqual({ status: "conflict", code, message: "Record changed" });
 });
 

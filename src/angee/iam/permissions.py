@@ -16,7 +16,7 @@ def is_platform_admin(user: Any) -> bool:
 
 class PlatformAdminPermission(BasePermission):
     message = "Platform admin permission required."
-    error_extensions = {"code": "PERMISSION_DENIED"}
+    error_extensions = {"code": "PERMISSION_DENIED", "kind": "denial"}
 
     def has_permission(self, source: Any, info: strawberry.Info, **kwargs: Any) -> bool:
         return is_platform_admin(get_current_user(info))

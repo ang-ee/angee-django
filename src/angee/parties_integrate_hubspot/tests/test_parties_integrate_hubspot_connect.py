@@ -161,7 +161,7 @@ def test_a_caller_who_is_no_platform_admin_is_not_offered_the_connect_entry_and_
     result = connect(member)
 
     assert result.errors is not None
-    assert result.errors[0].extensions == {"code": "PERMISSION_DENIED"}
+    assert result.errors[0].extensions == {"code": "PERMISSION_DENIED", "kind": "denial"}
     assert (hubspot.requests, sent_tasks, saved_rows()) == ([], [], (0, 0))
 
 

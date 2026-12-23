@@ -2155,8 +2155,8 @@ open fresh evaluator scopes for authorization and change-feed reads.
 - **Domain refusals are typed.** Raise a subclass of
   [`DomainError`](../../src/angee/base/exceptions.py) with a stable `code`; the
   [GraphQL sanitizer](../../src/angee/graphql/schema.py) maps non-validation
-  refusals by type to that code without detail. Never add a domain code to the sanitizer's
-  expected-code allow-list. Refusals are not logged; any other resolver error is
+  refusals by type to that code and its `kind` without detail. Clients decide what to
+  show from `kind`, so a domain code needs no client allow-list. Refusals are not logged; any other resolver error is
   logged once, by the sanitizer, as its class, response path and frames. Never log a
   `GraphQLError` itself: printing one quotes the request where a client may have
   written a secret inline, and no record carries the request's text, its variables or

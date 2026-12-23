@@ -973,7 +973,7 @@ def test_vcs_bridge_create_maps_typed_config_errors_to_nested_field(
 
     assert result.errors is not None
     assert result.errors[0].extensions == {
-        "code": "VALIDATION",
+        "code": "VALIDATION", "kind": "refusal",
         "validationErrors": {"config.unknown_local_option": ["Extra inputs are not permitted"]},
         "formErrors": [],
     }
@@ -1704,7 +1704,7 @@ def test_grouping_by_a_column_whose_key_is_retired_is_refused_publicly_in_words_
         assert [(error.message, error.extensions) for error in result.errors or []] == [(
             "A record holds an implementation that is not registered, "
             "so this list cannot be grouped by backend class until that is resolved.",
-            {"code": "BAD_USER_INPUT"},
+            {"code": "BAD_USER_INPUT", "kind": "refusal"},
         )]
     other = _data(execute_schema(
         _schema(), "{ vcs_bridges_groups(group_by: [{field: LIFECYCLE}]) { aggregate { count } } }", {}, user=admin,
@@ -1731,7 +1731,7 @@ def test_editing_a_row_whose_implementation_key_is_retired_saves_and_keeps_the_k
 
     assert renamed["update_vcs_bridges_by_pk"] == {"display_name": "Renamed", "backend_class": None}
     assert chosen.errors is not None and chosen.errors[0].extensions == {
-        "code": "VALIDATION",
+        "code": "VALIDATION", "kind": "refusal",
         "validationErrors": {"backend_class": ["Value 'also-retired' is not a valid choice."]},
         "formErrors": [],
     }
@@ -2439,7 +2439,7 @@ def test_update_vcs_bridge_rejects_unknown_config_key_after_merge(db: None) -> N
 
     assert result.errors is not None
     assert result.errors[0].extensions == {
-        "code": "VALIDATION",
+        "code": "VALIDATION", "kind": "refusal",
         "validationErrors": {"config.unknown_local_option": ["Extra inputs are not permitted"]},
         "formErrors": [],
     }

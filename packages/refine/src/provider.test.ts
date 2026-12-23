@@ -63,10 +63,13 @@ describe("Angee Hasura provider defaults", () => {
     expect(requests[1]?.query).toContain("expected_revision: $expected_revision");
   });
 
-  test.each(["STALE_REVISION", "CREATION_KEY_CONFLICT", "VIEW_AS_READ_ONLY"])("preserves the public %s code", (code) => {
-    const error = boundedGraphQLTransportError({ response: { errors: [{ message: "Write refused.", extensions: { code } }] } });
-    expect(error).toMatchObject({ graphQLErrors: [{ extensions: { code } }] });
-  });
+  test.each([["STALE_REVISION", "refusal"], ["CREATION_KEY_CONFLICT", "refusal"], ["VIEW_AS_READ_ONLY", "denial"]])(
+    "preserves the public %s code",
+    (code, kind) => {
+      const error = boundedGraphQLTransportError({ response: { errors: [{ message: "Write refused.", extensions: { code, kind } }] } });
+      expect(error).toMatchObject({ graphQLErrors: [{ extensions: { code, kind } }] });
+    },
+  );
 
   test("fails on an unknown advertised argument before sending a write", async () => {
     const fetch = vi.fn();
@@ -235,7 +238,7 @@ describe("Angee Hasura provider defaults", () => {
         errors: [{
           message: "Fix the highlighted fields.",
           extensions: {
-            code: "VALIDATION",
+            code: "VALIDATION", kind: "refusal",
             validationErrors: { "config.local_root": ["Required."] },
             formErrors: [],
             debug: sentinel,
@@ -250,7 +253,7 @@ describe("Angee Hasura provider defaults", () => {
       errors: [{
         message: "Fix the highlighted fields.",
         extensions: {
-          code: "VALIDATION",
+          code: "VALIDATION", kind: "refusal",
           validationErrors: { "config.local_root": ["Required."] },
           formErrors: [],
         },
@@ -263,7 +266,7 @@ describe("Angee Hasura provider defaults", () => {
     const sentinel = "unexpected-secret";
     const normalized = boundedGraphQLTransportError({
       request: { query: sentinel },
-      response: { status: 502, errors: [{ message: sentinel, extensions: { code: "INTERNAL" } }] },
+      response: { status: 502, errors: [{ message: sentinel, extensions: { code: "INTERNAL", kind: "internal" } }] },
     });
     expect(normalized.message).toBe("Request failed.");
     expect(JSON.stringify(normalized)).not.toContain(sentinel);
@@ -296,7 +299,7 @@ describe("Angee Hasura provider defaults", () => {
       url: "https://example.invalid/graphql",
       auth: (fetch) => fetch,
       fetch: async () => new Response(JSON.stringify({
-        errors: [{ message: sentinel, extensions: { code: "INTERNAL", debug: sentinel } }],
+        errors: [{ message: sentinel, extensions: { code: "INTERNAL", kind: "internal", debug: sentinel } }],
       }), { status: 502, headers: { "Content-Type": "application/json" } }),
     });
 
@@ -1246,37 +1249,43 @@ function resource({
 
 
 test("stale revision transport retains only a valid current revision for explicit overwrite", () => {
-  expect(publicGraphQLError({ message: "Stale", extensions: { code: "STALE_REVISION", current_revision: 0, secret: "private" } }))
-    .toEqual({ message: "Stale", extensions: { code: "STALE_REVISION", current_revision: 0 } });
-  expect(publicGraphQLError({ message: "Stale", extensions: { code: "STALE_REVISION", current_revision: "unsafe" } })?.extensions)
-    .toEqual({ code: "STALE_REVISION" });
+  expect(publicGraphQLError({ message: "Stale", extensions: { code: "STALE_REVISION", kind: "refusal", current_revision: 0, secret: "private" } }))
+    .toEqual({ message: "Stale", extensions: { code: "STALE_REVISION", kind: "refusal", current_revision: 0 } });
+  expect(publicGraphQLError({ message: "Stale", extensions: { code: "STALE_REVISION", kind: "refusal", current_revision: "unsafe" } })?.extensions)
+    .toEqual({ code: "STALE_REVISION", kind: "refusal" });
 });
 
 describe("retryableQueryError", () => {
-  const answer = (code: string) => ({ message: "The requested record was not found.", extensions: { code } });
+  const answer = (code: string, kind?: string) => ({
+    message: "The requested record was not found.", extensions: { code, kind },
+  });
 
-  test.each(["VALIDATION", "BAD_USER_INPUT", "PERMISSION_DENIED", "UNAUTHENTICATED", "STALE_REVISION"])(
+  test.each([
+    ["VALIDATION", "refusal"], ["BAD_USER_INPUT", "refusal"], ["STALE_REVISION", "refusal"],
+    ["PERMISSION_DENIED", "denial"], ["UNAUTHENTICATED", "denial"],
+  ])(
     "a %s answer is not retried, from graphql-request or urql",
-    (code) => {
-      expect(retryableQueryError({ response: { status: 200, errors: [answer(code)] } })).toBe(false);
-      expect(retryableQueryError({ graphQLErrors: [answer(code)] })).toBe(false);
+    (code, kind) => {
+      expect(retryableQueryError({ response: { status: 200, errors: [answer(code, kind)] } })).toBe(false);
+      expect(retryableQueryError({ graphQLErrors: [answer(code, kind)] })).toBe(false);
     },
   );
 
-  test("transport failures and masked server errors are retried", () => {
+  test("transport failures, masked server errors and errors without a public kind are retried", () => {
     expect(retryableQueryError(new TypeError("Failed to fetch"))).toBe(true);
     expect(retryableQueryError({ response: { status: 502, errors: [] } })).toBe(true);
     expect(retryableQueryError({ graphQLErrors: [answer("INTERNAL_SERVER_ERROR")] })).toBe(true);
-    expect(retryableQueryError({ response: { status: 200, errors: [answer("INTERNAL")] } })).toBe(true);
+    expect(retryableQueryError({ response: { status: 200, errors: [answer("INTERNAL", "internal")] } })).toBe(true);
+    expect(retryableQueryError({ graphQLErrors: [answer("VALIDATION")] })).toBe(true);
   });
 });
 
 describe("hasGraphQLAnswer", () => {
-  const internal = { message: "boom", extensions: { code: "INTERNAL" } };
+  const internal = { message: "boom", extensions: { code: "INTERNAL", kind: "internal" } };
 
   test("a response holding a GraphQL errors list is the server's answer, public or masked", () => {
     expect(hasGraphQLAnswer(boundedGraphQLTransportError({
-      response: { status: 200, errors: [{ message: "Not allowed.", extensions: { code: "PERMISSION_DENIED" } }] },
+      response: { status: 200, errors: [{ message: "Not allowed.", extensions: { code: "PERMISSION_DENIED", kind: "denial" } }] },
     }))).toBe(true);
     const masked = boundedGraphQLTransportError({ request: {}, response: { status: 200, errors: [internal] } });
     expect(masked.message).toBe("Request failed.");

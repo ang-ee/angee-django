@@ -121,7 +121,7 @@ def test_selectable_milestones_rejects_lists(monkeypatch, record_property):
         with CaptureQueriesContext(connection) as queries:
             result = execute_schema(schema, document, {"limit": size}, user=actor)
         assert result.errors
-        assert all(error.extensions == {"code": "BAD_USER_INPUT"} for error in result.errors)
+        assert all(error.extensions == {"code": "BAD_USER_INPUT", "kind": "refusal"} for error in result.errors)
         assert all("single-project reads such as projects_by_pk" in error.message for error in result.errors)
         counts.append(len(queries))
     assert counts[0] == counts[1]

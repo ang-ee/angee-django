@@ -171,7 +171,7 @@ def test_missing_unreadable_unknown_and_untyped_records_have_identical_in_band_d
         for record in records
     ]
     assert all(refusal == refusals[0] for refusal in refusals)
-    assert refusals[0]["extensions"] == {"code": "PERMISSION_DENIED"}
+    assert refusals[0]["extensions"] == {"code": "PERMISSION_DENIED", "kind": "denial"}
     with system_context(reason="test.storage.denial.inspect"):
         assert File.objects.count() == 0
 

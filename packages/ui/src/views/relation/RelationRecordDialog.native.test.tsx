@@ -294,11 +294,11 @@ test.each([
   ["a lost answer says it may have been sent and that sending again sends it once", () => new TypeError("Failed to fetch"),
     { message: "Save failed", description: "No answer came back, so it may have been sent. Sending again from this page sends it once." }],
   ["a spent key says an earlier attempt created a record", () => boundedGraphQLTransportError({ request: {}, response: { status: 200, errors: [{
-    message: "This idempotency key was already used for different content.", extensions: { code: "CREATION_KEY_CONFLICT" } }] } }),
+    message: "This idempotency key was already used for different content.", extensions: { code: "CREATION_KEY_CONFLICT", kind: "refusal" } }] } }),
   { message: "Created earlier",
     description: "An earlier attempt to create from this field already created a record; find it among the existing ones before creating again." }],
   ["any other failure keeps the data layer's notice", () => boundedGraphQLTransportError({ request: {}, response: { status: 200, errors: [{
-    message: "Name is taken.", extensions: { code: "VALIDATION", validationErrors: { name: ["Name is taken."] }, formErrors: [] } }] } }),
+    message: "Name is taken.", extensions: { code: "VALIDATION", kind: "refusal", validationErrors: { name: ["Name is taken."] }, formErrors: [] } }] } }),
   { message: expect.stringContaining("There was an error creating") }],
 ])("a keyed quick create tells its failure in its own words: %s", async (_name, failure, notice) => {
   const { create, notify, Wrapper } = harness([...resources, label]);

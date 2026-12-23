@@ -180,7 +180,12 @@ def test_connect_imap_channel_requires_seeded_vendor() -> None:
 
     assert result.errors
     assert result.errors[0].message == "IMAP integration is not configured."
-    assert result.errors[0].extensions == {"code": "BAD_USER_INPUT"}
+    assert result.errors[0].extensions == {
+        "code": "VALIDATION",
+        "kind": "refusal",
+        "validationErrors": {},
+        "formErrors": ["IMAP integration is not configured."],
+    }
     with system_context(reason="test.messaging.imap.vendor.verify"):
         assert not Vendor.objects.filter(slug="imap").exists()
 
@@ -238,7 +243,7 @@ def test_update_imap_channel_credential_refuses_blank_material(imap_server: Imap
 
     assert result.errors
     assert result.errors[0].extensions == {
-        "code": "VALIDATION",
+        "code": "VALIDATION", "kind": "refusal",
         "validationErrors": {"password": ["This field is required."]},
         "formErrors": [],
     }
@@ -265,7 +270,7 @@ def test_update_imap_channel_credential_refuses_a_detached_credential(imap_serve
 
     assert result.errors
     assert result.errors[0].extensions == {
-        "code": "VALIDATION",
+        "code": "VALIDATION", "kind": "refusal",
         "validationErrors": {},
         "formErrors": ["This channel has no credential; connect it again."],
     }
@@ -325,7 +330,7 @@ def test_imap_resolvers_preserve_safe_transport_errors(imap_server: ImapServer, 
     assert result.errors[0].message == (
         "IMAP login failed for 'ada@example.com' at 10.0.0.4. Check the account credentials."
     )
-    assert result.errors[0].extensions == {"code": "BAD_USER_INPUT"}
+    assert result.errors[0].extensions["code"] == "VALIDATION"
 
 
 def _paused_sample_channel(imap_server: ImapServer) -> tuple[Any, dict[str, Any]]:
@@ -542,7 +547,7 @@ def test_connect_imap_channel_refuses_a_host_that_does_not_resolve_and_keeps_not
 
     assert result.errors
     assert result.errors[0].message == "IMAP host 'imap.google.com' could not be resolved."
-    assert result.errors[0].extensions == {"code": "BAD_USER_INPUT"}
+    assert result.errors[0].extensions["code"] == "VALIDATION"
     assert imap_server.logins == []
     with system_context(reason="test.messaging.imap.absent_host.verify"):
         assert not Channel.objects.exists()

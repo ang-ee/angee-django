@@ -211,7 +211,7 @@ test("a save the lines fail on the server selects the lines pane", async () => {
     throw { graphQLErrors: [{
       message: "Validation failed.",
       extensions: {
-        code: "VALIDATION",
+        code: "VALIDATION", kind: "refusal",
         validationErrors: { "lines.1.label": ["This field is required."] },
         formErrors: [],
       },
@@ -450,7 +450,7 @@ test("maps a line save validation error to its rendered row", async () => {
     throw { graphQLErrors: [{
       message: "Validation failed.",
       extensions: {
-        code: "VALIDATION",
+        code: "VALIDATION", kind: "refusal",
         validationErrors: { "lines.1.label": ["This field is required."] },
         formErrors: [],
       },
@@ -1547,7 +1547,7 @@ const description = (control: HTMLElement) => control.getAttribute("aria-describ
 const cellOf = (control: HTMLElement) => control.closest("td")!;
 /** A write the server refuses, each path with its reasons. */
 const refusing = (validationErrors: Record<string, string[]>) => async (): Promise<never> => {
-  throw { graphQLErrors: [{ message: "Validation failed.", extensions: { code: "VALIDATION", validationErrors, formErrors: [] } }] };
+  throw { graphQLErrors: [{ message: "Validation failed.", extensions: { code: "VALIDATION", kind: "refusal", validationErrors, formErrors: [] } }] };
 };
 
 test("an invalid JSON draft in a line's cell, after Save: the cell is marked invalid, says the check's reason where a line's reasons show, and takes focus", async () => {

@@ -103,7 +103,7 @@ def test_hasura_proposal_delete_waits_for_round_without_blocking_concurrent_subm
 
     assert result.errors is not None and len(result.errors) == 1
     assert result.errors[0].message == "Only an untouched draft proposal can be deleted."
-    assert result.errors[0].extensions == {"code": "BAD_USER_INPUT"}
+    assert result.errors[0].extensions == {"code": "BAD_USER_INPUT", "kind": "refusal"}
     assert result.data == {"delete_proposals_by_pk": None}
     retained = Proposal._base_manager.get(pk=proposal.pk)
     assert retained.state == "submitted"

@@ -28,6 +28,7 @@ from typing import Any, ClassVar
 from django.apps import apps
 from django.core.exceptions import ValidationError
 
+from angee.base.exceptions import DomainError
 from angee.base.fields.text import strip_null_bytes
 from angee.base.json import canonical_json_sha256
 from angee.integrate.errors import IntegrationError
@@ -44,8 +45,10 @@ INLINE_MEDIA_PREFIXES = ("image/", "video/", "audio/")
 logger = logging.getLogger(__name__)
 
 
-class PairingActionError(ValueError):
-    """A safe, actionable live-channel pairing precondition failure."""
+class PairingActionError(DomainError):
+    """A live-channel pairing precondition failure; its message tells the user what to do."""
+
+    code = "PAIRING_REFUSED"
 
 
 class OutboundEmailNotConfigured(ValidationError):

@@ -1673,7 +1673,7 @@ def test_a_failure_in_the_keyed_test_send_mutation_leaves_no_traceback_in_any_lo
         result = execute_schema(_schema(), _KEYED_SEND_TEST, {"id": public_id_of(template), "key": "reported-1"},
                                 user=admin)
     (error,) = result.errors
-    assert error.extensions == {"code": "INTERNAL"} and "SECRET-marker" not in error.message
+    assert error.extensions == {"code": "INTERNAL", "kind": "internal"} and "SECRET-marker" not in error.message
     assert any("Unexpected GraphQL resolver error (RuntimeError)" in record.getMessage() for record in caplog.records)
     assert [record for record in caplog.records if record.exc_info] == []
     assert all("SECRET-marker" not in record.getMessage() for record in caplog.records)

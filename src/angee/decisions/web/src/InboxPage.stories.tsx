@@ -51,7 +51,7 @@ export function DecisionStory({ appearance, multiple = false, closed = false, in
       decide: (args) => {
         if (conflicting) { current = { ...current, revision: (current.revision ?? 0) + 1 }; conflicting = false; }
         if (args.revision !== current.revision) {
-          throw new GraphQLError("The decision has changed.", { path: ["decide"], extensions: { code: "STALE_REVISION" } });
+          throw new GraphQLError("The decision has changed.", { path: ["decide"], extensions: { code: "STALE_REVISION", kind: "refusal" } });
         }
         if (rejectAttempt) {
           rejectAttempt = false;

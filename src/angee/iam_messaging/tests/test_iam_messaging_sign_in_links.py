@@ -1732,7 +1732,7 @@ def test_an_unexpected_failure_through_a_mutation_is_logged_with_no_traceback_an
             with _failing(_link_insert):
                 answered = execute_schema(_schema("console"), ISSUE, {"id": target.public_id}, user=iam_admin)
     assert [(error.message, error.extensions) for error in answered.errors or ()] == [
-        ("An unexpected error occurred.", {"code": "INTERNAL"}),
+        ("An unexpected error occurred.", {"code": "INTERNAL", "kind": "internal"}),
     ]
     assert f"Unexpected GraphQL resolver error (DatabaseError) at path ['{mutation}']" in caplog.text
     assert [record.name for record in caplog.records if record.levelno >= logging.ERROR] == ["angee.graphql.schema"]

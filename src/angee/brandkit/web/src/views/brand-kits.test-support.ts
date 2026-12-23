@@ -197,7 +197,7 @@ const DEFAULT_UNTICK_REFUSAL = "This is the default kit: make another kit the de
 function validationRefusal(field: string, message: string): GraphQLError {
   return new GraphQLError(message, {
     path: ["update_brand_kits_by_pk"],
-    extensions: { code: "VALIDATION", validationErrors: { [field]: [message] }, formErrors: [] },
+    extensions: { code: "VALIDATION", kind: "refusal", validationErrors: { [field]: [message] }, formErrors: [] },
   });
 }
 

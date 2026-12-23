@@ -43,7 +43,11 @@ logger = logging.getLogger(__name__)
 
 class AngeeSchema(strawberry.Schema):
     def process_errors(self, errors: list[GraphQLError], execution_context: ExecutionContext | None = None) -> None:
-        """Give each refusal the code clients match on; hide and log every other error.
+        """Give each refusal its code and kind; hide and log every other error.
+
+        ``kind`` tells clients how to treat an answer without knowing its code: ``refusal``
+        (show it, the write was refused), ``denial`` (show it, the user may not), or
+        ``internal`` (a bug, nothing to show).
 
         Strawberry calls this for every phase before the response is built. It replaces
         Strawberry's own logging, which prints the request text and so any secret written
@@ -64,7 +68,7 @@ class AngeeSchema(strawberry.Schema):
                     "".join(traceback.format_tb(original.__traceback__)),
                 )
                 error.message = "An unexpected error occurred."
-                error.extensions = {"code": "INTERNAL"}
+                error.extensions = {"code": "INTERNAL", "kind": "internal"}
                 # Exception values can hold secrets; only the class, path and frames are logged.
                 error.original_error = None
             else:
@@ -74,25 +78,25 @@ class AngeeSchema(strawberry.Schema):
         """The message and extensions a client sees for an expected refusal, or ``None`` for a bug."""
 
         if isinstance(error, NoActorError):
-            return "Authentication required.", {"code": "UNAUTHENTICATED"}
+            return "Authentication required.", {"code": "UNAUTHENTICATED", "kind": "denial"}
         if isinstance(error, PermissionDenied):
-            return "Permission denied.", {"code": "PERMISSION_DENIED"}
+            return "Permission denied.", {"code": "PERMISSION_DENIED", "kind": "denial"}
         if isinstance(error, DomainError):
-            extensions: dict[str, Any] = {"code": error.code}
+            extensions: dict[str, Any] = {"code": error.code, "kind": error.kind}
             if isinstance(error, StaleRevisionError):
                 extensions["current_revision"] = error.current
             return error.message or error.code, extensions
         if isinstance(error, TransitionNotAllowed | ObjectDoesNotExist):
-            return "The requested operation was refused.", {"code": "BAD_USER_INPUT"}
+            return "The requested operation was refused.", {"code": "BAD_USER_INPUT", "kind": "refusal"}
         if isinstance(error, BadRequest):
-            return str(error), {"code": "BAD_USER_INPUT"}
+            return str(error), {"code": "BAD_USER_INPUT", "kind": "refusal"}
         # Only an explicit ``raise ... from``: an error raised while handling one is a bug, not a refusal.
         cause: BaseException | None = error
         while cause is not None and not isinstance(cause, ValidationError):
             cause = cause.__cause__
         if cause is None:
             return None
-        return " ".join(cause.messages), {"code": "VALIDATION", **_validation_messages(cause)}
+        return " ".join(cause.messages), {"code": "VALIDATION", "kind": "refusal", **_validation_messages(cause)}
 
 
 def _validation_messages(error: ValidationError) -> dict[str, Any]:

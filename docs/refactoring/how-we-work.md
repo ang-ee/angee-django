@@ -89,4 +89,6 @@ Typo safety (tested): Meta names, zed rules and tuple relation names fail loudly
 | State refuses, no Django type fits | `DomainError` subclass | its code |
 | A bug | anything else | `INTERNAL`, logged |
 
+Every answer also carries `kind`: `denial` (sign-in, permission), `internal` (a bug), or `refusal` (the rest). The frontend shows `refusal` and `denial` messages, so a new `DomainError` needs no frontend change. In-band envelopes (`ActionResult` and similar) carry only the code; the frontend names their denial codes in `write-outcome.ts`. Set `kind = "denial"` on a `DomainError` that refuses who may act. An answer built outside `process_errors` (a Strawberry permission's `error_extensions`, a middleware response) sets `kind` itself.
+
 Subclass only when a caller catches it by name. Messages users see are plain sentences; limits come from settings.

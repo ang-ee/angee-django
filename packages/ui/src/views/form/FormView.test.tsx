@@ -3612,7 +3612,7 @@ describe("FormView", () => {
 
   test("a server refusal of a redacted field the form wrote and sent shows in the banner by its name, called highlighted nowhere", async () => {
     sdkMocks.mutate.mockRejectedValue({ graphQLErrors: [{
-      message: "Validation failed.", extensions: { code: "VALIDATION", validationErrors: { secret: ["Secret is refused."] }, formErrors: [] },
+      message: "Validation failed.", extensions: { code: "VALIDATION", kind: "refusal", validationErrors: { secret: ["Secret is refused."] }, formErrors: [] },
     }] });
     renderRedactedPreset();
     await saveKind();
@@ -4327,7 +4327,7 @@ describe("FormView", () => {
   // A server refusal of `code` alone, or with a form-level error.
   const refuse = (formErrors: string[]) => sdkMocks.mutate.mockRejectedValue({ graphQLErrors: [{
     message: "Validation failed.",
-    extensions: { code: "VALIDATION", validationErrors: { code: ["Code is taken."] }, formErrors },
+    extensions: { code: "VALIDATION", kind: "refusal", validationErrors: { code: ["Code is taken."] }, formErrors },
   }] });
   const banner = () => screen.queryAllByRole("alert").map((node) => node.textContent ?? "").join(" ");
 
@@ -4351,7 +4351,7 @@ describe("FormView", () => {
   test("a save the server refuses for shown fields moves focus to the first of them in the form's order, not the answer's", async () => {
     sdkMocks.mutate.mockRejectedValue({ graphQLErrors: [{
       message: "Validation failed.",
-      extensions: { code: "VALIDATION", validationErrors: { code: ["Code is taken."], label: ["Label is taken."] }, formErrors: [] },
+      extensions: { code: "VALIDATION", kind: "refusal", validationErrors: { code: ["Code is taken."], label: ["Label is taken."] }, formErrors: [] },
     }] });
     renderWithProviders(<FormView resource="notes.Note" fields={[labelField, { name: "code", label: "Code" }]} />);
     const label = await screen.findByLabelText("Label");
@@ -4366,7 +4366,7 @@ describe("FormView", () => {
   test("a save the server refuses for a shown field and for a form-level reason moves focus to its banner, which also names the field", async () => {
     sdkMocks.mutate.mockRejectedValue({ graphQLErrors: [{
       message: "Validation failed.",
-      extensions: { code: "VALIDATION", validationErrors: { code: ["Code is taken."] }, formErrors: ["Note is misconfigured."] },
+      extensions: { code: "VALIDATION", kind: "refusal", validationErrors: { code: ["Code is taken."] }, formErrors: ["Note is misconfigured."] },
     }] });
     renderWithProviders(<FormView resource="notes.Note" fields={[labelField, { name: "code", label: "Code" }]} />);
     fireEvent.change(await screen.findByLabelText("Label"), { target: { value: "Second" } });
@@ -6354,7 +6354,7 @@ describe("FormView", () => {
         {
           message: "Validation failed.",
           extensions: {
-            code: "VALIDATION",
+            code: "VALIDATION", kind: "refusal",
             validationErrors: {
               reminderAt: ["This field cannot be blank."],
             },
@@ -6438,7 +6438,7 @@ describe("FormView", () => {
         {
           message: "Validation failed.",
           extensions: {
-            code: "VALIDATION",
+            code: "VALIDATION", kind: "refusal",
             validationErrors: {
               title: ["This field cannot be blank."],
               environment: ["This field cannot be blank."],

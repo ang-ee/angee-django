@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Any
 
 from django.apps import apps
+from django.core.exceptions import ValidationError
 from django.db import connection, transaction
 from rebac import system_context
 
@@ -25,10 +26,6 @@ from angee.messaging_integrate_imap.backend import ImapChannelBackend
 Channel = apps.get_model("messaging", "Channel")
 Credential = apps.get_model("integrate", "Credential")
 Vendor = apps.get_model("integrate", "Vendor")
-
-
-class ImapConnectError(ValueError):
-    """A safe, actionable IMAP connection input failure."""
 
 
 def connect_imap_channel(
@@ -59,7 +56,7 @@ def connect_imap_channel(
         raise RuntimeError("Connecting an IMAP mailbox runs outside any transaction: its connection test is remote.")
     clean_host = str(host).strip()
     if not clean_host:
-        raise ImapConnectError("An IMAP host is required.")
+        raise ValidationError({"host": "An IMAP host is required."})
     display_name = str(name).strip() or clean_host
     config = _connection_config(
         host=clean_host,

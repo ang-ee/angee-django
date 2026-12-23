@@ -21,7 +21,7 @@ describe("errorMessage", () => {
 
   test("keeps structured GraphQL domain messages", () => {
     const error = Object.assign(new Error("serialized request"), {
-      graphQLErrors: [{ message: "Repository already exists.", extensions: { code: "VALIDATION" } }],
+      graphQLErrors: [{ message: "Repository already exists.", extensions: { code: "VALIDATION", kind: "refusal" } }],
     });
     expect(errorMessage(error, "fallback")).toBe("Repository already exists.");
   });

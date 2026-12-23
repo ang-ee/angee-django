@@ -5,8 +5,11 @@ import { boundedGraphQLTransportError } from "./provider";
 import { ServerUnavailableError } from "./server-connection";
 import { failedWriteOutcome, type FailedWriteOutcome } from "./write-outcome";
 
+const KINDS: Record<string, string> = {
+  INTERNAL: "internal", PERMISSION_DENIED: "denial", UNAUTHENTICATED: "denial", VIEW_AS_READ_ONLY: "denial",
+};
 const answered = (...codes: string[]) => boundedGraphQLTransportError({ request: {}, response: { status: 200,
-  errors: codes.map((code) => ({ message: `Refused: ${code}.`, extensions: { code } })) } });
+  errors: codes.map((code) => ({ message: `Refused: ${code}.`, extensions: { code, kind: KINDS[code] ?? "refusal" } })) } });
 
 describe("failedWriteOutcome", () => {
   test.each<[string, unknown, FailedWriteOutcome]>([

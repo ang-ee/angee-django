@@ -42,7 +42,6 @@ export {
   createAngeeHasuraDataProvider,
   createAngeeHasuraDataProviders,
   createAngeeHasuraLiveProvider,
-  isPublicGraphQLErrorCode,
   publicGraphQLError,
   publicGraphQLErrorsFromUnknown,
   resolveGraphQLWebSocketEndpoint,

@@ -44,9 +44,8 @@ def test_actor_admission_isolated_and_bounded(analysis: list[str]) -> None:
     with actor_context(actor):
         for _ in range(10):
             assert analyser.analyse_for_actor("https://example.com") == _FACTS
-        with pytest.raises(analyser.AppearanceAnalysisError) as refused:
+        with pytest.raises(analyser.AnalysisRateLimited):
             analyser.analyse_for_actor("https://example.com")
-    assert refused.value.code == "RATE_LIMITED"
     with actor_context(SubjectRef.of("test/actor", "two")):
         analyser.analyse_for_actor("https://example.com")
     assert len(analysis) == 11
@@ -55,7 +54,7 @@ def test_actor_admission_isolated_and_bounded(analysis: list[str]) -> None:
 
 
 @pytest.mark.parametrize("failure", [ValueError("expired"), OSError("cache unavailable")])
-def test_analysis_cache_failure_keeps_graphql_error_contract(
+def test_analysis_cache_failure_is_an_internal_error(
     analysis: list[str], monkeypatch: pytest.MonkeyPatch, failure: Exception,
 ) -> None:
     """Admission infrastructure failures never dispatch outbound work."""
@@ -64,11 +63,13 @@ def test_analysis_cache_failure_keeps_graphql_error_contract(
         raise failure
 
     monkeypatch.setattr(analyser, "increment_window", fail)
-    schema = strawberry.Schema(query=AppearanceIntegrateQuery)
-    with actor_context(SubjectRef.of("test/actor", "one")):
-        result = schema.execute_sync('{ analyseAppearance(url: "https://example.com") { title } }')
+    result = execute_schema(
+        addon_schema(appearance_schema.schemas, "console"),
+        '{ analyse_appearance(url: "https://example.com") { title } }',
+        actor=SubjectRef.of("test/actor", "one"),
+    )
     assert result.errors is not None
-    assert result.errors[0].extensions == {"code": "SERVICE_UNAVAILABLE"}
+    assert result.errors[0].extensions == {"code": "INTERNAL", "kind": "internal"}
     assert analysis == []
 
 
@@ -106,7 +107,7 @@ def test_anonymous_caller_is_refused_before_the_rate_window_and_outbound_work(
 
     assert served.errors is not None
     assert [(error.message, error.extensions) for error in served.errors] == [
-        ("Authentication required.", {"code": "UNAUTHENTICATED"}),
+        ("Authentication required.", {"code": "UNAUTHENTICATED", "kind": "denial"}),
     ]
     assert (windows, analysis) == ([], [])
 

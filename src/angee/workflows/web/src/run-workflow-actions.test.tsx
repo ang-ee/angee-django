@@ -115,7 +115,7 @@ test("a refused input stays in the dialog and retries with the same request key"
 });
 
 test("a request key spent on an earlier start with other input says so, and the next attempt is a new request", async () => {
-  mocks.start.mockRejectedValueOnce({ response: { errors: [{ message: "CREATION_KEY_CONFLICT", extensions: { code: "CREATION_KEY_CONFLICT" } }] } });
+  mocks.start.mockRejectedValueOnce({ response: { errors: [{ message: "CREATION_KEY_CONFLICT", extensions: { code: "CREATION_KEY_CONFLICT", kind: "refusal" } }] } });
   mount(); await openWorkflows();
   fireEvent.click(await screen.findByRole("menuitem", { name: "Review" }));
   const dialog = await screen.findByRole("dialog", { name: "Review" });
