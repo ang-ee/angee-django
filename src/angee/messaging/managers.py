@@ -1792,6 +1792,18 @@ class ThreadFollowerManager[ThreadFollowerT: ThreadFollower](_ThreadFollowerMana
             ThreadFollowerQuerySet.user_q(user), thread_id__in=members,
         ).alias(_thread_preference=preference).order_by("_thread_preference", tie)
 
+    def followed_threads(self, user: Any) -> models.QuerySet[Any]:
+        """The ``pk`` of every thread in the redirect group of a thread ``user`` follows, uncorrelated.
+
+        A message has a :meth:`for_message_expression` follow exactly when its
+        thread is in this set; it is read once per statement.
+        """
+
+        thread_model = self.model.thread.field.related_model
+        follows = self.model._base_manager.filter(ThreadFollowerQuerySet.user_q(user)).values("thread_id")
+        followed = thread_model._base_manager.filter(pk__in=follows).survivor_ids()
+        return thread_model._base_manager.redirect_groups(followed).order_by().values("pk")
+
     def get_party_id(self, *, party: Any = None, user: Any = None, user_id: Any = None, create: bool = False) -> Any:
         """Resolve a follower identity; only a subscribing write creates a person."""
 
@@ -2808,6 +2820,9 @@ class MessageQuerySet[MessageT: Message](
         This SQL projection keeps record lists at a fixed query count. The
         caller authorizes the message population; follows are structural read
         state, and the preference and chronological owners supply their rules.
+        Whether a message is followed is one uncorrelated thread set
+        (``ThreadFollowerManager.followed_threads``); only a followed message
+        reads its effective follow.
         """
 
         follower_model = apps.get_model("messaging", "ThreadFollower")
@@ -2821,7 +2836,7 @@ class MessageQuerySet[MessageT: Message](
                 _read_at=self.chronological_time("last_read_message__"),
             ).values("_read_at")[:1]),
         ).filter(
-            models.Exists(follows),
+            models.Q(thread_id__in=follower_model.objects.followed_threads(user)),
             NotificationPreference.subscribed_row_q(
                 notification_policy="_follow_policy", subtype_keys="_follow_subtypes",
             ),
