@@ -245,11 +245,22 @@ class MergeableQuerySet(CanonicalQuerySet[_ModelT]):
         survivor from (an actor's read, a channel filter) still reads the copy it
         does reach, so a merged record never disappears from a reader who could
         see only it.
+
+        The survivor probe stays out of each row's filter: the excluded
+        redirects are one uncorrelated set, in which each redirect probes its
+        survivor in this scope by key, once per statement. A probe correlated
+        to every row is costed into every row by PostgreSQL, although only
+        redirects run it, and a whole-table read can then plan as a cross join;
+        a ``NOT EXISTS`` anti-join is estimated to match one redirect and does
+        the same. The set costs one probe per redirect of the model, also for a
+        point read, and stays hashed while its ids fit ``work_mem *
+        hash_mem_multiplier`` (about 260,000 at the defaults).
         """
 
         rows = super().canonical()
         survivors = self.filter(pk=models.OuterRef("merged_into_id")).order_by().values("pk")
-        return rows.filter(models.Q(merged_into__isnull=True) | ~models.Exists(survivors))
+        shadowed = self.model._base_manager.filter(merged_into__isnull=False).filter(models.Exists(survivors))
+        return rows.exclude(pk__in=shadowed.order_by().values("pk"))
 
     @staticmethod
     def survivor_id(through: str = "", *, ref: Callable[[str], Any] = models.F) -> Coalesce:
