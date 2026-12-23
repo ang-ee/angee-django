@@ -120,6 +120,7 @@
     "src/angee/graphql/data/metadata.py rebac.resources.model_resource_type",
     "src/angee/graphql/events.py rebac.resources.model_resource_id",
     "src/angee/graphql/events.py rebac.resources.model_resource_type",
+    "src/angee/graphql/field_types.py rebac.display.fields",
     "src/angee/graphql/field_types.py rebac.display.is_display_row",
     "src/angee/graphql/field_types.py rebac.field_visibility.redacted_fields",
     "src/angee/graphql/merge.py rebac.resources.model_for_resource_type",

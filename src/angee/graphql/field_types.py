@@ -189,4 +189,6 @@ def _shows_display_field(row: models.Model, field: StrawberryField) -> bool:
     name = field.django_name or field.python_name
     if name not in display_fields(type(row)) or name in redacted_fields(row):
         return False
-    return type(row)._meta.get_field(name).attname in row.__dict__
+    # REBAC admits only a model's own concrete columns as display fields.
+    column = type(row)._meta.get_field(name)
+    return isinstance(column, models.Field) and column.attname in row.__dict__
