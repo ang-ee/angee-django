@@ -22,6 +22,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured
 from django.db import models
 from rebac import ObjectRef, RebacMixin, to_object_ref
+from rebac.display import fields as display_fields
 from rebac.field_backing import canonical_model
 from rebac.field_visibility import mark_denied_fields
 from rebac.resources import model_resource_type
@@ -70,19 +71,45 @@ def render_reference(
     return f"{model_label} {record_id}"
 
 
+def display_columns(model: type[models.Model]) -> tuple[models.Field[Any, Any], ...]:
+    """The columns a reader of a row referring to ``model`` sees of a target they may not read.
+
+    The model's own non-key, non-relation columns its ``Meta.rebac_display_fields`` declares,
+    less any a field gate guards, as REBAC's ``display.fields`` decides under the current
+    policy. A related row is never shown through a reference. A model declaring only its
+    key shows nothing and reads no policy.
+    """
+
+    declared = set(getattr(model._meta, "rebac_display_fields", ()) or ())
+    columns = [
+        field for field in model._meta.concrete_fields
+        if field.name in declared and not field.primary_key and not field.is_relation
+    ]
+    if not columns:
+        return ()
+    shown = display_fields(model)
+    return tuple(field for field in columns if field.name in shown)
+
+
 def redacted_reference(
     model: type[models.Model], pk: Any, *, actor: Any = None, using: str | None = None,
 ) -> models.Model:
-    """An identity-only projection for a typed relation, with the native redaction ledger.
+    """A typed relation's target its reader may not read: its identity and declared display columns.
 
-    Construct from identity alone: no secret column is fetched, defaulted or
-    left deferred for a later resolver to load. Ordinary target detail fields
-    remain null; its Node identity and display label can still be rendered.
+    The display columns (:func:`display_columns`) are read by key, as REBAC delivers a
+    display row it joins; no other column is fetched, defaulted or left deferred for a
+    later resolver to load, and a model declaring only its key reads nothing. Other
+    detail fields remain null and redacted; its Node identity and display label can
+    still be rendered.
     """
 
+    shown = display_columns(model)
     values = {field.attname: pk if field.primary_key else None for field in model._meta.concrete_fields}
+    if shown:
+        loaded = model._base_manager.db_manager(using).filter(pk=pk).values(*(field.attname for field in shown)).first()
+        values.update(loaded or {})
     row = model(**values)
-    hidden = {field.name for field in model._meta.concrete_fields if not field.primary_key}
+    hidden = {field.name for field in model._meta.concrete_fields if not field.primary_key and field not in shown}
     mark_denied_fields(row, hidden, mode="redact")
     row._state.adding = False
     row._state.db = using

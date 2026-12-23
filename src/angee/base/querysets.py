@@ -448,21 +448,24 @@ class AngeeQuerySet(
         as it does for a model without a parent.
         """
 
-        if (
-            issubclass(self.model, ParentAccessMixin)
-            and self.model.uses_parent_permission(self._parent_permission)
-            and not self.effective_actor(strict=True)[1]
-        ):
+        if self._reads_through_parent():
             return self.through_parent(permission=self._parent_permission)
         return super().scoped()
 
+    def _reads_through_parent(self) -> bool:
+        """Whether this read is admitted through its parent: a parent permission of a parent-access model.
+
+        An admitted system scope needs no parent filter, so it keeps REBAC's own reads.
+        """
+        return (
+            issubclass(self.model, ParentAccessMixin)
+            and self.model.uses_parent_permission(self._parent_permission)
+            and not self.effective_actor(strict=True)[1]
+        )
+
     def _parent_evaluation(self) -> Self:
         """Adapt Django evaluation to the parent owner through public REBAC scopes."""
-        if (
-            issubclass(self.model, ParentAccessMixin)
-            and not self.effective_actor(strict=True)[1]
-            and self.model.uses_parent_permission(self._parent_permission)
-        ):
+        if self._reads_through_parent():
             return self.through_parent(permission=self._parent_permission)
         return self
 
@@ -473,11 +476,7 @@ class AngeeQuerySet(
         # reader; never replace the caller's query with an elevated query. The
         # native operation scope includes parent compilation and field delivery;
         # an ambient evaluator remains owned by its caller's unit of work.
-        if (
-            not issubclass(self.model, ParentAccessMixin)
-            or self.effective_actor(strict=True)[1]
-            or not self.model.uses_parent_permission(self._parent_permission)
-        ):
+        if not self._reads_through_parent():
             return super()._fetch_all()
         actor = self.effective_actor(strict=True)[0]
         if self._result_cache is None or self._parent_result_actor != actor:

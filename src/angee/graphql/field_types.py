@@ -32,7 +32,6 @@ from typing import Any
 
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
 from django.db import models
-from rebac.display import fields as display_fields
 from rebac.display import is_display_row
 from rebac.field_visibility import redacted_fields
 from strawberry import Info
@@ -156,12 +155,13 @@ def read_implementation_key(field: StrawberryField) -> None:
 class ReferenceDisplayRead(SchemaExtension):
     """Do not execute detail resolvers against a reference the reader cannot read.
 
-    Native display rows and explicit reference projections share this boundary,
-    including computed fields that have no model column. A reference answers its
-    identity, label and redaction ledger, and the columns its model declares as
-    display fields (``Meta.rebac_display_fields``) that the row holds unredacted,
-    through their native resolver; every other field reads null. Readable rows
-    continue through their native resolver without changing its value or query plan.
+    Native display rows and explicit reference projections (``redacted_reference``)
+    share this boundary, including computed fields that have no model column. A
+    reference answers its identity, label and redaction ledger, and its display
+    columns (``display_columns``), the non-relation columns the row holds unredacted,
+    through the column's own strawberry-django resolver; every other field reads null.
+    Readable rows continue through their native resolver without changing its value
+    or query plan.
     """
 
     def resolve(self, _next: Callable, root: Any, info: Any, *args: Any, **kwargs: Any) -> Any:
@@ -181,14 +181,20 @@ def _shows_display_field(row: models.Model, field: StrawberryField) -> bool:
     """Whether ``field`` projects a display column of ``row``'s model that ``row`` holds unredacted.
 
     Only the column itself is read: a resolver of its own could reach hidden
-    fields, and a deferred column would be loaded for a reader who may not read it.
+    fields, a relation would load another row, and a deferred column would be
+    loaded for a reader who may not read it.
     """
 
     if not isinstance(field, StrawberryDjangoField) or field.base_resolver is not None:
         return False
     name = field.django_name or field.python_name
-    if name not in display_fields(type(row)) or name in redacted_fields(row):
+    try:
+        column = type(row)._meta.get_field(name)
+    except FieldDoesNotExist:
         return False
-    # REBAC admits only a model's own concrete columns as display fields.
-    column = type(row)._meta.get_field(name)
-    return isinstance(column, models.Field) and column.attname in row.__dict__
+    # Both display rows, REBAC's and ``redacted_reference``, redact every column but their
+    # display columns (``display_columns``), so the row's ledger holds the decision.
+    return (
+        isinstance(column, models.Field) and column.concrete and not column.is_relation
+        and name not in redacted_fields(row) and column.attname in row.__dict__
+    )

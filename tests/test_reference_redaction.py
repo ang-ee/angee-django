@@ -1,4 +1,4 @@
-"""Unreadable references never load a hidden label or follow its other edges; they show only declared display fields."""
+"""Unreadable references never load a hidden label or follow other edges; they show declared display columns."""
 
 import pytest
 import strawberry
@@ -6,7 +6,7 @@ import strawberry_django
 from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from rebac import actor_context, display, system_context
+from rebac import actor_context, system_context
 from rebac.display import is_display_row
 from strawberry import auto
 from strawberry.schema.config import StrawberryConfig
@@ -115,16 +115,18 @@ class DisplayFieldNode(AngeeNode):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("declared", [("name",), ("id",)])
-def test_graphql_display_rows_answer_only_their_declared_display_fields(settings, declared):
-    # A row REBAC loads beside a readable one shows the columns its model declares; a declaration of its
-    # key alone stays identity-only. Undeclared columns and computed fields read null, and an explicit
-    # identity-only reference, whose columns are all redacted, hides even a declared one.
+@pytest.mark.parametrize("declared", [("name",), ("id",), ("name", "parent")])
+def test_graphql_references_answer_only_their_declared_display_columns(settings, monkeypatch, declared):
+    # Every reference path shows the non-relation columns the model declares: a row REBAC joins beside a
+    # readable one, and the identity reference actor_scoped_to_one builds. A declaration of the key alone
+    # stays identity-only; undeclared columns, a declared relation and computed fields read null.
     settings.REBAC_DISPLAY_FIELDS = "fallback"
     reader = get_user_model().objects.create_user(username="display-field-reader")
     owner = get_user_model().objects.create_user(username="display-field-owner")
     with system_context(reason="test.reference.display_fields"):
-        hidden = ProposalTarget.objects.create(name="Shown name", locked_value="hidden", owner=owner)
+        grandparent = ProposalTarget.objects.create(name="Hidden grandparent", owner=owner)
+        hidden = ProposalTarget.objects.create(name="Shown name", locked_value="hidden", owner=owner,
+                                               parent=grandparent)
         source = ProposalTarget.objects.create(name="Readable", owner=reader, parent=hidden)
 
     @strawberry.type
@@ -138,15 +140,19 @@ def test_graphql_display_rows_answer_only_their_declared_display_fields(settings
             return ProposalTarget.objects.get(pk=source.pk)
 
     schema = AngeeSchema(query=Query, config=StrawberryConfig(auto_camel_case=False))
-    display.declare(ProposalTarget, *declared)
-    try:
-        with actor_context(reader):
-            result = schema.execute_sync("""{
-                joined { name parent { id display_name name locked_value computed } }
-                unjoined { reference { id name redacted_fields } }
-            }""")
-    finally:
-        display.declare(ProposalTarget)
+    shown = "Shown name" if "name" in declared else None
+    monkeypatch.setattr(ProposalTarget._meta, "rebac_display_fields", declared, raising=False)
+    with actor_context(reader):
+        result = schema.execute_sync("""{
+            joined { name parent { id display_name name locked_value computed parent { id } } }
+            unjoined { reference { id name locked_value redacted_fields } }
+        }""")
+        # Answering a joined display column reads nothing more than its identity does.
+        counts = []
+        for document in ("{ joined { parent { id } } }", "{ joined { parent { id name } } }"):
+            with CaptureQueriesContext(connection) as queries:
+                assert schema.execute_sync(document).errors is None
+            counts.append(len(queries))
     assert not hidden.with_actor(reader).has_access("read")
     assert result.errors is None
     assert result.data["joined"] == {
@@ -154,10 +160,15 @@ def test_graphql_display_rows_answer_only_their_declared_display_fields(settings
         "parent": {
             "id": hidden.sqid,
             "display_name": f"scopedemo.ProposalTarget {hidden.sqid}",
-            "name": "Shown name" if "name" in declared else None,
+            "name": shown,
             "locked_value": None,
             "computed": None,
+            "parent": None,
         },
     }
     reference = result.data["unjoined"]["reference"]
-    assert (reference["id"], reference["name"], "name" in reference["redacted_fields"]) == (hidden.sqid, None, True)
+    assert (reference["id"], reference["name"], reference["locked_value"]) == (hidden.sqid, shown, None)
+    assert ("name" in reference["redacted_fields"], "locked_value" in reference["redacted_fields"]) == (
+        shown is None, True,
+    )
+    assert counts[0] == counts[1]

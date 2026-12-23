@@ -1210,7 +1210,9 @@ data through REBAC, never a queryset bypass.
   a reason to reload it unscoped. See messaging's
   [`PartManager._parts_for_message`](../../src/angee/messaging/managers.py).
   Keep `select_related` for unguarded rows or selections already restricted to
-  readable targets; never elevate a reader's relation lookup to make it succeed.
+  readable targets, or a target whose model declares display fields, which REBAC
+  delivers as a display row instead of refusing the read; never elevate a
+  reader's relation lookup to make it succeed.
 - The relationship store has two storage modes: composed projects and bare
   `tests/settings.py` both use the FK-backed `registry` mode contributed by
   `angee` autoconfig. Since
@@ -1617,12 +1619,16 @@ those models ([shared test graph](../../tests/models.py)).
 - **Unreadable references retain identity and their declared display fields.**
   Use the shared [`render_reference`](../../src/angee/base/refs.py) and the native
   REBAC display-row ledger. Readable labels retain their normal rendering. A hidden
-  reference exposes its type and id, and the columns its model declares in
-  `Meta.rebac_display_fields` that the row holds unredacted, which GraphQL reads
-  through their own resolver ([`ReferenceDisplayRead`](../../src/angee/graphql/field_types.py));
-  never anything undeclared, a cached name or a deferred field that a later
-  resolver could load. A model declaring `("id",)` stays identity-only; its label
-  stays the rendered reference. SQL scalar projections use the same public
+  reference exposes its type and id, and its display columns: the non-relation
+  columns its model declares in `Meta.rebac_display_fields`
+  ([`display_columns`](../../src/angee/base/refs.py)). Every reference path shows the
+  same: a row REBAC joins and delivers as a display row, and the reference
+  `actor_scoped_to_one` and `actor_scoped_public_id` build (`redacted_reference`),
+  which reads those columns by key. GraphQL reads them through the column's own
+  strawberry-django resolver ([`ReferenceDisplayRead`](../../src/angee/graphql/field_types.py));
+  never anything undeclared, a related row, a cached name or a deferred field that
+  a later resolver could load. A model declaring `("id",)` stays identity-only; its
+  label stays the rendered reference. SQL scalar projections use the same public
   identity renderer as instance references; paths whose target identity is
   itself unreadable remain NULL. Relation group keys also carry the public id.
 - **Archive and trash are different facts.** `ArchiveMixin` soft-hides a row
