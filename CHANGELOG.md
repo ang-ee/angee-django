@@ -10,6 +10,13 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[A checklist says what its items and codes mean](src/angee/checklists/README.md).**
+  `ChecklistItem` takes an optional `description`, and `Checklist.extend(codes=...)`
+  accepts a mapping of each code to what it means, read by
+  `Checklist.code_meaning`; a blank meaning is an `E004` problem, and neither
+  enters the digest. `ChecklistDeclaredItemType` (`ChecklistDeclaredItem`)
+  projects a declaration before any record is checked, for an owner's own read.
+  Declarations with bare code tuples are unchanged. No migration.
 - **A stored model label outlives its model's addon.** `ModelLabelField` is a
   held-value column (`HeldValueMixin`): a row whose label names a model no longer
   installed saves its other fields and keeps the label, and its history copy

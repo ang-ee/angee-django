@@ -92,12 +92,16 @@ class ChecklistItem:
 
     ``blocking`` marks the items a consumer's gate reads (a decision's
     ``validate_verdict``, a verb's blocker); the checklist itself never refuses.
+    ``description`` says what the item checks and how, in plain words for a
+    person deciding whether to run it; it names, like the label, and no status
+    depends on it.
     """
 
     key: str
     label: str
     category: str | None = None
     blocking: bool = False
+    description: str = ""
 
 
 @dataclass(frozen=True)
@@ -107,6 +111,8 @@ class Checklist:
     ``codes`` is the vocabulary of finding codes, by item key: the codes a
     finding for that item may carry. Under ``None`` are the codes a finding for
     any item may carry, for a rule that answers every item the same way.
+    ``code_meanings`` says what each code means to a person, under the same
+    keys, for the codes declared with one (:meth:`extend`).
     ``logic_versions`` is the version of each contributor's check logic, by the
     contributing addon's app label; the record's content token covers their
     :attr:`logic_digest`.
@@ -116,6 +122,7 @@ class Checklist:
     items: tuple[ChecklistItem, ...] = ()
     supersessions: Mapping[str, tuple[str, ...]] = field(default_factory=dict, hash=False)
     codes: Mapping[str | None, tuple[str, ...]] = field(default_factory=dict, hash=False)
+    code_meanings: Mapping[str | None, Mapping[str, str]] = field(default_factory=dict, hash=False)
     logic_versions: Mapping[str, int] = field(default_factory=dict, hash=False)
     _index: dict[str, ChecklistItem] = field(init=False, repr=False, compare=False, hash=False)
 
@@ -130,7 +137,7 @@ class Checklist:
         categories: Iterable[ChecklistCategory] = (),
         items: Iterable[ChecklistItem] = (),
         supersessions: Mapping[str, tuple[str, ...]] | None = None,
-        codes: Mapping[str | None, Iterable[str]] | None = None,
+        codes: Mapping[str | None, Iterable[str] | Mapping[str, str]] | None = None,
         logic_versions: Mapping[str, int] | None = None,
     ) -> Checklist:
         """Append declarations and name the findings that replace retired attention.
@@ -138,19 +145,24 @@ class Checklist:
         Superseded attention remains visible until every replacement has a
         readable result on the current revision. ``codes`` appends to each
         named item's codes, whichever donor declared the item, and ``None``
-        appends to the codes of every item. ``logic_versions`` declares the
-        version of the donor's own check logic under its app label, once.
+        appends to the codes of every item; a mapping declares its codes with
+        what each means (``{"over_limit": "Above the approval limit."}``).
+        ``logic_versions`` declares the version of the donor's own check logic
+        under its app label, once.
         """
         if supersessions is not None and self.supersessions.keys() & supersessions.keys():
             raise ValueError("A retired checklist key has more than one supersession declaration.")
         if logic_versions is not None and self.logic_versions.keys() & logic_versions.keys():
             raise ValueError("A checklist contributor declares its logic version more than once.")
         merged = dict(self.codes)
+        meanings = {key: dict(declared) for key, declared in self.code_meanings.items()}
         for key, added in (codes or {}).items():
             merged[key] = (*merged.get(key, ()), *added)
+            if isinstance(added, Mapping):
+                meanings[key] = {**meanings.get(key, {}), **added}
         return Checklist(
             categories=(*self.categories, *categories), items=(*self.items, *items),
-            supersessions={**self.supersessions, **(supersessions or {})}, codes=merged,
+            supersessions={**self.supersessions, **(supersessions or {})}, codes=merged, code_meanings=meanings,
             logic_versions={**self.logic_versions, **(logic_versions or {})},
         )
 
@@ -210,6 +222,14 @@ class Checklist:
 
         return (*self.codes.get(None, ()), *self.codes.get(key, ()))
 
+    def code_meaning(self, key: str, code: str) -> str:
+        """Return what ``code`` means on a finding for item ``key``: the item's own meaning, else every item's.
+
+        Empty for a code declared without one.
+        """
+
+        return self.code_meanings.get(key, {}).get(code) or self.code_meanings.get(None, {}).get(code, "")
+
     def problems(self) -> list[str]:
         """Describe duplicate keys, unknown or reserved categories and misdeclared codes, for the system check."""
 
@@ -243,6 +263,9 @@ class Checklist:
             declared = codes if coded is None else (*every_item, *codes)
             for code in dict.fromkeys(code for code in codes if declared.count(code) > 1):
                 problems.append(f"code {code!r} is declared more than once for {owner}")
+            for code, meaning in self.code_meanings.get(coded, {}).items():
+                if not (isinstance(meaning, str) and meaning.strip()):
+                    problems.append(f"code {code!r} of {owner} has an empty meaning")
         for name, version in sorted(self.logic_versions.items(), key=lambda declared: str(declared[0])):
             if not (isinstance(name, str) and _CODE_FORMAT.fullmatch(name)):
                 problems.append(f"logic version name {name!r} is not an app label")

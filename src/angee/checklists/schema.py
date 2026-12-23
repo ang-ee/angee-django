@@ -14,7 +14,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
-from typing import Any, cast
+from typing import Any, Self, cast
 
 import strawberry
 import strawberry_django
@@ -27,7 +27,7 @@ from strawberry.types.nodes import SelectedField
 from angee.base.models.identity import public_id_for
 from angee.base.permissions import require_rebac_queryset
 from angee.base.refs import generic_pointer_model
-from angee.checklists.contracts import ChecklistWait
+from angee.checklists.contracts import Checklist, ChecklistWait
 from angee.checklists.managers import (
     ChecklistAssessment,
     checklist_category_status,
@@ -91,6 +91,50 @@ class ChecklistGroupType:
     status: str
     detail: str
     item_keys: list[str]
+
+
+@strawberry.type(name="ChecklistCodeMeaning")
+class ChecklistCodeMeaningType:
+    """One code a declared item's findings may carry, and what it means to a person (``Checklist.code_meaning``)."""
+
+    code: str
+    meaning: str
+
+
+@strawberry.type(name="ChecklistDeclaredItem")
+class ChecklistDeclaredItemType:
+    """One item as its model's checklist declares it, before any record is checked.
+
+    What the item checks (``description``) and every code its findings may
+    carry with what it means. An owner exposes its checklist through
+    :meth:`declared`; a subclass adds the owner's own facts about each item.
+    """
+
+    key: str
+    label: str
+    category: str | None
+    category_label: str | None
+    blocking: bool
+    description: str
+    codes: list[ChecklistCodeMeaningType]
+
+    @classmethod
+    def declared(cls, checklist: Checklist) -> list[Self]:
+        """Project every declared item of ``checklist``, in declaration order."""
+
+        categories = {category.key: category.label for category in checklist.categories}
+        return [
+            cls(
+                key=item.key, label=item.label, category=item.category,
+                category_label=categories.get(item.category) if item.category is not None else None,
+                blocking=item.blocking, description=item.description,
+                codes=[
+                    ChecklistCodeMeaningType(code=code, meaning=checklist.code_meaning(item.key, code))
+                    for code in dict.fromkeys(checklist.item_codes(item.key))
+                ],
+            )
+            for item in checklist.items
+        ]
 
 
 @strawberry.type(name="ChecklistAssessment")
@@ -262,11 +306,12 @@ def resource_filters(model: type[models.Model]) -> dict[str, Any]:
 
 schemas: dict[str, Any] = {
     "console": {
-        "types": [ChecklistType],
+        "types": [ChecklistType, ChecklistDeclaredItemType],
         "subscription": [
             changes(ChecklistResult, field="checklistResultChanged", read_gate=ChecklistResultChangeGate),
         ],
     },
 }
-"""The projection types, present wherever checklists is installed so web documents can name them, and the
-change feed through which a recorded result refreshes its record's reads."""
+"""The projection types, a record's assessment and an item's declaration, present wherever checklists is
+installed so web documents can name them, and the change feed through which a recorded result refreshes its
+record's reads."""
