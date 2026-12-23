@@ -10,6 +10,16 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **An unreadable reference shows the display fields its model declares.** A row
+  REBAC delivers as a display row (a related row the reader may not read) answered
+  only its id, label and redaction ledger in GraphQL, whatever its model declared in
+  `Meta.rebac_display_fields`. `ReferenceDisplayRead` now also answers each declared
+  column the row holds unredacted, through that column's own resolver; undeclared
+  columns, computed fields and every column of an explicit identity-only reference
+  still read null. A model declaring `("id",)`, as the framework's do, stays
+  identity-only, and a display row's label is still the rendered reference. The
+  backend guideline's rule now reads "Unreadable references retain identity and their
+  declared display fields". No migration.
 - **An eager parent scope taken in a system block outlives the block.**
   `AngeeQuerySet.scoped` on a parent-access model (a stored file, for one) under an
   admitted system scope now takes REBAC's own eager scope, which pins an enclosing
