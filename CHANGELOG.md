@@ -10,6 +10,13 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **An eager parent scope taken in a system block outlives the block.**
+  `AngeeQuerySet.scoped` on a parent-access model (a stored file, for one) under an
+  admitted system scope now takes REBAC's own eager scope, which pins an enclosing
+  `system_context` block's bypass as it does for every other model; it used to
+  return the lazy rows, so a subquery built in the block, such as
+  `Part.attachments()`'s file read, failed closed once the block ended. Reads by an
+  actor keep parent admission. No migration.
 - **A stored model label outlives its model's addon.** `ModelLabelField` is a
   held-value column (`HeldValueMixin`): a row whose label names a model no longer
   installed saves its other fields and keeps the label, and its history copy

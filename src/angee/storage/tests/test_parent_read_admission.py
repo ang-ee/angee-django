@@ -34,6 +34,19 @@ def test_unbounded_parent_read_does_not_discover_parents_eagerly(drive):
     assert list(rows) == [file]
 
 
+def test_eager_parent_scope_taken_in_a_system_block_outlives_the_block(drive):
+    file = proxy_upload(drive, PNG_BYTES)
+    outsider = create_user("parent-eager-outsider")
+    with system_context(reason="tests.parent.eager"):
+        files = File.objects.scoped()
+    # Evaluated and embedded after the block, as a lazily composed subquery is.
+    assert list(files.values_list("pk", flat=True)) == [file.pk]
+    assert File._base_manager.filter(pk__in=files.values("pk")).count() == 1
+    # Outside a system scope the eager parent scope still admits only its reader.
+    assert list(File.objects.with_actor(drive.alice).scoped().values_list("pk", flat=True)) == [file.pk]
+    assert list(File.objects.with_actor(outsider).scoped().values_list("pk", flat=True)) == []
+
+
 @pytest.mark.parametrize("context", [None, {}, {"purpose": "attachment"}])
 def test_unsaved_parent_read_checks_this_candidates_parent(drive, context):
     proxy_upload(drive, PNG_BYTES)

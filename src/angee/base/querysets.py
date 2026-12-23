@@ -440,9 +440,19 @@ class AngeeQuerySet(
         return rows
 
     def scoped(self) -> Self:
-        """Use parent admission at the shared eager-scope boundary."""
+        """Use parent admission at the shared eager-scope boundary.
 
-        if issubclass(self.model, ParentAccessMixin) and self.model.uses_parent_permission(self._parent_permission):
+        An admitted system scope needs no parent filter, so it takes REBAC's own
+        eager scope, which pins an enclosing ``system_context`` block's bypass:
+        a subquery scoped inside the block still reads unscoped after it ends,
+        as it does for a model without a parent.
+        """
+
+        if (
+            issubclass(self.model, ParentAccessMixin)
+            and self.model.uses_parent_permission(self._parent_permission)
+            and not self.effective_actor(strict=True)[1]
+        ):
             return self.through_parent(permission=self._parent_permission)
         return super().scoped()
 
