@@ -61,7 +61,8 @@ Run stack commands from the stack root with the stack's own interpreter
    ([Merging accounts](../../README.md#merging-accounts)).
 
 2. **Back up.** A merge cannot be reverted: accounts keep no history, so `Changeset.revert` refuses an
-   account merge. Take the stack's database backup before applying; no skill owns that procedure yet.
+   account merge. Take and verify a database dump before applying
+   ([Database backups](../../../../../.agents/skills/angee-runtime/references/backups.md)).
 
 3. **List the reference refusals**, read-only:
 
