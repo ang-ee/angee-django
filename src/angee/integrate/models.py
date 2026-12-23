@@ -7206,7 +7206,7 @@ class RecordLink(
                     if not current.is_open:
                         return current
                     if not locked.sync_precondition_matches(precondition):
-                        raise RuntimeError("Record bases changed during conflict resolution; retry the choice.")
+                        raise ValidationError("The record changed while you were choosing. Choose again.")
                     if remote is not None and accepts_remote:
                         type(locked).objects.promote(
                             locked,

@@ -504,9 +504,7 @@ Use these owners instead of maintaining another contract in an addon:
   the console labels "Not registered"; a group's key is not such a field, so a
   list grouped, a board laned or a facet counted by the column cannot be read
   (`strawberry-django-aggregates` refuses a group key outside the column's
-  choices: `ChoicesValueNotInEnumError`), which every Angee schema answers as a
-  public refusal naming the column
-  ([`AngeeSchema`](../../src/angee/graphql/schema.py)); the same holds for any
+  choices: `ChoicesValueNotInEnumError`); the same holds for any
   choices column holding a value its choices no longer name. No "Not
   registered" group exists yet. A
   `create_only` selector holding such a key may move, once, to a registered

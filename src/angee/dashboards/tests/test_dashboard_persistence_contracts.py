@@ -6,7 +6,7 @@ import pytest
 from django.core.exceptions import ValidationError
 from rebac import PermissionDenied, actor_context, system_context
 
-from angee.base.models.locks import StaleRevisionError
+from angee.base.exceptions import StaleRevisionError
 from angee.dashboards import models as dashboard_models
 from angee.dashboards.models import DashboardConflictError, canonical_dashboard_snapshot
 from angee.dashboards.tests.test_dashboards import DashboardTarget

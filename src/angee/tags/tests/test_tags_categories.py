@@ -19,7 +19,7 @@ import pytest
 from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import ValidationError
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from rebac import actor_context, system_context
 
 from angee.base.models.identity import public_id_for, public_id_of
@@ -230,7 +230,7 @@ def test_a_raw_edge_create_is_judged_and_needs_its_record(capped: SimpleNamespac
         TagAssignment.objects.create(tag=capped.prospect, content_type=content_type, object_id=capped.party.pk)
         with pytest.raises(ValidationError, match="at most 1 tag from Relationship"):
             TagAssignment.objects.create(tag=capped.partner, content_type=content_type, object_id=capped.party.pk)
-        with pytest.raises(ValueError, match="tag target not found"):
+        with pytest.raises(ObjectDoesNotExist, match="tag target not found"):
             TagAssignment.objects.create(tag=capped.loose, content_type=content_type, object_id=capped.party.pk + 999)
     assert _held(capped.party) == {"Prospect"}
 

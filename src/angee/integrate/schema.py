@@ -73,7 +73,7 @@ from angee.integrate.errors import IntegrationError
 from angee.integrate.mixins import SyncStateMixin
 from angee.integrate.models import Bridge, IntegrationCreateMode, IntegrationManager
 from angee.integrate.oauth import flow, state
-from angee.integrate.oauth.errors import PROVIDER_UNAVAILABLE, ConsentRequired, OAuthFlowError
+from angee.integrate.oauth.errors import CLIENT_NOT_CONFIGURED, PROVIDER_UNAVAILABLE, ConsentRequired, OAuthFlowError
 from angee.integrate.oauth.registrations import OAuthRegistrationExtension, operation_registrations
 from angee.integrate.states import ConflictKeep, SyncFailure, SyncFailureKind, SyncFailureStatus
 
@@ -837,7 +837,7 @@ def _enabled_oauth_client_from_id(oauth_client_id: PublicID) -> Any:
 
     oauth_client = _oauth_client_from_id(oauth_client_id)
     if not oauth_client.is_enabled:
-        raise ValueError("OAuth client is not enabled.")
+        raise OAuthFlowError(CLIENT_NOT_CONFIGURED, 400, "OAuth client is not enabled.")
     return oauth_client
 
 

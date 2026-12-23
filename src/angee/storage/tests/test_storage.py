@@ -20,7 +20,7 @@ from asgiref.sync import async_to_sync
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
-from django.core.exceptions import SuspiciousFileOperation, ValidationError
+from django.core.exceptions import ObjectDoesNotExist, SuspiciousFileOperation, ValidationError
 from django.core.signals import request_finished
 from django.db import close_old_connections, connection, connections, models, transaction
 from django.db.models.signals import post_save
@@ -486,7 +486,7 @@ def test_proxy_upload_token_is_one_shot(drive: Any) -> None:
         row = File.objects.draft(filename="once.bin", drive_id=str(drive.sqid))
         token = row.issue_upload_token()
         File.objects.for_upload_token(token).receive_bytes(BytesIO(b"first"))
-        with pytest.raises(exceptions.UploadDenied):
+        with pytest.raises(PermissionDenied):
             File.objects.for_upload_token(token).receive_bytes(BytesIO(b"second"))
 
 
@@ -526,7 +526,7 @@ def test_other_users_cannot_target_the_drive(drive: Any) -> None:
     """An unrelated user cannot draft files into someone else's drive."""
 
     stranger = get_user_model().objects.create_user(username="storage-bob", email="bob@example.com", audience="member")
-    with actor_context(stranger), pytest.raises(exceptions.UploadError):
+    with actor_context(stranger), pytest.raises((PermissionDenied, ObjectDoesNotExist)):
         File.objects.draft(filename="nope.bin", drive_id=str(drive.sqid))
 
 
@@ -567,7 +567,7 @@ def test_upload_naming_only_a_folder_targets_its_drive(tmp_path: Path, drive: An
     assert (row.drive_id, row.folder_id) == (other.pk, folder.pk)
 
     stranger = get_user_model().objects.create_user(username="storage-bob", email="bob@example.com", audience="member")
-    with actor_context(stranger), pytest.raises(exceptions.UploadTargetNotFound):
+    with actor_context(stranger), pytest.raises(ObjectDoesNotExist):
         File.objects.draft(filename="nope.bin", folder_id=str(folder.sqid))
 
 
@@ -738,8 +738,6 @@ def test_storage_graphql_custom_mutations_accept_public_ids(drive: Any) -> None:
             """
             mutation Finalize($input: FileUploadFinalizeInput!) {
               file_upload_finalize(input: $input) {
-                error
-                error_code
                 file { id upload_state }
               }
             }
@@ -754,11 +752,7 @@ def test_storage_graphql_custom_mutations_accept_public_ids(drive: Any) -> None:
             user=drive.alice,
         )
     )["file_upload_finalize"]
-    assert finalized == {
-        "error": None,
-        "error_code": None,
-        "file": {"id": str(row.sqid), "upload_state": "READY"},
-    }
+    assert finalized == {"file": {"id": str(row.sqid), "upload_state": "READY"}}
 
     row.refresh_from_db()
     storage_path = row.storage_path
@@ -1047,7 +1041,7 @@ def test_the_image_drive_is_provisioned_on_the_default_backend_at_first_use(driv
         settings.ANGEE_STORAGE_DEFAULT_DRIVE = "missing"
         settings.ANGEE_STORAGE_IMAGE_DRIVE = "unprovisioned-images"
         assert Drive.objects.image_drive() is None
-        with pytest.raises(exceptions.UploadTargetNotFound):
+        with pytest.raises(ObjectDoesNotExist):
             File.objects.ingest_image(PNG_BYTES)
 
 
@@ -1086,7 +1080,7 @@ def test_a_drive_that_only_shares_the_image_drives_name_is_refused(drive: Any, s
         else:
             File.objects.ingest_bytes(PNG_BYTES, filename="team.png", owner_id=drive.alice.pk, drive_slug="images")
         assert Drive.objects.image_drive() is None
-        with pytest.raises(exceptions.UploadTargetNotFound):
+        with pytest.raises(ObjectDoesNotExist):
             File.objects.ingest_image(PNG_BYTES + b"\x00")
 
 
@@ -1176,7 +1170,7 @@ def test_create_folder_factory_gates_on_drive_write(drive: Any) -> None:
     stranger = get_user_model().objects.create_user(
         username="storage-dora", email="dora@example.com", audience="member",
     )
-    with actor_context(stranger), pytest.raises(exceptions.UploadError):
+    with actor_context(stranger), pytest.raises(ObjectDoesNotExist):
         Folder.objects.create_in_drive(drive_id=str(drive.sqid), name="Sneaky")
 
 
@@ -1201,31 +1195,30 @@ def test_file_placement_requires_a_real_folder_of_the_files_drive(drive: Any) ->
         with pytest.raises(ValidationError, match="real folder"):
             row.clean()
     with actor_context(drive.alice):
-        with pytest.raises(exceptions.UploadConflict, match="does not belong"):
+        with pytest.raises(exceptions.UploadConflict, match="not in this drive"):
             File.objects.draft(filename="x.png", drive_id=str(drive.sqid), folder_id=str(foreign.sqid))
-        with pytest.raises(exceptions.UploadTargetNotFound, match="folder not found"):
+        with pytest.raises(ObjectDoesNotExist, match="folder not found"):
             File.objects.draft(filename="x.png", drive_id=str(drive.sqid), folder_id=str(smart.sqid))
 
 
 @pytest.mark.parametrize("kind", ["file", "folder"])
 def test_checked_storage_factories_preserve_field_validation(drive: Any, kind: str) -> None:
     before = File._base_manager.count(), Folder._base_manager.count()
-    with actor_context(drive.alice), pytest.raises(exceptions.UploadError, match=f"invalid {kind} request") as refused:
+    with actor_context(drive.alice), pytest.raises(ValidationError) as refused:
         if kind == "file":
             File.objects.draft(filename="x" * 513, drive_id=str(drive.sqid))
         else:
             Folder.objects.create_in_drive(drive_id=str(drive.sqid), name="x" * 513)
-    assert isinstance(refused.value.__cause__, ValidationError)
+    assert list(refused.value.message_dict) == ["filename" if kind == "file" else "name"]
     assert (File._base_manager.count(), Folder._base_manager.count()) == before
 
 
 def test_file_factory_preserves_foreign_key_validation(drive: Any) -> None:
     missing_owner_id = drive.alice.pk + 1_000_000
     assert not get_user_model()._base_manager.filter(pk=missing_owner_id).exists()
-    with actor_context(drive.alice), pytest.raises(exceptions.UploadError, match="invalid file request") as refused:
+    with actor_context(drive.alice), pytest.raises(ValidationError) as refused:
         File.objects.draft(filename="owner.txt", drive_id=str(drive.sqid), owner_id=missing_owner_id)
-    assert isinstance(refused.value.__cause__, ValidationError)
-    assert "owner" in refused.value.__cause__.message_dict
+    assert "owner" in refused.value.message_dict
     assert not File._base_manager.exists()
 
 
@@ -1350,7 +1343,7 @@ def test_proxy_upload_view_streams_for_actor_and_rejects_reuse_and_anon(drive: A
     """The proxy view maps the actor + token to a stream, then refuses reuse/anon.
 
     Exercises the view's own job — token extraction, the streamed PUT body, and
-    the ``UploadError`` → JSON-status mapping. Resolving the request actor from
+    the refusal → HTTP status mapping. Resolving the request actor from
     a session/credential is the actor middleware's concern, covered elsewhere;
     here the actor is pinned directly.
     """
@@ -2132,9 +2125,9 @@ def test_read_only_drive_refuses_file_drafts_and_folder_creation(
         )
 
     with actor_context(drive.alice):
-        with pytest.raises(exceptions.UploadConflict, match="drive is read-only"):
+        with pytest.raises(exceptions.UploadConflict, match="read-only"):
             File.objects.draft(filename="blocked.txt", drive_id=str(read_only_drive.sqid))
-        with pytest.raises(exceptions.UploadConflict, match="drive is read-only"):
+        with pytest.raises(exceptions.UploadConflict, match="read-only"):
             Folder.objects.create_in_drive(drive_id=str(read_only_drive.sqid), name="Blocked")
 
 

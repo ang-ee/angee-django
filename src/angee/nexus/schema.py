@@ -152,8 +152,6 @@ class NexusQuery:
     ) -> PartyGraphPayload:
         """Delegate a bounded graph traversal from the actor's canonical root catalogue."""
 
-        if (root_id is None) == (circle_id is None):
-            raise ValueError("party_graph requires exactly one root_id or circle_id")
         party = require_instance_for_id(
             Party, root_id, queryset=Party.objects.canonical().scoped(), not_found="party not found",
         ) if root_id is not None else None

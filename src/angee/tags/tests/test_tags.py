@@ -18,7 +18,7 @@ import pytest
 from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import ValidationError
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.core.management import call_command
 from django.db import IntegrityError, connection, models, transaction
 from django.test.utils import CaptureQueriesContext, isolate_apps
@@ -368,14 +368,14 @@ def test_composed_assignment_permissions_admit_only_the_record_authority(
 def test_attach_fails_fast_on_a_target_the_actor_cannot_read(party_edge: SimpleNamespace) -> None:
     """The target resolves actor-scoped: an unreadable row is not taggable."""
 
-    with actor_context(party_edge.outsider), pytest.raises(ValueError):
+    with actor_context(party_edge.outsider), pytest.raises(ObjectDoesNotExist):
         TagAssignment.objects.attach(*party_edge.party_address, [party_edge.tag.sqid])
 
 
 def test_attach_fails_fast_on_an_unknown_tag(party_edge: SimpleNamespace) -> None:
     """A missing/unreadable tag id raises instead of silently skipping."""
 
-    with actor_context(party_edge.owner), pytest.raises(ValueError):
+    with actor_context(party_edge.owner), pytest.raises(ObjectDoesNotExist):
         TagAssignment.objects.attach(*party_edge.party_address, ["tag_missing"])
 
 
@@ -520,7 +520,7 @@ def test_a_type_without_tagged_model_cannot_be_tagged(party_edge: SimpleNamespac
     vault = vault_for(party_edge.owner)
     admin = create_platform_admin("tags-untaggable-admin")
     for actor in (party_edge.owner, admin):
-        with actor_context(actor), pytest.raises(ValueError, match="tag target not found"):
+        with actor_context(actor), pytest.raises(ObjectDoesNotExist, match="tag target not found"):
             TagAssignment.objects.attach("knowledge/vault", vault.sqid, [party_edge.tag.sqid])
     with system_context(reason="tags test count"):
         assert not TagAssignment.objects.exists()
@@ -537,7 +537,7 @@ def test_a_handle_carries_its_own_tags_under_its_writer(party_edge: SimpleNamesp
             created_by=party_edge.owner,
         )
     handle_address = ("parties/handle", public_id_for(Handle, handle.pk))
-    with actor_context(party_edge.outsider), pytest.raises(ValueError):
+    with actor_context(party_edge.outsider), pytest.raises(ObjectDoesNotExist):
         TagAssignment.objects.attach(*handle_address, [party_edge.tag.sqid])
     with actor_context(party_edge.owner):
         TagAssignment.objects.attach(*handle_address, [party_edge.tag.sqid])

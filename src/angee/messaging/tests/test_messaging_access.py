@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from django.apps import apps
+from django.core.exceptions import ObjectDoesNotExist
 from rebac import (
     PermissionDenied,
     actor_context,
@@ -39,9 +40,9 @@ def test_tag_attachment_requires_write_on_the_conversation(db: str) -> None:
     with actor_context(annotator):
         assert len(TagAssignment.objects.attach("messaging/message", message.sqid, [tag.sqid])) == 1
         assert TagAssignment.objects.detach("messaging/message", message.sqid, [tag.sqid]) == 1
-        with pytest.raises(ValueError, match="tag target not found"):
+        with pytest.raises(ObjectDoesNotExist, match="tag target not found"):
             TagAssignment.objects.attach("messaging/message", hidden.sqid, [tag.sqid])
-        with pytest.raises(ValueError):
+        with pytest.raises(ObjectDoesNotExist):
             TagAssignment.objects.attach("messaging/message", unrelated.sqid, [tag.sqid])
     channel.integration_ptr.with_actor(owner).revoke_record_access("editor", annotator)
     with actor_context(annotator), pytest.raises(PermissionDenied):

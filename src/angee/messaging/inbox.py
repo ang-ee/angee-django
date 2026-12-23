@@ -14,7 +14,7 @@ from typing import Any, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.apps import apps
-from django.core.exceptions import BadRequest
+from django.core.exceptions import BadRequest, ObjectDoesNotExist, ValidationError
 from django.db import connection
 from django.db.models import Count, Exists, OuterRef, Q, Subquery, TextField, Value
 from django.db.models.functions import Cast
@@ -22,8 +22,8 @@ from django.utils import timezone
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from rebac import current_actor
 
-from angee.base.pagination import valid_page_size
 from angee.base.models.identity import actor_user_id
+from angee.base.pagination import valid_page_size
 from angee.messaging.managers import MessageQuerySet
 
 
@@ -95,7 +95,7 @@ class InboxSearch(BaseModel):
         try:
             return shlex.split(self.text.replace("\x00", ""))
         except ValueError as error:
-            raise ValueError("Close the quotation mark to search for a phrase.") from error
+            raise ValidationError({"text": "Close the quotation mark to search for a phrase."}) from error
 
 
 @dataclass(frozen=True)
@@ -220,7 +220,7 @@ class MessageInbox:
         if coverage.kinds:
             allowed = {"mail": "email_thread", "direct": "direct", "group": "group", "updates": "status"}
             if any(kind not in {*allowed, "other"} for kind in coverage.kinds):
-                raise ValueError("Unknown conversation kind.")
+                raise BadRequest("Unknown conversation kind.")
             predicate = Q(thread__modality__in=[allowed[kind] for kind in coverage.kinds if kind in allowed])
             if "other" in coverage.kinds:
                 predicate |= Q(thread__isnull=True) | ~Q(thread__modality__in=list(allowed.values()))
@@ -259,11 +259,11 @@ class MessageInbox:
         """Resolve selection labels and commands through the authorized record owner."""
 
         if sender and circle:
-            raise ValueError("Choose one sender or one circle.")
+            raise BadRequest("Choose one sender or one circle.")
         if circle:
             selected = self.collection("parties", "Circle").from_public_id(circle)
             if selected is None:
-                raise ValueError("Circle unavailable.")
+                raise ObjectDoesNotExist("Circle unavailable.")
             return InboxSelection(id=f"circle:{selected.public_id}", label=selected.name, circle=selected)
         if not sender:
             return None
@@ -277,8 +277,8 @@ class MessageInbox:
             if handle is not None:
                 return InboxSelection(id=sender, label=handle._sender_name, handle=handle)
         else:
-            raise ValueError("Unknown sender selection.")
-        raise ValueError("Sender unavailable.")
+            raise BadRequest("Unknown sender selection.")
+        raise ObjectDoesNotExist("Sender unavailable.")
 
     def scoped(self, rows: Any, *, sender: str = "", circle: str = "") -> Any:
         """Restrict messages to an independently readable navigator selection."""
@@ -300,12 +300,12 @@ class MessageInbox:
 
         if search.direction:
             if search.direction not in ("inbound", "outbound"):
-                raise ValueError("Unknown message direction.")
+                raise BadRequest("Unknown message direction.")
             rows = rows.filter(direction=search.direction)
         if search.handle:
             handle = self.handles.from_public_id(search.handle)
             if handle is None:
-                raise ValueError("Handle unavailable.")
+                raise ObjectDoesNotExist("Handle unavailable.")
             rows = self.involving_handles(rows, self.handles.filter(pk=handle.pk))
         if search.starred:
             if self.user_id is None:
@@ -322,7 +322,7 @@ class MessageInbox:
                     Q(type__startswith="image/") | Q(type__startswith="video/") | Q(type__startswith="audio/")
                 )
             elif search.attachment not in ("any", "none"):
-                raise ValueError("Unknown attachment type.")
+                raise BadRequest("Unknown attachment type.")
             rows = rows.filter(~Exists(attachments) if search.attachment == "none" else Exists(attachments))
         roles = ("title", "body", "quoted", "signature") if search.quoted else ("title", "body")
         for term in search.terms():
@@ -345,7 +345,7 @@ class MessageInbox:
             rows = rows.filter(pk__in=Subquery(text_matches.union(filenames)))
         if search.relations:
             if set(search.relations) - {*apps.get_model("messaging", "MessageEdge").EdgeKind.values, "reply"}:
-                raise ValueError("Unknown message relation kind.")
+                raise BadRequest("Unknown message relation kind.")
             edges = self.edges().filter(kind__in=search.relations)
             predicate = Q(pk__in=Subquery(edges.values("src_id"))) | Q(pk__in=Subquery(edges.values("dst_id")))
             if "reply" in search.relations:
@@ -389,7 +389,7 @@ class MessageInbox:
 
         message = self.messages.from_public_id(public_id)
         if message is None:
-            raise ValueError("Message unavailable.")
+            raise ObjectDoesNotExist("Message unavailable.")
         return message
 
     def target_parts(self, target: str) -> Any:
@@ -404,14 +404,14 @@ class MessageInbox:
             files = self.collection("storage", "File")
             file = files.from_public_id(public_id)
             if file is None:
-                raise ValueError("Related content unavailable.")
+                raise ObjectDoesNotExist("Related content unavailable.")
             parts = self.parts.filter(file__in=files.with_same_content(files.filter(pk=file.pk)))
         elif kind == "fragment":
             parts = self.parts.filter(fragment__sqid=public_id)
         else:
-            raise ValueError("Unknown Related target.")
+            raise BadRequest("Unknown Related target.")
         if kind == "fragment" and not parts.exists():
-            raise ValueError("Related content unavailable.")
+            raise ObjectDoesNotExist("Related content unavailable.")
         return parts
 
     def part_uses(self, message: Any) -> list[InboxPartUse]:

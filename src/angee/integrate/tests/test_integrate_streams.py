@@ -72,6 +72,7 @@ from angee.integrate.streams import (
 from angee.integrate.testing.records import current_stream, make_integration
 from angee.integrate.testing.streams import applied_history, failure_state
 from angee.messaging.backends import ChannelBackend, ParsedMessage, ParsedPart
+from angee.storage.exceptions import UploadConflict
 
 Channel = apps.get_model("messaging", "Channel")
 ConnectionBridge = apps.get_model("integrate_suite", "ConnectionBridge")
@@ -1777,6 +1778,33 @@ def test_message_metadata_refusal_quarantines_record_and_continues_page(stream_b
     assert failure.details["external_key"] == "poison"
     assert failure.details["fields"] == ["metadata"]
     assert "tags" not in failure.details
+
+
+def test_storage_refusing_an_attachment_for_now_fails_the_page_so_it_retries(stream_bridge: Channel) -> None:
+    """A read-only drive can take the mail later; setting it aside would skip it for good."""
+
+    class MessageAdapter(ChannelBackend):
+        def extract(self, stream: Any, page_bound: int, *, deadline: float | None = None) -> StreamPage:
+            return StreamPage(
+                (
+                    ParsedMessage("first", "email", body=ParsedPart(text="First")),
+                    ParsedMessage("attached", "email", body=ParsedPart(text="Attached")),
+                ),
+                {"offset": 2},
+            )
+
+        def apply_record(self, stream: Any, record: ParsedMessage) -> ApplyResult:
+            if record.external_id == "attached":
+                raise UploadConflict("This drive is read-only.")
+            return super().apply_record(stream, record)
+
+    stream = current_stream(stream_bridge, "messages", "inbox")
+    with pytest.raises(UploadConflict):
+        advance_stream(stream, MessageAdapter(stream_bridge))
+
+    stream.refresh_from_db()
+    assert stream.cursor == {}
+    assert not SyncStream.objects.get(pk=stream.pk).sync_failures(open_only=False)
 
 
 @pytest.mark.parametrize("status", [SyncFailureStatus.OPEN, SyncFailureStatus.RETRY])

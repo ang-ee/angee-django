@@ -6,8 +6,7 @@ import pytest
 from django.core.exceptions import ValidationError
 from rebac import actor_context, system_context
 
-from angee.base.exceptions import TransitionNotAllowed
-from angee.base.models.locks import StaleRevisionError
+from angee.base.exceptions import StaleRevisionError, TransitionNotAllowed
 from angee.work.testing.campaign import Stage, Task, invoke, make_task, persisted_state
 from angee.work.testing.campaign import work_case as work_case
 

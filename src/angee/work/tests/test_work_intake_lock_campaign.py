@@ -8,7 +8,7 @@ from django.apps import apps
 from django.db import connection
 from rebac import actor_context
 
-from angee.base.models.locks import StaleRevisionError
+from angee.base.exceptions import StaleRevisionError
 from angee.base.testing.locks import submit
 from angee.base.testing.permissions import explicit_grants as explicit_grants
 from angee.iam.testing import stable_user_factory as stable_user_factory

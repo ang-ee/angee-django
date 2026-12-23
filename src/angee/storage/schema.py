@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 import strawberry
 import strawberry_django
 from django.apps import apps
-from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import ImproperlyConfigured, PermissionDenied
 from django.db.models import Prefetch
 from django.urls import reverse
 from graphql import GraphQLError
@@ -272,8 +272,7 @@ class FileUploadBeginPayload:
     """How the client should send bytes for one reserved file row.
 
     ``method`` is ``"proxy"`` (PUT the raw body to ``upload_url``),
-    ``"deduped"`` (identical bytes already exist; nothing to send), or empty
-    when ``error`` is set. A ``"presigned"`` arm arrives with the first
+    ``"deduped"`` (identical bytes already exist; nothing to send). A ``"presigned"`` arm arrives with the first
     backend that can presign uploads natively.
     """
 
@@ -281,8 +280,6 @@ class FileUploadBeginPayload:
     file: FileModel | None = strawberry.field(graphql_type=FileType | None, default=None)
     upload_url: str = strawberry.field(name="upload_url", default="")
     upload_token: str = strawberry.field(name="upload_token", default="")
-    error: str | None = None
-    error_code: str | None = strawberry.field(name="error_code", default=None)
 
 
 @strawberry.input
@@ -296,11 +293,9 @@ class FileUploadFinalizeInput:
 
 @strawberry.type
 class FileUploadFinalizePayload:
-    """Verified file row, or the error that rejected the upload."""
+    """The verified file row."""
 
     file: FileModel | None = strawberry.field(graphql_type=FileType | None, default=None)
-    error: str | None = None
-    error_code: str | None = strawberry.field(name="error_code", default=None)
 
 
 class FolderWriteBackend(HierarchyWriteBackend):
@@ -312,15 +307,12 @@ class FolderWriteBackend(HierarchyWriteBackend):
         del info
         if claim is not None and (replay := claim()) is not None:
             return replay
-        try:
-            return Folder.objects.create_in_drive(
-                drive_id=str(data["drive"]),
-                name=str(data["name"]),
-                parent_id=str(data.get("parent") or ""),
-                description=str(data.get("description") or ""),
-            )
-        except exceptions.UploadError as error:
-            raise ValueError(str(error)) from error
+        return Folder.objects.create_in_drive(
+            drive_id=str(data["drive"]),
+            name=str(data["name"]),
+            parent_id=str(data.get("parent") or ""),
+            description=str(data.get("description") or ""),
+        )
 
 
 def _browsable_drives(info: strawberry.Info) -> Any:
@@ -445,35 +437,32 @@ class StorageMutation:
     def file_upload_begin(self, input: FileUploadBeginInput) -> FileUploadBeginPayload:
         """Reserve a draft file and tell the client where to send bytes."""
 
-        try:
-            record = None
-            if input.record is not None:
-                try:
-                    model = apps.get_model(input.record.model_label.strip())
-                except (LookupError, ValueError) as error:
-                    raise exceptions.UploadRecordDenied() from error
-                if model_resource_type(model) is None:
-                    raise exceptions.UploadRecordDenied()
-                try:
-                    record = resolve_action_target(
-                        model,
-                        input.record.record_id,
-                        reason="storage.upload.record_target",
-                    )
-                except GraphQLError as error:
-                    raise exceptions.UploadRecordDenied() from error
-            row = File.objects.draft(
-                filename=input.filename,
-                mime_type=input.mime_type,
-                size_bytes=input.size_bytes,
-                drive_id=str(input.drive) if input.drive else "",
-                drive_slug=input.drive_slug,
-                folder_id=str(input.folder) if input.folder else "",
-                content_hash=input.content_hash,
-                record=record,
-            )
-        except exceptions.UploadError as error:
-            return FileUploadBeginPayload(error=str(error), error_code=error.code)
+        record = None
+        if input.record is not None:
+            try:
+                model = apps.get_model(input.record.model_label.strip())
+            except (LookupError, ValueError) as error:
+                raise PermissionDenied(exceptions.RECORD_DENIED) from error
+            if model_resource_type(model) is None:
+                raise PermissionDenied(exceptions.RECORD_DENIED)
+            try:
+                record = resolve_action_target(
+                    model,
+                    input.record.record_id,
+                    reason="storage.upload.record_target",
+                )
+            except GraphQLError as error:
+                raise PermissionDenied(exceptions.RECORD_DENIED) from error
+        row = File.objects.draft(
+            filename=input.filename,
+            mime_type=input.mime_type,
+            size_bytes=input.size_bytes,
+            drive_id=str(input.drive) if input.drive else "",
+            drive_slug=input.drive_slug,
+            folder_id=str(input.folder) if input.folder else "",
+            content_hash=input.content_hash,
+            record=record,
+        )
         if row.upload_state == UploadState.READY:
             return FileUploadBeginPayload(method="deduped", file=row)
         token = row.issue_upload_token()
@@ -498,11 +487,8 @@ class StorageMutation:
 
         row = instance_for_id(File, input.file, queryset=File.objects.all())
         if row is None:
-            return FileUploadFinalizePayload(error="file not found", error_code="not_found")
-        try:
-            row.finalize(expected_hash=input.content_hash, expected_size=input.size_bytes)
-        except exceptions.UploadError as error:
-            return FileUploadFinalizePayload(error=str(error), error_code=error.code)
+            raise File.DoesNotExist("file not found")
+        row.finalize(expected_hash=input.content_hash, expected_size=input.size_bytes)
         return FileUploadFinalizePayload(file=row)
 
 

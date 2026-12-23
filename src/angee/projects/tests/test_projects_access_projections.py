@@ -12,7 +12,6 @@ from angee.base.testing.permissions import explicit_grants as explicit_grants
 from angee.base.testing.permissions import grant_test_relation as grant
 from angee.iam.testing import stable_user_factory as stable_user_factory
 from angee.provenance.testing import relationship_snapshot
-from angee.storage.exceptions import UploadDenied
 
 Backend = apps.get_model("storage", "Backend")
 Drive = apps.get_model("storage", "Drive")
@@ -127,7 +126,7 @@ def test_record_file_follows_task_and_download_rechecks_after_narrowing(project_
         assert record_file.with_actor(actor).has_access("read") is allowed
         assert File.objects.with_actor(actor).filter(pk=record_file.pk).exists() is allowed
     assert inherited.with_actor(reader).has_access("read")
-    with pytest.raises(UploadDenied):
+    with pytest.raises(PermissionDenied):
         File.objects.for_download_token(token)
     assert relationship_snapshot() == before
 

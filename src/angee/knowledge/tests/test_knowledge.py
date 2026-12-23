@@ -18,7 +18,7 @@ from rebac import (
     system_context,
 )
 
-from angee.base.models.locks import StaleRevisionError
+from angee.base.exceptions import StaleRevisionError
 from angee.base.preflight import require_save_allowed
 from angee.base.testing.permissions import grant_test_relation as _grant
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
@@ -145,7 +145,7 @@ def test_create_in_refuses_cross_vault_parent(db: None) -> None:
     journal = vault_for(alice, name="Journal")
     with actor_context(alice):
         folder = Page.objects.create_in(journal, title="Projects", kind=Page.PageKind.FOLDER)
-        with pytest.raises(ValueError, match="same vault"):
+        with pytest.raises(ValidationError, match="same vault"):
             Page.objects.create_in(research, parent=folder, title="Escapee")
 
 

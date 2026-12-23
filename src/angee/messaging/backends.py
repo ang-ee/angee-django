@@ -28,7 +28,6 @@ from typing import Any, ClassVar
 from django.apps import apps
 from django.core.exceptions import ValidationError
 
-from angee.base.exceptions import DomainError
 from angee.base.fields.text import strip_null_bytes
 from angee.base.json import canonical_json_sha256
 from angee.integrate.errors import IntegrationError
@@ -49,11 +48,11 @@ class PairingActionError(ValueError):
     """A safe, actionable live-channel pairing precondition failure."""
 
 
-class OutboundEmailNotConfigured(DomainError, ValidationError):
+class OutboundEmailNotConfigured(ValidationError):
     """No channel backend, or not the requested one, has outbound email delivery configured.
 
     A validation refusal keyed to ``channel``, so a sending form shows it beside its
-    channel choice; the schema projects its code.
+    channel choice.
     """
 
     code = "OUTBOUND_EMAIL_NOT_CONFIGURED"
@@ -65,7 +64,7 @@ class OutboundEmailNotConfigured(DomainError, ValidationError):
         )
 
 
-class OutboundEmailChannelMissing(DomainError, ValidationError):
+class OutboundEmailChannelMissing(ValidationError):
     """Outbound email is configured, but no selected channel is connected on a backend it is configured for."""
 
     code = "OUTBOUND_EMAIL_CHANNEL_MISSING"
@@ -77,7 +76,7 @@ class OutboundEmailChannelMissing(DomainError, ValidationError):
         )
 
 
-class SystemChannelMissing(DomainError, ValidationError):
+class SystemChannelMissing(ValidationError):
     """The system channel's install row is absent: resources never loaded, or the row deleted until the next load."""
 
     code = "SYSTEM_CHANNEL_MISSING"

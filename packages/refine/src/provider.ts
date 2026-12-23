@@ -239,10 +239,17 @@ export function publicGraphQLError(value: unknown): PublicGraphQLError | null {
   };
 }
 
+/** Codes that refuse who may write. */
+export const DENIALS: ReadonlySet<unknown> = new Set([
+  "PERMISSION_DENIED", "FORBIDDEN", "UNAUTHENTICATED", "VIEW_AS_READ_ONLY",
+]);
+/** Codes that refuse the write itself. */
+export const REFUSALS: ReadonlySet<unknown> = new Set([
+  "VALIDATION", "BAD_USER_INPUT", "STALE_REVISION", "UPLOAD_CONFLICT",
+]);
+
 export function isPublicGraphQLErrorCode(code: unknown): boolean {
-  return code === "VALIDATION" || code === "BAD_USER_INPUT"
-    || code === "STALE_REVISION" || code === "CREATION_KEY_CONFLICT" || code === "VIEW_AS_READ_ONLY"
-    || code === "UNAUTHENTICATED" || code === "PERMISSION_DENIED" || code === "FORBIDDEN";
+  return DENIALS.has(code) || REFUSALS.has(code) || code === "CREATION_KEY_CONFLICT";
 }
 
 /** Read and safely project the native graphql-request and urql error containers. */

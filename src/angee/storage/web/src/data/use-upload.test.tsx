@@ -53,13 +53,11 @@ describe("useStorageUpload", () => {
       file_upload_begin: {
         method: "proxy",
         upload_url: "/upload",
-        error: null,
         file: { id: "fil_draft", filename: "note.txt" },
       },
     });
     uploadMocks.finalize.mockResolvedValue({
       file_upload_finalize: {
-        error: null,
         file: { id: "fil_ready", filename: "note.txt" },
       },
     });
@@ -148,7 +146,6 @@ describe("useStorageUpload", () => {
       file_upload_begin: {
         method: "deduped",
         upload_url: "",
-        error: null,
         file: { id: "fil_existing", filename: "same.txt" },
       },
     });

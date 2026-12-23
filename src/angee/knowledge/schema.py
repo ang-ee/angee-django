@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Annotated, Any, cast
 import strawberry
 import strawberry_django
 from django.apps import apps
-from django.core.exceptions import ValidationError
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.db.models import Case, CharField, F, Prefetch, Value, When
 from graphql import GraphQLObjectType, get_named_type
 from rebac import system_context
@@ -21,9 +21,9 @@ from strawberry_django.auth.utils import get_current_user
 from strawberry_django.optimizer import _generate_selection_resolve_info, _get_selections, optimize
 from strawberry_django.utils.requests import get_request
 
+from angee.base.exceptions import StaleRevisionError
 from angee.base.fields.identity import SqidField
 from angee.base.models.identity import instance_from_public_id
-from angee.base.models.locks import StaleRevisionError
 from angee.base.querysets import prefetched
 from angee.graphql.actions import ActionResult, action_guard, session_user
 from angee.graphql.capabilities import permission_expression, permissions_field
@@ -561,7 +561,7 @@ def _knowledge_for_binding(
     """Resolve exactly one Page/Vault owner through the ambient actor's row scope."""
 
     if (input.page is None) == (input.vault is None):
-        raise ValueError("Exactly one of page or vault is required.")
+        raise ValidationError("Exactly one of page or vault is required.")
     if input.page is not None:
         queryset = Page.objects.for_write() if write else None
         return require_instance_for_id(Page, input.page, queryset=queryset), None
@@ -741,7 +741,7 @@ class KnowledgeMutation:
         page, vault = _knowledge_for_binding(input, write=True)
         target = _record_for_binding(input.model_label, input.record_id, write=True)
         if target is None:
-            raise ValueError("Record not found.")
+            raise ObjectDoesNotExist("Record not found.")
         return cast(
             RecordBindingType,
             RecordBinding._default_manager.upsert(
@@ -761,7 +761,7 @@ class KnowledgeMutation:
 
         target = _record_for_binding(model_label, record_id, write=True)
         if target is None:
-            raise ValueError("Record not found.")
+            raise ObjectDoesNotExist("Record not found.")
         return cast(RecordBindingType, RecordBinding.objects.create_note(
             target=target, vault=require_instance_for_id(Vault, vault), body=body,
             role=role, idempotency_key=idempotency_key,
@@ -774,7 +774,7 @@ class KnowledgeMutation:
         page, vault = _knowledge_for_binding(input, write=True)
         target = _record_for_binding(input.model_label, input.record_id, write=True)
         if target is None:
-            raise ValueError("Record not found.")
+            raise ObjectDoesNotExist("Record not found.")
         RecordBinding._default_manager.unbind(
             page=page,
             vault=vault,

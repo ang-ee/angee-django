@@ -110,11 +110,8 @@ export function useStorageUpload(
         });
         const payload = begun?.file_upload_begin;
         checkPreview();
-        if (!payload || payload.error) {
-          patch(taskId, {
-            status: "failed",
-            error: payload?.error ?? t("upload.error.cannotStart"),
-          });
+        if (!payload) {
+          patch(taskId, { status: "failed", error: t("upload.error.cannotStart") });
           return null;
         }
         if (payload.method === "deduped") {
@@ -129,9 +126,10 @@ export function useStorageUpload(
           credentials: "include",
         });
         if (!response.ok) {
+          const refusal = (await response.json().catch(() => null)) as { error?: string } | null;
           patch(taskId, {
             status: "failed",
-            error: t("upload.error.transfer", { status: response.status }),
+            error: refusal?.error || t("upload.error.transfer", { status: response.status }),
           });
           return null;
         }
@@ -146,11 +144,8 @@ export function useStorageUpload(
         });
         const result = finalized?.file_upload_finalize;
         checkPreview();
-        if (!result || result.error) {
-          patch(taskId, {
-            status: "failed",
-            error: result?.error ?? t("upload.error.cannotFinalize"),
-          });
+        if (!result) {
+          patch(taskId, { status: "failed", error: t("upload.error.cannotFinalize") });
           return null;
         }
         const uploaded = uploadedFile(result.file);

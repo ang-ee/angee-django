@@ -479,7 +479,7 @@ graphql/data/hasura.py is now 79 lines (was 3040 in graphql.old): the backend do
 
 #### GQ-02 · Node identity and scalars: AngeeNode public id, register_field_type (L)
 
-graphql/node.py is 14 lines (AngeeNode.id = public_id) and field_types.py registers five scalars. Removed and still imported widely: angee.graphql.ids (PublicID in 30 addons, require_instance_for_id, optional_public_id), NODE_DISPLAY_NAME_DESCRIPTION, ReferenceDisplayRead. Define the single id-argument pattern on top of BS-02 (instance_from_public_id, with_public_id) and repoint every resolver to it.
+graphql/node.py is 14 lines (AngeeNode.id = public_id) and field_types.py registers five scalars. Removed and still imported widely: angee.graphql.ids (PublicID in 30 addons, require_instance_for_id, optional_public_id), NODE_DISPLAY_NAME_DESCRIPTION, ReferenceDisplayRead. Define the single id-argument pattern on top of BS-02 (instance_from_public_id, with_public_id) and repoint every resolver to it. A required id that resolves to nothing raises ObjectDoesNotExist (BS-23), not the old ValidationError(code="not_found"); the per-call `not_found=` wording then reaches no one, so drop it.
 
 #### GQ-03 · Action outcomes: ActionResult, validation errors, ActionQuery selection limit (L)
 
@@ -1063,7 +1063,7 @@ Folder.save() calls _validate_drive() when drive/parent/is_virtual are written a
 
 #### ST-04 · Upload/download protocol: proxy views, tokens, uploads helpers, upload exceptions (M)
 
-views.py (upload/download proxy), uploads.py (hashing, MIME detection, CappedReader, DownloadTokenSigner) and exceptions.py have no base dependencies. Token issue/consume lives on File and FileManager.for_upload_token/for_download_token in models.py; move it beside uploads.py. Check whether UploadError should derive from BS-23 DomainError so schema.py need not re-raise it as ValueError.
+views.py (upload/download proxy), uploads.py (hashing, MIME detection, CappedReader, DownloadTokenSigner) and exceptions.py have no base dependencies. Token issue/consume lives on File and FileManager.for_upload_token/for_download_token in models.py; move it beside uploads.py. BS-23 already replaced UploadError with Django's own types, so schema.py no longer re-raises it.
 
 #### ST-05 · GraphQL: file/drive/folder types, StorageQuery, upload mutations, FolderWriteBackend, counts (M)
 
@@ -1499,7 +1499,7 @@ Record* inputs, payloads and mutations in schema.py (~921-1250, 2278-2500) carry
 
 #### MS-19 · GraphQL inbox API: message feed, compose, delivery verbs, source copies, pairing, related_counts (M)
 
-MessagingQuery (schema.py 1276-1810), _InboxWriteBackend and the compose/delivery/pairing mutations. Repoint ActionSelectionInput, many_actions and validate_action_selection (missing from graphql.actions; also imported by managers.py, which is the wrong layer) and move that selection handling out of the manager. related_counts() should use the current graphql.related_counts API unchanged.
+MessagingQuery (schema.py 1276-1810), _InboxWriteBackend and the compose/delivery/pairing mutations. Repoint ActionSelectionInput, many_actions and validate_action_selection (missing from graphql.actions; also imported by managers.py, which is the wrong layer) and move that selection handling out of the manager. related_counts() should use the current graphql.related_counts API unchanged. Make the inbox arguments that take fixed values (`lens`, `axis`, `sort`, `kinds`, `direction` and the like) GraphQL enums, so the schema refuses a bad value; today they are free strings that the inbox files check with `BadRequest`.
 
 #### MS-20 · Timeline, resources, migrations: Comment/ConversationKind, MessageResource, YAML, compose_migrations (M)
 

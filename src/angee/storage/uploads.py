@@ -18,6 +18,7 @@ from io import Reader
 import magic
 from django.conf import settings
 from django.core import signing
+from django.template.defaultfilters import filesizeformat
 
 from angee.storage import exceptions
 
@@ -197,7 +198,9 @@ def require_image_size(size: int) -> None:
     """Refuse an image larger than ``ANGEE_STORAGE_IMAGE_MAX_BYTES`` (the size half of :func:`require_image`)."""
 
     if size > int(settings.ANGEE_STORAGE_IMAGE_MAX_BYTES):
-        raise exceptions.UploadTooLarge("The image is larger than the image size cap.")
+        raise exceptions.UploadTooLarge(
+            f"The image is too large. The limit is {filesizeformat(settings.ANGEE_STORAGE_IMAGE_MAX_BYTES)}."
+        )
 
 
 def require_image_type(content: bytes) -> str:
@@ -205,8 +208,14 @@ def require_image_type(content: bytes) -> str:
 
     mime = detect_mime(content[:MIME_SNIFF_BYTES])
     if mime not in settings.ANGEE_STORAGE_IMAGE_TYPES:
-        raise exceptions.UploadTypeRefused(f"{mime} is not an accepted image type.")
+        raise exceptions.UploadTypeRefused(f"This image type is not supported. Supported types: {_image_type_names()}.")
     return mime
+
+
+def _image_type_names() -> str:
+    """Name the accepted image types for people: ``image/png`` reads as ``PNG``."""
+
+    return ", ".join(mime.split("/")[-1].upper() for mime in settings.ANGEE_STORAGE_IMAGE_TYPES)
 
 
 class BodyTooLarge(Exception):

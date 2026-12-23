@@ -7,7 +7,7 @@ from django.apps import apps
 from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 
-from angee.base.models.locks import StaleRevisionError
+from angee.base.exceptions import StaleRevisionError
 from angee.base.testing.locks import submit, wait_for_lock
 from angee.workflows.runner import runner
 from angee.workflows.testing.drivers import run_until

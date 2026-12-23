@@ -17,6 +17,7 @@ from urllib.request import Request
 import httpx2
 import pytest
 from django.apps import apps
+from django.core.exceptions import ValidationError
 from django.db import connection
 from rebac import system_context
 from slack_sdk import WebClient
@@ -941,7 +942,7 @@ def test_connect_probes_before_transaction_and_failed_auth_creates_nothing(
 
     monkeypatch.setattr(SlackChannelBackend, "client_class", FailingProbeClient)
 
-    with pytest.raises(ValueError, match="rejected the token or it lacks the required scopes"):
+    with pytest.raises(ValidationError, match="rejected the token or it lacks the required scopes"):
         create_slack_channel(admin, name="Acme", token="xoxp-invalid")
 
     assert Credential._base_manager.count() == before_credentials

@@ -16,7 +16,6 @@ from django.core.exceptions import ValidationError
 
 from angee.base.exceptions import exception_text
 from angee.integrate.impl import BridgeImpl
-from angee.storage.exceptions import UploadError
 from angee.storage.uploads import MIME_SNIFF_BYTES, detect_mime, sha256_stream
 
 if TYPE_CHECKING:
@@ -187,9 +186,9 @@ class MountBackend(BridgeImpl):
             with contextlib.closing(self.open_entry(entry)) as stream:
                 digest, size_bytes, head = sha256_stream(stream, capture_head=MIME_SNIFF_BYTES)
         except OSError as error:
-            raise UploadError(f"could not read external file {entry.path!r}: {error}") from error
+            raise OSError(f"could not read external file {entry.path!r}: {error}") from error
         if size_bytes != entry.size_bytes:
-            raise UploadError(f"external file changed while reading: {entry.path}")
+            raise OSError(f"external file changed while reading: {entry.path}")
         self._entry_mime_types[entry.path] = detect_mime(head, PurePosixPath(entry.path).name)
         return digest
 
@@ -350,7 +349,7 @@ class LocalFolderMountBackend(MountBackend):
         try:
             return path.open("rb")
         except OSError as error:
-            raise UploadError(f"could not open external file {entry.path!r}: {error}") from error
+            raise OSError(f"could not open external file {entry.path!r}: {error}") from error
 
     def storage_backend_spec(self) -> tuple[str, dict[str, Any]]:
         """Serve indexed bytes through the read-only local-folder backend."""
@@ -363,11 +362,11 @@ class LocalFolderMountBackend(MountBackend):
 
         relative = PurePosixPath(entry.path)
         if relative.is_absolute() or ".." in relative.parts:
-            raise UploadError(f"external path escapes its root: {entry.path!r}")
+            raise OSError(f"external path escapes its root: {entry.path!r}")
         root = self.root
         path = root.joinpath(*relative.parts).resolve()
         if path != root and root not in path.parents:
-            raise UploadError(f"external path escapes its root: {entry.path!r}")
+            raise OSError(f"external path escapes its root: {entry.path!r}")
         return path
 
 

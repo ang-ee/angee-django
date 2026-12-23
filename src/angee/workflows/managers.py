@@ -36,12 +36,13 @@ from rebac.relation_loading import relation_actor
 from angee.base.changes import changes_muted, mute_changes, publish_bulk_update
 from angee.base.fields.relations import generic_pointer_model
 from angee.base.fields.text import ModelLabelField
+from angee.base.exceptions import StaleRevisionError
 from angee.base.json import canonical_json_sha256
 from angee.base.locks import AdvisoryLock
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.identity import RecordRef, actor_user_id, public_id_of
-from angee.base.models.locks import StaleRevisionError, require_revision
+from angee.base.models.locks import require_revision
 from angee.base.querysets import (
     AngeeQuerySet,
     by_key,

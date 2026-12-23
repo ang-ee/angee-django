@@ -1,66 +1,36 @@
-"""Upload-flow errors raised at the storage API boundary.
+"""Upload-flow refusals that callers catch by name; other refusals use Django's own types.
 
 Raised by the file creation factory and byte-flow methods
-(``File.objects.draft``, ``File.receive_bytes`` / ``File.finalize``) and
-translated by the thin transport wrappers: the proxy view maps
-:attr:`UploadError.status_code` to an HTTP status, the GraphQL mutations map
-:attr:`UploadError.code` to a payload ``error_code``.
+(``File.objects.draft``, ``File.receive_bytes`` / ``File.finalize``). The proxy
+view picks each one's HTTP status; GraphQL maps them like any other refusal.
 """
 
 from __future__ import annotations
 
+from django.core.exceptions import ValidationError
 
-class UploadError(Exception):
-    """Common parent for upload-flow errors raised at the API boundary."""
+from angee.base.exceptions import DomainError
 
-    status_code: int = 400
-    """HTTP status the proxy view answers with."""
-
-    code: str = "invalid"
-    """Stable machine-readable code carried on GraphQL error payloads."""
+# One answer for missing, unreadable, or untyped attachment records, so a refusal never reveals which.
+RECORD_DENIED = "Record is unavailable or access is denied."
 
 
-class UploadDenied(UploadError):
-    """The actor may not perform this upload step."""
+class UploadConflict(DomainError):
+    """The upload contradicts persisted state (read-only or archived drive, dedup race, bad bytes, replay).
 
-    status_code = 403
-    code = "denied"
+    Not a ``ValidationError``: the same upload can pass once the state changes, so a sync retries it.
+    """
 
-
-class UploadRecordDenied(UploadDenied):
-    """Uniform denial for missing, unreadable, or untyped attachment records."""
-
-    def __init__(self) -> None:
-        super().__init__("Record is unavailable or access is denied.")
-
-
-class UploadTargetNotFound(UploadError):
-    """A drive, folder, file, or attachment target in the request does not exist."""
-
-    status_code = 404
-    code = "not_found"
-
-
-class UploadConflict(UploadError):
-    """The upload contradicts persisted state (dedup race, bad bytes, replay)."""
-
-    status_code = 409
-    code = "conflict"
+    code = "UPLOAD_CONFLICT"
 
 
 class ExternalDuplicate(UploadConflict):
     """An external path repeats content already indexed in the same drive."""
 
 
-class UploadTooLarge(UploadError):
+class UploadTooLarge(ValidationError):
     """The proxied body exceeds the configured byte cap."""
 
-    status_code = 413
-    code = "too_large"
 
-
-class UploadTypeRefused(UploadError):
+class UploadTypeRefused(ValidationError):
     """The content is not a type the verb accepts (an image verb refusing a non-image)."""
-
-    status_code = 415
-    code = "unsupported_type"

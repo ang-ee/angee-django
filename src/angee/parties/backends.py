@@ -22,7 +22,7 @@ from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from django.apps import apps
-from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, ValidationError
 from pydantic import BaseModel, ConfigDict, Field
 
 from angee.base.implementations import ImplBase, resolve_all_impl_classes
@@ -1044,7 +1044,7 @@ class DirectoryBackend(BridgeImpl, HttpClientMixin):
                 if mapping.key in projections:
                     try:
                         mapping.apply_record(target, projections[mapping.key], link=link)
-                    except ValueError as error:
+                    except (ObjectDoesNotExist, ValueError) as error:
                         _log_mapping_refusal(mapping.key, record.external_key)
                         raise SemanticError(MAPPING_REFUSED, details={"mapping": mapping.key}) from error
             if pull and (stated := self._unmapped(target, link=link)):

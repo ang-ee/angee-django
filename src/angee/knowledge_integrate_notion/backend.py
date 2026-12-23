@@ -1343,7 +1343,7 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
             try:
                 with actor_context(owner):
                     mapped_target = mapper.apply_record(record.mapped_payload, link=link, owner=owner, config=config)
-            except ValueError as error:
+            except (ObjectDoesNotExist, ValueError) as error:
                 raise SemanticError(
                     MAPPING_REFUSED, details={"message": "The destination mapping refused this Notion row."},
                 ) from error

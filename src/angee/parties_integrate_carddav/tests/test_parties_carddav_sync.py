@@ -27,7 +27,7 @@ import pytest
 import vobject
 from django.apps import apps
 from django.conf import settings
-from django.core.exceptions import ValidationError
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.core.management import call_command
 from django.db import connection
 from django.db.models.fetch_modes import FetchMode
@@ -80,7 +80,7 @@ from angee.parties_integrate_carddav.backend import (
     _parse_vcard,
     _xml,
 )
-from angee.storage.exceptions import UploadTargetNotFound, UploadTooLarge
+from angee.storage.exceptions import UploadTooLarge
 from angee.storage.models import UploadState
 from angee.storage.testing import PNG_BYTES
 from angee.storage.testing import drive as drive
@@ -2165,7 +2165,7 @@ def test_a_photo_storage_cannot_take_yet_fails_the_page_so_it_retries(replica: R
 
     photo = base64.b64encode(PNG_BYTES).decode()
     replica.server.store(_HREF, _card().replace("END:VCARD", f"PHOTO;ENCODING=b;TYPE=PNG:{photo}\r\nEND:VCARD"))
-    with pytest.raises(UploadTargetNotFound):
+    with pytest.raises(ObjectDoesNotExist):
         replica.pull()
     assert not Person.objects.exists()
     replica.stream.refresh_from_db()

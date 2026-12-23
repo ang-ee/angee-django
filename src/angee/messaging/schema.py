@@ -17,7 +17,7 @@ import strawberry
 import strawberry_django
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.core.exceptions import BadRequest, ImproperlyConfigured, ValidationError
 from django.db import models, transaction
 from django.db.models.deletion import ProtectedError, RestrictedError
 from django.views.decorators.debug import sensitive_variables
@@ -2171,7 +2171,7 @@ def _referenced_record(input: RecordReferenceInput) -> Any | None:
     try:
         model = apps.get_model(input.model_label)
     except (LookupError, ValueError) as error:
-        raise ValueError(f"Unknown model {input.model_label!r}.") from error
+        raise BadRequest(f"Unknown model {input.model_label!r}.") from error
     try:
         record = instance_from_public_id(model, str(input.record_id))
     except ImproperlyConfigured as error:

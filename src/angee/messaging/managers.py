@@ -47,7 +47,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.postgres.search import SearchQuery
-from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.core.exceptions import BadRequest, ImproperlyConfigured, ObjectDoesNotExist, ValidationError
 from django.core.mail import DNS_NAME, make_msgid
 from django.db import IntegrityError, NotSupportedError, connections, models, transaction
 from django.db.models.deletion import ProtectedError
@@ -2428,8 +2428,8 @@ def _assert_canonical_composes_thread_mixin(record: Any, canonical_content_type:
 
     ``ThreadedModelMixin`` owns the reverse ``chatter_threads`` GenericRelation while
     the thread parent and target-delete policy key on the *canonical* (topmost REBAC-typed) target
-    (:func:`angee.base.fields.relations.generic_pointer_target`). If a child composes the mixin but its canonical ancestor
-    does not, the ancestor cannot collect the child's chatter thread on delete and a reused
+    (:func:`angee.base.fields.relations.generic_pointer_target`). If a child composes the mixin but its
+    canonical ancestor does not, the ancestor cannot collect the child's chatter thread on delete and a reused
     primary key would mis-resolve. Guard it where the write keys — the placement
     invariant stated in :mod:`angee.base.models.refs`.
     """
@@ -3014,9 +3014,9 @@ class MessageQuerySet[MessageT: Message](
                     or queryset.first()
                 )
             else:
-                raise ValueError("Unknown transcript anchor.")
+                raise BadRequest("Unknown transcript anchor.")
             if around is None and kind == "message":
-                raise ValueError("Message unavailable in this conversation.")
+                raise ObjectDoesNotExist("Message unavailable in this conversation.")
         try:
             page = queryset.keyset_page(
                 order=MESSAGE_ORDER,
@@ -3029,7 +3029,7 @@ class MessageQuerySet[MessageT: Message](
                 limit=limit,
             )
         except InvalidKeysetCursor as error:
-            raise ValueError("Invalid message feed cursor for this scope.") from error
+            raise BadRequest("Invalid message feed cursor for this scope.") from error
         return page
 
     def feed_revalidate(
@@ -3043,7 +3043,7 @@ class MessageQuerySet[MessageT: Message](
         """
 
         if len(ids) > 200:
-            raise ValueError("Message feed revalidation accepts at most 200 IDs.")
+            raise BadRequest("Message feed revalidation accepts at most 200 IDs.")
         unique = list(dict.fromkeys(ids))
         queryset = self.for_feed(search, all_copies=all_copies, anchor=anchor)
         survivors = {
@@ -3118,7 +3118,7 @@ class MessageQuerySet[MessageT: Message](
         }
         allowed_kinds = {value for value, _label in self.model.MessageKind.choices}
         if not kinds.issubset(allowed_kinds):
-            raise ValueError("Message type filter contains an unsupported value.")
+            raise BadRequest("Message type filter contains an unsupported value.")
         if kinds:
             queryset = queryset.filter(message_type__in=kinds)
         search = strip_null_bytes(search or "").strip()

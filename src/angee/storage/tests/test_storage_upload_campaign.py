@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from django.apps import apps
+from django.core.exceptions import PermissionDenied
 from django.core.files.base import ContentFile
 from django.core.management import call_command
 from django.db import close_old_connections, connection, connections, transaction
@@ -17,7 +18,7 @@ from django.utils import timezone
 from rebac import actor_context, system_context
 from tests.mtidemo.models import MtiChild, MtiParent
 
-from angee.graphql.testing.documents import execute_schema, result_data
+from angee.graphql.testing.documents import execute_schema
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_platform_admin, create_user
 from angee.knowledge.testing import vault_for
@@ -159,23 +160,18 @@ def test_missing_unreadable_unknown_and_untyped_records_have_identical_in_band_d
         {"model_label": "absent.Record", "record_id": str(hidden.sqid)},
         {"model_label": "storage.MimeType", "record_id": str(MimeType._base_manager.first().sqid)},
     ]
-    payloads = [
-        result_data(execute_schema(schema, """
+    refusals = [
+        execute_schema(schema, """
             mutation Begin($input: FileUploadBeginInput!) {
-              file_upload_begin(input: $input) {
-                error error_code file { id } upload_url upload_token
-              }
+              file_upload_begin(input: $input) { file { id } upload_url upload_token }
             }
         """, {"input": {
             "drive": str(drive.sqid), "filename": "denied.png", "record": record,
-        }}, user=drive.alice))["file_upload_begin"]
+        }}, user=drive.alice).errors[0].formatted
         for record in records
     ]
-    assert all(payload == payloads[0] for payload in payloads)
-    assert payloads[0]["error_code"] == "denied"
-    assert payloads[0]["error"]
-    assert payloads[0]["file"] is None
-    assert not payloads[0]["upload_url"] and not payloads[0]["upload_token"]
+    assert all(refusal == refusals[0] for refusal in refusals)
+    assert refusals[0]["extensions"] == {"code": "PERMISSION_DENIED"}
     with system_context(reason="test.storage.denial.inspect"):
         assert File.objects.count() == 0
 
@@ -185,20 +181,16 @@ def test_refused_record_drafts_create_neither_file_nor_attachment(
     drive: Any, record_kind: str,
 ) -> None:
     record = None
-    expected: type[exceptions.UploadError] = exceptions.UploadError
     if record_kind == "unwritable":
         with system_context(reason="test.storage.denied.target"):
             record = MtiParent.objects.create(title="Unreadable")
-        expected = exceptions.UploadRecordDenied
     elif record_kind == "undeclared":
         # Writable, but no relation on storage/file names vaults.
         record = vault_for(drive.alice, name="Not attachable")
-        expected = exceptions.UploadRecordDenied
-    with actor_context(drive.alice), pytest.raises(expected) as raised:
+    with actor_context(drive.alice), pytest.raises(PermissionDenied, match=exceptions.RECORD_DENIED):
         File.objects.draft(
             drive_id=str(drive.sqid), filename="record.png", record=record,
         )
-    assert isinstance(raised.value, exceptions.UploadDenied) == (record_kind in {"unwritable", "undeclared"})
     with system_context(reason="test.storage.record.inspect"):
         assert File.objects.count() == 0
 
@@ -209,7 +201,7 @@ def test_target_disappearance_denies_the_draft(drive: Any) -> None:
         key = target.pk
         target.delete()
     target.pk = key
-    with actor_context(drive.alice), pytest.raises(exceptions.UploadRecordDenied):
+    with actor_context(drive.alice), pytest.raises(PermissionDenied, match=exceptions.RECORD_DENIED):
         File.objects.draft(filename="atomic.png", drive_id=str(drive.sqid), record=target)
     assert File._base_manager.count() == 0
 

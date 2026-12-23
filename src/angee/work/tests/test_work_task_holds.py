@@ -9,7 +9,7 @@ from django.db.models import Q
 from django.utils import timezone
 from rebac import PermissionDenied, actor_context, system_context
 
-from angee.base.models.locks import StaleRevisionError
+from angee.base.exceptions import StaleRevisionError
 from angee.base.models.identity import actor_user_id
 from angee.work.events import task_woken
 from angee.work.testing.fixtures import WorkCase

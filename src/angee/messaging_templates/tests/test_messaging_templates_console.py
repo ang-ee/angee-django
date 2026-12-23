@@ -18,7 +18,7 @@ from typing import Any, cast
 import pytest
 from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
-from django.core.exceptions import ValidationError
+from django.core.exceptions import BadRequest, ValidationError
 from django.db import IntegrityError, connection, transaction
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
@@ -1146,7 +1146,7 @@ def test_a_patch_is_decoded_as_the_update_decodes_its_input(library: dict[str, A
     del library
     backend = MessageTemplateWriteBackend(MessageTemplate)
     assert backend.patch_values({"format": "MARKDOWN", "name": "Decoded"}) == {"format": "markdown", "name": "Decoded"}
-    with pytest.raises(ValueError, match="not tags"):
+    with pytest.raises(BadRequest, match="not tags"):
         backend.patch_values({"source": "Hello.", "tags": []})
     admin = create_platform_admin("messaging-templates-console-decoder")
     row = _row("template", "tests.decoded")

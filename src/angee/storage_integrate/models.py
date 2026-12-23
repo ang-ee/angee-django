@@ -9,7 +9,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 from django.apps import apps
-from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, PermissionDenied, ValidationError
 from django.db import DataError, models, transaction
 from django.utils.text import slugify
 from rebac import system_context
@@ -417,7 +417,7 @@ class Mount(Bridge, inherits="integrate.Integration"):
                 continue
             # Each manager write owns its atomic block; with no transaction
             # around sync, a contained DataError is already rolled back.
-            except DataError, exceptions.UploadError, OSError, ValidationError:
+            except DataError, ObjectDoesNotExist, OSError, PermissionDenied, ValidationError, exceptions.UploadConflict:
                 counts["errors"] += 1
                 self._report_batch(counts)
                 continue
@@ -569,7 +569,7 @@ class Mount(Bridge, inherits="integrate.Integration"):
                 )
             # Each ensure_path write owns its atomic block; with no transaction
             # around sync, a contained DataError is already rolled back.
-            except DataError, exceptions.UploadError, OSError, ValidationError:
+            except DataError, ObjectDoesNotExist, OSError, PermissionDenied, ValidationError, exceptions.UploadConflict:
                 counts["errors"] += 1
                 continue
 

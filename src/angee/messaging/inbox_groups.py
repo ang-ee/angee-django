@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
+from django.core.exceptions import BadRequest, ObjectDoesNotExist
 from django.db.models import (
     Case,
     Count,
@@ -136,10 +137,10 @@ class InboxGroups:
         if self.objects is not None:
             record = self.objects.from_public_id(value)
             if record is None:
-                raise ValueError("Group unavailable.")
+                raise ObjectDoesNotExist("Group unavailable.")
             return self.bucket_rows([record.pk])
         if self.choices and value not in dict(self.choices):
-            raise ValueError("Unknown group value.")
+            raise BadRequest("Unknown group value.")
         return self.bucket_rows([value])
 
     def bucket_rows(self, keys: Sequence[Any]) -> Any:

@@ -12,7 +12,6 @@ from typing import Any, BinaryIO, cast
 from django.core.exceptions import ValidationError
 
 from angee.integrate_iphone.backup import BackupError, IosBackup, logical_key, split_logical_key
-from angee.storage.exceptions import UploadError
 from angee.storage_integrate.mounts import (
     LocalFolderMountBackend,
     MountBrowseResult,
@@ -148,11 +147,11 @@ class IphoneBackupMountBackend(LocalFolderMountBackend):
         try:
             blob = self._blob_by_path[entry.path]
         except KeyError as error:
-            raise UploadError(f"iPhone backup blob is missing: {entry.path!r}") from error
+            raise OSError(f"iPhone backup blob is missing: {entry.path!r}") from error
         try:
             return blob.open("rb")
         except OSError as error:
-            raise UploadError(f"could not open iPhone backup file {entry.path!r}: {error}") from error
+            raise OSError(f"could not open iPhone backup file {entry.path!r}: {error}") from error
 
     def storage_backend_spec(self) -> tuple[str, dict[str, Any]]:
         """Serve reference bytes through the logical-to-physical backend."""
