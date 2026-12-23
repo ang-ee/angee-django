@@ -17,6 +17,13 @@ class QuotaExceeded(DomainError):
     code = "QUOTA_EXCEEDED"
 
 
+class KeySpent(DomainError):
+    code = "KEY_SPENT"
+
+    def __init__(self, detail: str) -> None:
+        Exception.__init__(self, detail)
+
+
 def answer(error: BaseException) -> dict:
     @strawberry.type
     class Query:
@@ -34,6 +41,7 @@ def answer(error: BaseException) -> dict:
     (PermissionDenied("actor 7 lacks note:edit"), "Permission denied.", {"code": "PERMISSION_DENIED"}),
     (QuotaExceeded(), "QUOTA_EXCEEDED", {"code": "QUOTA_EXCEEDED"}),
     (QuotaExceeded("You are over your quota."), "You are over your quota.", {"code": "QUOTA_EXCEEDED"}),
+    (KeySpent("key 7 holds other content"), "KEY_SPENT", {"code": "KEY_SPENT"}),
     (StaleRevisionError(expected=3, current=4), "STALE_REVISION", {"code": "STALE_REVISION", "current_revision": 4}),
     (StaleRevisionError(expected=3, current=None), "STALE_REVISION",
      {"code": "STALE_REVISION", "current_revision": None}),

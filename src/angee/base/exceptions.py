@@ -38,7 +38,7 @@ class DomainError(Exception):
     """
 
     code: str = ""
-    message: str
+    message: str = ""
 
     def __init_subclass__(cls) -> None:
         super().__init_subclass__()
@@ -46,8 +46,8 @@ class DomainError(Exception):
             raise TypeError("DomainError subclasses require a non-empty string code.")
 
     def __init__(self, message: str = "") -> None:
-        self.message = message or self.code
-        super().__init__(self.message)
+        self.message = message
+        super().__init__(message or self.code)
 
 
 class StaleRevisionError(DomainError):
@@ -61,7 +61,6 @@ class StaleRevisionError(DomainError):
     def __init__(self, expected: int | None, current: int | None) -> None:
         self.expected = expected
         self.current = current
-        self.message = self.code
         Exception.__init__(self, f"Expected revision {expected}; current revision is {current}.")
 
 

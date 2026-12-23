@@ -81,7 +81,7 @@ class AngeeSchema(strawberry.Schema):
             extensions: dict[str, Any] = {"code": error.code}
             if isinstance(error, StaleRevisionError):
                 extensions["current_revision"] = error.current
-            return error.message, extensions
+            return error.message or error.code, extensions
         if isinstance(error, TransitionNotAllowed | ObjectDoesNotExist):
             return "The requested operation was refused.", {"code": "BAD_USER_INPUT"}
         if isinstance(error, BadRequest):
