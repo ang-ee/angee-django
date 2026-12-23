@@ -471,6 +471,8 @@ class CardDavDirectoryBackend(DirectoryBackend):
                 "GET", photo.uri, allow_private=False, max_bytes=int(settings.ANGEE_STORAGE_IMAGE_MAX_BYTES),
                 error=_photo_refused,
             )
+        except UploadTooLarge:
+            raise  # the caller sets this one card aside
         except ValidationError as error:  # the URL gate or the address policy refused the photo's address
             raise CardDavError(_PHOTO_UNAVAILABLE) from error
         if not response.is_success:

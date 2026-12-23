@@ -5,6 +5,8 @@ import logging
 import pytest
 import strawberry
 from django.core.exceptions import BadRequest, ObjectDoesNotExist, PermissionDenied, ValidationError
+from pydantic import BaseModel
+from pydantic import ValidationError as PydanticValidationError
 from rebac import MissingActorError
 
 from angee.base.exceptions import DomainError, StaleRevisionError, TransitionNotAllowed
@@ -31,6 +33,7 @@ def answer(error: BaseException) -> dict:
     (MissingActorError(), "Authentication required.", {"code": "UNAUTHENTICATED"}),
     (PermissionDenied("actor 7 lacks note:edit"), "Permission denied.", {"code": "PERMISSION_DENIED"}),
     (QuotaExceeded(), "QUOTA_EXCEEDED", {"code": "QUOTA_EXCEEDED"}),
+    (QuotaExceeded("You are over your quota."), "You are over your quota.", {"code": "QUOTA_EXCEEDED"}),
     (StaleRevisionError(expected=3, current=4), "STALE_REVISION", {"code": "STALE_REVISION", "current_revision": 4}),
     (StaleRevisionError(expected=3, current=None), "STALE_REVISION",
      {"code": "STALE_REVISION", "current_revision": None}),
@@ -44,7 +47,7 @@ def test_refusals_carry_their_code(error, message, extensions):
     assert formatted["extensions"] == extensions
 
 
-def test_validation_messages_sit_under_schema_field_names():
+def test_validation_messages_keep_the_schema_field_names():
     formatted = answer(ValidationError({
         "due_date": ["Must be in the future."],
         "lines.0.amount": ["Required."],
@@ -52,7 +55,7 @@ def test_validation_messages_sit_under_schema_field_names():
     }))
     assert formatted["extensions"]["code"] == "VALIDATION"
     assert formatted["extensions"]["validationErrors"] == {
-        "dueDate": ["Must be in the future."],
+        "due_date": ["Must be in the future."],
         "lines.0.amount": ["Required."],
     }
     assert formatted["extensions"]["formErrors"] == ["Pick a project first."]
@@ -73,6 +76,28 @@ def test_validation_wrapped_in_another_error_is_still_found():
     except RuntimeError as error:
         wrapped = error
     assert answer(wrapped)["extensions"]["validationErrors"] == {"name": ["Required."]}
+
+
+def test_bug_raised_while_handling_a_validation_error_is_still_a_bug():
+    try:
+        try:
+            raise ValidationError("Not ready.")
+        except ValidationError:
+            {}["missing"]
+    except KeyError as error:
+        bug = error
+    assert answer(bug)["extensions"] == {"code": "INTERNAL"}
+
+
+def test_pydantic_error_from_our_own_code_is_a_bug():
+    class Reply(BaseModel):
+        count: int
+
+    try:
+        Reply(count="many")
+    except PydanticValidationError as error:
+        bad_reply = error
+    assert answer(bad_reply)["extensions"] == {"code": "INTERNAL"}
 
 
 def test_bug_is_hidden_from_client_and_logged_without_its_value(caplog):

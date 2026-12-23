@@ -1,5 +1,5 @@
 import { AuthoredEnvelopeError } from "./dialect/authored-hooks";
-import { hasGraphQLAnswer, publicGraphQLErrorsFromUnknown } from "./provider";
+import { DENIALS, hasGraphQLAnswer, publicGraphQLErrorsFromUnknown, REFUSALS } from "./provider";
 import { ServerUnavailableError } from "./server-connection";
 
 /**
@@ -13,9 +13,6 @@ import { ServerUnavailableError } from "./server-connection";
  * - `conflict`: the request's idempotency key is already spent on another write.
  */
 export type FailedWriteOutcome = "not-sent" | "unconfirmed" | "refused" | "denied" | "conflict";
-
-const DENIALS: ReadonlySet<unknown> = new Set(["PERMISSION_DENIED", "FORBIDDEN", "UNAUTHENTICATED", "VIEW_AS_READ_ONLY"]);
-const REFUSALS: ReadonlySet<unknown> = new Set(["VALIDATION", "BAD_USER_INPUT", "STALE_REVISION"]);
 
 /** Read what a failed write's error tells about the write ({@link FailedWriteOutcome}). */
 export function failedWriteOutcome(error: unknown): FailedWriteOutcome {

@@ -77,7 +77,7 @@ def upload(request: HttpRequest) -> JsonResponse:
     try:
         row = file_model.objects.for_upload_token(token)
         row.receive_bytes(request)
-    except (ObjectDoesNotExist, PermissionDenied, ValidationError) as error:
+    except _REFUSALS as error:
         return _refusal(error)
     return JsonResponse({"id": str(row.sqid)})
 
@@ -113,7 +113,7 @@ def download(request: HttpRequest, filename: str) -> HttpResponseBase:
     file_model = apps.get_model("storage", "File")
     try:
         row = file_model.objects.for_download_token(token)
-    except (ObjectDoesNotExist, PermissionDenied, ValidationError) as error:
+    except _REFUSALS as error:
         return _refusal(error)
     etag = quote_etag(row.content_hash)
     mime_type = row.mime_type
@@ -141,9 +141,10 @@ _REFUSAL_STATUS: tuple[tuple[type[Exception], int], ...] = (
     (PermissionDenied, 403),
     (ObjectDoesNotExist, 404),
 )
+_REFUSALS = tuple(kind for kind, _status in _REFUSAL_STATUS)
 
 
-def _refusal(error: ObjectDoesNotExist | PermissionDenied | ValidationError) -> JsonResponse:
+def _refusal(error: Exception) -> JsonResponse:
     """Answer an upload or download refusal with its HTTP status and message."""
 
     status = next(status for kind, status in _REFUSAL_STATUS if isinstance(error, kind))

@@ -26,19 +26,12 @@ from django.core.exceptions import (
 )
 from django.utils.module_loading import module_has_submodule
 from django_compose.components import installed_components
-from pydantic import ValidationError as PydanticValidationError
 from rebac import NoActorError
 from strawberry.tools import merge_types
 from strawberry.types import ExecutionContext
 from strawberry_django_hasura import hasura_config
 
-from angee.base.exceptions import (
-    DomainError,
-    StaleRevisionError,
-    TransitionNotAllowed,
-    exception_chain,
-    pydantic_validation_error,
-)
+from angee.base.exceptions import DomainError, StaleRevisionError, TransitionNotAllowed
 from angee.graphql.actions import ActionQuery
 from angee.graphql.impl import ConsoleImplChoicesQuery
 from angee.graphql.related_counts import RelatedCountQuery
@@ -88,35 +81,28 @@ class AngeeSchema(strawberry.Schema):
             extensions: dict[str, Any] = {"code": error.code}
             if isinstance(error, StaleRevisionError):
                 extensions["current_revision"] = error.current
-            return error.code, extensions
+            return error.message, extensions
         if isinstance(error, TransitionNotAllowed | ObjectDoesNotExist):
             return "The requested operation was refused.", {"code": "BAD_USER_INPUT"}
         if isinstance(error, BadRequest):
             return str(error), {"code": "BAD_USER_INPUT"}
-        validation = next(
-            (link for link in exception_chain(error) if isinstance(link, ValidationError | PydanticValidationError)),
-            None,
-        )
-        if isinstance(validation, PydanticValidationError):
-            validation = pydantic_validation_error(validation)
-        if validation is not None:
-            return " ".join(validation.messages), {"code": "VALIDATION", **self._validation_messages(validation)}
-        return None
+        # Only an explicit ``raise ... from``: an error raised while handling one is a bug, not a refusal.
+        cause: BaseException | None = error
+        while cause is not None and not isinstance(cause, ValidationError):
+            cause = cause.__cause__
+        if cause is None:
+            return None
+        return " ".join(cause.messages), {"code": "VALIDATION", **_validation_messages(cause)}
 
-    def _validation_messages(self, error: ValidationError) -> dict[str, Any]:
-        """Messages keyed by the field's name in this schema, so a form shows each under its input."""
 
-        if not hasattr(error, "error_dict"):
-            return {"validationErrors": {}, "formErrors": list(error.messages)}
-        fields: dict[str, list[str]] = {}
-        form: list[str] = []
-        for field, messages in error.message_dict.items():
-            if field == NON_FIELD_ERRORS:
-                form.extend(messages)
-                continue
-            head, dot, rest = field.partition(".")
-            fields[self.config.name_converter.apply_naming_config(head) + dot + rest] = list(messages)
-        return {"validationErrors": fields, "formErrors": form}
+def _validation_messages(error: ValidationError) -> dict[str, Any]:
+    """Messages keyed by field name, which the schema keeps verbatim, so a form shows each under its input."""
+
+    if not hasattr(error, "error_dict"):
+        return {"validationErrors": {}, "formErrors": list(error.messages)}
+    messages = error.message_dict
+    form = messages.pop(NON_FIELD_ERRORS, [])
+    return {"validationErrors": messages, "formErrors": form}
 
 
 def schema_parts() -> dict[str, dict[str, list[Any]]]:

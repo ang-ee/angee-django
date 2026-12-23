@@ -7,6 +7,7 @@ import strawberry
 from django.apps import apps
 from rebac.graphql.strawberry_django import optimize
 
+from angee.base.exceptions import django_validation_errors
 from angee.graphql.related_counts import RelatedCount
 from angee.integrate.schema import IntegrationType
 from angee.messaging.inbox import InboxCoverage, InboxSearch
@@ -22,6 +23,16 @@ from angee.storage.schema import FileType
 
 Message = apps.get_model("messaging", "Message")
 Row = TypeVar("Row")
+Model = TypeVar("Model")
+
+
+def _model(value: Any, argument: str, default: Model) -> Model:
+    """The argument's Pydantic model, or ``default`` when omitted; a refused value answers under the argument."""
+
+    if value is None:
+        return default
+    with django_validation_errors(argument):
+        return value.to_pydantic()
 
 
 @strawberry.experimental.pydantic.input(model=InboxCoverage, all_fields=True)
@@ -277,8 +288,8 @@ class NexusInboxQuery:
 
         inbox = Message.objects.all().explorer()
         matching = inbox.results(
-            coverage.to_pydantic() if coverage else InboxCoverage(),
-            search.to_pydantic() if search else InboxSearch(),
+            _model(coverage, "coverage", InboxCoverage()),
+            _model(search, "search", InboxSearch()),
             sender=sender,
             circle=circle,
         )
@@ -317,15 +328,15 @@ class NexusInboxQuery:
 
         inbox = Message.objects.all().explorer()
         rows = inbox.results(
-            coverage.to_pydantic() if coverage else InboxCoverage(),
-            search.to_pydantic() if search else InboxSearch(),
+            _model(coverage, "coverage", InboxCoverage()),
+            _model(search, "search", InboxSearch()),
             sender=sender,
             circle=circle,
         )
-        result = InboxResults(inbox, rows, options.to_pydantic() if options else InboxResultOptions())
+        result = InboxResults(inbox, rows, _model(options, "options", InboxResultOptions()))
         return cast(
             InboxPageWithMessages[InboxResultRow],
-            result.page(scope=scope.to_pydantic() if scope else None, page=page, size=size),
+            result.page(scope=_model(scope, "scope", None), page=page, size=size),
         )
 
     @strawberry.field
@@ -345,12 +356,12 @@ class NexusInboxQuery:
 
         inbox = Message.objects.all().explorer()
         rows = inbox.results(
-            coverage.to_pydantic() if coverage else InboxCoverage(),
-            search.to_pydantic() if search else InboxSearch(),
+            _model(coverage, "coverage", InboxCoverage()),
+            _model(search, "search", InboxSearch()),
             sender=sender,
             circle=circle,
         )
-        result = InboxResults(inbox, rows, options.to_pydantic() if options else InboxResultOptions())
+        result = InboxResults(inbox, rows, _model(options, "options", InboxResultOptions()))
         return cast(InboxResultGroupPage, result.group_page(axis, page=page, size=size, leaf_size=leaf_size))
 
     @strawberry.field
@@ -367,13 +378,13 @@ class NexusInboxQuery:
 
         navigator = NexusInboxNavigator(
             Message.objects.all(),
-            coverage.to_pydantic() if coverage else InboxCoverage(),
-            options.to_pydantic() if options else NexusInboxNavigatorOptions(),
+            _model(coverage, "coverage", InboxCoverage()),
+            _model(options, "options", NexusInboxNavigatorOptions()),
         )
         return cast(
             InboxPage[InboxNavigatorRow],
             navigator.page(
-                scope=scope.to_pydantic() if scope else None,
+                scope=_model(scope, "scope", None),
                 parent=parent,
                 page=page,
                 size=size,
@@ -394,8 +405,8 @@ class NexusInboxQuery:
 
         navigator = NexusInboxNavigator(
             Message.objects.all(),
-            coverage.to_pydantic() if coverage else InboxCoverage(),
-            options.to_pydantic() if options else NexusInboxNavigatorOptions(),
+            _model(coverage, "coverage", InboxCoverage()),
+            _model(options, "options", NexusInboxNavigatorOptions()),
         )
         return cast(
             InboxGroupPage[InboxNavigatorRow],
@@ -443,7 +454,7 @@ class NexusInboxQuery:
             InboxPage[InboxSender],
             InboxNavigator(
                 Message.objects.all(),
-                coverage.to_pydantic() if coverage else InboxCoverage(),
+                _model(coverage, "coverage", InboxCoverage()),
                 InboxNavigatorOptions(text=text, include_sent=include_sent, sort=sort, link=link),
             ).page(page=page),
         )
@@ -463,8 +474,8 @@ class NexusInboxQuery:
         message = inbox.message(str(id))
         matches = (
             inbox.results(
-                coverage.to_pydantic() if coverage else InboxCoverage(),
-                search.to_pydantic() if search else InboxSearch(),
+                _model(coverage, "coverage", InboxCoverage()),
+                _model(search, "search", InboxSearch()),
                 sender=sender,
                 circle=circle,
             )

@@ -9,12 +9,19 @@ from __future__ import annotations
 
 from django.core.exceptions import ValidationError
 
+from angee.base.exceptions import DomainError
+
 # One answer for missing, unreadable, or untyped attachment records, so a refusal never reveals which.
 RECORD_DENIED = "Record is unavailable or access is denied."
 
 
-class UploadConflict(ValidationError):
-    """The upload contradicts persisted state (dedup race, bad bytes, replay)."""
+class UploadConflict(DomainError):
+    """The upload contradicts persisted state (read-only or archived drive, dedup race, bad bytes, replay).
+
+    Not a ``ValidationError``: the same upload can pass once the state changes, so a sync retries it.
+    """
+
+    code = "UPLOAD_CONFLICT"
 
 
 class ExternalDuplicate(UploadConflict):

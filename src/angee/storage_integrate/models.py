@@ -417,7 +417,7 @@ class Mount(Bridge, inherits="integrate.Integration"):
                 continue
             # Each manager write owns its atomic block; with no transaction
             # around sync, a contained DataError is already rolled back.
-            except DataError, ObjectDoesNotExist, OSError, PermissionDenied, ValidationError:
+            except DataError, ObjectDoesNotExist, OSError, PermissionDenied, ValidationError, exceptions.UploadConflict:
                 counts["errors"] += 1
                 self._report_batch(counts)
                 continue
@@ -569,7 +569,7 @@ class Mount(Bridge, inherits="integrate.Integration"):
                 )
             # Each ensure_path write owns its atomic block; with no transaction
             # around sync, a contained DataError is already rolled back.
-            except DataError, ObjectDoesNotExist, OSError, PermissionDenied, ValidationError:
+            except DataError, ObjectDoesNotExist, OSError, PermissionDenied, ValidationError, exceptions.UploadConflict:
                 counts["errors"] += 1
                 continue
 
