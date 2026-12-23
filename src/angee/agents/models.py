@@ -39,6 +39,11 @@ from typing import (
 
 import yaml
 from acp.schema import ToolCall
+from angee.base.fields.state import StateField
+from angee.base.fields.text import DiagnosticTextField
+from angee.base.locks import AdvisoryLock
+from angee.base.models.rules import lock_binding_targets
+from angee.iam.identity import user_label
 from asgiref.sync import async_to_sync, sync_to_async
 from django.apps import apps
 from django.conf import settings
@@ -80,10 +85,7 @@ from angee.agents.resources import AgentResource
 from angee.agents.runners import TurnOutcome
 from angee.agents.runtimes import AgentRuntime, operator_secret_ref
 from angee.base.changes import publish_change
-from angee.base.fields.implementation import ImplClassField
-from angee.base.fields.state import StateField
-from angee.base.fields.text import DiagnosticTextField
-from angee.base.locks import AdvisoryLock
+from angee.base.fields import ImplClassField
 from angee.base.managers import AngeeUnscopedManager
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel
@@ -98,11 +100,9 @@ from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.roles import role_anchor
-from angee.base.models.rules import lock_binding_targets
 from angee.base.models.transitions import StateTransitions, save_state, transition
 from angee.base.pagination import KeysetQuerySet
 from angee.base.querysets import AngeeUnscopedQuerySet, ClosedUpdateQuerySet, reader_queryset, require_rebac_queryset
-from angee.iam.identity import user_label
 from angee.iam.models import ServiceUserMixin
 from angee.iam.permissions import is_authenticated
 from angee.integrate.credentials import CredentialKind

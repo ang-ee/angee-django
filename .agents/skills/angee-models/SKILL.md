@@ -27,7 +27,7 @@ skill shows how to compose the chosen owner correctly.
 | `<addon>/autoconfig.py` | `Base.registry_setting` mapping for `ImplClassField`; native addon checks for rowless contracts | `SETTINGS` in `src/angee/storage/autoconfig.py` |
 | `src/angee/base/models/base.py` | `AngeeModel`, `AngeeDataModel`, native composition keywords and `rebac_grantable`, `delete_blocker`, `lock_for_delete` | the named symbols |
 | `src/angee/base/models/*.py` | one capability mixin per module (trash, merge, ownership, audit, hierarchy, stages, transitions, locks, refs, append_only, implementations, inputs, persistence) | module docstrings |
-| `src/angee/base/fields/__init__.py` | the foundation field roster | `fields/state.py`, `fields/identity.py`, `fields/implementation.py`, `fields/ordering.py`, `fields/encrypted.py`, `fields/text.py` |
+| `src/angee/base/fields.py` | the foundation field roster | `ImplClassField`, `HeldValueMixin`, `create_only_selectors` |
 | `src/angee/base/managers.py`, `querysets.py` | `AngeeManager`/`AngeeQuerySet`, unscoped managers, `lock_if_supported`, `from_public_id` | `managers.py`, `querysets.py` |
 | `django_compose.models.Composable` / `model_composition` | native class keywords, donor order, parent relationships and collisions | [declaration contract](../../../docs/composer.md#runtime-build-and-import) |
 | `runtime/<app_label>/` | generated models plus durable tracked native migrations — distinct lifetimes | `docs/composer.md#runtime-build-and-import` |

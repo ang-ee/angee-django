@@ -8,14 +8,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, ClassVar
 
+from angee.base.fields.encrypted import EncryptedField
+from angee.base.fields.state import StateField
 from django.apps import apps
 from django.db import models, transaction
 from django.utils import timezone
 from rebac import system_context
 
-from angee.base.fields.encrypted import EncryptedField
-from angee.base.fields.implementation import ImplClassField
-from angee.base.fields.state import StateField
+from angee.base.fields import ImplClassField
 from angee.base.managers import AngeeManager
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel

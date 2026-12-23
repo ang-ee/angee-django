@@ -25,7 +25,7 @@ from django.test.utils import isolate_apps
 from pydantic import AliasChoices, AnyUrl, BaseModel, ConfigDict, Field, PlainSerializer, create_model, field_validator
 from rebac import actor_context, system_context
 
-from angee.base.fields.implementation import ImplClassField, impl_choices_enum
+from angee.base.fields import ImplClassField, impl_choices_enum
 from angee.base.form_spec import check_form_annotations, config_form_spec
 from angee.base.implementations import (
     ImplBase,
@@ -100,7 +100,7 @@ class _UnsupportedConfigImpl(_BaseImpl):
 def test_impl_owner_public_import_contract() -> None:
     """Implementation fields, registry contracts and row defaults expose explicit owners."""
 
-    from angee.base.fields.implementation import ImplClassField
+    from angee.base.fields import ImplClassField
     from angee.base.implementations import (
         ImplBase,
         ImplChoice,
@@ -1473,11 +1473,11 @@ def test_native_implementation_declared_key_must_match_the_registry() -> None:
     "ANGEE_MCP_ACTOR_VERIFIER", "ANGEE_PROFILING_PERMISSION", "ANGEE_GRAPHQL_WRITE_BACKEND_ADAPTER",
 ])
 def test_optional_cross_addon_hooks_are_inactive_when_unset(settings, name):
+    from angee.server.profiling import profiling_permitted
     from django.conf import settings as django_settings
 
     from angee.base.conf import check_callable_settings, get_callable
     from angee.mcp.verifier import _verifier
-    from angee.server.profiling import profiling_permitted
 
     if hasattr(django_settings, name):
         delattr(settings, name)

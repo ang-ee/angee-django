@@ -85,7 +85,7 @@ into a remote permission store.
 | django-environ | Typed boot environment access and URL parsers | `angee.base.conf` reads Angee deployment env vars and honors the standard service URLs a deployment injects — `DATABASE_URL`→`DATABASES`, `CACHE_URL`→`CACHES` — override-safe (an explicit project setting wins), falling back to the SQLite/Django floor when unset. |
 | psycopg pool | Bounded PostgreSQL connections per process through Django's native `OPTIONS.pool` | `angee.base.conf` maps `ANGEE_DB_POOL`, `ANGEE_DB_POOL_MIN_SIZE`, `ANGEE_DB_POOL_MAX_SIZE`, and `ANGEE_DB_POOL_TIMEOUT` into the PostgreSQL database config when enabled. The stack template enables it only for production Django workers; Celery and management jobs keep Django's short-lived connection default. |
 | psycopg prepared statements | Statements a PostgreSQL connection prepares and plans once, through Django's native `server_side_binding` and `prepare_threshold` options | `angee.base.conf` sets both options on a PostgreSQL `DATABASE_URL` when `ANGEE_DB_PREPARED_STATEMENTS` is on (off by default) and refuses a URL that names them. [Prepared statements](#prepared-statements) says when it pays, what it costs and where it must stay off. |
-| sentry-sdk >= 2.71 | Error and event transport; its Django, Celery and logging integrations; `SENTRY_DSN` / `SENTRY_ENVIRONMENT` / `SENTRY_RELEASE` read from the environment | [`angee.base.conf`](../src/angee/base/conf/__init__.py) starts it when `SENTRY_DSN` is set (stack input `sentry_dsn`), after addon settings compose or before a composition failure propagates. Initialization disables default PII, frame-local variables and request-body capture. GraphQL's [autoconfig](../src/angee/graphql/autoconfig.py) excludes native Strawberry HTTP error capture through `SENTRY_DISABLED_INTEGRATIONS`, and [`AngeeSchema`](../src/angee/graphql/schema.py) writes nothing to Strawberry's `strawberry.execution` logger. Unexpected resolver errors arrive once through the logging integration as the schema sanitizer's record (class, path, frames; no exception value, request text or variable) |
+| sentry-sdk >= 2.71 | Error and event transport; its Django, Celery and logging integrations; `SENTRY_DSN` / `SENTRY_ENVIRONMENT` / `SENTRY_RELEASE` read from the environment | [`angee.base.conf`](../src/angee/base/conf.py) starts it when `SENTRY_DSN` is set (stack input `sentry_dsn`), after addon settings compose or before a composition failure propagates. Initialization disables default PII, frame-local variables and request-body capture. GraphQL's [autoconfig](../src/angee/graphql/autoconfig.py) excludes native Strawberry HTTP error capture through `SENTRY_DISABLED_INTEGRATIONS`, and [`AngeeSchema`](../src/angee/graphql/schema.py) writes nothing to Strawberry's `strawberry.execution` logger. Unexpected resolver errors arrive once through the logging integration as the schema sanitizer's record (class, path, frames; no exception value, request text or variable) |
 | django-silk >= 5.6, < 6 | Live request recording: headers, bodies, responses, each ORM statement with its traceback and timing, optional cProfile profiling, and the inspection UI; its own middleware, models, migrations and `SILKY_*` settings | Opt-in at the [server](../src/angee/server/autoconfig.py): the `profiling` extra installs it and a project roots `silk` in `INSTALLED_APPS`. The server then prepends silk's middleware, mounts its UI at `profiling/` (assets through Django's DEBUG-only static view) for actors the `ANGEE_PROFILING_PERMISSION` hook admits (IAM contributes platform admins) and refuses it with `DEBUG` off unless `ANGEE_PROFILING_ALLOW_PRODUCTION` is true (`angee.server.E002`). Off by default: no app, middleware, route or tables |
 | django-anymail | Vendor-neutral Django email backend API across transactional ESPs, plus the deterministic test backend | `angee.messaging` renders outbound `Message` parts and envelopes into `AnymailMessage` and delivers them through the one mailer a deployment names `MAILERS["transport"]` (an Anymail ESP backend with `ANYMAIL`/`ANYMAIL_*` settings, or Django's SMTP backend); Django's default mailer is messaging's system mailer, which records each email Django sends on the system channel as system mail. An unconfigured stack declines delivery without touching Django's implicit localhost SMTP backend |
 | requests >= 2.32 / urllib3 >= 2.2 | The HTTP transport under Anymail's requests-based ESP backends, and its exception types | `angee.messaging` email delivery reads the transport error Anymail chains: a connect timeout or a new-connection/DNS failure was never sent and retries; other transport failures after sending began settle as uncertain. No Angee code sends HTTP through requests |
@@ -140,7 +140,7 @@ Angee's settings-keyed composition contract, shared by `ImplClassField` and
 rowless selectors. Each base names its setting. The bound Django field validates
 its full mapping; addons register native system checks for rowless contracts.
 Checks and choices project that same mapping, without a registry-of-registries. Native enum construction belongs to
-[`ImplClassField`](../src/angee/base/fields/implementation.py); model-owned picker
+[`ImplClassField`](../src/angee/base/fields.py); model-owned picker
 policy and GraphQL adaptation compose through `angee.graphql.impl`. Python entry points were
 evaluated and rejected because composition facts belong to project settings,
 not package metadata.
@@ -257,7 +257,7 @@ expose this route only with the operator's own request authorization in place.
 Production Django enables psycopg's pool with zero minimum connections,
 `db_pool_max_size: 2` per worker and `db_pool_timeout: 5` seconds by default.
 The pool default's concurrency rationale lives beside
-[`angee.base.conf`](../src/angee/base/conf/__init__.py). The earlier 16-connection page-load count
+[`angee.base.conf`](../src/angee/base/conf.py). The earlier 16-connection page-load count
 came from persistent per-thread connections before pooling, not 16 simultaneous
 connections needed by one worker. The pool waits at most five seconds for a
 free connection before raising a pool timeout error. Confirm the bound under a
@@ -286,7 +286,7 @@ settings or through the `ANGEE_WEB_STATEMENT_TIMEOUT` environment variable.
 `ANGEE_DB_PREPARED_STATEMENTS` (off by default) makes a PostgreSQL connection prepare
 the statements it repeats, through Django's native `server_side_binding` and
 `prepare_threshold` options
-([`enable_prepared_statements`](../src/angee/base/conf/__init__.py)). psycopg prepares a
+([`enable_prepared_statements`](../src/angee/base/conf.py)). psycopg prepares a
 statement on its second execution on a connection. PostgreSQL plans a prepared
 statement for its values on its first five executions, may then build a generic plan,
 and keeps reusing it without planning again while its estimated cost is no higher than

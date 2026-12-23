@@ -18,7 +18,7 @@ from asgiref.sync import sync_to_async
 from fastmcp.server.auth import AccessToken, TokenVerifier
 from rebac import SubjectRef
 
-from angee.base.hooks import resolve_hook
+from angee.base.conf import get_callable
 
 MCPActorVerifier = Callable[[str], SubjectRef | None]
 """A ``verify(bearer) -> SubjectRef | None`` callable named by ``ANGEE_MCP_ACTOR_VERIFIER``."""
@@ -55,4 +55,4 @@ def _verifier() -> MCPActorVerifier | None:
     verifier of its own); every bearer then declines and REBAC denies the request.
     """
 
-    return resolve_hook("ANGEE_MCP_ACTOR_VERIFIER")
+    return get_callable("ANGEE_MCP_ACTOR_VERIFIER")

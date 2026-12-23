@@ -8,6 +8,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, ClassVar, cast
 
+from angee.base.fields.relations import RetainedGenericRelation, generic_pointer_model
+from angee.base.fields.state import StateField
+from angee.base.fields.text import DiagnosticTextField, ModelLabelField, strip_null_bytes
+from angee.base.models.persistence import PersistenceMixin
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -26,17 +30,13 @@ from rebac.models import active_relationship_model
 
 from angee.base.changes import publish_change
 from angee.base.exceptions import exception_text
-from angee.base.fields.implementation import ImplClassField
-from angee.base.fields.relations import RetainedGenericRelation, generic_pointer_model
-from angee.base.fields.state import StateField
-from angee.base.fields.text import DiagnosticTextField, ModelLabelField, strip_null_bytes
+from angee.base.fields import ImplClassField
 from angee.base.json import canonical_json
 from angee.base.models.append_only import AppendOnlyModel, AppendOnlyQuerySet
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.identity import RecordRef, actor_user_id, public_id_for, user_subject_ref
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
-from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.roles import role_anchor
 from angee.base.models.timestamps import update_fields_with_auto_now

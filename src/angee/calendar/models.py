@@ -53,6 +53,10 @@ from datetime import UTC, date, datetime, time, timedelta
 from functools import reduce
 from typing import Any, ClassVar, Self, cast
 
+from angee.base.cache import increment_window
+from angee.base.fields.relations import RetainedGenericRelation
+from angee.base.fields.state import StateField
+from angee.base.fields.text import ColorField
 from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.conf import settings
@@ -66,11 +70,7 @@ from django.db.models.functions import Coalesce, NullIf
 from django.utils import timezone
 from rebac import PermissionDenied, check_new, permission_expression, system_context, to_subject_ref
 
-from angee.base.cache import increment_window
-from angee.base.fields.implementation import ImplClassField
-from angee.base.fields.relations import RetainedGenericRelation
-from angee.base.fields.state import StateField
-from angee.base.fields.text import ColorField
+from angee.base.fields import ImplClassField
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.locks import ImmutableFieldsMixin

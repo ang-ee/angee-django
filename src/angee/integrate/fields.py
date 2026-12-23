@@ -20,13 +20,13 @@ import unicodedata
 from collections.abc import Sequence
 from typing import Any, ClassVar
 
+from angee.base.fields.encrypted import EncryptedField
 from django.core.exceptions import FieldError, ValidationError
 from django.db import models
 from django.db.models.expressions import Col
 from django.utils.deconstruct import deconstructible
 
-from angee.base.fields.encrypted import EncryptedField
-from angee.base.fields.held import HeldValueMixin, LoadedValues
+from angee.base.fields import HeldValueMixin, LoadedValues
 from angee.graphql.field_types import register_field_type
 
 

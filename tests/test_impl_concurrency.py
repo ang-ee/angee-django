@@ -13,7 +13,7 @@ from django.test import override_settings
 from django.test.utils import isolate_apps
 from rebac import system_context
 
-from angee.base.fields.implementation import ImplClassField
+from angee.base.fields import ImplClassField
 from tests.conftest import VcsBridge, make_integration
 from tests.tables import model_tables, store_column
 from tests.test_impl import _BaseImpl

@@ -30,6 +30,11 @@ from datetime import UTC, datetime, timedelta
 from email.utils import getaddresses
 from typing import Any, ClassVar, Self, cast
 
+from angee.base.fields.email import EmailField
+from angee.base.fields.state import StateField
+from angee.base.fields.text import strip_null_bytes
+from angee.base.locks import task_locks_are_cross_process
+from angee.base.models.rules import PersistenceRulesMixin, lock_binding_targets
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -58,22 +63,16 @@ from rebac import (
 from rebac.actors import current_sudo_reason
 from rebac.audit import audit_denials, naming_denial
 
-from angee.base.fields import ModelLabelField
-from angee.base.fields.email import EmailField
-from angee.base.fields.implementation import ImplClassField
-from angee.base.fields.state import StateField
-from angee.base.fields.text import strip_null_bytes
-from angee.base.locks import task_locks_are_cross_process
+from angee.base.fields import ImplClassField, ModelLabelField
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel, AngeeModel
+from angee.base.models.identity import RecordRef, user_subject_ref
 from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
-from angee.base.models.rules import PersistenceRulesMixin, lock_binding_targets
 from angee.base.models.trash import TrashMixin
-from angee.base.models.identity import RecordRef, user_subject_ref
 from angee.base.querysets import (
     ReaderBatch,
     ReaderMemo,

@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import copyreg
 import math
-import sys
 from collections.abc import Callable, Iterable, Sequence
 from copy import copy
 from enum import Enum
@@ -600,12 +599,12 @@ class ImplClassField[T: RegistryBase = RegistryBase](HeldValueMixin, TextChoices
     def deconstruct(self) -> tuple[str, str, Sequence[Any], dict[str, Any]]:
         """Emit a plain varchar column and rebuild the enum from settings on reconstruct."""
 
-        name, _, args, kwargs = super().deconstruct()
+        name, path, args, kwargs = super().deconstruct()
         kwargs.pop("choices", None)
         kwargs["registry_setting"] = self.registry_setting
         if self.create_only:
             kwargs["create_only"] = True
-        return name, "angee.base.fields.implementation.ImplClassField", args, kwargs
+        return name, path, args, kwargs
 
     def check(self, **kwargs: Any) -> list[checks.CheckMessage]:
         """Validate this selector and every entry of its bound implementation mapping."""
@@ -845,13 +844,7 @@ def _impl_choice(registry_setting: str, keys: tuple[str, ...], value: str) -> mo
     """Return the member ``value`` of the enum over ``keys``: how an implementation key unpickles.
 
     Every stored pickle of a key names this function by its dotted path, and
-    cache entries outlive a deploy: keep the name, or leave an alias when it moves.
+    cache entries outlive a deploy: renaming or moving it needs a cache flush.
     """
 
     return _impl_choices_enum(registry_setting, keys)(value)
-
-
-# Historical migrations and cached enum members import this module by its original name.
-implementation = sys.modules[f"{__name__}.implementation"] = sys.modules[__name__]
-# Existing credential fields share the selector's held-value contract.
-held = sys.modules[f"{__name__}.held"] = sys.modules[__name__]

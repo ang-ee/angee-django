@@ -33,7 +33,7 @@ from kombu.exceptions import OperationalError
 from rebac import PermissionDenied, actor_context, current_evaluator, is_sudo, system_context, to_subject_ref
 from rebac.models import PermissionAuditEvent, active_relationship_model
 
-from angee.base.fields.implementation import impl_choices_enum
+from angee.base.fields import impl_choices_enum
 from angee.base.models.identity import public_id_of
 from angee.iam.testing import create_platform_admin
 from angee.integrate.errors import IntegrationError

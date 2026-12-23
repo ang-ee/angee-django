@@ -13,15 +13,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from django.apps import apps
-from django.conf import settings
-from django.core.exceptions import ImproperlyConfigured, ValidationError
-from django.http import Http404, HttpRequest, JsonResponse
-from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_http_methods
-from rebac import system_context
-
-from angee.base.hooks import resolve_hook
 from angee.server.ingress import (
     AnonymousIngressPolicy,
     AnonymousIngressRateLimit,
@@ -30,6 +21,15 @@ from angee.server.ingress import (
     AnonymousIngressUnavailable,
     guard_anonymous_ingress,
 )
+from django.apps import apps
+from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.http import Http404, HttpRequest, JsonResponse
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_http_methods
+from rebac import system_context
+
+from angee.base.conf import get_callable
 from angee.webforms.models import FormChanged, FormUnavailable
 from angee.webforms.validators import ENVELOPE_FIELDS, validate_submission_id
 
@@ -121,7 +121,7 @@ def _policy(alias: str) -> AnonymousIngressPolicy:
 
 def _token_hook() -> AnonymousIngressTokenHook | None:
     try:
-        return resolve_hook("ANGEE_WEBFORM_TOKEN_HOOK")
+        return get_callable("ANGEE_WEBFORM_TOKEN_HOOK")
     except ImproperlyConfigured as error:
         raise AnonymousIngressUnavailable("The configured webform token hook is unavailable.") from error
 

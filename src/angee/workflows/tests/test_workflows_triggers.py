@@ -5,6 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 import strawberry_django
+from angee.graphql.deletion import delete_by_public_id
+from angee.graphql.testing.documents import execute_schema, result_data
+from angee.graphql.testing.schemas import addon_schema
 from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from django.db import IntegrityError, OperationalError, connection, models, transaction
@@ -25,16 +28,13 @@ from rebac.models import PermissionAuditEvent, active_relationship_model
 from rebac.relationships import delete_relationship
 from tests.mtidemo.models import MtiParent, TypedCaptureChild, UntypedCaptureParent
 
-from angee.base.fields.implementation import impl_choices_enum
+from angee.base.fields import impl_choices_enum
 from angee.base.querysets import row_lock_paths
 from angee.base.testing.packages import make_addon
 from angee.base.testing.queries import statement_startswith
 from angee.graphql.data.hasura import hasura_model_resource
-from angee.graphql.deletion import delete_by_public_id
 from angee.graphql.node import AngeeNode
 from angee.graphql.schema import GraphQLSchemas
-from angee.graphql.testing.documents import execute_schema, result_data
-from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
 from angee.workflows import schema as workflow_schema

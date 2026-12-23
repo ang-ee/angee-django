@@ -7,9 +7,9 @@ from functools import partial
 from django.apps import AppConfig
 from django.core import checks
 
-from angee.base.hooks import check_hook
+from angee.base.conf import check_callable_settings
 
-check_settings = partial(check_hook, "ANGEE_WEBFORM_TOKEN_HOOK")
+check_settings = partial(check_callable_settings, single=("ANGEE_WEBFORM_TOKEN_HOOK",))
 
 
 class WebformsConfig(AppConfig):

@@ -1,6 +1,6 @@
 """Native bridge probe for integration transport and connection tests."""
 
-from angee.base.fields.implementation import ImplClassField
+from angee.base.fields import ImplClassField
 from angee.integrate.models import Bridge
 from angee.integrate.testing.adapters import ConnectionAdapter
 

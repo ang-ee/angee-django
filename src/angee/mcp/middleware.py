@@ -21,7 +21,7 @@ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import Tool, ToolResult
 from rebac import SubjectRef, actor_context
 
-from angee.base.hooks import resolve_hook
+from angee.base.conf import get_callable
 from mcp.types import CallToolRequestParams, ListToolsRequest
 
 
@@ -53,7 +53,7 @@ class ActorMiddleware(Middleware):
 
     @staticmethod
     async def _allowed_names(actor: SubjectRef | None, names: tuple[str, ...]) -> frozenset[str]:
-        access = resolve_hook("ANGEE_MCP_TOOL_ACCESS")
+        access = get_callable("ANGEE_MCP_TOOL_ACCESS")
         if access is None:
             return frozenset(names)
         if actor is None:

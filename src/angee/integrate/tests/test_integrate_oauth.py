@@ -16,7 +16,7 @@ from django.utils import timezone
 from rebac import actor_context, system_context
 from rebac.graphql.strawberry_django import RebacDjangoOptimizerExtension
 
-from angee.base.fields.implementation import ImplClassField
+from angee.base.fields import ImplClassField
 from angee.base.implementations import impl_choices
 from angee.base.testing.queries import statement_startswith
 from angee.iam.testing import create_user
