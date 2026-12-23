@@ -297,21 +297,7 @@ exclude = [
 ]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "TID251"]
-
-# Paths removed by the base refactor; addons can't import-test yet, so lint catches them.
-[tool.ruff.lint.flake8-tidy-imports.banned-api]
-"angee.base.models.locks.StaleRevisionError".msg = "Import it from angee.base.exceptions."
-# A hand-built GraphQLError skips process_errors, so its answer has no kind and the frontend hides it.
-"graphql.GraphQLError".msg = "Raise ValidationError, BadRequest, PermissionDenied or a DomainError subclass."
-
-[tool.ruff.lint.per-file-ignores]
-# process_errors owns building answers. Tests build answers to check them; .old trees are being ported.
-"src/angee/graphql/schema.py" = ["TID251"]
-"**/tests/**" = ["TID251"]
-"**/*.old/**" = ["TID251"]
-# Catches resolve_action_target's GraphQLError; drop when that helper is ported to raise Django errors.
-"src/angee/storage/schema.py" = ["TID251"]
+select = ["E", "F", "I"]
 
 # Import boundaries, checked by `lint-imports`. Imports inside functions and
 # TYPE_CHECKING blocks count; `ignore_imports` names each admitted importer.

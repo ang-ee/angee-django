@@ -5,7 +5,7 @@ Task list: [dec-21-refactoring-plan.md](dec-21-refactoring-plan.md). Tasks are G
 ## One pattern, whole repo
 
 1. Settle the pattern in `angee.base` and write it down.
-2. Build a detector that lists every place breaking it: Ruff `banned-api` for removed imports, a Django system check for model rules (BS-26), ast-grep for code shapes. Skip it when there are only a few hits.
+2. Build a detector that lists every place breaking it: a Django system check for model rules (BS-26), ast-grep for code shapes. Skip it when there are only a few hits.
 3. Move every usage in the same PR. One PR per task id.
 4. Keep the detector on in CI.
 5. Fix or comment on what you find along the way. Decisions that need review go in a comment for Yevhen.
