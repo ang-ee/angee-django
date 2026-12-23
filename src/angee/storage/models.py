@@ -939,7 +939,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 )
                 if existing is not None:
                     if ownerless and existing.owner_id is not None:
-                        raise exceptions.UploadConflict("This file already exists in someone's personal files.")
+                        raise ValidationError("This file already exists in someone's personal files.")
                     if existing.is_trashed:
                         existing.restore()
                     return existing
@@ -1095,7 +1095,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 result = row.sudo(reason="storage.ingest.finalize").finalize(
                     expected_hash=digest, expected_size=expected_size,
                 )
-            except exceptions.UploadConflict:
+            except exceptions.UploadConflict as conflict:
                 if row.upload_envelope.get("failure_reason") == "duplicate":
                     row.sudo(reason="storage.ingest.duplicate").purge()
                 # A concurrent ingest of identical bytes won the dedup race; the
@@ -1109,7 +1109,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 ).first()
                 if winner is not None:
                     if owner_id is None and winner.owner_id is not None:
-                        raise exceptions.UploadConflict("This file already exists in someone's personal files.")
+                        raise ValidationError("This file already exists in someone's personal files.") from conflict
                     winner._grant_dedup_reach(owner_id)
                     result = winner
                 else:
