@@ -17,7 +17,7 @@ import type {
 import { columnId, type ColumnDescriptor, type ColumnProps } from "./Column";
 import type { FacetDescriptor, FacetProps } from "./Facet";
 import type { FieldDescriptor, FieldProps } from "./Field";
-import type { GroupDescriptor, GroupProps } from "./Group";
+import type { GroupDescriptor, GroupProps, ResolvedGroupDescriptor } from "./Group";
 import type { TabDescriptor, TabLabel, TabProps } from "./Tab";
 import { pageChildren, pageChildrenCacheKey, pageElementProps } from "./types";
 
@@ -69,6 +69,7 @@ export type {
   FieldProps,
   GroupDescriptor,
   GroupProps,
+  ResolvedGroupDescriptor,
   TabDescriptor,
   TabLabel,
   TabProps,
@@ -268,8 +269,8 @@ function actionDescriptor(props: ActionProps): ActionDescriptor {
 
 function groupDescriptor(props: GroupProps): GroupDescriptor {
   return cachedDescriptor(groupDescriptorCache, props, () => ({
-    // A message-key label rides in the descriptor until the form surface resolves it.
-    ...(props.label !== undefined ? { label: props.label as ReactNode } : {}),
+    // A message-key label or hint rides in the descriptor until the form surface resolves it.
+    ...(props.label !== undefined ? { label: props.label } : {}),
     ...(props.hint !== undefined ? { hint: props.hint } : {}),
     ...(props.audience !== undefined ? { audience: props.audience } : {}),
     ...(props.columns !== undefined ? { columns: props.columns } : {}),

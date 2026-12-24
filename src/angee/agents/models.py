@@ -158,6 +158,7 @@ from angee.integrate_vcs.registry import VcsOutput, VcsOutputManager
 from angee.jobs import drain
 from angee.jobs.enqueue import enqueue_task
 from angee.jobs.timeouts import RECOVERY_LOCK_TIMEOUT, task_claim_lease
+from angee.mcp.protocol import SOURCE_LABEL_MAX_CHARS
 from angee.mcp.server import mcp_server
 from angee.operator.daemon import OperatorInstanceKind, WorkspaceStatus
 from angee.provenance.context import changeset, changeset_model, require_changeset
@@ -4851,7 +4852,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
                         candidates.setdefault(ref.named_record, (ref, label))
         labels = dict(candidates.values())
         for ref in readable_evidence(list(labels), actor, ignore_missing_models=True):
-            yield AgentResultReference(model=ref.model, id=ref.id, label=labels[ref][:200])
+            yield AgentResultReference(model=ref.model, id=ref.id, label=labels[ref].strip()[:SOURCE_LABEL_MAX_CHARS])
 
     def matches_context(self, context: Mapping[str, Any], *, actor: Any) -> bool:
         """Let the current author verify the turn's subject without exposing its context."""

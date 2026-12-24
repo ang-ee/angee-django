@@ -6,6 +6,7 @@ import {
 } from "@base-ui/react/toggle-group";
 
 import { tv, type VariantProps } from "../lib/variants";
+import { useDisabledReason } from "./disabled-reason";
 import { Toggle, type ToggleProps } from "./toggle";
 
 /**
@@ -16,7 +17,7 @@ export const toggleGroupVariants = tv({
     root:
       "inline-flex min-w-0 items-center data-[orientation=vertical]:flex-col data-[orientation=vertical]:items-stretch",
     item:
-      "min-w-0 text-fg-muted hover:text-fg disabled:opacity-50 data-[pressed]:text-fg",
+      "min-w-0 text-fg-muted hover:text-fg disabled:opacity-50 in-aria-disabled:cursor-not-allowed in-aria-disabled:opacity-50 data-[pressed]:text-fg",
   },
   variants: {
     variant: {
@@ -162,54 +163,93 @@ export type SegmentedControlProps<Value extends string = string> = Omit<
   "children" | "defaultValue" | "multiple" | "onValueChange" | "value"
 > & {
   options: readonly SegmentedControlOption<Value>[];
-  value?: Value;
+  /**
+   * The chosen option, `null` (or `undefined`) for none. Given at all, the caller controls the
+   * choice, as a given `disabledReason` is read by its presence; left out, the control keeps its
+   * own choice, from `defaultValue`.
+   */
+  value?: Value | null;
   defaultValue?: Value;
-  allowEmpty?: boolean;
   onValueChange?: (
     value: Value,
     eventDetails: ToggleGroupChangeEventDetails,
   ) => void;
+  /**
+   * The item a caller focuses (a form's `controlRef`): the pressed item, else the
+   * first item that is not disabled.
+   */
+  controlRef?: React.Ref<HTMLButtonElement>;
+  /**
+   * Why no option can be chosen; a reason disables the control (null, false and ""
+   * are no reason), as `Checkbox.disabledReason` does a box, whatever `disabled` says.
+   * The group is `aria-disabled` and the reason its tooltip and each item's accessible
+   * description; the items are neither natively disabled nor `aria-disabled`, as Base UI
+   * would drop them from the roving focus, so Tab and the arrow keys reach them, and
+   * choosing changes nothing. A control given this prop, even with no reason, keeps one
+   * element tree as its reason comes and goes.
+   */
+  disabledReason?: React.ReactNode;
 };
 
 /**
  * @kind primitive
  */
-export function SegmentedControl<Value extends string = string>({
-  options,
-  value,
-  defaultValue,
-  allowEmpty = false,
-  onValueChange,
-  ...props
-}: SegmentedControlProps<Value>) {
+export function SegmentedControl<Value extends string = string>(props: SegmentedControlProps<Value>) {
+  const {
+    options,
+    value,
+    defaultValue,
+    onValueChange,
+    controlRef,
+    disabled,
+    disabledReason: _disabledReason,
+    "aria-describedby": _describedBy,
+    ...rest
+  } = props;
+  const explained = useDisabledReason(props);
+  const locked = explained.reason !== null;
+  const controlled = "value" in props;
+  const [own, setOwn] = React.useState<Value | null>(defaultValue ?? null);
+  const chosen = controlled ? value ?? null : own;
   function handleValueChange(
     nextValues: string[],
     eventDetails: ToggleGroupChangeEventDetails,
   ) {
-    const nextValue = nextValues.at(-1) as Value | undefined;
-    if (!nextValue && !allowEmpty) return;
-    onValueChange?.((nextValue ?? "") as Value, eventDetails);
+    // An option is chosen, never cleared: pressing the chosen one again keeps it. Items carry their
+    // option's index, as Base UI presses no item whose value is empty.
+    const last = nextValues.at(-1);
+    const next = last === undefined ? undefined : options[Number(last)]?.value;
+    if (locked || next === undefined) return;
+    if (!controlled) setOwn(next);
+    onValueChange?.(next, eventDetails);
   }
+  const pressed = chosen === null ? -1 : options.findIndex((option) => option.value === chosen);
+  const focused = pressed >= 0 && !options[pressed]?.disabled ? pressed : options.findIndex((option) => !option.disabled);
 
-  return (
+  return explained.explain(
     <ToggleGroupRoot
-      value={value ? [value] : []}
-      defaultValue={defaultValue ? [defaultValue] : undefined}
+      value={pressed < 0 ? [] : [String(pressed)]}
       multiple={false}
       onValueChange={handleValueChange}
-      {...props}
+      aria-describedby={explained.describedBy}
+      aria-disabled={locked || undefined}
+      // A reason keeps the items reachable: no native `disabled`, which would drop them from the focus.
+      disabled={locked ? false : disabled}
+      {...rest}
     >
-      {options.map((option) => (
+      {options.map((option, index) => (
         <ToggleGroupItem
           key={option.value}
-          value={option.value}
+          ref={index === focused ? controlRef : undefined}
+          value={String(index)}
           disabled={option.disabled}
+          aria-describedby={locked ? explained.describedBy : undefined}
           title={option.title}
           aria-label={option.ariaLabel}
         >
           {option.label}
         </ToggleGroupItem>
       ))}
-    </ToggleGroupRoot>
+    </ToggleGroupRoot>,
   );
 }

@@ -31,6 +31,45 @@ live in code docstrings.
   receive their instructions once at provisioning and have no per-run seam here.
   `angee.agents.testing.drivers.freeze_current_date` fixes the stated date in tests. No
   migration.
+- **Agents link every record a generated reader returns.** A `query_*` or
+  `read_*` reader of a model identified by a public `ID` publishes a record
+  reference per returned row under `PUBLIC_SOURCES_META`, as `search_pages`
+  and `read_page` do, so the chat lists the rows as links to their records'
+  pages. It declares `source_label=RECORD_REPRESENTATION`: the resource's
+  `record_representation` labels each reference when the row projects it as a
+  directly read text field every record reader may read (the `source_label`
+  rule); otherwise the label is empty, and the chat's `RecordReference` reads
+  the record's name as the viewer, in one batched read per model for each tool
+  result, so people, organizations and parties show their names. An agent
+  cites a record whose reference has an empty label by its ID
+  (`read_agent_result`'s description). References come only from the rows the
+  actor-scoped call returned, at most `MAX_QUERY_LIMIT` (50) per answer, each
+  label stripped and cut to `SOURCE_LABEL_MAX_CHARS` (200). A row with a blank
+  label is now referenced with an empty label instead of being left out, and a
+  written record with one is recorded as written, its run record label left
+  empty. A run record's label now keeps what its column holds instead of
+  overflowing it. No migration or schema change.
+- **Locked settings say why, and group controls are named by their label.**
+  `Switch`/`SwitchRow` and `SegmentedControl` take `disabledReason` (the tooltip and
+  accessible description, the control staying focusable), through the one
+  `useDisabledReason` owner that `Button` and `Checkbox` now share; a `SwitchRow`'s
+  `description` describes its switch, which its label names. `SegmentedControl.controlRef`
+  lands on the pressed (or first enabled) item, for a widget's `controlRef`; its reason
+  wins over `disabled`, locking the group (`aria-disabled`) while Tab and the arrow keys
+  still reach its items; a given `value` controls the choice (`null` for none), a left-out
+  one leaves it to `defaultValue`; an empty option can be chosen; its unused
+  `allowEmpty` is removed. A widget whose
+  control is a group declares `WidgetDefinition.controlLabelMode: "group"` (a
+  `DescriptorField`'s own mode overrides it), and both form paths name it by the
+  field's label (`aria-labelledby`) through `fieldLabelNamesGroup`. `Group` `hint`
+  and `Field` `description` accept a message key, resolved as labels are; a declared
+  `GroupDescriptor` resolves to a `ResolvedGroupDescriptor`. The switch widget's words
+  are ui messages (`widget.toggle`, `widget.on`, `widget.off`). Named debt:
+  `fieldDescriptor` still casts its declared props to `FieldDescriptor`, which this
+  change widened to `description`; the fix mirrors the group split, `fieldDescriptor`
+  and `parsePageFields` returning a declared type and `resolveFieldLabels` a
+  `ResolvedFieldDescriptor`, at the cost of about 40 `field.label` readers in
+  `packages/ui` and 12 addon references.
 - **A REBAC-joined unreadable row shows the display fields its model declares.** A
   related row the reader may not read, which REBAC joins (`rebac_select_related`) and
   delivers as a display row with its model's display fields (`display.declare` or

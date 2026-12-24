@@ -74,12 +74,17 @@ from strawberry.utils.str_converters import to_camel_case, to_snake_case
 from strawberry_django.fields.field import StrawberryDjangoField
 
 from angee.base.permissions import actor_user_id, declared_rebac_definition
-from angee.graphql.access import assert_no_gated_read_fields
+from angee.graphql.access import is_gated_read_axis
 from angee.graphql.actions import ActionResult
-from angee.graphql.data.contracts import DataResourceQuery
+from angee.graphql.data.contracts import DataResourceMetadata, DataResourceQuery
 from angee.graphql.introspection import django_model
 from angee.graphql.schema import GraphQLSchemas
-from angee.mcp.protocol import PUBLIC_SOURCES_META, VIEW_DEFAULTS_META, WRITTEN_RECORDS_META
+from angee.mcp.protocol import (
+    PUBLIC_SOURCES_META,
+    SOURCE_LABEL_MAX_CHARS,
+    VIEW_DEFAULTS_META,
+    WRITTEN_RECORDS_META,
+)
 from mcp.types import ToolAnnotations
 
 _SCALAR_JSON = {
@@ -98,7 +103,14 @@ DEFAULT_QUERY_LIMIT = 25
 """Rows returned by a collection tool when its caller omits the limit."""
 
 MAX_QUERY_LIMIT = 50
-"""Maximum rows a caller may request from a collection tool."""
+"""Maximum rows a caller may request from a collection tool, and record references one answer publishes."""
+
+RECORD_REPRESENTATION = "<record representation>"
+"""``GraphQLTool.source_label`` value naming the operation's data resource ``record_representation``.
+
+No GraphQL field can carry this name. It labels each reference with that field when the tool projects it
+and the label rule admits it; otherwise the label is empty and the viewer's display reads the name.
+"""
 
 FILTER_OPERATORS = ("exact", "inList", "gt", "gte", "lt", "lte", "isNull")
 """Canonical filter operators a list tool offers: equality, membership, ranges and presence.
@@ -381,7 +393,10 @@ class GraphQLTool:
     returned rows. It names a projected, directly backed Django text field
     readable by every record reader and requires projected ``sqid``. The model
     comes from the schema's Django type. References travel in result metadata
-    alongside the regular structured content.
+    alongside the regular structured content, at most :data:`MAX_QUERY_LIMIT`
+    per answer, each label cut to ``SOURCE_LABEL_MAX_CHARS``; a row without a
+    label publishes an empty one. :data:`RECORD_REPRESENTATION` names the
+    resource representation of a data resource's list or detail root instead.
     """
 
     operation: str
@@ -503,6 +518,12 @@ def project_row(projections: tuple[_Projection, ...], row: dict[str, Any]) -> di
     return {projection.key: projection.value(row) for projection in projections}
 
 
+def _reference_label(label: Any) -> str:
+    """Return a row's own label for its record reference, stripped and cut to ``SOURCE_LABEL_MAX_CHARS``."""
+
+    return label.strip()[:SOURCE_LABEL_MAX_CHARS] if isinstance(label, str) else ""
+
+
 class _CompiledTool(Tool):
     """A FastMCP tool that runs a GraphQL operation under the request actor.
 
@@ -530,7 +551,8 @@ class _CompiledTool(Tool):
     filter_query: DataResourceQuery | None = None
     """The resource query narrowed to the offered fields and operators; it translates ``filter``."""
     result_metadata: dict[str, tuple[str, ...]] = {}
-    record_source: tuple[str, str] | None = None
+    record_source: tuple[str, str | None] | None = None
+    """The returned rows' model label and the projected field labelling each reference, if any field does."""
     writes: str | None = None
 
     def _written(self, row: dict[str, Any]) -> str:
@@ -574,17 +596,19 @@ class _CompiledTool(Tool):
         if self.record_source is not None:
             model, label_field = self.record_source
             written = [
-                ({"model": model, "id": sqid, "label": label}, row)
+                (
+                    {"model": model, "id": sqid, "label": _reference_label(row[label_field] if label_field else None)},
+                    row,
+                )
                 for row in projected
                 if isinstance(sqid := row["sqid"], str) and sqid
-                and isinstance(label := row[label_field], str) and label.strip()
             ]
             references = [reference for reference, _ in written]
             if references and self.writes is not None:
                 metadata[WRITTEN_RECORDS_META] = {"references": [
                     {**reference, "operation": self._written(row)} for reference, row in written]}
             elif references:
-                metadata[PUBLIC_SOURCES_META] = {"references": references}
+                metadata[PUBLIC_SOURCES_META] = {"references": references[:MAX_QUERY_LIMIT]}
         return ToolResult(structured_content=structured_content, meta=metadata or None)
 
     def _variables(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -704,8 +728,13 @@ def _compile(spec: GraphQLTool) -> _CompiledTool:
 
 def _record_source(
     spec: GraphQLTool, schemas: GraphQLSchemas, node: Any, leaves: tuple[_Projection, ...], op_type: str,
-) -> tuple[str, str] | None:
-    """Resolve a declared source to its Django model label and projected label field."""
+) -> tuple[str, str | None] | None:
+    """Resolve declared record references to their Django model label and the projected field labelling each.
+
+    A named ``source_label`` must pass :func:`_is_text_label`. :data:`RECORD_REPRESENTATION` takes the
+    operation's resource representation when the tool projects it and the same rule admits it, else no
+    field: each reference then carries an empty label for the viewer's display to read.
+    """
 
     label = spec.source_label
     if label is None:
@@ -719,12 +748,21 @@ def _record_source(
     if spec.writes == "created_or_changed" and "write_operation" not in fields:
         raise ImproperlyConfigured(f"MCP tool {spec.name!r}: created_or_changed reads the projected write_operation.")
     sqid_field = fields.get("sqid")
-    label_field = fields.get(label)
-    if (
-        sqid_field is None or get_nullable_type(sqid_field.type) is not GraphQLID
-        or label_field is None or get_nullable_type(label_field.type) is not GraphQLString
-    ):
-        raise ImproperlyConfigured(f"MCP tool {spec.name!r}: source_label requires projected sqid and a string label.")
+    if sqid_field is None or get_nullable_type(sqid_field.type) is not GraphQLID:
+        raise ImproperlyConfigured(f"MCP tool {spec.name!r}: source_label requires projected sqid.")
+    named = label != RECORD_REPRESENTATION
+    if not named:
+        resource = _operation_resource(spec, schemas)
+        if resource is None:
+            raise ImproperlyConfigured(
+                f"MCP tool {spec.name!r}: RECORD_REPRESENTATION labels a data resource's list or detail root, "
+                f"which {spec.operation!r} is not."
+            )
+        label = next(
+            (leaf.key for leaf in leaves if not leaf.children and leaf.wire == resource.record_representation), None,
+        )
+    elif (label_field := fields.get(label)) is None or get_nullable_type(label_field.type) is not GraphQLString:
+        raise ImproperlyConfigured(f"MCP tool {spec.name!r}: source_label {label!r} is not a string label it projects.")
     definition = schemas.build(spec.schema).get_type_by_name(node.name)
     try:
         if not isinstance(definition, StrawberryObjectDefinition):
@@ -734,22 +772,36 @@ def _record_source(
         raise ImproperlyConfigured(
             f"MCP tool {spec.name!r}: source_label requires a Django-backed query result."
         ) from exc
-    source = label_field.extensions.get(GraphQLCoreConverter.DEFINITION_BACKREF)
-    error = f"MCP tool {spec.name!r}: source_label {label!r} must directly read a Django text field."
+    if label is not None and not _is_text_label(model, fields[label]):
+        if named:
+            raise ImproperlyConfigured(
+                f"MCP tool {spec.name!r}: source_label {label!r} must directly read a Django text field "
+                "every record reader may read."
+            )
+        label = None
+    return model._meta.label, label
+
+
+def _is_text_label(model: type[models.Model], field: Any) -> bool:
+    """Whether a GraphQL field may label a record reference: it directly reads a concrete Django text field
+    that no ``read__`` permission gates in the model's declared policy.
+
+    A reference's label is shown to everyone who reads the record, so a resolver, a field extension or a gated
+    column disqualifies it even when the calling actor reads the value.
+    """
+
+    source = field.extensions.get(GraphQLCoreConverter.DEFINITION_BACKREF)
     if not isinstance(source, StrawberryDjangoField) or source.base_resolver is not None or source.extensions:
-        raise ImproperlyConfigured(error)
+        return False
     try:
         model_field = model._meta.get_field(source.django_name or source.python_name)
-    except FieldDoesNotExist as exc:
-        raise ImproperlyConfigured(error) from exc
-    if not isinstance(model_field, models.CharField | models.TextField) or not model_field.concrete:
-        raise ImproperlyConfigured(error)
-    assert_no_gated_read_fields(
-        model, (model_field.name,), f"MCP tool {spec.name!r} source_label",
-        "source labels must be readable by every record reader",
-        definition_for=declared_rebac_definition,
+    except FieldDoesNotExist:
+        return False
+    return (
+        isinstance(model_field, models.CharField | models.TextField)
+        and model_field.concrete
+        and not is_gated_read_axis(model, model_field.name, definition_for=declared_rebac_definition)
     )
-    return model._meta.label, label
 
 
 def _root_field(gc: Any, operation: str) -> tuple[str, Any]:
@@ -851,14 +903,25 @@ def _limit_wire_arg(field: Any, spec: GraphQLTool) -> str | None:
     return spec.limit_arg if spec.limit_arg in field.args else "pagination"
 
 
+def _operation_resource(spec: GraphQLTool, schemas: GraphQLSchemas) -> DataResourceMetadata | None:
+    """Return the data resource whose list or detail root the spec's operation names, if any."""
+
+    return next(
+        (
+            resource for resource in schemas.resources(spec.schema)
+            if spec.operation in (resource.roots.list_name, resource.roots.detail_name)
+        ),
+        None,
+    )
+
+
 def _filter_query(spec: GraphQLTool, schemas: GraphQLSchemas) -> DataResourceQuery | None:
     """Narrow the operation's resource query to ``filter_fields`` and the :data:`FILTER_OPERATORS` each executes."""
 
     if not spec.filter_fields:
         return None
-    resource = next(
-        (item for item in schemas.resources(spec.schema) if item.roots.list_name == spec.operation), None,
-    )
+    # _validate admits filter_fields only on a list query, so a matching resource root is its list root.
+    resource = _operation_resource(spec, schemas)
     if resource is None:
         raise ImproperlyConfigured(
             f"MCP tool {spec.name!r}: filter_fields need {spec.operation!r} to be a resource list."
