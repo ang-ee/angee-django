@@ -535,9 +535,11 @@ def test_save_locks_the_parent_row_before_diffing_lines(db, monkeypatch, documen
     locked_models: list[tuple[type, tuple[str, ...]]] = []
     original = models.QuerySet.select_for_update
 
-    def spy(self: Any, **kwargs: Any) -> Any:
-        locked_models.append((self.model, kwargs.get("of", ())))
-        return original(self, **kwargs)
+    def spy(
+        self: Any, nowait: bool = False, skip_locked: bool = False, of: tuple[str, ...] = (), no_key: bool = False,
+    ) -> Any:
+        locked_models.append((self.model, of))
+        return original(self, nowait, skip_locked, of, no_key)
 
     monkeypatch.setattr(models.QuerySet, "select_for_update", spy)
 

@@ -16,10 +16,12 @@ from rebac import (
     RebacMixin,
     RelationshipTuple,
     SubjectRef,
+    current_sudo_reason,
+    is_sudo,
     system_context,
     to_object_ref,
+    to_subject_ref,
 )
-from rebac.actors import current_sudo_reason, is_sudo, to_subject_ref
 from rebac.display import is_display_row
 from rebac.errors import NoActorResolvedError, PermissionDenied
 from rebac.field_visibility import redacted_fields

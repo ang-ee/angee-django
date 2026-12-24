@@ -704,17 +704,18 @@ def test_refined_source_shares_the_one_capture_of_its_bases_event(
     locked = []
     lock = models.QuerySet.select_for_update
 
-    def count_lock(rows, **kwargs):
-        locked.append((rows.model, kwargs))
-        return lock(rows, **kwargs)
+    def count_lock(rows, nowait=False, skip_locked=False, of=(), no_key=False):
+        if rows.model is Vault:
+            locked.append((nowait, skip_locked, of, no_key))
+        return lock(rows, nowait, skip_locked, of, no_key)
 
     monkeypatch.setattr(models.QuerySet, "select_for_update", count_lock)
     run, _step = start_watcher(Watch, record, actor)
     run_until(run)
     assert StepWatch.system_queryset().count() == 1
-    expected_lock = {"no_key": True, "of": row_lock_paths(Vault)}
+    expected_lock = (False, False, row_lock_paths(Vault), True)
     # Reading the predicate and installing its watch each lock the target's tables.
-    assert [kwargs for model, kwargs in locked if model is Vault] == [expected_lock, expected_lock]
+    assert locked == [expected_lock, expected_lock]
     locked.clear()
     sent.clear()
     with actor_context(actor):
@@ -722,7 +723,7 @@ def test_refined_source_shares_the_one_capture_of_its_bases_event(
         record.save(update_fields=("name",))
     monkeypatch.setattr(models.QuerySet, "select_for_update", lock)
     # The native dispatcher locks the source once for admission and watch capture.
-    assert [kwargs for model, kwargs in locked if model is Vault] == [expected_lock]
+    assert locked == [expected_lock]
     assert len(record_wakes(sent)) == 1
     assert set(TriggerEvent.system_queryset().values_list("trigger_id", flat=True)) == {trigger.pk, refined.pk}
     assert Trigger.objects.drain() == 2

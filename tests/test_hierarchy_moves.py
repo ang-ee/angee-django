@@ -1,4 +1,4 @@
-"""Statement-atomic moves on the composed, lineage-backed hierarchy owners."""
+"""Atomic moves on the composed, lineage-backed hierarchy owners."""
 
 from contextlib import nullcontext
 from io import StringIO
@@ -95,7 +95,7 @@ def test_create_forest_preserves_lineage_after_each_update(tree, monkeypatch):
             parent = tree.model(**{label: f"Created {len(rows)}", scope: tree.scope}, parent=parent)
             rows.append(parent)
     rows.reverse()
-    # Sixteen rows cross the twelve-row parent/path UPDATE batch boundary.
+    # Keep the parameter limit low enough to exercise bounded writes.
     monkeypatch.setattr(type(connection.features), "max_query_params", 64)
     table = connection.ops.quote_name(tree.model._meta.db_table)
 
@@ -331,12 +331,26 @@ def test_reparent_is_not_split_at_history_capture_batch_boundary(tree, monkeypat
             tree.model(**{label: f"Descendant {index}", scope: tree.scope}, parent=tree.branch)
             for index in range(70)
         ])
-    # Exercise capture batching without thousands of unrelated fixture writes.
-    monkeypatch.setattr(type(connection.features), "max_query_params", 64)
+    # Limit history capture alone. A database-wide parameter limit would
+    # also require REBAC to split the move itself into key-bounded UPDATEs.
+    monkeypatch.setattr("angee.base.querysets.KEY_CHUNK", 64)
     with actor_context(tree.owner), CaptureQueriesContext(connection) as queries:
         tree.branch.with_actor(tree.owner).reparent(tree.destination)
     updates = hierarchy_updates(queries, tree.model)
     assert len(updates) == 1, updates
+    history = connection.ops.quote_name(tree.model.history.model._meta.db_table)
+    # Two descendant batches and the moved node's own post_save version.
+    assert sum(statement_body(q["sql"]).startswith(f"INSERT INTO {history} ") for q in queries) == 3
+    assert_tree(tree.model)
+
+    # With a database limit too, the lineage owner batches that one call
+    # and validates the entire subtree after the final statement.
+    monkeypatch.setattr(type(connection.features), "max_query_params", 64)
+    with actor_context(tree.owner), CaptureQueriesContext(connection) as queries:
+        tree.branch.with_actor(tree.owner).reparent(tree.root)
+    assert len(hierarchy_updates(queries, tree.model)) > 1
+    tree.branch.refresh_from_db()
+    assert tree.branch.parent_id == tree.root.pk
     assert_tree(tree.model)
 
 

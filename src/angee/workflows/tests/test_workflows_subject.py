@@ -56,10 +56,10 @@ def test_context_preserves_concrete_mti_subject(execution, register_step, monkey
     lock = models.QuerySet.select_for_update
     locked = []
 
-    def capture_lock(rows, **kwargs):
+    def capture_lock(rows, nowait=False, skip_locked=False, of=(), no_key=False):
         if rows.model is MtiChild:
-            locked.append(kwargs)
-        return lock(rows, **kwargs)
+            locked.append((nowait, skip_locked, of, no_key))
+        return lock(rows, nowait, skip_locked, of, no_key)
 
     monkeypatch.setattr(models.QuerySet, "select_for_update", capture_lock)
     with system_context(reason="test.workflow_mti_subject"):
@@ -90,7 +90,7 @@ def test_context_preserves_concrete_mti_subject(execution, register_step, monkey
     step_run = StepRun.system_queryset().get(run=run)
 
     assert runner.execute(step_run.pk)
-    assert locked == [{"no_key": True, "of": row_lock_paths(MtiChild)}]
+    assert locked == [(False, False, row_lock_paths(MtiChild), True)]
 
     retained = WorkflowRun.system_queryset().get(pk=run.pk)
     assert retained.status == RunStatus.SUCCEEDED

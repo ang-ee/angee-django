@@ -33,6 +33,7 @@ from django.utils import timezone
 from rebac import (
     RelationshipTuple,
     actor_context,
+    current_sudo_reason,
     evaluator_scope,
     generic_target,
     system_context,
@@ -40,7 +41,6 @@ from rebac import (
     to_subject_ref,
     write_relationships,
 )
-from rebac.actors import current_sudo_reason
 from rebac.models import SchemaOverride, SchemaPermission
 from rebac.relationships import delete_relationships
 from rebac.types import RelationshipFilter

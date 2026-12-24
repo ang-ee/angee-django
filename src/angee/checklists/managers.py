@@ -47,13 +47,12 @@ from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Coalesce, JSONObject, NullIf
 from django.db.models.lookups import Exact, In, IsNull
 from django.utils import timezone
-from rebac import current_actor, generic_target, system_context
+from rebac import current_actor, generic_target, schema_operation, system_context
 from rebac.actors import is_sudo
 from rebac.conf import app_settings
 from rebac.field_backing import canonical_model
 from rebac.managers import RebacQuerySet
 from rebac.relation_loading import relation_actor
-from rebac.schema.cache import schema_operation
 
 from angee.base.expressions import JSONArraySubquery
 from angee.base.managers import AngeeManager

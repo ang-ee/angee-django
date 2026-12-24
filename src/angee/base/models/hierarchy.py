@@ -168,7 +168,7 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
             if parent is not None and not isinstance(parent, HierarchyMixin):
                 raise ImproperlyConfigured("Hierarchy parents must compose HierarchyMixin.")
             parents[id(row)] = parent
-        order: list[_HierarchyModelT] = []
+        levels: list[list[_HierarchyModelT]] = []
         placed: set[int] = set()
         pending = rows
         while pending:
@@ -176,7 +176,7 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
                      or id(parent) in placed or (id(parent) not in members and parent.pk is not None)]
             if not ready:
                 raise ValidationError("Forest parents must form a tree of these rows and saved rows.")
-            order.extend(ready)
+            levels.append(ready)
             placed.update(id(row) for row in ready)
             pending = [row for row in pending if id(row) not in placed]
         scope = [model._hierarchy_column(name).attname for name in model.hierarchy_scope_fields]
@@ -212,16 +212,20 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
                 # Below the hierarchy guard and deferred observers: the creation version
                 # below records each row with its parent and path.
                 super(AngeeQuerySetMixin, cast(AngeeQuerySetMixin, self)).bulk_create(rows)
-                for row in order:
-                    parent = parents[id(row)]
-                    row.parent = parent
-                    row.path = row._hierarchy_path(parent)
                 for column, values in final_ranks.items():
                     for row, rank in zip(rows, values, strict=True):
                         setattr(row, column.attname, rank)
                 # One filter key plus one key/value CASE pair per initialized column.
                 width = 5 + 2 * len(final_ranks)
-                for chunk in batched(order, query_batch_size(self, width=width)):
+                # REBAC may split an update by key. No row in a batch may
+                # depend on a parent being initialized by that same update.
+                size = query_batch_size(self, width=width)
+                batches = (chunk for level in levels for chunk in batched(level, size))
+                for chunk in batches:
+                    for row in chunk:
+                        parent = parents[id(row)]
+                        row.parent = parent
+                        row.path = row._hierarchy_path(parent)
                     # The caller's queryset carries its authority (a sudo) to this write.
                     batch = cast(AngeeQuerySetMixin, self.filter(pk__in=[row.pk for row in chunk]))
                     super(AngeeQuerySetMixin, batch).update(
@@ -261,7 +265,7 @@ class HierarchyMixin(_HierarchyBase):
     """Materialized-path tree membership for a self-parented model.
 
     Adds a ``parent`` self-FK and a maintained ``path`` column of zero-padded,
-    delimiter-terminated primary-key segments (``/0000000012/0000000045/``), so
+    delimiter-terminated primary-key segments (``/000000000012/000000000045/``), so
     subtree membership is a prefix test the database serves from an index rather
     than a fact each addon re-derives by walking ``parent`` in the client. The
     terminal delimiter is the correctness guarantee — a ``path`` is a string
@@ -289,7 +293,8 @@ class HierarchyMixin(_HierarchyBase):
     reparent it rejects a cycle (a new parent inside the node's own subtree) and a
     parent in a different scope (any field the model names in
     :attr:`hierarchy_scope_fields`), then writes the moved parent and the whole
-    subtree's paths in the same ``UPDATE``. It owns no REBAC of its own; path maintenance runs unscoped so
+    subtree's paths in one ``update()`` call. REBAC may batch the SQL by key
+    and validates the complete move in the transaction. Path maintenance runs unscoped so
     a reparent reaches descendants the acting user cannot read.
     """
 
@@ -790,7 +795,7 @@ class HierarchyMixin(_HierarchyBase):
         forced_update: bool,
         returning_fields: Sequence[models.Field],
     ) -> list[Sequence[Any]]:
-        """Combine Django's prepared row values and every subtree path in one statement.
+        """Combine Django's prepared row values and every subtree path in one update call.
 
         Django still owns field pre_save, signals, save guards and returned values.
         Only the path-owning table expands to the subtree; CASE keeps all other

@@ -14,15 +14,13 @@ from django.db import connection, models
 from django.db.models.expressions import BaseExpression
 from django.db.models.functions import Coalesce, RowNumber
 from django.db.models.query import ModelIterable
-from rebac import PermissionDenied, current_actor, generic_target
+from rebac import KEY_CHUNK, PermissionDenied, current_actor, generic_target, schema_operation
+from rebac import by_key as native_by_key
 from rebac.field_backing import canonical_model
 from rebac.field_visibility import apply_field_visibility
 from rebac.managers import RebacQuerySet, TrackedQuerySet
 from rebac.relation_loading import guard_selected_related_instances, selected_related_paths
 from rebac.resources import model_resource_type
-from rebac.schema.cache import schema_operation
-from rebac.watch import KEY_CHUNK
-from rebac.watch import by_key as native_by_key
 
 from angee.base.models.identity import instance_from_public_id
 from angee.base.models.parent_access import PARENT_READ_REASON, ParentAccessMixin
@@ -455,10 +453,13 @@ class AngeeQuerySet(
     def _reads_through_parent(self) -> bool:
         """Whether this read is admitted through its parent: a parent permission of a parent-access model.
 
-        An admitted system scope needs no parent filter, so it keeps REBAC's own reads.
+        REBAC scopes each operand of a combined query on its own model.
+        Django cannot apply a parent filter after the combination.
+        An admitted system scope needs no parent filter.
         """
         return (
             issubclass(self.model, ParentAccessMixin)
+            and not self.query.combinator
             and self.model.uses_parent_permission(self._parent_permission)
             and not self.effective_actor(strict=True)[1]
         )

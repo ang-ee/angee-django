@@ -30,12 +30,13 @@ from django.utils import timezone
 from rebac import (
     RelationshipTuple,
     actor_context,
+    current_sudo_reason,
     generic_target,
     system_context,
     to_object_ref,
+    to_subject_ref,
     write_relationships,
 )
-from rebac.actors import current_sudo_reason, to_subject_ref
 from rebac.errors import PermissionDenied
 from rebac.roles import grant
 from tests.mtidemo.models import MtiChild, MtiParent
