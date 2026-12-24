@@ -360,14 +360,15 @@ def actor_scoped_to_one(field_name: str) -> Any:
     """Return a nullable forward/reverse to-one field redacting unreadable targets.
 
     The native prefetch carries the selected target's optimized queryset;
-    REBAC scopes and actor-stamps it. Readable parents hit the cache;
-    unreadable parents become identity-only display rows (``redacted_reference``),
-    without the display fields their model declares, which only a row REBAC joins
-    shows until django-zed-rebac delivers display rows per prefetch level.
-    Unprefetched roots fall back to one actor-scoped lookup per row. The parent
-    may be actor-scoped or sudo-loaded; cached targets are reused only for the
-    current actor, and ``only`` keeps the parent projection to the FK id. The
-    target prefetch retains the selected type's nested optimizer hints.
+    REBAC scopes and actor-stamps it, and delivers a target the reader may not
+    read as a display row showing its model's declared display fields. Readable
+    targets and display rows hit the cache; a hidden forward key REBAC delivers
+    no display row for, its model declaring none, becomes an identity-only
+    reference (``redacted_reference``). An unprefetched root reads its target
+    through the same native prefetch for that row alone. The parent may be
+    actor-scoped or sudo-loaded; cached targets are reused only for the current
+    actor, and ``only`` keeps the parent projection to the FK id. The target
+    prefetch retains the selected type's nested optimizer hints.
     """
 
     return _guarded_to_one_field(field_name, _actor_scoped_to_one_resolver(field_name))
@@ -377,8 +378,8 @@ def actor_scoped_public_id(field_name: str) -> Any:
     """Return a related public id, including an unreadable target's identity.
 
     Uses the native prefetch hint scoped and stamped by the REBAC optimizer,
-    sharing :func:`actor_scoped_to_one`'s readable-parent cache and identity-only
-    fallback for unprefetched or unreadable targets.
+    sharing :func:`actor_scoped_to_one`'s cached targets, single-row read and
+    identity-only reference for a hidden forward key.
     """
 
     resolve = _actor_scoped_to_one_resolver(field_name)
@@ -391,16 +392,14 @@ def actor_scoped_public_id(field_name: str) -> Any:
 
 
 def _actor_scoped_to_one_resolver(field_name: str) -> Callable[[models.Model], Any]:
-    """Build the shared cached-target resolver with an actor-scoped fallback."""
+    """Build the shared cached-target resolver with a single-row native prefetch fallback."""
 
     def resolve(root: models.Model) -> Any:
         field = root._meta.get_field(field_name)
         if isinstance(field, models.OneToOneRel):
             fk_id = field.field.target_field.value_from_object(root)
-            lookup = field.field.attname
         elif isinstance(field, models.ForeignKey):
             fk_id = field.value_from_object(root)
-            lookup = field.target_field.attname
         else:
             raise ImproperlyConfigured(f"{root._meta.label}.{field_name} must be a to-one relation")
         if fk_id is None:
@@ -417,14 +416,17 @@ def _actor_scoped_to_one_resolver(field_name: str) -> Callable[[models.Model], A
                     return redacted_reference(related_model, fk_id, actor=actor, using=root._state.db)
                 return None
 
+        # The relation's own native prefetch for this row alone: REBAC scopes it and
+        # delivers a target the reader may not read as a display row, as on a page.
         queryset = relation_read_queryset(related_model, related_model._default_manager.all())
-        related = queryset.filter(**{lookup: fk_id}).first()
+        rows = getattr(type(root), field_name).get_prefetch_querysets([root], [queryset])[0]
+        related = next(iter(rows), None)
         if related is not None or isinstance(field, models.OneToOneRel):
             return related
         # The source already disclosed its forward key. Resolve only identity
         # when that FK uses a non-PK target; no target label is read.
         pk = fk_id if field.target_field.primary_key else related_model._base_manager.filter(
-            **{lookup: fk_id},
+            **{field.target_field.attname: fk_id},
         ).values_list("pk", flat=True).first()
         return redacted_reference(related_model, pk, actor=actor, using=root._state.db) if pk is not None else None
 

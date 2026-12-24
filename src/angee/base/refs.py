@@ -78,9 +78,9 @@ def redacted_reference(
     Construct from identity alone: no secret column is fetched, defaulted or
     left deferred for a later resolver to load. Ordinary target detail fields
     remain null; its Node identity and display label can still be rendered.
-    Declared display fields stay null here too: they appear only on rows REBAC
-    joins and delivers as display rows (``rebac_select_related``), until
-    django-zed-rebac delivers display rows per prefetch level (a known debt).
+    This is the reference for a hidden key REBAC delivers no display row for:
+    a target whose model declares display fields is read instead, joined or on
+    a to-one prefetch level, and delivered with them.
     """
 
     values = {field.attname: pk if field.primary_key else None for field in model._meta.concrete_fields}

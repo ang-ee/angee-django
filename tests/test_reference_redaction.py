@@ -1,4 +1,4 @@
-"""Unreadable references never load a hidden label or follow other edges; only joined rows show display fields."""
+"""Unreadable references never load a hidden label or follow other edges; to-one references show display fields."""
 
 import pytest
 import strawberry
@@ -130,14 +130,14 @@ def declare_display_fields(monkeypatch, request, how, declared):
 @pytest.mark.parametrize(("how", "declared"), [
     ("meta", ("name",)), ("rebac", ("name",)), ("meta", ("id",)), ("meta", ("name", "parent")),
 ])
-def test_a_joined_reference_shows_its_declared_display_fields_and_an_explicit_one_stays_identity_only(
+def test_a_joined_or_single_row_reference_shows_its_declared_display_fields(
     settings, monkeypatch, request, how, declared,
 ):
     # A row REBAC joins beside a readable one is delivered as a display row with the non-relation columns REBAC
     # names the model's display fields; REBAC's own declaration wins over the Meta. A declaration of the key alone
     # stays identity-only; undeclared columns, a declared relation and computed fields read null. The reference
-    # actor_scoped_to_one answers is identity-only, whatever the model declares (a known debt until REBAC
-    # delivers display rows per prefetch level).
+    # actor_scoped_to_one answers for a row no page prefetched reads its target on the relation's own to-one
+    # prefetch level for that row alone, so REBAC delivers the same display row.
     settings.REBAC_DISPLAY_FIELDS = "fallback"
     reader = get_user_model().objects.create_user(username="display-field-reader")
     owner = get_user_model().objects.create_user(username="display-field-owner")
@@ -185,23 +185,27 @@ def test_a_joined_reference_shows_its_declared_display_fields_and_an_explicit_on
         },
     }
     reference = result.data["unjoined"]["reference"]
-    assert (reference["id"], reference["name"], reference["locked_value"]) == (hidden.sqid, None, None)
-    assert {"name", "locked_value"} <= set(reference["redacted_fields"])
+    assert (reference["id"], reference["name"], reference["locked_value"]) == (hidden.sqid, shown, None)
+    assert "locked_value" in reference["redacted_fields"]
+    assert ("name" in reference["redacted_fields"]) is (shown is None)
     assert counts[0] == counts[1]
 
 
 @pytest.mark.django_db
-def test_a_list_of_unreadable_references_stays_identity_only_without_a_query_each(settings, monkeypatch):
-    # A list's references are prefetched: a target the reader may not read is an identity-only reference, its
-    # declared display fields included, and the query count does not grow with the list.
+def test_a_list_of_prefetched_unreadable_references_shows_their_display_fields_at_one_cost(settings, monkeypatch):
+    # A list's references are read on one to-one prefetch level: REBAC delivers a target the reader may not read
+    # as a display row with its declared display fields and keeps a readable target whole, and the query count
+    # does not grow with the list.
     settings.REBAC_DISPLAY_FIELDS = "fallback"
     monkeypatch.setattr(ProposalTarget._meta, "rebac_display_fields", ("name",), raising=False)
     reader = get_user_model().objects.create_user(username="display-list-reader")
     owner = get_user_model().objects.create_user(username="display-list-owner")
     with system_context(reason="test.reference.display_list"):
         for index in range(3):
-            hidden = ProposalTarget.objects.create(name=f"Shown {index}", owner=owner)
-            ProposalTarget.objects.create(name=f"Readable {index}", owner=reader, parent=hidden)
+            target = ProposalTarget.objects.create(
+                name=f"Shown {index}", locked_value=f"locked {index}", owner=reader if index == 2 else owner,
+            )
+            ProposalTarget.objects.create(name=f"Readable {index}", owner=reader, parent=target)
 
     @strawberry.type
     class Query:
@@ -220,8 +224,12 @@ def test_a_list_of_unreadable_references_stays_identity_only_without_a_query_eac
             assert result.errors is None
             answers.append(result.data["sources"])
             counts.append(len(queries))
-    assert answers[1] == [
-        {"name": f"Readable {index}", "reference": {"name": None, "locked_value": None}}
-        for index in range(3)
+    assert answers == [
+        [{"name": "Readable 0", "reference": {"name": "Shown 0", "locked_value": None}}],
+        [
+            {"name": "Readable 0", "reference": {"name": "Shown 0", "locked_value": None}},
+            {"name": "Readable 1", "reference": {"name": "Shown 1", "locked_value": None}},
+            {"name": "Readable 2", "reference": {"name": "Shown 2", "locked_value": "locked 2"}},
+        ],
     ]
     assert counts[0] == counts[1]

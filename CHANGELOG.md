@@ -10,6 +10,29 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Prefetched references show the display fields their model declares.**
+  django-zed-rebac 0.51.0 is the floor (`>=0.51.0,<0.52`). Under
+  `REBAC_DISPLAY_FIELDS`, which base's autoconfig sets to `fallback`, REBAC now
+  delivers a target the reader may not read on a caller-supplied to-one `Prefetch`
+  level (a forward foreign key or one-to-one, a reverse one-to-one) as a display row,
+  as its joined reads already did. `actor_scoped_to_one` and
+  `actor_scoped_public_id` therefore answer a page's unreadable references with
+  their model's declared display fields, and a page of one row costs the same queries
+  as a page of many. A row no page prefetched, such as a mutation payload, reads its
+  target through the relation's own native prefetch for that row alone, where it
+  used a private lookup, so it answers the same. To-many levels deliver no display
+  rows. A model declaring `("id",)`, as every framework model does, stays
+  identity-only, and a hidden forward key whose model declares no display fields
+  stays its identity (`redacted_reference`). This retires the debt the joined
+  display-row change below recorded: explicit and prefetched references are no longer
+  identity-only. **Behavior change:** such a level may filter only on the model's key,
+  the relation's matching key and its display fields, through subqueries read as
+  the same actor, and the default manager's filters count; REBAC refuses anything
+  else with `PermissionDenied`. A trashable model that declares display fields must
+  also declare `is_trashed`. No framework read is refused. The guideline rule now
+  reads "Unreadable references retain identity; declared display fields appear on
+  every to-one reference". No migration or schema change.
+
 - **[Which checklist items run is a selection outside the content token](src/angee/checklists/README.md#switch-items-off).**
   A model declares `ChecklistMixin.checklist_selection_expression()`, the SQL
   value of what decides it, and `checklist_switched_off(selection)`, the rule that
