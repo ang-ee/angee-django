@@ -89,7 +89,12 @@ export interface AddonRoute {
    * destination. Canonical claims are unique; explicit app roots may project it.
    */
   resource?: string;
-  /** Model displayed by a projection of an existing resource. */
+  /**
+   * Model displayed by a projection of an existing resource, never claimed canonically.
+   * On a parameterized child, a model other than its parent's makes the child show that
+   * model's record inside the parent's page (Knowledge's vault inside its wiki): the chatter
+   * reads it as that record, and it is not the parent's record route (`isRecordRoute`).
+   */
   recordModel?: string;
   /** This collection reads routed query filters for its declared resource or recordModel. */
   acceptsQueryFilter?: true;

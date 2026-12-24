@@ -80,6 +80,57 @@ live in code docstrings.
   `NOT VALID` and then validates it with `RunSQL`.
   A model that later stops declaring a selection keeps its marks: bump its
   check-logic version with that change (`manage.py checklist_states` warns).
+- **A REBAC-joined unreadable row shows the display fields its model declares.** A
+  related row the reader may not read, which REBAC joins (`rebac_select_related`) and
+  delivers as a display row with its model's display fields (`display.declare` or
+  `Meta.rebac_display_fields`, while `REBAC_DISPLAY_FIELDS` is on), answered only its
+  id, label and redaction ledger in GraphQL. `ReferenceDisplayRead` now also answers
+  each non-relation column such a row holds unredacted, through that column's own
+  resolver; undeclared columns, relations and computed fields still read null, and a
+  model declaring `("id",)`, as the framework's do, stays identity-only. Explicit and
+  prefetched references (`redacted_reference`, `actor_scoped_to_one`,
+  `actor_scoped_public_id`) stay identity-only, whatever the model declares: a known
+  debt until django-zed-rebac delivers display rows per prefetch level
+  (`_RelatedFieldReads.get_prefetch_querysets` through `display.deliver`; blocked on
+  that library change and release). New check `angee.E066` refuses a relation declared
+  as a display field. The backend guideline's rule now reads "Unreadable references
+  retain identity; declared display fields appear on REBAC-joined rows". No migration.
+- **An actorless eager scope of a parent-access model keeps its `system_context`
+  block's admission.** System code builds a lazy selection whose relations it reads
+  inside a `system_context` block; a queryset's own system pin never carries to its
+  relations. `AngeeQuerySet.scoped` on a parent-access model (a stored file, for one)
+  with no reader, inside such a block, now takes REBAC's own eager scope, which keeps
+  the block's admission after it ends as it does for every other model. It returned
+  the lazy rows, so a selection built in the block, such as `Part.attachments()`'s
+  file read, failed closed once the block ended. A pinned reader, and the reader a
+  related manager takes from its instance, keep parent admission inside the block
+  and after it. No migration.
+- **Agents list records by summary and filter them, and know the open vault.**
+  A generated `query_*` reader returns a resource's declared `summary_fields`
+  (`hasura_model_resource`), else its `record_representation` and status or
+  choice (`enum`) fields, instead of the first eight fields; tasks return title,
+  status, priority and due date, projects title, status and dates. Its new
+  `filter` argument takes the resource's own filters with `exact`, `inList`,
+  `gt`, `gte`, `lt`, `lte` and `isNull`
+  (`{"project": {"exact": "prj_…"}, "status": {"inList": ["OPEN"]}}`), enum
+  operands only as the reader returns them, in the same scoped `where` as `search`;
+  the resource query translates it (`DataResourceQuery.where`,
+  `DataQueryFilter.comparison`), and curated tools opt in with
+  `GraphQLTool.filter_fields`. `angee.mcp.E001` now compiles every generated
+  reader. Knowledge opens each vault at `/knowledge/vaults/<vault>`, so the
+  chatter attaches it as a `knowledge/vault` record. A `search_pages` or
+  `search_passages` call that omits `vault` runs in the vault its conversation
+  last attached while the person asking and the agent both read it
+  (`GraphQLTool.view_defaults` by model label, published with the resource's
+  REBAC type and read with `tool_view_defaults`; `readable_viewed_record`); an
+  explicit `null` still searches every readable vault. In `@angee/app`,
+  `isRecordRoute` is the one record-route rule: a child route declaring another
+  `recordModel` is not its collection's record route, and the route tree stamps
+  it on every route it builds, index routes included, as
+  `staticData.recordRoute` for `useRouteRecordId`; `@angee/ui/runtime/route-href`
+  owns `normalizeRoutePath` and `trailingRouteParamName`. No migration or stack
+  re-render; tool readers change shape, so prompts that relied on the old
+  summary leaves should read the record instead.
 - **[A checklist says what its items and codes mean](src/angee/checklists/README.md).**
   `ChecklistItem` takes an optional `description`, and `Checklist.extend(codes=...)`
   accepts a mapping of each code to what it means, read by

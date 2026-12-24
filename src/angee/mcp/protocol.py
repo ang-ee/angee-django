@@ -8,3 +8,11 @@ WRITTEN_RECORDS_META = "angee/written"
 
 ``{"references": [{"model", "id", "label", "operation"}]}``.
 """
+
+VIEW_DEFAULTS_META = "view_defaults"
+"""Key under ``Tool.meta["angee"]`` mapping a tool's optional arguments to the REBAC resource type that supplies each.
+
+``{"vault": "knowledge/vault"}``, compiled from the model labels a ``GraphQLTool.view_defaults`` declares: a
+caller holding a view of one such record may pass its public id when the call omits the argument. Read it with
+``angee.mcp.graphql.tool_view_defaults``.
+"""

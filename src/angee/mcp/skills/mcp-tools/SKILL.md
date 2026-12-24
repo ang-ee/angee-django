@@ -40,7 +40,17 @@ through the same ambient actor.
 - `ActorMiddleware` enters `rebac.actor_context` per call (`src/angee/mcp/middleware.py`); tool bodies read
   `rebac.current_actor()` ambiently and never take an actor argument.
 - Generated readers already cover every console resource (`register_resource_tools` in `src/angee/mcp/resource_tools.py`); curate a tool
-  only for a projection, write or search the generated pair cannot express.
+  only for a projection, write or search the generated pair cannot express. A `query_*` row carries the resource's declared
+  `summary_fields` (`hasura_model_resource`), else its `record_representation` and status or choice (`enum`) fields;
+  `read_*` returns the rest. Its `filter` argument offers each resource filter's `FILTER_OPERATORS` with that filter's
+  value domain, translated by the resource query (`DataResourceQuery.where`, `DataQueryFilter.comparison` in
+  `src/angee/graphql/data/contracts.py`; `_resource_filter_fields`, `_resource_projections` in `src/angee/mcp/resource_tools.py`).
+- `GraphQLTool.filter_fields` gives a curated list tool the same `filter` argument from its operation's resource;
+  `GraphQLTool.view_defaults` declares, by model label, which optional, nullable argument a viewed record supplies
+  (`search_pages`'s vault, `src/angee/knowledge/mcp_tools.py`). The compiler publishes each binding with its resource's
+  REBAC type under `VIEW_DEFAULTS_META` (`src/angee/mcp/protocol.py`), read through `tool_view_defaults`. The tool only
+  declares it: the agents runtime fills an absent argument from a record the viewer and agent read
+  (`view_default_arguments`, `readable_viewed_record` in `src/angee/agents/context.py`).
 - Hand-written FastMCP tools (`server.add_tool(Tool.from_function(...))`) are reserved for data no GraphQL
   operation owns (the catalogue reader `list_resources`, `src/angee/mcp/resource_tools.py`); they read
   through model verbs and the actor-scoped querysets `ActorMiddleware` pins, set
@@ -172,8 +182,8 @@ that nothing happened. FastMCP can still fail during serialization after the too
 
 Done means: `register` compiles every spec (the knowledge-style compile test passes), the registrar test proves
 the conventional module wires it, `tools/list` over the mounted app advertises the names, and a scoped call
-returns only rows the bearer's actor may read. Django's check `angee.mcp.E001` guards generated readers
-against console-schema drift (`check_resource_tool_specs` in `src/angee/mcp/resource_tools.py`).
+returns only rows the bearer's actor may read. Django's check `angee.mcp.E001` compiles every generated reader,
+summary and filter included, against the console schema (`check_resource_tool_specs` in `src/angee/mcp/resource_tools.py`).
 
 - In a lane (jj workspace: no host, database or JS install): focused pytest on the addon's MCP test, ruff and
   mypy on touched files, `tests/test_layering.py` — [Python and composition contracts](../../../../../docs/checks.md#python-and-composition-contracts).

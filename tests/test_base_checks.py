@@ -17,6 +17,7 @@ from angee.base.apps import BaseConfig
 from angee.base.build import extension_source_map
 from angee.base.checks import (
     check_database_routers,
+    check_display_fields,
     check_ownership,
     check_public_origin,
     check_sealed_permissions,
@@ -313,6 +314,33 @@ def test_a_sqid_prefix_names_one_model_and_begins_no_other() -> None:
         ),
     ]
     assert {CreditNote, InvoiceView, Unprefixed}.isdisjoint(error.obj for error in errors)
+
+
+def test_display_fields_name_no_relation() -> None:
+    """E066: a relation declared as a display field is refused; the model's own columns are not."""
+
+    assert sum(check is check_display_fields for check in registry.registered_checks) == 1
+    with isolate_apps("django.contrib.contenttypes") as isolated:
+        class Shelf(models.Model):
+            name = models.CharField(max_length=20)
+
+            class Meta:
+                app_label = "contenttypes"
+
+        class Book(models.Model):
+            title = models.CharField(max_length=20)
+            shelf = models.ForeignKey(Shelf, on_delete=models.CASCADE)
+
+            class Meta:
+                app_label = "contenttypes"
+
+        # The declarations a REBAC model's Meta carries.
+        Shelf._meta.rebac_display_fields = ("id", "name")
+        Book._meta.rebac_display_fields = ("title", "shelf")
+        errors = check_display_fields(list(isolated.get_app_configs()))
+    assert [(error.id, error.obj, error.msg) for error in errors] == [
+        ("angee.E066", Book, "contenttypes.Book declares the relation 'shelf' as a display field."),
+    ]
 
 
 @pytest.mark.parametrize("aliases", [(), ("other",), ("default", "other")])

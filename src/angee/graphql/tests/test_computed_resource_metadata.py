@@ -259,6 +259,35 @@ def test_resource_metadata_projects_validated_context_fields() -> None:
     assert metadata.context_fields == ("amount", "dueOn")
 
 
+def test_resource_metadata_resolves_summary_fields_for_the_server_only() -> None:
+    """A row summary keeps final aliases and order, refuses an unreadable field, and stays off the artifact."""
+
+    @strawberry.type(name="SummaryProbe")
+    class SummaryProbeType:
+        id: strawberry.ID
+        title: str
+        due_on: date = strawberry.field(name="dueOn")
+
+    def metadata(summary_fields: tuple[str, ...]) -> DataResourceMetadata:
+        return _finalize_data_resource(
+            model=None,
+            model_label="platform.summary_probe",
+            node_type=SummaryProbeType,
+            roots=DataResourceRoots(list_name="summary_probes"),
+            type_names=DataResourceTypeNames(query="summary_probes_Query"),
+            capabilities=("list",),
+            public_id_field="id",
+            summary_fields=summary_fields,
+        )
+
+    resource = metadata(("title", "due_on"))
+    assert resource.summary_fields == ("title", "dueOn")
+    wire = resource.as_wire(schema_name="console")
+    assert "summaryFields" not in wire and "summary_fields" not in wire
+    with pytest.raises(ImproperlyConfigured, match="unreadable summary_fields.*missing"):
+        metadata(("title", "missing"))
+
+
 def test_resource_metadata_rejects_unknown_context_fields() -> None:
     """A header fact must be readable from the final node projection."""
 

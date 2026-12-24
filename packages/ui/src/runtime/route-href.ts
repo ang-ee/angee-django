@@ -1,3 +1,10 @@
+declare module "@tanstack/react-router" {
+  interface StaticDataRouteOption {
+    /** Whether this route names a record, as the app's route tree stamps it (`isRecordRoute` in `@angee/app`). */
+    recordRoute?: boolean;
+  }
+}
+
 /** Record-route sentinel for a blank create form, never a persisted row.
  * @kind null
  * @reason Codec and transport infrastructure: translates runtime data and addresses.
@@ -224,6 +231,24 @@ function routeParameterNames(template: string): string[] {
  */
 export function routeParameterName(segment: string): string | undefined {
   return /^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(segment)?.[1];
+}
+
+/** Spell a route path with one leading slash and no trailing slash; the root stays `/`.
+ * @kind null
+ * @reason Codec and transport infrastructure: translates runtime data and addresses.
+ */
+export function normalizeRoutePath(path: string): string {
+  const withLeadingSlash = path.startsWith("/") ? path : `/${path}`;
+  return withLeadingSlash.replace(/\/+$/, "") || "/";
+}
+
+/** Name the `$param` a route path ends in, if its last segment is one.
+ * @kind null
+ * @reason Codec and transport infrastructure: translates runtime data and addresses.
+ */
+export function trailingRouteParamName(path: string): string | undefined {
+  const segment = normalizeRoutePath(path).split("/").at(-1);
+  return segment ? routeParameterName(segment) : undefined;
 }
 
 function validateRouteTemplate(descriptor: RuntimeRouteDescriptor): void {

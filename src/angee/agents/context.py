@@ -71,6 +71,50 @@ def session_access_evidence(
     return SessionAccessEvidence(principal=principal, current_view=current_view, grant_page=grant_page)
 
 
+@dataclass(frozen=True, slots=True)
+class ViewedRecord:
+    """One record a conversation attached that both its viewer and its agent read."""
+
+    resource_type: str
+    public_id: str
+
+
+def readable_viewed_record(
+    session: AgentSession, view: Mapping[str, Any] | None, *, viewer: models.Model | None,
+) -> ViewedRecord | None:
+    """Return the single record ``view`` attaches when the viewer and the agent read it now, else ``None``.
+
+    The same fresh evidence as the session's access panel (:class:`AgentViewAccessStatus`):
+    an unreadable, unavailable, restricted or multi-record view binds nothing.
+    """
+
+    if not view or view.get("kind") != "record" or viewer is None:
+        return None
+    evidence = session_access_evidence(session, viewer=viewer, view=view, include_grants=False, grant_offset=0)
+    if evidence is None or evidence.current_view is not AgentViewAccessStatus.READABLE:
+        return None
+    return ViewedRecord(resource_type=str(view["type"]), public_id=str(view["sqid"]))
+
+
+def view_default_arguments(
+    defaults: Mapping[str, str], arguments: Mapping[str, Any], viewed: ViewedRecord | None,
+) -> dict[str, Any]:
+    """Fill each view-bound argument the call omits with the viewed record of its resource type.
+
+    ``defaults`` maps an argument to the REBAC resource type that supplies it, as the tool's meta
+    publishes it (``angee.mcp.graphql.tool_view_defaults``). Only an absent argument takes the record: an explicit
+    ``null`` or value stays, so a caller can still widen or redirect the call.
+    """
+
+    filled = dict(arguments)
+    if viewed is None:
+        return filled
+    for argument, resource_type in defaults.items():
+        if argument not in filled and resource_type == viewed.resource_type:
+            filled[argument] = viewed.public_id
+    return filled
+
+
 def record_view_context(record: models.Model) -> dict[str, str]:
     """Construct the native identity-only envelope; rendering owns scoped content."""
     resource_type = model_resource_type(type(record))
