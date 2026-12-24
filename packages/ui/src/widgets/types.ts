@@ -231,6 +231,13 @@ export interface WidgetDefinition<TValue = unknown, TRow = unknown> {
    * action, or not at all, and decides its own editability. On a create it changes nothing.
    */
   writesOwnValue?: true;
+  /**
+   * How a form names the edit control by the field's label: `input` (the default) points a
+   * `<label for>` at it; `group`, for a control made of several (switches, segments, radios), names
+   * it by the label's id (`aria-labelledby` in `controlProps`), as a composite field is. A
+   * descriptor's own `controlLabelMode` overrides it (`fieldLabelNamesGroup`).
+   */
+  controlLabelMode?: "input" | "group";
   edit?: ComponentType<WidgetRenderProps<TValue, TRow>>;
   read: ComponentType<WidgetRenderProps<TValue, TRow>>;
   cell?: ComponentType<WidgetRenderProps<TValue, TRow>>;

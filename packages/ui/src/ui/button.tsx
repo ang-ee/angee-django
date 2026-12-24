@@ -5,11 +5,10 @@ import {
 } from "@base-ui/react/button";
 
 import { cn } from "../lib/cn";
-import { shownContent } from "../lib/shown-content";
 import { tv, type VariantProps } from "../lib/variants";
 import { CountBadge } from "./count-badge";
 import { Spinner, type SpinnerSize } from "./spinner";
-import { Tooltip } from "./tooltip";
+import { useDisabledReason } from "./disabled-reason";
 import { interactiveSurfaceVariants } from "./widget-control";
 
 /**
@@ -128,10 +127,9 @@ export const Button = React.forwardRef<HTMLElement, ButtonProps>(function Button
     "aria-describedby": describedBy,
     ...rest
   } = props;
-  const reasonId = React.useId();
   // A button given the prop keeps one element tree while its reason comes and goes.
-  const reasonGiven = "disabledReason" in props;
-  const reason = shownContent(disabledReason);
+  const explained = useDisabledReason(props);
+  const { reason } = explained;
   const child = asChild
     ? (React.Children.only(children) as React.ReactElement<Record<string, unknown>>)
     : undefined;
@@ -154,7 +152,7 @@ export const Button = React.forwardRef<HTMLElement, ButtonProps>(function Button
       data-pending={pending ? "" : undefined}
       aria-pressed={pressed}
       aria-busy={isLoading || undefined}
-      aria-describedby={reason === null ? describedBy : [describedBy, reasonId].filter(Boolean).join(" ")}
+      aria-describedby={explained.describedBy}
       disabled={disabled || isLoading || reason !== null}
       focusableWhenDisabled={focusableWhenDisabled || reason !== null}
       nativeButton={asChild ? (nativeButton ?? false) : nativeButton}
@@ -178,13 +176,7 @@ export const Button = React.forwardRef<HTMLElement, ButtonProps>(function Button
       )}
     </BaseButton>
   );
-  if (!reasonGiven) return button;
-  return (
-    <>
-      <Tooltip label={reason} disabled={reason === null} side="bottom">{button}</Tooltip>
-      <span id={reasonId} hidden>{reason}</span>
-    </>
-  );
+  return explained.explain(button, "bottom");
 });
 
 Button.displayName = "Button";

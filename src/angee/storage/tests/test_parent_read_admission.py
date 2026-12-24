@@ -34,6 +34,39 @@ def test_unbounded_parent_read_does_not_discover_parents_eagerly(drive):
     assert list(rows) == [file]
 
 
+def test_eager_parent_scope_taken_in_a_system_block_outlives_the_block(drive):
+    file = proxy_upload(drive, PNG_BYTES)
+    outsider = create_user("parent-eager-outsider")
+    with system_context(reason="tests.parent.eager"):
+        files = File.objects.scoped()
+    # Evaluated and embedded after the block, as a lazily composed subquery is.
+    assert list(files.values_list("pk", flat=True)) == [file.pk]
+    assert File._base_manager.filter(pk__in=files.values("pk")).count() == 1
+    # Outside a system scope the eager parent scope still admits only its reader.
+    assert list(File.objects.with_actor(drive.alice).scoped().values_list("pk", flat=True)) == [file.pk]
+    assert list(File.objects.with_actor(outsider).scoped().values_list("pk", flat=True)) == []
+
+
+def test_an_actor_pinned_parent_scope_taken_in_a_system_block_keeps_its_reader(drive):
+    # Only an actorless scope takes the block's admission. A pinned reader, and the reader a related
+    # manager takes from its instance, stay parent-admitted inside the block and after it.
+    file = proxy_upload(drive, PNG_BYTES)
+    outsider = create_user("parent-eager-pinned-outsider")
+    readers = (drive.alice, outsider)
+    with system_context(reason="tests.parent.eager_pinned"):
+        pinned = {reader: File.objects.with_actor(reader).scoped() for reader in readers}
+        related = {
+            reader: type(drive)._base_manager.get(pk=drive.pk).with_actor(reader).files.all().scoped()
+            for reader in readers
+        }
+        inside = {reader: list(rows.values_list("pk", flat=True)) for reader, rows in related.items()}
+    assert inside == {drive.alice: [file.pk], outsider: []}
+    for rows in (pinned, related):
+        assert list(rows[drive.alice].values_list("pk", flat=True)) == [file.pk]
+        assert list(rows[outsider].values_list("pk", flat=True)) == []
+        assert File._base_manager.filter(pk__in=rows[outsider].values("pk")).count() == 0
+
+
 @pytest.mark.parametrize("context", [None, {}, {"purpose": "attachment"}])
 def test_unsaved_parent_read_checks_this_candidates_parent(drive, context):
     proxy_upload(drive, PNG_BYTES)

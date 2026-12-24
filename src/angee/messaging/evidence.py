@@ -32,7 +32,7 @@ def authenticated_author_id(user: Any, *, actor: Any) -> Any:
 
 
 def shared_senders() -> Iterable[Any]:
-    """Return the handles that speak for a list or a system: senders of only automated mail."""
+    """Return the handles that speak for a list or a system: senders of automated mail (``automated_sender_ids``)."""
 
     return apps.get_model("messaging", "Message").objects.automated_sender_ids()
 

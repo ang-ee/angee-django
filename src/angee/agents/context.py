@@ -1,15 +1,17 @@
-"""Retain view identities for prompts and evaluate current access for chat."""
+"""Retain view identities and state the current date for prompts; evaluate current access for chat."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import tzinfo
 from enum import Enum
 from itertools import islice
 from typing import TYPE_CHECKING, Any, TypeGuard
 
 from django.conf import settings
 from django.db import models
+from django.utils.timezone import get_current_timezone, localtime
 from rebac import SubjectRef, system_context
 from rebac.resources import model_for_resource_type, model_resource_type, stores_rows
 
@@ -24,6 +26,8 @@ if TYPE_CHECKING:
 _MAX_VIEW_IDS = 5
 _MAX_VIEW_ID_LENGTH = 128
 _VIEW_KINDS = ("record", "list", "view")
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+"""English weekday names by ``date.weekday()``, like the rest of the instruction, whatever ``LC_TIME`` says."""
 
 
 class AgentViewAccessStatus(Enum):
@@ -69,6 +73,50 @@ def session_access_evidence(
         else None
     )
     return SessionAccessEvidence(principal=principal, current_view=current_view, grant_page=grant_page)
+
+
+@dataclass(frozen=True, slots=True)
+class ViewedRecord:
+    """One record a conversation attached that both its viewer and its agent read."""
+
+    resource_type: str
+    public_id: str
+
+
+def readable_viewed_record(
+    session: AgentSession, view: Mapping[str, Any] | None, *, viewer: models.Model | None,
+) -> ViewedRecord | None:
+    """Return the single record ``view`` attaches when the viewer and the agent read it now, else ``None``.
+
+    The same fresh evidence as the session's access panel (:class:`AgentViewAccessStatus`):
+    an unreadable, unavailable, restricted or multi-record view binds nothing.
+    """
+
+    if not view or view.get("kind") != "record" or viewer is None:
+        return None
+    evidence = session_access_evidence(session, viewer=viewer, view=view, include_grants=False, grant_offset=0)
+    if evidence is None or evidence.current_view is not AgentViewAccessStatus.READABLE:
+        return None
+    return ViewedRecord(resource_type=str(view["type"]), public_id=str(view["sqid"]))
+
+
+def view_default_arguments(
+    defaults: Mapping[str, str], arguments: Mapping[str, Any], viewed: ViewedRecord | None,
+) -> dict[str, Any]:
+    """Fill each view-bound argument the call omits with the viewed record of its resource type.
+
+    ``defaults`` maps an argument to the REBAC resource type that supplies it, as the tool's meta
+    publishes it (``angee.mcp.graphql.tool_view_defaults``). Only an absent argument takes the record: an explicit
+    ``null`` or value stays, so a caller can still widen or redirect the call.
+    """
+
+    filled = dict(arguments)
+    if viewed is None:
+        return filled
+    for argument, resource_type in defaults.items():
+        if argument not in filled and resource_type == viewed.resource_type:
+            filled[argument] = viewed.public_id
+    return filled
 
 
 def record_view_context(record: models.Model) -> dict[str, str]:
@@ -177,3 +225,24 @@ def render_view_context(agent: Agent | None, view: Mapping[str, Any], *, session
         lines.append(f"Selected record IDs: {', '.join(identifiers)}.")
     lines.extend(("Use authorized tools to read records.", "</system_context>"))
     return "\n".join(lines)
+
+
+def render_current_date(zone: tzinfo | None = None) -> str:
+    """State today's date in ``zone`` so a model can resolve relative dates.
+
+    The text names the weekday in English, the ISO date, the zone and its UTC offset.
+    ``zone`` defaults to Django's current time zone: the project ``TIME_ZONE`` unless a
+    caller activated one. Resolve it on the thread that holds the caller's Django
+    context: a worker thread, where pydantic-ai runs synchronous instruction functions,
+    does not see an activated zone. The text changes only with the date, the zone name
+    or its offset, so it can follow a cached instruction prefix; it is an instruction
+    and never belongs in a stored prompt.
+    """
+
+    if zone is None:
+        zone = get_current_timezone()
+    today = localtime(None, zone)
+    return (
+        f"Current date: {_WEEKDAYS[today.weekday()]}, {today:%Y-%m-%d}, {zone} (UTC{today:%:z}). "
+        "Resolve relative dates such as today, this month or overdue from it."
+    )

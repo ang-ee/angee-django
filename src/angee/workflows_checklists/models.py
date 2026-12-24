@@ -1,4 +1,4 @@
-"""The bridge's own rows: the mark that a model's records are due a sweep, and the refusal of a late answer."""
+"""The bridge's own rows: whether a model is due a full pass of its sweep, and the refusal of a late answer."""
 
 from __future__ import annotations
 
@@ -20,18 +20,18 @@ MAY_NOT_CHANGE = "This answer changes a record you may not change."
 
 
 class ChecklistSweepManager[SweepT: ChecklistSweep](AngeeManager[SweepT]):
-    """Owns the one mark per subject model.
+    """Owns the one due flag per subject model.
 
     Not a GraphQL surface: the rows are internal bookkeeping, written whoever
     the ambient actor is.
     """
 
     def request(self, model: type[models.Model]) -> bool:
-        """Mark ``model``'s records due a sweep; true when this call set the mark.
+        """Set ``model`` due a full pass; true when this call set it.
 
-        Only the caller that set it sends the sweep's task. A mark found set
-        was set for a sweep that has not begun, and a sweep clears it before it
-        reads, so that sweep also sees what this caller committed.
+        Only the caller that set it sends the sweep's task. A model found due
+        was set so for a sweep that has not begun, and a sweep clears the flag
+        before it reads, so that sweep also sees what this caller committed.
         """
 
         rows = self.model._base_manager.filter(model_label=model._meta.label)
@@ -41,27 +41,44 @@ class ChecklistSweepManager[SweepT: ChecklistSweep](AngeeManager[SweepT]):
         return not due and bool(rows.filter(due=False).update(due=True))
 
     def take(self, model: type[models.Model]) -> bool:
-        """Clear ``model``'s mark as a sweep begins; true when its records were due."""
+        """Clear ``model``'s due flag as a sweep begins; true when it was due a full pass."""
 
         return bool(self.model._base_manager.filter(model_label=model._meta.label, due=True).update(due=False))
 
+    def unreachable(self, model: type[models.Model]) -> dict[str, str]:
+        """The records of ``model`` a sweep found outside its check workflow's reach, each with the token it found."""
+
+        rows = self.model._base_manager.filter(model_label=model._meta.label)
+        return dict(rows.values_list("unreachable", flat=True).first() or {})
+
+    def remember_unreachable(self, model: type[models.Model], records: dict[str, str]) -> None:
+        """Keep ``records``, by primary key, as ``model``'s records outside the reach, each at the token found."""
+
+        rows = self.model._base_manager.filter(model_label=model._meta.label)
+        if not rows.update(unreachable=records):
+            rows.get_or_create(model_label=model._meta.label, defaults={"unreachable": records})
+
 
 class ChecklistSweep(AngeeModel, concrete=True):
-    """Whether one subject model's records are due a sweep.
+    """Whether one subject model is due a full pass of its sweep: ``due``.
 
     Internal to the bridge: no sqid, no GraphQL surface, no REBAC resource
     type. It makes a burst of requests one sweep: the first request sets the
-    mark and sends the task, the rest find it set, and the sweep clears it
-    before it selects, so every request made until then is covered by it.
+    model due and sends the task, the rest find it due, and the sweep clears
+    the flag before it reads, so every request made until then is covered.
+    ``unreachable`` keeps, by primary key, the records a sweep found outside the
+    check workflow's reach, each with the token it found: the drain leaves them
+    until that token moves, and the full pass takes them again.
     """
 
     model_label = ModelLabelField(max_length=200, unique=True)
     due = models.BooleanField(default=False)
+    unreachable = models.JSONField(default=dict, db_default={})
 
     objects = ChecklistSweepManager()
 
     class Meta:
-        """Django model options for a sweep mark."""
+        """Django model options for a sweep's due flag."""
 
         abstract = True
 

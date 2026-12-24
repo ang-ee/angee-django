@@ -28,13 +28,25 @@ describe("resolveFieldLabels", () => {
     expect(plain?.label).toBe("Body");
   });
 
-  test("a group's title resolves with its fields", () => {
-    const [group] = resolveGroupLabels([{
+  test("a message-key description resolves with its label; a plain one stays", () => {
+    const [field, plain] = resolveFieldLabels([
+      { name: "title", description: key("notes", "field.title", "Title") },
+      { name: "body", description: "The note's text." },
+    ], i18n);
+    expect(field?.description).toBe("Titre");
+    expect(plain?.description).toBe("The note's text.");
+  });
+
+  test("a group's title and hint resolve with its fields", () => {
+    const [group, plain] = resolveGroupLabels([{
       label: key("notes", "field.title"),
+      hint: key("notes", "field.missing", "What the group holds."),
       fields: [{ name: "title", label: key("notes", "field.title") }],
       actions: [],
-    }], null);
+    }, { label: "Plain", fields: [], actions: [] }], null);
     expect(group?.label).toBe("field.title");
+    expect(group?.hint).toBe("What the group holds.");
     expect(group?.fields[0]?.label).toBe("field.title");
+    expect(plain).not.toHaveProperty("hint");
   });
 });

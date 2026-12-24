@@ -8,6 +8,7 @@ only stores and describes them.
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any
 
@@ -16,6 +17,56 @@ from pydantic import Field, TypeAdapter, with_config
 from pydantic.alias_generators import to_camel
 
 from angee.base.fields.state import StatusDisplay
+
+# Angee names are contract vocabulary; executable lookup support belongs to the
+# Hasura evaluator. Several text conveniences intentionally share native LIKE.
+# Each entry is (canonical operator, Hasura comparison, executable lookup).
+QUERY_OPERATORS = (
+    ("exact", "_eq", "eq"),
+    ("ne", "_neq", "neq"),
+    ("gt", "_gt", "gt"),
+    ("gte", "_gte", "gte"),
+    ("lt", "_lt", "lt"),
+    ("lte", "_lte", "lte"),
+    ("inList", "_in", "in_"),
+    ("notInList", "_nin", "nin"),
+    ("isNull", "_is_null", "is_null"),
+    ("contains", "_like", "like"),
+    ("iContains", "_ilike", "ilike"),
+    ("startsWith", "_like", "like"),
+    ("iStartsWith", "_ilike", "ilike"),
+    ("endsWith", "_like", "like"),
+    ("iEndsWith", "_ilike", "ilike"),
+    ("like", "_like", "like"),
+    ("iLike", "_ilike", "ilike"),
+    ("notLike", "_nlike", "nlike"),
+    ("notILike", "_nilike", "nilike"),
+    ("similar", "_similar", "similar"),
+    ("notSimilar", "_nsimilar", "nsimilar"),
+    ("regex", "_regex", "regex"),
+    ("iRegex", "_iregex", "iregex"),
+    ("notRegex", "_nregex", "nregex"),
+    ("notIRegex", "_niregex", "niregex"),
+    ("jsonContains", "_contains", "contains"),
+    ("jsonContainedIn", "_contained_in", "contained_in"),
+    ("hasKey", "_has_key", "has_key"),
+    ("hasKeysAny", "_has_keys_any", "has_keys_any"),
+    ("hasKeysAll", "_has_keys_all", "has_keys_all"),
+)
+
+
+def hasura_comparison_operator(name: str) -> str:
+    """Return the Hasura comparison spelling of one canonical filter operator, such as ``inList`` → ``_in``."""
+
+    for canonical, wire, _lookup in QUERY_OPERATORS:
+        if canonical == name:
+            return wire
+    raise KeyError(f"Unknown canonical filter operator {name!r}.")
+
+
+_LIST_OPERATORS = frozenset({"inList", "notInList"})
+_OPERAND_OPERATORS = frozenset({"exact", "ne", "gt", "gte", "lt", "lte"})
+"""Operators whose operand passes to Hasura as given, after the filter's value map."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +206,38 @@ class DataQueryFilter:
     values: tuple[DataResourceEnumValueMetadata, ...] = ()
     value_map: tuple[DataQueryValueMap, ...] = ()
 
+    def comparison(self, operator: str, operand: Any) -> dict[str, Any]:
+        """Return this field's Hasura comparison for one canonical operator and its operand.
+
+        A returned enum symbol maps into the filter's domain through ``value_map``;
+        ``inList``/``notInList`` take a list and ``isNull`` a boolean. Text-pattern
+        operators need escaping the browser's ``ResourceQuery.toWhere`` owns, so
+        only operators whose operand passes unchanged translate here. Raises
+        ``ValueError`` for an operator this field does not execute or a mistyped operand.
+        """
+
+        if operator not in self.operators:
+            raise ValueError(f"filter {self.field!r} accepts {', '.join(self.operators)}, not {operator!r}.")
+        wire = hasura_comparison_operator(operator)
+        if operator == "isNull":
+            if not isinstance(operand, bool):
+                raise ValueError(f"filter {self.field!r} isNull takes true or false.")
+            return {wire: operand}
+        domain = {item.from_value: item.to_value for item in self.value_map}
+
+        def mapped(value: Any) -> Any:
+            if isinstance(value, (dict, list)):
+                raise ValueError(f"filter {self.field!r} {operator} takes a single value.")
+            return domain.get(value, value)
+
+        if operator in _LIST_OPERATORS:
+            if not isinstance(operand, list):
+                raise ValueError(f"filter {self.field!r} {operator} takes a list.")
+            return {wire: [mapped(item) for item in operand]}
+        if operator not in _OPERAND_OPERATORS:
+            raise ValueError(f"filter {self.field!r} {operator} is a text pattern; translate it with ResourceQuery.")
+        return {wire: mapped(operand)}
+
 
 @dataclass(frozen=True, slots=True)
 class DataQueryOrder:
@@ -213,6 +296,38 @@ class DataResourceQuery:
     fields: dict[str, DataQueryField] = dataclasses.field(default_factory=dict)
     axes: dict[str, DataQueryAxis] = dataclasses.field(default_factory=dict)
     sort: DataQuerySort = dataclasses.field(default_factory=DataQuerySort)
+
+    def where(self, filters: Mapping[str, Any]) -> dict[str, Any]:
+        """Translate a canonical filter, field to operator to operand, into this resource's Hasura ``where``.
+
+        ``{"status": {"inList": ["OPEN"]}, "due_date": {"gte": "2026-03-01"}}`` becomes one
+        conjunctive ``where`` over the fields' final bool-exp names (:meth:`DataQueryFilter.comparison`).
+        A field with a closed domain (its enum values) takes only those symbols. Raises ``ValueError``
+        for a field without a filter, an operator it does not execute or an operand outside its domain.
+        """
+
+        where: dict[str, Any] = {}
+        for name, conditions in filters.items():
+            query_field = self.fields.get(name)
+            if query_field is None or (declared := query_field.filter) is None:
+                raise ValueError(f"Cannot filter by {name!r}. Filterable fields: {', '.join(self.filter_names())}.")
+            if not isinstance(conditions, Mapping) or not conditions:
+                raise ValueError(f"filter {name!r} needs one or more of: {', '.join(declared.operators)}.")
+            domain = tuple(item.value for item in query_field.values or declared.values)
+            comparison: dict[str, Any] = {}
+            for operator, operand in conditions.items():
+                if domain and operator != "isNull" and any(
+                    item not in domain for item in (operand if isinstance(operand, list) else [operand])
+                ):
+                    raise ValueError(f"filter {name!r} takes one of: {', '.join(domain)}.")
+                comparison.update(declared.comparison(operator, operand))
+            where[declared.field] = comparison
+        return where
+
+    def filter_names(self) -> tuple[str, ...]:
+        """Return the canonical names of the fields this resource filters, in declaration order."""
+
+        return tuple(name for name, query_field in self.fields.items() if query_field.filter is not None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -365,6 +480,11 @@ class DataResourceMetadata:
     record_search_fields: tuple[str, ...] = ()
     context_fields: tuple[str, ...] = ()
     """Readable fields rendered as the record header's compact facts line."""
+    summary_fields: Annotated[tuple[str, ...], Field(exclude=True)] = ()
+    """Readable fields a bounded list read returns per row, as declared; empty takes the reader's default.
+
+    Server-side only: the generated MCP readers consume it, so the browser artifact omits it.
+    """
     subject_field: str | None = None
     subtitle: DataResourceSubtitleMetadata | None = None
     grantable: tuple[GrantableRelationMetadata, ...] = ()

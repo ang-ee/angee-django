@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
-from django.db import models
+from django.core.exceptions import EmptyResultSet
+from django.core.serializers.json import DjangoJSONEncoder
+from django.db import NotSupportedError, models
 from django.db.models.functions import SHA256
 
 if TYPE_CHECKING:
@@ -31,6 +35,69 @@ class ComparableInstant(models.Func):
             template="STRFTIME('%%%%Y-%%%%m-%%%%d %%%%H:%%%%M:%%%%f', %(expressions)s)",
             **extra_context,
         )
+
+
+class InArray(models.Lookup):
+    """``lhs`` is one of ``values``, bound as one parameter: ``filter(InArray(F("pk"), ids))``.
+
+    Django's ``__in`` binds one parameter per value. A statement holding a list
+    of thousands then pays, every time it runs, a placeholder per value that
+    psycopg's client-side binding splits the statement at and PostgreSQL parses;
+    server-side binding caps the list at 65,535 parameters. PostgreSQL tests
+    ``= ANY`` of one array, the form it plans ``IN`` as; SQLite reads one JSON
+    array through ``json_each``. ``None`` never matches and an empty list
+    matches nothing, as with ``__in``.
+
+    ``lhs`` is a single-valued, non-null column, such as a key, and ``values``
+    are its raw values, not model instances. Unlike ``__in``, a negated
+    ``InArray`` adds no ``IS NOT NULL`` arm and no multi-valued subquery, and
+    REBAC does not bound a scoped read to its values (:func:`keys_in` keeps
+    that bound for a short list). A prepared statement's generic plan does
+    not know the array's length.
+    """
+
+    prepare_rhs = False
+
+    def __init__(self, lhs: Any, values: Iterable[Any]) -> None:
+        super().__init__(lhs, [value for value in values if value is not None])
+
+    def _values(self, connection: BaseDatabaseWrapper) -> list[Any]:
+        if not self.rhs:
+            raise EmptyResultSet
+        field = self.lhs.output_field
+        return [field.get_db_prep_value(value, connection, prepared=False) for value in self.rhs]
+
+    def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _AsSqlType:
+        raise NotSupportedError(f"InArray supports PostgreSQL and SQLite, not {connection.vendor}.")
+
+    def as_postgresql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _AsSqlType:
+        lhs, params = self.process_lhs(compiler, connection)
+        return f"{lhs} = ANY(%s)", (*params, self._values(connection))
+
+    def as_sqlite(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _AsSqlType:
+        lhs, params = self.process_lhs(compiler, connection)
+        values = json.dumps(self._values(connection), cls=DjangoJSONEncoder)
+        return f"{lhs} IN (SELECT value FROM json_each(%s))", (*params, values)
+
+
+LITERAL_KEYS = 256
+"""The longest key list a scoped read bounds itself to.
+
+django-zed-rebac narrows an actor's read scope to the literal keys of an
+``__in`` list up to this length; past it the read compiles its general scope.
+"""
+
+
+def keys_in(name: str, values: Sequence[Any]) -> models.Q:
+    """``name`` is one of ``values``: ``__in`` while a scoped read bounds itself to them, :class:`InArray` past it.
+
+    A short list keeps REBAC's literal-key bound and costs little to bind; a
+    long one gains no bound and binds as one parameter.
+    """
+
+    if len(values) <= LITERAL_KEYS:
+        return models.Q(**{f"{name}__in": values})
+    return models.Q(InArray(models.F(name), values))
 
 
 class JSONArraySubquery(models.Subquery):

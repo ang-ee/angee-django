@@ -258,7 +258,7 @@ Use these owners instead of maintaining another contract in an addon:
   the hint's attribute through `prefetched(row, to_attr, build)`, which builds the
   hint only for a row loaded another way, so it reads its own value through the
   same prefetch; each hint factory declares its `to_attr` once.
-- Actorless relation reads use [`relation_read_queryset`](../../src/angee/base/permissions.py): ambient system scope reads unscoped; no actor outside system scope fails closed; read-nothing exceptions require a documented policy.
+- Actorless relation reads use [`relation_read_queryset`](../../src/angee/base/permissions.py): ambient system scope reads unscoped; no actor outside system scope fails closed; read-nothing exceptions require a documented policy. System code builds a lazy selection whose relations it reads inside a `system_context` block: a queryset's own system pin never carries to its relations. An actorless eager scope (`scoped()`, which `scoped_relation_read` takes) keeps the block's admission after it ends, parent-access models included ([`AngeeQuerySet.scoped`](../../src/angee/base/querysets.py)); a pinned reader keeps its own scope.
 - Model-backed `hasura_model_resource(...)` surfaces expose sqid public identity. Use
   `AngeeDataModel`/`SqidMixin` for concrete rows. For third-party Django models
   that Angee exposes but does not own, pass an explicit sqid public identity
@@ -1210,7 +1210,9 @@ data through REBAC, never a queryset bypass.
   a reason to reload it unscoped. See messaging's
   [`PartManager._parts_for_message`](../../src/angee/messaging/managers.py).
   Keep `select_related` for unguarded rows or selections already restricted to
-  readable targets; never elevate a reader's relation lookup to make it succeed.
+  readable targets, or a target whose model declares display fields, which REBAC
+  delivers as a display row instead of refusing the read; never elevate a
+  reader's relation lookup to make it succeed.
 - The relationship store has two storage modes: composed projects and bare
   `tests/settings.py` both use the FK-backed `registry` mode contributed by
   `angee` autoconfig. Since
@@ -1414,7 +1416,9 @@ the `checklist()` classmethod lists ordered categories and items, which composed
 donors extend through `super()`. `checklist_revision_expression()` names the
 record's content token, which covers the versions of the check logic each donor
 declares (`Checklist.extend(logic_versions=...)`), bumped with a change of that
-logic. Results are append-only rows recorded with their evidence
+logic. Which items run is configuration outside that token:
+`checklist_selection_expression()` and `checklist_switched_off()` declare it,
+and an item switched off is marked instead of checked. Results are append-only rows recorded with their evidence
 through [`ChecklistResultManager.record`](../../src/angee/checklists/managers.py),
 their one insert path. A checked record never carries a second status field.
 [`ChecklistStatuses`](../../src/angee/checklists/managers.py) is the one status rule.
@@ -1475,7 +1479,8 @@ scope and parent and `PersistenceRulesMixin.update_refusal`, through
 retired pair rows left only on a merged record the merge keeps); row-value
 validators run at merge time. A derived or high-volume row is `KEEP` instead, and
 its readers resolve the redirect through `MergeableQuerySet.survivor_id`,
-`survivor_field` and `redirect_groups`. Retained
+`survivor_field`, `redirect_groups` (a selection) and `redirect_groups_q` (a
+test of rows selected otherwise, such as an exclusion). Retained
 references include their historical versions. Redirects flatten in the same
 changeset and protect their survivor from deletion. `canonical()` selects
 operational identities; statement querysets use `applied()` for winning value
@@ -1613,13 +1618,28 @@ those models ([shared test graph](../../tests/models.py)).
   scope locks; callers never supply an independent path. Bound folder/page
   parent changes use `reparent`; file placement uses `move_to`. These verbs
   require source share and destination write while keeping the drive/vault fixed.
-- **Unreadable references retain identity only.** Use the shared
-  [`render_reference`](../../src/angee/base/refs.py) and the native REBAC
-  display-row ledger. Readable labels retain their normal rendering. A hidden
-  reference exposes its type and id, never a cached name or a deferred field
-  that a later resolver could load. SQL scalar projections use the same public
-  identity renderer as instance references; paths whose target identity is
-  itself unreadable remain NULL. Relation group keys also carry the public id.
+- **Unreadable references retain identity; declared display fields appear on REBAC-joined rows.**
+  Use the shared [`render_reference`](../../src/angee/base/refs.py) and the native
+  REBAC display-row ledger. Readable labels retain their normal rendering. A hidden
+  reference exposes its type and id. A row REBAC joins (`rebac_select_related`, with
+  `REBAC_DISPLAY_FIELDS` on) and delivers as a display row also shows its model's
+  display fields, from `display.declare` or `Meta.rebac_display_fields`, which GraphQL
+  answers through the column's own strawberry-django resolver
+  ([`ReferenceDisplayRead`](../../src/angee/graphql/field_types.py)); never anything
+  undeclared, a related row (`angee.E066` refuses a relation declared as a display
+  field), a cached name or a deferred field that a later resolver could load.
+  Explicit and prefetched references (`redacted_reference`, `actor_scoped_to_one`,
+  `actor_scoped_public_id`) stay identity-only, and relation filters, ordering and
+  SQL scalar projections compare an unreadable target as NULL or its identity. A
+  model declaring `("id",)` stays identity-only everywhere; a display row's label
+  stays the rendered reference. Known debt: explicit and prefetched references stay
+  identity-only until django-zed-rebac delivers display rows per prefetch level; the
+  owner-level cure is REBAC's `_RelatedFieldReads.get_prefetch_querysets` delivering
+  each level's unreadable targets through `display.deliver`, as its joined reads do,
+  and the blocker is that library change and its release. SQL scalar projections use
+  the same public identity renderer as instance references; paths whose target
+  identity is itself unreadable remain NULL. Relation group keys also carry the
+  public id.
 - **Archive and trash are different facts.** `ArchiveMixin` soft-hides a row
   from default pickers. `TrashMixin` removes it: who, when and an optional reason
   are stamped and restore re-grants nothing. The default
@@ -2290,7 +2310,11 @@ open fresh evaluator scopes for authorization and change-feed reads.
   inherited sources and the core's bounded `bulk_updated` batches use the same
   seam. A verb completing a conditional or bulk write publishes after its
   related rows are ready. `change_batch_targets` may coalesce publications;
-  local observers still receive original bulk batches where needed. A verb that
+  local observers still receive original bulk batches where needed. A
+  coalesced publication names the batch's model in `ModelChange.coalesced_from`,
+  and an observer that reacts to writes of a row's own columns skips it. A
+  muted block's replay (`MutedChanges.publish`) observes each collected row as
+  a plain full update, so a coalesced change collected there loses that name. A verb that
   mutes a long block (`mute_changes`) publishes its own summary after it, or
   collects what the block wrote (`collect=MutedChanges()`) and observes each
   committed row once with `publish()`, after the outermost commit.

@@ -208,7 +208,7 @@ def test_a_step_whose_contract_reads_its_config_declares_it() -> None:
         assert step.schema_depends_on_config is overrides, key
 
 
-def test_a_live_version_naming_an_unregistered_step_is_listed(execution: object) -> None:
+def test_a_live_version_naming_an_unregistered_step_is_listed(execution: tuple[object, object]) -> None:
     """``workflows.W003`` lists a published version whose step key no addon registers any more."""
     from angee.workflows.steps import Done, check_live_version_steps
     from angee.workflows.testing.drivers import load_workflow, register_steps
@@ -219,7 +219,7 @@ def test_a_live_version_naming_an_unregistered_step_is_listed(execution: object)
         def run(self, ctx: StepContext) -> Settlement:
             return Done(output=ctx.input)
 
-    admin, _sent = execution  # type: ignore[misc]
+    admin, _sent = execution
     with register_steps(Retiring):
         document = {"nodes": {"entry": {"step": "test_retiring_step"}}}
         load_workflow(document, key="retiring", actor=admin, subject_model="")
@@ -227,10 +227,47 @@ def test_a_live_version_naming_an_unregistered_step_is_listed(execution: object)
     warnings = check_live_version_steps(databases=["default"])
     assert [warning.id for warning in warnings] == ["workflows.W003"]
     assert "retiring version 1 names unregistered steps: test_retiring_step" in warnings[0].msg
+    assert "`manage.py unpublish_workflow retiring`" in (warnings[0].hint or "")
+
+
+def test_unpublishing_a_workflow_whose_steps_are_gone_clears_w003_and_keeps_its_runs(
+    execution: tuple[object, object],
+) -> None:
+    """``unpublish_workflow`` withdraws the version W003 reads; versions, runs and history stay."""
+    from django.core.management import call_command
+    from rebac import system_context
+
+    from angee.workflows.steps import Done, check_live_version_steps
+    from angee.workflows.testing.drivers import load_workflow, register_steps, run_until, start_run
+
+    class Retiring(Step[dict, dict, None]):
+        key = "test_retiring_step"
+
+        def run(self, ctx: StepContext) -> Settlement:
+            return Done(output=ctx.input)
+
+    admin, _sent = execution
+    with register_steps(Retiring):
+        workflow = load_workflow({"nodes": {"entry": {"step": "test_retiring_step"}}}, key="retiring", actor=admin)
+        run = run_until(start_run(workflow, actor=admin, input={}))
+    assert run.finished_at is not None
+    assert check_live_version_steps(databases=["default"])
+
+    call_command("unpublish_workflow", "retiring")
+
+    assert check_live_version_steps(databases=["default"]) == []
+    with system_context(reason="test retained publication evidence"):
+        workflow.refresh_from_db()
+        assert workflow.published_id is None
+        versions = apps.get_model("workflows", "WorkflowVersion")._base_manager.filter(workflow=workflow)
+        assert list(versions.values_list("number", flat=True)) == [1]
+        runs = apps.get_model("workflows", "WorkflowRun")._base_manager.filter(version__workflow=workflow)
+        assert list(runs.values_list("pk", flat=True)) == [run.pk]
+        assert workflow.history.order_by("-history_id").values_list("published_id", flat=True)[0] is None
 
 
 def test_the_live_version_check_passes_over_the_previous_release_schema(
-    execution: object, monkeypatch: pytest.MonkeyPatch,
+    execution: tuple[object, object], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """At the start of ``migrate`` W003 reads no table or column a pending migration has yet to add."""
     from django.db import connections
@@ -244,7 +281,7 @@ def test_the_live_version_check_passes_over_the_previous_release_schema(
         def run(self, ctx: StepContext) -> Settlement:
             return Done(output=ctx.input)
 
-    admin, _sent = execution  # type: ignore[misc]
+    admin, _sent = execution
     with register_steps(Retiring):
         document = {"nodes": {"entry": {"step": "test_retiring_step"}}}
         load_workflow(document, key="retiring", actor=admin, subject_model="")

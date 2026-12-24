@@ -11,7 +11,7 @@ nor their answers are cached across compilations.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, Self, cast
 
 import strawberry
@@ -183,7 +183,8 @@ class RecordReferenceNode(AngeeNode):
     ``get_queryset`` declares a lazy guard; reference fields select it with
     ``annotate=RECORD_REFERENCE_READ``. A row
     loaded another way (a to-one fallback, a mutation result) answers the same
-    annotation on a one-row queryset under the current actor.
+    annotation on a one-row queryset under the current actor. A page of rows
+    its resolver read itself answers them at once (:func:`prime_record_references`).
     """
 
     @classmethod
@@ -222,6 +223,31 @@ def record_reference_targets(info: Info) -> models.Prefetch:
     assert field.origin_django_type is not None
     model = cast(type[RecordRefMixin], field.origin_django_type.model)
     return model.record_targets_prefetch(current_actor(), to_attr=_REFERENCE_TARGET)
+
+
+def prime_record_references(rows: Sequence[RecordRefMixin | None]) -> None:
+    """Answer the reference fields of held rows of one model: each target's guard and the target, one read each.
+
+    The rows must have been read under the current actor's scope. Their own
+    scope is not applied again: each row is read by key on the model's base
+    manager for its represented target types' guards, and each type's readable
+    targets are read once, as :func:`record_reference_targets` reads them, for
+    ``reference_label``. Both are read as the current actor.
+    """
+
+    pending = [row for row in rows if row is not None]
+    models_held = {type(row) for row in pending}
+    if len(models_held) > 1:
+        raise ValueError(f"Held reference rows must share one model, not {sorted(m.__name__ for m in models_held)}.")
+    if unchecked := [row for row in pending if "_angee_record_readable" not in row.__dict__]:
+        model = type(unchecked[0])
+        held = model._base_manager.filter(pk__in={row.pk for row in unchecked})
+        readable = dict(with_record_reference_access(held).values_list("pk", "_angee_record_readable"))
+        for row in unchecked:
+            row.__dict__["_angee_record_readable"] = bool(readable.get(row.pk))
+    if untargeted := [row for row in pending if not hasattr(row, _REFERENCE_TARGET)]:
+        prefetch = type(untargeted[0]).record_targets_prefetch(current_actor(), to_attr=_REFERENCE_TARGET)
+        models.prefetch_related_objects(untargeted, prefetch)
 
 
 def _record_readable(row: Any) -> bool:
@@ -335,7 +361,9 @@ def actor_scoped_to_one(field_name: str) -> Any:
 
     The native prefetch carries the selected target's optimized queryset;
     REBAC scopes and actor-stamps it. Readable parents hit the cache;
-    unreadable parents become identity-only display rows.
+    unreadable parents become identity-only display rows (``redacted_reference``),
+    without the display fields their model declares, which only a row REBAC joins
+    shows until django-zed-rebac delivers display rows per prefetch level.
     Unprefetched roots fall back to one actor-scoped lookup per row. The parent
     may be actor-scoped or sudo-loaded; cached targets are reused only for the
     current actor, and ``only`` keeps the parent projection to the FK id. The

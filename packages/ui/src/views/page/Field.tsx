@@ -153,8 +153,10 @@ export interface FieldDescriptor extends FieldPresentation {
  * declared label may be an addon message key; the form surface resolves it to
  * text before any descriptor renders.
  */
-export interface FieldProps extends Omit<FieldDescriptor, "label"> {
+export interface FieldProps extends Omit<FieldDescriptor, "label" | "description"> {
   label?: ReactNode | LabelKey;
+  /** The line under the control; a message key resolves as `label` does. */
+  description?: ReactNode | LabelKey;
 }
 
 /**

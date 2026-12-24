@@ -564,7 +564,10 @@ def check_live_version_steps(app_configs: Any = None, databases: Any = None, **k
     """Warn about a published version, or one an unfinished run follows, that names a step no addon registers.
 
     A step key retired from the registry breaks every such version: its runs fail and
-    it cannot be started. Keep the key registered (``internal``) until this lists nothing.
+    it cannot be started. Keep the key registered (``internal``) until this lists nothing,
+    or unpublish a workflow no addon declares any more (``manage.py unpublish_workflow``),
+    which the hint offers only for the published version; a version with open runs
+    stays listed until they finish.
     """
     from angee.base.checks import stored_rows_current
 
@@ -587,7 +590,15 @@ def check_live_version_steps(app_configs: Any = None, databases: Any = None, **k
         if missing:
             messages.append(checks.Warning(
                 f"{version.workflow.key} version {version.number} names unregistered steps: {', '.join(missing)}.",
-                hint="Keep each step key registered as an internal step until no live version names it.",
+                hint=(
+                    "Keep each step key registered as an internal step until no live version names it"
+                    + (
+                        ", or retire a workflow no addon declares with "
+                        f"`manage.py unpublish_workflow {version.workflow.key}`."
+                        if version.pk == version.workflow.published_id
+                        else "; this version's open runs still need them."
+                    )
+                ),
                 obj=version, id="workflows.W003",
             ))
     return messages

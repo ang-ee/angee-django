@@ -10,6 +10,244 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[Which checklist items run is a selection outside the content token](src/angee/checklists/README.md#switch-items-off).**
+  A model declares `ChecklistMixin.checklist_selection_expression()`, the SQL
+  value of what decides it, and `checklist_switched_off(selection)`, the rule that
+  turns it into the items switched off; `checklist_marks(selection)` validates
+  the rule's answer and orders its codes as the checklist declares them.
+  `ChecklistResultManager.select(record, revision=)` records the selection's
+  marks itself, audited as `checklists.select`, on a record still at `revision`
+  and not closed: `switched_off` for an item switched off, and for one switched
+  on again its latest other result at the token restored when settled
+  (`ChecklistResult.restored_from`), or the mark `switched_on` while its check
+  waits. A check switched off or on records that item alone and moves no token.
+  Gates read what is recorded and do not wait for a check switched on;
+  `checklist_completed`, the stored state's `complete` and the new
+  `ChecklistResultManager.completed(record)`, for a gate that should wait, need
+  every item to follow the selection. A selection's inputs are an authorization
+  surface the product gates. A finding for an item
+  switched off raises `SwitchedOffChecklistItem`; `record_batch` marks the items
+  switched off and raises `StaleChecklistSelection` for a batch of other items.
+  `ChecklistState` keeps the marks it was assessed at (`marks`) and the
+  items not applied yet (`unapplied`, `Unapplied`: `off` to mark, `on` to restore
+  or mark `switched_on`, both applied whatever runs are open, and `check` while a
+  `switched_on` mark waits for the run started once none is open at the token,
+  which the open run's end asks for; `ChecklistRefresh.applies_selection`),
+  and a refresh compares the marks, so a change of the rule reaches the records as
+  a change of its value does.
+  **Breaking:** `ChecklistMixin.checklist()` declares the mark codes
+  `switched_off` and `switched_on` for every item of every model, and a donor
+  that declares either is an `E004` problem; a finding carrying one is refused.
+  A selecting model whose checklist does not extend that declaration is `E006`.
+  `ChecklistStatuses` takes `output=` where it took `select=`.
+- **[A checklist's run applies its selection and withdraws questions it no longer asks](src/angee/workflows_checklists/README.md#refresh-a-records-checklist).**
+  The bridge's refresh withdraws the open question of an item switched off, so
+  its run can end, and applies the selection before starting a run, on any
+  offered record whose token the check workflow's user may read: the checklist
+  owner records the marks, which need no write that a product lends only to an
+  admitted run, and no empty run. A step asks nothing for an item switched off
+  since it was resolved, and the refresh withdraws again once its marks record.
+  An answer about an item switched off is refused when given
+  (`checklist_question_stands`) and never applied by its step.
+- **[The checklist sweep drains between full passes](src/angee/workflows_checklists/README.md#sweep-a-models-records).**
+  A sweep makes the full pass, reading every offered record's token and
+  selection, only when its model is due (`ChecklistSweep.due`): set by
+  `refresh_checklists()` and every hour by `workflows_checklists.full_pass`.
+  The minute's scheduled sweep drains what the stored states say is due
+  (`ChecklistStateManager.stored`). A refresh that starts no run takes no place
+  from `ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY`. **Breaking:**
+  A record outside the check workflow's reach is kept with its token
+  (`ChecklistSweep.unreachable`): the drain leaves it until the token moves, the
+  full pass takes it again, and a sweep says once how many it newly left out.
+  `request_sweep` loses `recover_within`, `request_drain` sends a sweep that
+  leaves the model as due as it is, and `records_to_refresh` returns each taken
+  record's answer by key. **Consumers:** a change no request names now waits up
+  to an hour for the full pass, where the scheduled sweep found it within a
+  minute: call `refresh_checklists()` for what a token or selection reads.
+- **[A change coalesced from a batch names its model](src/angee/base/signals.py).**
+  `publish_bulk_update` sets `ModelChange.coalesced_from` on the rows it observes
+  for an `AngeeModel.change_batch_targets` batch: the stored checklist state's
+  publication of its records names `checklists.ChecklistState`. An observer that
+  refreshes a record's checklist when the record changes skips those, so its
+  refreshes no longer chain sweeps.
+  **Upgrade:** `makemigrations` adds `ChecklistState.marks`,
+  `ChecklistState.unapplied`, `ChecklistResult.restored_from` and
+  `ChecklistSweep.unreachable`; migrate before the workers restart.
+  `CHECKLIST_RULE_VERSION` is 2, so every stored checklist state is assessed
+  again at the next provision. `restored_from` is a foreign key, so its migration also
+  builds an index on the results table. On a large PostgreSQL host, build it
+  concurrently and keep the migration state as declared: wrap the generated
+  `AddField` in `SeparateDatabaseAndState`, with that `AddField` as its
+  `state_operations` and the same field with `db_index=False` as its
+  `database_operations`; then, in a second migration with `atomic = False`, a
+  `SeparateDatabaseAndState` whose `database_operations` are one
+  `AddIndexConcurrently` of `models.Index(fields=["restored_from"], ...)` and
+  whose `state_operations` are empty. The history then agrees with the model, so
+  `makemigrations --check` stays clean, and writes to results go on while the
+  index builds. A host that cannot hold the lock the foreign key's check takes
+  also adds the field with `db_constraint=False` there, and adds the constraint
+  `NOT VALID` and then validates it with `RunSQL`.
+  A model that later stops declaring a selection keeps its marks: bump its
+  check-logic version with that change (`manage.py checklist_states` warns).
+- **Agents know the current date.** An in-process agent answered relative-date questions
+  ("due this month", "overdue") against a guessed year: every request sent only the agent's
+  stored instructions. `render_current_date` (`angee.agents.context`) states the English
+  weekday, ISO date, zone name and UTC offset in Django's current time zone, the project's
+  `TIME_ZONE` unless a caller activated one. `PydanticAISessionRunner` resolves the zone on
+  the task thread and sends the date as the named dynamic instruction `current_date` with
+  `on_change='append'`: stored history keeps it in trusted instruction baseline and delta
+  parts, never in a user prompt part, and a new day keeps the cached instruction prefix.
+  `Agent.infer` (the `agent_call` workflow step) sends the agent's instructions and the date
+  as native instruction parts through the new keyword `instructions` of
+  `InferenceModel.infer` and `inference_request_parameters`, the date a dynamic part after
+  the static text. The bounded runner now trims each request in `before_model_request`,
+  before Pydantic AI settles the instruction prefix, instead of in `prepare_model_request`,
+  which runs after it: a trim that drops the date's baseline or latest change opens a window
+  from today's date. Its request budget counts the instructions sent once, and its history
+  budgets measure messages without each request's recorded instructions, which a later run
+  never sends again. Angee stores no person's time zone, so a turn reads in the project's
+  zone. Operator-rendered runtimes (`claude_code`, `opencode`)
+  receive their instructions once at provisioning and have no per-run seam here.
+  `angee.agents.testing.drivers.freeze_current_date` fixes the stated date in tests. No
+  migration.
+- **Agents link every record a generated reader returns.** A `query_*` or
+  `read_*` reader of a model identified by a public `ID` publishes a record
+  reference per returned row under `PUBLIC_SOURCES_META`, as `search_pages`
+  and `read_page` do, so the chat lists the rows as links to their records'
+  pages. It declares `source_label=RECORD_REPRESENTATION`: the resource's
+  `record_representation` labels each reference when the row projects it as a
+  directly read text field every record reader may read (the `source_label`
+  rule); otherwise the label is empty, and the chat's `RecordReference` reads
+  the record's name as the viewer, in one batched read per model for each tool
+  result, so people, organizations and parties show their names. An agent
+  cites a record whose reference has an empty label by its ID
+  (`read_agent_result`'s description). References come only from the rows the
+  actor-scoped call returned, at most `MAX_QUERY_LIMIT` (50) per answer, each
+  label stripped and cut to `SOURCE_LABEL_MAX_CHARS` (200). A row with a blank
+  label is now referenced with an empty label instead of being left out, and a
+  written record with one is recorded as written, its run record label left
+  empty. A run record's label now keeps what its column holds instead of
+  overflowing it. No migration or schema change.
+- **Locked settings say why, and group controls are named by their label.**
+  `Switch`/`SwitchRow` and `SegmentedControl` take `disabledReason` (the tooltip and
+  accessible description, the control staying focusable), through the one
+  `useDisabledReason` owner that `Button` and `Checkbox` now share; a `SwitchRow`'s
+  `description` describes its switch, which its label names. `SegmentedControl.controlRef`
+  lands on the pressed (or first enabled) item, for a widget's `controlRef`; its reason
+  wins over `disabled`, locking the group (`aria-disabled`) while Tab and the arrow keys
+  still reach its items; a given `value` controls the choice (`null` for none), a left-out
+  one leaves it to `defaultValue`; an empty option can be chosen; its unused
+  `allowEmpty` is removed. A widget whose
+  control is a group declares `WidgetDefinition.controlLabelMode: "group"` (a
+  `DescriptorField`'s own mode overrides it), and both form paths name it by the
+  field's label (`aria-labelledby`) through `fieldLabelNamesGroup`. `Group` `hint`
+  and `Field` `description` accept a message key, resolved as labels are; a declared
+  `GroupDescriptor` resolves to a `ResolvedGroupDescriptor`. The switch widget's words
+  are ui messages (`widget.toggle`, `widget.on`, `widget.off`). Named debt:
+  `fieldDescriptor` still casts its declared props to `FieldDescriptor`, which this
+  change widened to `description`; the fix mirrors the group split, `fieldDescriptor`
+  and `parsePageFields` returning a declared type and `resolveFieldLabels` a
+  `ResolvedFieldDescriptor`, at the cost of about 40 `field.label` readers in
+  `packages/ui` and 12 addon references.
+- **A REBAC-joined unreadable row shows the display fields its model declares.** A
+  related row the reader may not read, which REBAC joins (`rebac_select_related`) and
+  delivers as a display row with its model's display fields (`display.declare` or
+  `Meta.rebac_display_fields`, while `REBAC_DISPLAY_FIELDS` is on), answered only its
+  id, label and redaction ledger in GraphQL. `ReferenceDisplayRead` now also answers
+  each non-relation column such a row holds unredacted, through that column's own
+  resolver; undeclared columns, relations and computed fields still read null, and a
+  model declaring `("id",)`, as the framework's do, stays identity-only. Explicit and
+  prefetched references (`redacted_reference`, `actor_scoped_to_one`,
+  `actor_scoped_public_id`) stay identity-only, whatever the model declares: a known
+  debt until django-zed-rebac delivers display rows per prefetch level
+  (`_RelatedFieldReads.get_prefetch_querysets` through `display.deliver`; blocked on
+  that library change and release). New check `angee.E066` refuses a relation declared
+  as a display field. The backend guideline's rule now reads "Unreadable references
+  retain identity; declared display fields appear on REBAC-joined rows". No migration.
+- **An actorless eager scope of a parent-access model keeps its `system_context`
+  block's admission.** System code builds a lazy selection whose relations it reads
+  inside a `system_context` block; a queryset's own system pin never carries to its
+  relations. `AngeeQuerySet.scoped` on a parent-access model (a stored file, for one)
+  with no reader, inside such a block, now takes REBAC's own eager scope, which keeps
+  the block's admission after it ends as it does for every other model. It returned
+  the lazy rows, so a selection built in the block, such as `Part.attachments()`'s
+  file read, failed closed once the block ended. A pinned reader, and the reader a
+  related manager takes from its instance, keep parent admission inside the block
+  and after it. No migration.
+- **Agents list records by summary and filter them, and know the open vault.**
+  A generated `query_*` reader returns a resource's declared `summary_fields`
+  (`hasura_model_resource`), else its `record_representation` and status or
+  choice (`enum`) fields, instead of the first eight fields; tasks return title,
+  status, priority and due date, projects title, status and dates. Its new
+  `filter` argument takes the resource's own filters with `exact`, `inList`,
+  `gt`, `gte`, `lt`, `lte` and `isNull`
+  (`{"project": {"exact": "prj_…"}, "status": {"inList": ["OPEN"]}}`), enum
+  operands only as the reader returns them, in the same scoped `where` as `search`;
+  the resource query translates it (`DataResourceQuery.where`,
+  `DataQueryFilter.comparison`), and curated tools opt in with
+  `GraphQLTool.filter_fields`. `angee.mcp.E001` now compiles every generated
+  reader. Knowledge opens each vault at `/knowledge/vaults/<vault>`, so the
+  chatter attaches it as a `knowledge/vault` record. A `search_pages` or
+  `search_passages` call that omits `vault` runs in the vault its conversation
+  last attached while the person asking and the agent both read it
+  (`GraphQLTool.view_defaults` by model label, published with the resource's
+  REBAC type and read with `tool_view_defaults`; `readable_viewed_record`); an
+  explicit `null` still searches every readable vault. In `@angee/app`,
+  `isRecordRoute` is the one record-route rule: a child route declaring another
+  `recordModel` is not its collection's record route, and the route tree stamps
+  it on every route it builds, index routes included, as
+  `staticData.recordRoute` for `useRouteRecordId`; `@angee/ui/runtime/route-href`
+  owns `normalizeRoutePath` and `trailingRouteParamName`. No migration or stack
+  re-render; tool readers change shape, so prompts that relied on the old
+  summary leaves should read the record instead.
+- **[A checklist says what its items and codes mean](src/angee/checklists/README.md).**
+  `ChecklistItem` takes an optional `description`, and `Checklist.extend(codes=...)`
+  accepts a mapping of each code to what it means, read by
+  `Checklist.code_meaning`; a blank meaning is an `E004` problem, and neither
+  enters the digest. `ChecklistDeclaredItemType` (`ChecklistDeclaredItem`)
+  projects a declaration before any record is checked, for an owner's own read.
+  Declarations with bare code tuples are unchanged. No migration.
+- **A stored model label outlives its model's addon.** `ModelLabelField` is a
+  held-value column (`HeldValueMixin`): a row whose label names a model no longer
+  installed saves its other fields and keeps the label, and its history copy
+  records it, so unpublishing a workflow a removed addon installed no longer fails
+  on its `subject_model`. Setting or changing to such a label, an insert and
+  `QuerySet.update` still refuse it. A history copy of any held-value column now
+  turns off `HeldValueMixin.checks_writes` (formerly `ImplClassField.refuses_unknown_keys`).
+  No migration.
+- **[A workflow can be unpublished](src/angee/workflows/README.md).**
+  `WorkflowManager.unpublish` withdraws a workflow's published version under the
+  `publish` permission and disables its enabled triggers, keeping its draft,
+  versions, runs and history; `manage.py unpublish_workflow <key>...` runs it as a
+  trusted operator, all keys or none. A workflow a removed addon installed, whose
+  published version names unregistered steps, is retired this way, and
+  `workflows.W003` then lists it no more; its hint names the command for a
+  published version. Publishing and narrow resource loads now recover contributed
+  extensions from the newest version (`Workflow.retained_extensions`), so a
+  republish after an unpublish keeps them. No migration.
+- **[An automated sender may send one message in twenty unmarked](src/angee/messaging/managers.py).**
+  `MessageQuerySet.automated_sender_ids` no longer requires every message of an
+  address to carry a list or automation header: a system's address sends the odd
+  transactional notice, and its oldest mail, without one, which made it a person
+  to every consumer (parties' shared senders, nexus suggesters). At most one
+  message in twenty (`AUTOMATED_MAIL_UNMARKED`) may be unmarked; an address with
+  fewer than twenty messages must still have them all marked. A person read almost
+  only through lists that keep posters' addresses now counts as automated too, as
+  one read only through them already did. No migration.
+- **[An administrator can merge a person's two accounts by procedure](src/angee/iam/skills/iam-account-merge/SKILL.md),
+  and [the runtime skill covers data health on a populated stack](.agents/skills/angee-runtime/references/data-health.md).**
+  Two operating guides over existing verbs; documentation only, no migration.
+- **[A mail channel's own addresses are its owner's](src/angee/messaging_integrate_imap/README.md#the-owners-own-addresses).**
+  `ChannelBackend.account_handles` names the handles a channel's account signs in
+  as and is configured to send as; the base names none, and IMAP names its
+  configured aliases and its login. Once a channel's connection discovery commits
+  (integrate's `discovery_finished`), `Channel.claim_own_addresses` claims each for
+  the channel's owner through `HandleManager.claim_control`, so the owner's own
+  addresses resolve to the owner, not to other parties; an address someone else
+  holds is left for review, and the senders of the channel's mail are never
+  claimed. Chat bridges expose no signed-in identity yet and claim nothing.
+  **Upgrade:** run `manage.py claim_channel_addresses` once to claim the addresses
+  of channels connected before this; a rerun claims nothing new.
 - **[Message family rows stored before R1 are bound to their access parent](src/angee/messaging/compose_migrations/messaging/parent_backfill.py).**
   Messaging's `r1_schema` added the access-parent columns empty and shipped no
   data step, so every message, part, recipient, reaction, message edge, follower
@@ -162,6 +400,20 @@ live in code docstrings.
   its own. Callers gate that row's read as before; intake's task replay now
   refuses an unreadable survivor with `PermissionDenied` instead of failing
   with `DoesNotExist`. No migration.
+- **django-zed-rebac 0.50.9 is the floor.** A relation backed by a
+  `GenericForeignKey` now compares its content type with the one id its
+  natural key selects instead of an `IN` subquery, so PostgreSQL probes the type
+  column's index; generic-parent permission reads (messages, message edges,
+  record bindings) no longer walk the whole edge table per parent type when
+  planner estimates are off. The floor also brings the library's 0.50.5–0.50.6
+  fixes, never published separately; 0.50.8 builds a compiled PostgreSQL read's
+  readable set once per statement instead of once per outer row, so nested
+  permission reads (message transcripts, conversation groups) no longer rebuild
+  it for every row. 0.50.9 compiles an admin's covered read to the policy fence
+  alone (rows with a dangling parent become visible to that actor, and a
+  revocation applies from the next request), keeps a read of up to 256 known ids
+  to those ids' readable union, and drops PostgreSQL 18's wrapped membership test
+  for restricted subqueries, so non-admin inbox pages no longer time out.
 
 - **A create-only implementation selector holds on every model.**
   `ImplClassField(create_only=True)` owns its rule

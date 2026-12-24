@@ -382,6 +382,19 @@ class ChannelBackend(BridgeImpl, HttpClientMixin):
 
         raise OutboundEmailChannelMissing
 
+    def account_handles(self) -> tuple[ParsedHandle, ...]:
+        """Return the handles the connected account signs in as and is configured to send as; ``()`` for none.
+
+        The base's answer is none. A backend answers only for the account it is
+        configured with (a login, a signed-in account, configured aliases), never
+        for whoever sends through it, so a shared inbox claims no one's address.
+        Each names its own platform. ``Channel.claim_own_addresses`` claims each as
+        the channel owner's own (``HandleManager.claim_control``). Read from the
+        stored configuration and credential alone; it never connects.
+        """
+
+        return ()
+
     @classmethod
     def reconciles_delivery(cls) -> bool:
         """Whether deliver() can resolve a possibly accepted attempt before repeating it.

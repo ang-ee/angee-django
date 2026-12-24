@@ -245,11 +245,22 @@ class MergeableQuerySet(CanonicalQuerySet[_ModelT]):
         survivor from (an actor's read, a channel filter) still reads the copy it
         does reach, so a merged record never disappears from a reader who could
         see only it.
+
+        The survivor probe stays out of each row's filter: the excluded
+        redirects are one uncorrelated set, in which each redirect probes its
+        survivor in this scope by key, once per statement. A probe correlated
+        to every row is costed into every row by PostgreSQL, although only
+        redirects run it, and a whole-table read can then plan as a cross join;
+        a ``NOT EXISTS`` anti-join is estimated to match one redirect and does
+        the same. The set costs one probe per redirect of the model, also for a
+        point read, and stays hashed while its ids fit ``work_mem *
+        hash_mem_multiplier`` (about 260,000 at the defaults).
         """
 
         rows = super().canonical()
         survivors = self.filter(pk=models.OuterRef("merged_into_id")).order_by().values("pk")
-        return rows.filter(models.Q(merged_into__isnull=True) | ~models.Exists(survivors))
+        shadowed = self.model._base_manager.filter(merged_into__isnull=False).filter(models.Exists(survivors))
+        return rows.exclude(pk__in=shadowed.order_by().values("pk"))
 
     @staticmethod
     def survivor_id(through: str = "", *, ref: Callable[[str], Any] = models.F) -> Coalesce:
@@ -285,22 +296,40 @@ class MergeableQuerySet(CanonicalQuerySet[_ModelT]):
 
         return self.filter(models.Q(pk=survivor.pk) | models.Q(merged_into_id=survivor.pk))
 
+    @staticmethod
+    def redirect_groups_q(survivors: Any, through: str = "") -> models.Q:
+        """Select the rows of the groups of ``survivors``, or rows reaching one through the relation path ``through``.
+
+        A row is in a survivor's group when its key or its redirect
+        (``merged_into_id``) is the survivor's; ``survivors`` holds canonical
+        primary keys, as for :meth:`redirect_groups`. The arms test rows a
+        statement selects otherwise, and negated they exclude the groups. Given a
+        subquery, each arm is one hashed test of ``survivors``, which PostgreSQL
+        costs into every probe of the row's key; the id union of
+        :meth:`redirect_groups` costs far more there, so a statement selecting a
+        few rows by key would scan the whole table instead.
+        """
+
+        return models.Q(**{f"{through}pk__in": survivors}) | models.Q(**{f"{through}merged_into_id__in": survivors})
+
     def redirect_groups(self, survivors: Any) -> Self:
         """Return every survivor in ``survivors`` and the one-hop redirects flattened into it.
 
         ``survivors`` holds canonical primary keys: values, or an uncorrelated
         queryset or ``Subquery`` selecting them. A reader of rows a merge kept on
         retired records selects them through the groups of the survivors it reads.
-        Values probe the primary key and redirect indexes, as :meth:`redirect_group`
-        does. A subquery selects ``pk IN`` the id union of the two indexed arms
+        Values probe the primary key and redirect indexes (:meth:`redirect_groups_q`).
+        A subquery selects ``pk IN`` the id union of the two indexed arms
         instead: PostgreSQL cannot estimate ``IN (subquery) OR IN (subquery)`` and
-        plans it as a scan of most of the table. A correlated input (an ``OuterRef``)
+        plans the selection as a scan of most of the table. A test of rows a
+        statement selects otherwise, such as an exclusion, uses the arms
+        (:meth:`redirect_groups_q`). A correlated input (an ``OuterRef``)
         is not supported: it sits one query deeper there, so its reference would
         name another query.
         """
 
         if not hasattr(survivors, "resolve_expression"):
-            return self.filter(models.Q(pk__in=survivors) | models.Q(merged_into_id__in=survivors))
+            return self.filter(self.redirect_groups_q(survivors))
         rows = self.model._base_manager.order_by()
         return self.filter(pk__in=rows.filter(pk__in=survivors).values("pk").union(
             rows.filter(merged_into_id__in=survivors).values("pk"), all=True,
@@ -411,19 +440,32 @@ class AngeeQuerySet(
         return rows
 
     def scoped(self) -> Self:
-        """Use parent admission at the shared eager-scope boundary."""
+        """Use parent admission at the shared eager-scope boundary.
 
-        if issubclass(self.model, ParentAccessMixin) and self.model.uses_parent_permission(self._parent_permission):
+        An admitted system scope needs no parent filter, so it takes REBAC's own
+        eager scope, which pins an enclosing ``system_context`` block's bypass:
+        a subquery scoped inside the block still reads unscoped after it ends,
+        as it does for a model without a parent.
+        """
+
+        if self._reads_through_parent():
             return self.through_parent(permission=self._parent_permission)
         return super().scoped()
 
+    def _reads_through_parent(self) -> bool:
+        """Whether this read is admitted through its parent: a parent permission of a parent-access model.
+
+        An admitted system scope needs no parent filter, so it keeps REBAC's own reads.
+        """
+        return (
+            issubclass(self.model, ParentAccessMixin)
+            and self.model.uses_parent_permission(self._parent_permission)
+            and not self.effective_actor(strict=True)[1]
+        )
+
     def _parent_evaluation(self) -> Self:
         """Adapt Django evaluation to the parent owner through public REBAC scopes."""
-        if (
-            issubclass(self.model, ParentAccessMixin)
-            and not self.effective_actor(strict=True)[1]
-            and self.model.uses_parent_permission(self._parent_permission)
-        ):
+        if self._reads_through_parent():
             return self.through_parent(permission=self._parent_permission)
         return self
 
@@ -434,11 +476,7 @@ class AngeeQuerySet(
         # reader; never replace the caller's query with an elevated query. The
         # native operation scope includes parent compilation and field delivery;
         # an ambient evaluator remains owned by its caller's unit of work.
-        if (
-            not issubclass(self.model, ParentAccessMixin)
-            or self.effective_actor(strict=True)[1]
-            or not self.model.uses_parent_permission(self._parent_permission)
-        ):
+        if not self._reads_through_parent():
             return super()._fetch_all()
         actor = self.effective_actor(strict=True)[0]
         if self._result_cache is None or self._parent_result_actor != actor:

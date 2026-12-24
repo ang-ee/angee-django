@@ -1,5 +1,5 @@
 import type { BaseAddonRoute } from "./define-base-addon";
-import { routeParameterName } from "@angee/ui/runtime";
+import { normalizeRoutePath, trailingRouteParamName } from "@angee/ui/runtime/route-href";
 
 /** Resolve declaration ancestry once before href, menu and runtime projections. */
 export function resolveRoutePaths(routes: readonly BaseAddonRoute[]): readonly BaseAddonRoute[] {
@@ -33,12 +33,21 @@ export function inheritedRouteFact<T>(
   return parent ? inheritedRouteFact(parent, routesByName, fact) : undefined;
 }
 
-export function routeChildHasTrailingParam(
+/**
+ * Whether `route` is `parent`'s record route: a parameterized child showing the
+ * parent's own (inherited) model. A child declaring another `recordModel` shows
+ * that model's record inside the parent's page (a Knowledge vault inside its
+ * wiki), so collections, mounts, menus, the chatter and the route tree's
+ * `staticData.recordRoute` never take it for the parent's record route.
+ */
+export function isRecordRoute(
   route: BaseAddonRoute,
   parent: BaseAddonRoute,
+  routesByName: ReadonlyMap<string, BaseAddonRoute>,
 ): boolean {
-  const path = routePathUnderParent(route, parent);
-  return Boolean(trailingRouteParamName(path));
+  const model = inheritedRouteFact(parent, routesByName, (item) => item.recordModel ?? item.resource);
+  if (route.recordModel !== undefined && route.recordModel !== model) return false;
+  return Boolean(trailingRouteParamName(routePathUnderParent(route, parent)));
 }
 
 export function fullRoutePath(
@@ -66,17 +75,6 @@ export function routePathUnderParent(
     return childPath.slice(parentPath.length + 1);
   }
   return childPath.slice(1);
-}
-
-export function normalizeRoutePath(path: string): string {
-  if (path === "/") return "/";
-  const withLeadingSlash = path.startsWith("/") ? path : `/${path}`;
-  return withLeadingSlash.replace(/\/+$/, "");
-}
-
-export function trailingRouteParamName(path: string): string | undefined {
-  const segment = normalizeRoutePath(path).split("/").at(-1);
-  return segment ? routeParameterName(segment) : undefined;
 }
 
 export function childRoutesByParentName(

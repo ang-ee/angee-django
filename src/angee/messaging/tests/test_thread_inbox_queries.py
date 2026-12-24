@@ -177,9 +177,19 @@ def test_an_unknown_conversation_kind_is_refused_rather_than_widening() -> None:
         Message.objects.of_conversation_kinds(["mails"])
 
 
-@pytest.mark.skipif(connection.vendor != "postgresql", reason="PostgreSQL EXPLAIN ANALYZE plan contract")
-def test_message_inbox_does_not_rescan_chatter_exclusion(record_property) -> None:
-    """An exclusion fitting hash memory must not rescan its subtree for every message."""
+def _plan_nodes(plan: dict) -> list[dict]:
+    """Every node of a JSON plan, subplans included."""
+
+    nodes, found = [plan["Plan"]], []
+    while nodes:
+        node = nodes.pop()
+        found.append(node)
+        nodes.extend(node.get("Plans", ()))
+    return found
+
+
+def _seed_inbox_plan_corpus(messages_per_thread: int = 1) -> tuple[list, list]:
+    """Analyzed chatter and channel threads: ``(chatter threads, inbox messages)``; one threadless message."""
 
     channel = make_integration("inbox-plan", model=apps.get_model("messaging", "Channel"))
     owner = channel.owner
@@ -187,43 +197,64 @@ def test_message_inbox_does_not_rescan_chatter_exclusion(record_property) -> Non
         records = ChatterDoc._base_manager.bulk_create([ChatterDoc(title=f"Record {index}") for index in range(500)])
         chatter = Thread._base_manager.bulk_create([Thread(parent=record, kind="chatter") for record in records])
         ordinary = Thread._base_manager.bulk_create([Thread(channel=channel, created_by=owner) for _ in range(100)])
-        messages = Message._base_manager.bulk_create(
-            [Message(thread=thread, channel=channel, status="synced", created_by=owner) for thread in [*ordinary, None]]
-        )
-
+        messages = Message._base_manager.bulk_create([
+            Message(thread=thread, channel=channel, status="synced", created_by=owner)
+            for thread in [*(thread for thread in ordinary for _ in range(messages_per_thread)), None]
+        ])
     with connection.cursor() as cursor:
         for model in (ChatterDoc, Thread, ThreadAttachment, Message):
             cursor.execute(f"ANALYZE {connection.ops.quote_name(model._meta.db_table)}")
+    return chatter, messages
 
-    with actor_context(owner):
+
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="PostgreSQL EXPLAIN ANALYZE plan contract")
+def test_message_inbox_does_not_rescan_chatter_exclusion(record_property) -> None:
+    """Each arm of the exclusion fitting hash memory must not rescan its subtree for every message."""
+
+    chatter, messages = _seed_inbox_plan_corpus()
+    with actor_context(messages[0].created_by):
         inbox = Message.objects.inbox().order_by("pk")
         plan = json.loads(inbox.explain(analyze=True, format="json"))[0]
         assert set(inbox.values_list("pk", flat=True)) == {message.pk for message in messages}
 
-    nodes = [plan["Plan"]]
     exclusions = []
-    while nodes:
-        node = nodes.pop()
-        nodes.extend(node.get("Plans", ()))
-        if node.get("Alias") != Message._meta.db_table:
-            continue
+    for node in _plan_nodes(plan):
+        # The key arm filters the message scan; the redirect arm, on the thread join, may filter the join.
         # PostgreSQL 17 prints NOT (hashed SubPlan N); newer versions also show
         # the membership operand: NOT (ANY (thread_id = (hashed SubPlan N).col1)).
-        for reference in re.findall(
-            r"\bNOT\s+\((?:ANY\s+\([^()]*\()?((?:hashed )?SubPlan \d+)\b", node.get("Filter", "")
-        ):
-            exclusion = next(
-                child for child in node["Plans"] if child.get("Subplan Name") == reference.removeprefix("hashed ")
-            )
-            exclusions.append((reference.startswith("hashed "), exclusion))
+        for clause in ("Filter", "Join Filter"):
+            for reference in re.findall(
+                r"\bNOT\s+\((?:ANY\s+\([^()]*\()?((?:hashed )?SubPlan \d+)\b", node.get(clause, "")
+            ):
+                exclusion = next(
+                    child for child in node["Plans"] if child.get("Subplan Name") == reference.removeprefix("hashed ")
+                )
+                exclusions.append((reference.startswith("hashed "), exclusion))
     record_property("inbox_exclusion_subplans", len(exclusions))
-    assert len(exclusions) == 1
-    hashed, exclusion = exclusions[0]
-    loops = exclusion["Actual Loops"]
-    rows = exclusion["Actual Rows"]
-    record_property("inbox_exclusion_hashed", int(hashed))
-    record_property("inbox_exclusion_loops", loops)
-    record_property("inbox_excluded_rows", rows)
-    print(f"Inbox exclusion: hashed={hashed}; loops={loops}; excluded rows={rows}")
-    assert hashed or loops == 1
-    assert rows == len(chatter)
+    assert len(exclusions) == 2
+    for hashed, exclusion in exclusions:
+        loops = exclusion["Actual Loops"]
+        print(f"Inbox exclusion: hashed={hashed}; loops={loops}; excluded rows={exclusion['Actual Rows']}")
+        assert hashed or loops == 1
+        assert exclusion["Actual Rows"] == len(chatter)
+
+
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="PostgreSQL EXPLAIN plan contract")
+def test_a_keyed_inbox_read_probes_the_message_key() -> None:
+    """A statement selecting a few inbox messages by key probes their key, whatever the size of the inbox.
+
+    The chatter exclusion is costed once per probe: a costly exclusion makes the
+    planner read and hash every message to test a few.
+    """
+
+    _chatter, messages = _seed_inbox_plan_corpus(messages_per_thread=50)
+    wanted = Message._base_manager.filter(pk__in=[message.pk for message in messages[:3]]).values("pk")
+    with actor_context(messages[0].created_by):
+        keyed = Message.objects.inbox().filter(pk__in=wanted)
+        plan = json.loads(keyed.explain(format="json"))[0]
+        assert set(keyed.values_list("pk", flat=True)) == {message.pk for message in messages[:3]}
+    scans = {
+        node["Node Type"] for node in _plan_nodes(plan)
+        if node.get("Relation Name") == Message._meta.db_table and node.get("Alias") == Message._meta.db_table
+    }
+    assert scans and "Seq Scan" not in scans, scans

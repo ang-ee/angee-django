@@ -8,6 +8,7 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from copy import deepcopy
+from datetime import UTC, datetime
 from time import monotonic
 from types import SimpleNamespace
 from typing import Any, cast
@@ -19,6 +20,7 @@ from asgiref.sync import async_to_sync, sync_to_async
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
+from django.utils import timezone
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from pydantic_ai import Agent as NativeAgent
 from pydantic_ai import DeferredToolRequests, DeferredToolResults, ModelRetry, RunContext, Tool, ToolOutput
@@ -26,6 +28,9 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
+    InstructionBaselinePart,
+    InstructionDeltaPart,
+    InstructionPart,
     ModelMessage,
     ModelMessagesTypeAdapter,
     ModelRequest,
@@ -51,12 +56,12 @@ from pydantic_ai.toolsets.function import FunctionToolset
 from rebac import actor_context, current_actor, system_context
 
 from angee.agents.backends import InferenceDiagnostic
-from angee.agents.context import render_view_context
+from angee.agents.context import render_current_date, render_view_context
 from angee.agents.models import AgentLifecycle, MCPPlacement, RuntimeStatus, SessionStatus, TurnStatus
 from angee.agents.protocol import TURN_INTERRUPTED_MESSAGE
 from angee.agents.runtimes import ANTHROPIC_OAUTH_CLIENT_HEADERS, ANTHROPIC_OAUTH_SYSTEM_PREAMBLE
 from angee.agents.tasks import run_session
-from angee.agents.testing.drivers import RecordingSink
+from angee.agents.testing.drivers import RecordingSink, freeze_current_date
 from angee.agents.testing.drivers import session as session  # noqa: F401
 from angee.agents.testing.providers import make_provider
 from angee.agents_integrate_anthropic.backend import AnthropicInferenceBackend
@@ -324,7 +329,7 @@ def test_runner_subclass_adds_a_capability_and_a_callable_output(
 
     turn = session.post("Answer.", output_schema=schema)
     monkeypatch.setattr(session.agent, "inference_model", lambda model: FunctionModel(stream_function=choose))
-    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution: [])
+    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution, viewed=None: [])
     saved = Sink()
     outcome = CustomRunner().run_turn(session, turn, deferred_results=[], emit=saved, deadline=monotonic() + 30)
 
@@ -811,7 +816,9 @@ def test_view_context_persists_in_native_history_at_its_turn(
 
     monkeypatch.setattr(TestModel, "request_stream", inspect_request)
     monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: TestModel(custom_output_text="Reply"))
-    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution: [])
+    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution, viewed=None: [])
+    freeze_current_date(datetime(2026, 12, 24, 9, 30, tzinfo=UTC), monkeypatch)
+    today = render_current_date()
     contexts = [
         {"kind": "record", "type": "agents/agent", "sqid": str(agent.sqid)},
         {},
@@ -843,7 +850,13 @@ def test_view_context_persists_in_native_history_at_its_turn(
             assert [
                 part.content for message in sent for part in message.parts if isinstance(part, UserPromptPart)
             ] == expected
-            assert all(message.instructions == agent.instructions for message in sent)
+            assert all(
+                message.instructions is not None
+                and message.instructions.startswith(f"{agent.instructions}\n\n")
+                and today in message.instructions
+                and "<system_context>" not in message.instructions
+                for message in sent
+            )
             retained = ModelMessagesTypeAdapter.validate_python(session.replay_state)
             assert [
                 part.content
@@ -852,6 +865,84 @@ def test_view_context_persists_in_native_history_at_its_turn(
                 for part in message.parts
                 if isinstance(part, UserPromptPart)
             ] == expected
+
+
+def test_each_run_states_its_current_date_as_an_instruction_only(
+    capture_tasks: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    settings: Any,
+) -> None:
+    """Every run states today's date, in the active zone or the project's, without changing the prefix.
+
+    The first request records the date in an instruction baseline and a new date in an
+    instruction delta; no user prompt part holds it.
+    """
+
+    del capture_tasks
+    settings.TIME_ZONE = "Europe/Brussels"
+    owner = get_user_model().objects.create_user(username="current-date-owner")
+    with system_context(reason="test current date agent"):
+        agent = Agent.objects.create(
+            name="Current date agent",
+            owner=owner,
+            runtime_class="pydantic",
+            instructions="Answer the user's question.",
+            lifecycle=AgentLifecycle.READY,
+            runtime_status=RuntimeStatus.RUNNING,
+        )
+    sent: list[tuple[str | None, list[Any]]] = []
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        sent.append((info.instructions, list(messages[-1].parts)))
+        yield "Reply"
+
+    monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(stream_function=respond))
+    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution, viewed=None: [])
+    prompts = ["Which tasks are due this month?", "And which are overdue?", "What is due this week?"]
+    with actor_context(owner):
+        session = AgentSession.objects.start(agent, user=owner, context={})
+        # New Year's Eve in UTC is already January in the project's zone.
+        freeze_current_date(datetime(2026, 12, 31, 23, 30, tzinfo=UTC), monkeypatch)
+        turns = [session.post(prompts[0])]
+        run_session.run(session.pk)
+        freeze_current_date(datetime(2027, 1, 1, 18, 0, tzinfo=UTC), monkeypatch)
+        turns.append(session.post(prompts[1]))
+        run_session.run(session.pk)
+        # A zone the caller activated wins over the project's.
+        freeze_current_date(datetime(2027, 1, 4, 8, 15, tzinfo=UTC), monkeypatch)
+        with timezone.override("America/New_York"):
+            turns.append(session.post(prompts[2]))
+            run_session.run(session.pk)
+        for turn in turns:
+            turn.refresh_from_db()
+        session.refresh_from_db()
+
+    relative = "Resolve relative dates such as today, this month or overdue from it."
+    friday = f"Current date: Friday, 2027-01-01, Europe/Brussels (UTC+01:00). {relative}"
+    monday = f"Current date: Monday, 2027-01-04, America/New_York (UTC-05:00). {relative}"
+    assert [turn.status for turn in turns] == [TurnStatus.COMPLETED] * 3
+    assert [turn.prompt for turn in turns] == prompts
+    # Every request is sent one prefix: the day the conversation began on.
+    prefixes = {instructions for instructions, _parts in sent}
+    assert len(sent) == 3 and len(prefixes) == 1
+    [prefix] = prefixes
+    assert prefix is not None and prefix.startswith("Answer the user's question.") and friday in prefix
+    # Only the request on the new day carries the new date, after its prompt.
+    assert [monday in str(parts) for _instructions, parts in sent] == [False, False, True]
+    retained = [
+        message for message in ModelMessagesTypeAdapter.validate_python(session.replay_state)
+        if isinstance(message, ModelRequest)
+    ]
+    parts = [part for message in retained for part in message.parts]
+    # The stored user prompts are exactly what was posted.
+    assert [part.content for part in parts if isinstance(part, UserPromptPart)] == prompts
+    baselines = [part for part in parts if isinstance(part, InstructionBaselinePart)]
+    assert [
+        [block.content for block in baseline.instructions if isinstance(block, InstructionPart)]
+        for baseline in baselines
+    ] == [[friday]]
+    deltas = [part for part in parts if isinstance(part, InstructionDeltaPart)]
+    assert [(str(delta.id), delta.content) for delta in deltas] == [("agent:current_date", monday)]
 
 
 @pytest.mark.parametrize(
@@ -921,7 +1012,7 @@ def test_view_identity_and_agent_tool_access_are_independent(
         assert current_actor() == principal
         return TestModel(call_tools=["read_attached_record"], custom_output_text="Reply")
 
-    def toolsets(selected: Any, execution: Any) -> list[FunctionToolset]:
+    def toolsets(selected: Any, execution: Any, viewed: Any = None) -> list[FunctionToolset]:
         assert current_actor() == principal
         return [FunctionToolset([read_attached_record])]
 
@@ -1027,7 +1118,7 @@ def test_unsupported_approval_does_not_poison_native_model_history(
     monkeypatch.setattr(
         pydantic_runner,
         "toolsets_for_session",
-        lambda selected, execution: [ApprovalRequiredToolset(FunctionToolset([read_document]))],
+        lambda selected, execution, viewed=None: [ApprovalRequiredToolset(FunctionToolset([read_document]))],
     )
     monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: TestModel(call_tools=["read_document"]))
     with actor_context(owner):
@@ -1211,7 +1302,7 @@ def test_a_turn_posted_with_an_output_schema_ends_with_a_matching_object(
         yield {0: DeltaToolCall(name=info.output_tools[0].name, json_args=json.dumps(next(answers)))}
 
     monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(stream_function=answer))
-    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution: [])
+    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution, viewed=None: [])
     with actor_context(owner):
         session = AgentSession.objects.start(agent, user=owner, context={})
         turn = session.post("Write the page.", output_schema=schema)
@@ -1294,7 +1385,7 @@ def test_usage_survives_cancellation_at_iterator_exit(
                 runtime_status=RuntimeStatus.RUNNING,
             )
     monkeypatch.setattr(Agent, "inference_model", lambda *_: model)
-    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution: [])
+    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution, viewed=None: [])
     with actor_context(owner):
         session = AgentSession.objects.start(agent, user=owner, context={})
         turn = session.post("Reply")

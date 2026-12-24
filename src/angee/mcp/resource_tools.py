@@ -25,7 +25,13 @@ from angee.base.permissions import declared_rebac_definition
 from angee.graphql.access import is_gated_read_axis
 from angee.graphql.data.contracts import DataResourceFieldMetadata, DataResourceMetadata
 from angee.graphql.schema import GraphQLSchemas
-from angee.mcp.graphql import ACTOR_EXECUTION_META, GraphQLTool, register_graphql_tools
+from angee.mcp.graphql import (
+    ACTOR_EXECUTION_META,
+    FILTER_OPERATORS,
+    RECORD_REPRESENTATION,
+    GraphQLTool,
+    register_graphql_tools,
+)
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG, RESOURCE_READER_TOOL_TAG
 from mcp.types import ToolAnnotations
 
@@ -33,6 +39,7 @@ RESOURCE_SCHEMA = "console"
 """Schema bucket used by the session UI for messaging, knowledge, and notes."""
 
 MAX_SUMMARY_FIELDS = 8
+"""Most fields one generated summary row carries, declared or defaulted."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,10 +101,12 @@ def resource_tool_specs(
         _require_collection_arguments(resource, list_field)
         id_arg = _detail_id_arg(resource, detail_field)
         summary_fields, detail_fields, search_fields = _resource_projections(resource)
+        filter_fields = _resource_filter_fields(resource)
         resource_name = to_snake_case(list_name)
         query_name = f"query_{resource_name}"
         read_name = f"read_{resource_name}"
         description = _resource_description(resource)
+        source_label = RECORD_REPRESENTATION if _has_record_references(resource) else None
         specs.extend(
             (
                 GraphQLTool(
@@ -109,7 +118,9 @@ def resource_tool_specs(
                     limit_arg="limit",
                     args=("offset",),
                     search_fields=search_fields,
+                    filter_fields=filter_fields,
                     tags=frozenset({RESOURCE_READER_TOOL_TAG}),
+                    source_label=source_label,
                 ),
                 GraphQLTool(
                     operation=detail_name,
@@ -119,6 +130,7 @@ def resource_tool_specs(
                     schema=RESOURCE_SCHEMA,
                     id_arg=id_arg,
                     tags=frozenset({RESOURCE_READER_TOOL_TAG}),
+                    source_label=source_label,
                 ),
             )
         )
@@ -137,11 +149,15 @@ def check_resource_tool_specs(
     app_configs: Any = None,
     **kwargs: Any,
 ) -> list[checks.CheckMessage]:
-    """Fail Django's system check when console resources cannot compile to tools."""
+    """Fail Django's system check when console resources cannot compile to tools.
+
+    It compiles every generated reader, summary projection and filter included, onto a throwaway
+    server, so drift fails here instead of in the first agent turn that builds the process server.
+    """
 
     del app_configs, kwargs
     try:
-        resource_tool_specs()
+        register_resource_tools(FastMCP(name="angee.mcp.E001"))
     except Exception as error:  # noqa: BLE001 - system checks must report drift, not abort registration
         return [
             checks.Error(
@@ -186,11 +202,7 @@ def _resource_projections(
         raise ImproperlyConfigured(f"Resource {resource.model_label!r} exposes no safe scalar fields.")
 
     detail = _with_public_id(resource, tuple(field.name for field in readable))
-    summary_candidates = tuple(field for field in readable if _is_summary_field(resource, field))
-    summary = _with_public_id(
-        resource,
-        tuple(field.name for field in summary_candidates[:MAX_SUMMARY_FIELDS]),
-    )
+    summary = _with_public_id(resource, _summary_field_names(resource, readable))
     search = tuple(
         field.name
         for field in readable
@@ -200,6 +212,59 @@ def _resource_projections(
         and field.name != resource.query.identity.field
     )
     return summary, detail, search
+
+
+def _summary_field_names(
+    resource: DataResourceMetadata,
+    readable: tuple[DataResourceFieldMetadata, ...],
+) -> tuple[str, ...]:
+    """Return the resource's declared summary row, or its representation and status or choice fields.
+
+    A row summary identifies a record and says where it stands; ``read_*``
+    returns the rest. Resource metadata resolves a declaration against the final
+    readable node, as it does ``context_fields``; this reader adds only its own
+    projection rule, the same one its default and detail rows follow: bounded,
+    ungated leaves, at most :data:`MAX_SUMMARY_FIELDS`.
+    """
+
+    candidates = {field.name: field for field in readable if _is_summary_field(resource, field)}
+    declared = resource.summary_fields
+    if declared:
+        unavailable = [name for name in declared if name not in candidates]
+        if unavailable:
+            raise ImproperlyConfigured(
+                f"Resource {resource.model_label!r} declares summary_fields {unavailable!r} that are not readable "
+                "bounded leaves of its generated reader."
+            )
+        if len(declared) > MAX_SUMMARY_FIELDS:
+            raise ImproperlyConfigured(
+                f"Resource {resource.model_label!r} declares {len(declared)} summary_fields; a summary row carries "
+                f"at most {MAX_SUMMARY_FIELDS}."
+            )
+        return declared
+    defaulted = (
+        resource.record_representation,
+        *(name for name, field in candidates.items() if _is_status_like(field)),
+    )
+    return tuple(dict.fromkeys(name for name in defaulted if name in candidates))[:MAX_SUMMARY_FIELDS]
+
+
+def _is_status_like(field: DataResourceFieldMetadata) -> bool:
+    """Whether the field's own metadata says where a record stands: a status presentation or a closed choice."""
+
+    return field.status_display is not None or field.kind == "enum"
+
+
+def _resource_filter_fields(resource: DataResourceMetadata) -> tuple[str, ...]:
+    """Return the resource's filterable fields a generated query offers as exact, list or range filters."""
+
+    return tuple(
+        name
+        for name, query_field in resource.query.fields.items()
+        if (spec := query_field.filter) is not None
+        and spec.scalar != "JSON"
+        and not set(spec.operators).isdisjoint(FILTER_OPERATORS)
+    )
 
 
 def _is_safe_scalar(resource: DataResourceMetadata, field: DataResourceFieldMetadata) -> bool:
@@ -249,6 +314,17 @@ def _model_field(
     """
 
     return None if field.model_field_name is None else model._meta.get_field(field.model_field_name)
+
+
+def _has_record_references(resource: DataResourceMetadata) -> bool:
+    """Whether the readers publish a record reference per returned row: a model's rows identified by a public ``ID``.
+
+    Such readers declare ``source_label=RECORD_REPRESENTATION``, which the compiler resolves; a computed
+    resource, or one keyed by another scalar, has no record identity to reference.
+    """
+
+    identity = next((field for field in resource.fields if field.name == resource.query.identity.field), None)
+    return resource.model is not None and identity is not None and identity.scalar == "ID"
 
 
 def _resource_description(resource: DataResourceMetadata) -> str:

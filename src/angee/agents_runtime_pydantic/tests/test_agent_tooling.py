@@ -63,6 +63,7 @@ from rebac.relationships import write_relationships
 from angee.agents import grants as agent_grants
 from angee.agents import models as agent_models
 from angee.agents import provisioning
+from angee.agents.context import ViewedRecord
 from angee.agents.grants import TOOL_GRANT_RESOURCE_TYPE, tool_grant_ref
 from angee.agents.models import AgentLifecycle, RuntimeStatus, ToolRole, TurnStatus
 from angee.agents.protocol import PUBLIC_SOURCES_META, TOOL_EFFECT_UNCONFIRMED
@@ -84,6 +85,7 @@ from angee.agents_runtime_pydantic.toolsets import (
     ToolGrantAccess,
 )
 from angee.mcp.graphql import ACTOR_EXECUTION_META, require_actor_tool
+from angee.mcp.protocol import VIEW_DEFAULTS_META
 from angee.mcp.testing.resources import ResourceToolSchemas as _FakeSchemas
 from angee.mcp.testing.resources import probe_resource as _resource
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG, RESOURCE_READER_TOOL_TAG
@@ -796,6 +798,7 @@ def test_production_reader_grant_path_advertises_and_executes_generated_tool(
                     "title": "owner-visible",
                     "body": "detail",
                     "optional_secret": None,
+                    "status": "OPEN",
                 }
             ]
         }
@@ -819,14 +822,19 @@ def test_production_reader_grant_path_advertises_and_executes_generated_tool(
     advertised = async_to_sync(native.get_tools)(_native_context())
     assert "query_probes" in advertised
     assert "open_world_probe" not in advertised
-    rows = _call_native(
+    result = _call_native(
         native,
         "query_probes",
         {},
         _native_context(),
         advertised["query_probes"],
     )
-    assert str(session.sqid) in {row["sqid"] for row in rows}
+    assert isinstance(result, ToolReturn)
+    assert [row["sqid"] for row in result.return_value] == [str(session.sqid)]
+    # The reader references its returned row, labelled by the probe's representation.
+    assert result.metadata == {PUBLIC_SOURCES_META: {"references": [
+        {"model": "agents.ResourceToolProbe", "id": str(session.sqid), "label": "owner-visible"},
+    ]}}
 
 
 def test_tool_role_anchor_is_tableless() -> None:
@@ -918,6 +926,55 @@ def test_native_tool_error_mapping_and_ceiling(
             native,
             "typed_echo", {"value": "not-an-int"}, _native_context(), advertised["typed_echo"]
         )
+
+
+def test_native_tools_fill_view_bound_arguments_before_admission(
+    db: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A view-bound argument the model omits takes the viewed record as the arguments validate.
+
+    Validation precedes the journal's admission, so the admitted and dispatched call carry the filled value.
+    """
+
+    del db
+    owner = User.objects.create_user(username="view-defaults-owner")
+    with system_context(reason="test view defaults setup"):
+        agent = Agent.objects.create(name="View Defaults Agent", owner=owner)
+        server_row = MCPServer.objects.create(name="view-defaults", config={"builtin": "angee"})
+
+    def search_vault(query: str, vault: str | None = None) -> dict[str, Any]:
+        return {"query": query, "vault": vault}
+
+    registry = FastMCP(name="view-defaults-test")
+    registry.add_tool(Tool.from_function(
+        search_vault,
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+        meta={"angee": {**ACTOR_EXECUTION_META["angee"], VIEW_DEFAULTS_META: {"vault": "knowledge/vault"}}},
+    ))
+    monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
+    with system_context(reason="fixtures.load"):
+        agent.mcp_tools.add(MCPTool.objects.create(server=server_row, name="search_vault"))
+
+    def advertised(viewed: ViewedRecord | None) -> tuple[AngeeToolset, Any]:
+        native = AngeeToolset(
+            ToolGrantAccess(agent.principal_subject(), execution=RecordingSink()), str(server_row.sqid), viewed=viewed,
+        )
+        return native, async_to_sync(native.get_tools)(_native_context())["search_vault"]
+
+    native, tool = advertised(ViewedRecord(resource_type="knowledge/vault", public_id="vlt_viewed"))
+    args = tool.args_validator.validate_python({"query": "q"})
+    assert args == {"query": "q", "vault": "vlt_viewed"}
+    assert tool.args_validator.validate_python({"query": "q", "vault": "vlt_named"})["vault"] == "vlt_named"
+    # An explicit null keeps the unbound search across readable vaults.
+    assert tool.args_validator.validate_python({"query": "q", "vault": None}) == {"query": "q", "vault": None}
+    assert _call_native(native, "search_vault", args, _native_context(), tool) == args
+    assert native.access.execution[0]["rawInput"] == args
+
+    # No readable record (the runtime passes None) or a record of another type binds nothing.
+    for other in (None, ViewedRecord(resource_type="knowledge/page", public_id="pg_open")):
+        _native, unbound = advertised(other)
+        assert unbound.args_validator.validate_python({"query": "q"}) == {"query": "q"}
 
 
 def test_builtin_tools_declare_actor_execution_and_missing_meta_fails_closed() -> None:

@@ -3,13 +3,14 @@ import {
   type DataResourceMetadata,
 } from "@angee/metadata";
 import type { ChatterRoute } from "@angee/ui/runtime";
+import { trailingRouteParamName } from "@angee/ui/runtime/route-href";
 
 import type { BaseAddonRoute } from "./define-base-addon";
 import {
   childRoutesByParentName,
   fullRoutePath,
   inheritedRouteFact,
-  trailingRouteParamName,
+  isRecordRoute,
 } from "./route-paths";
 
 interface ResourceFacts {
@@ -76,7 +77,7 @@ function routeChatterViewType(
   if (!trailingRouteParamName(route.path)) {
     const recordChild = childrenByParentName
       .get(route.name)
-      ?.find((child) => trailingRouteParamName(child.path));
+      ?.find((child) => isRecordRoute(child, route, routesByName));
     if (recordChild) return routeNameViewType(recordChild.name);
   }
   return routeNameViewType(route.name);

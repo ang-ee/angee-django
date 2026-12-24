@@ -74,6 +74,7 @@ from pydantic_ai.embeddings import EmbedInputType
 from pydantic_ai.exceptions import UnexpectedModelBehavior, UserError
 from pydantic_ai.messages import (
     BinaryContent,
+    InstructionPart,
     ModelMessage,
     ModelRequest,
     ModelResponse,
@@ -92,7 +93,7 @@ from rebac.mixins import RebacModelBase
 from angee.agents.backends import InferenceBackend, TransientInferenceError
 from angee.agents.constants import BUILTIN_MCP_ANGEE as BUILTIN_MCP_ANGEE
 from angee.agents.constants import HOME_AGENT_XREF, RUN_SESSION_TASK, InferenceDeploymentApproval
-from angee.agents.context import admitted_view_context
+from angee.agents.context import admitted_view_context, render_current_date
 from angee.agents.grants import session_tool_catalogue, sync_resource_reader_grants
 from angee.agents.protocol import (
     PUBLIC_SOURCES_META,
@@ -162,6 +163,7 @@ from angee.integrate_vcs.registry import VcsOutput, VcsOutputManager
 from angee.jobs import drain
 from angee.jobs.enqueue import enqueue_task
 from angee.jobs.timeouts import RECOVERY_LOCK_TIMEOUT, task_claim_lease
+from angee.mcp.protocol import SOURCE_LABEL_MAX_CHARS
 from angee.mcp.server import mcp_server
 from angee.operator.daemon import OperatorInstanceKind, WorkspaceStatus
 from angee.provenance.context import changeset, changeset_model, require_changeset
@@ -321,6 +323,8 @@ class InferenceOutputError(ValueError):
 
 def inference_request_parameters(
     output_schema: InferenceOutputSchema | None,
+    *,
+    instructions: Sequence[InstructionPart] = (),
 ) -> ModelRequestParameters:
     """Build the one native request-parameter envelope used by direct inference.
 
@@ -328,10 +332,14 @@ def inference_request_parameters(
     profile can select JSON-schema or output-tool mode. A sequence retains
     pydantic-ai's native :class:`ToolDefinition` values as callable function tools;
     direct inference returns those calls without executing a tool loop.
+    ``instructions`` are native instruction parts: a static part stays in the
+    cacheable prefix ahead of a ``dynamic`` one. Without them the request's own
+    ``instructions`` apply.
     """
 
+    parts = list(instructions) or None
     if output_schema is None:
-        return ModelRequestParameters()
+        return ModelRequestParameters(instruction_parts=parts)
     if isinstance(output_schema, Mapping):
         output = OutputObjectDefinition(
             json_schema=dict(output_schema),
@@ -349,11 +357,12 @@ def inference_request_parameters(
                     kind="output",
                 )
             ],
+            instruction_parts=parts,
         )
     function_tools = list(output_schema)
     if not all(isinstance(tool, ToolDefinition) for tool in function_tools):
         raise TypeError("Inference function tools must be native pydantic-ai ToolDefinition values.")
-    return ModelRequestParameters(function_tools=function_tools)
+    return ModelRequestParameters(function_tools=function_tools, instruction_parts=parts)
 
 
 def decode_inference_output(response: ModelResponse) -> dict[str, Any]:
@@ -1327,6 +1336,7 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
         messages: Sequence[ModelMessage],
         *,
         output_schema: InferenceOutputSchema | None = None,
+        instructions: Sequence[InstructionPart] = (),
         images: Sequence[BinaryContent] = (),
         settings: ModelSettings | None = None,
         credential: Any | None = None,
@@ -1337,6 +1347,7 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
         as one user message so provider adapters retain ownership of their wire
         representation. A sequence passed as ``output_schema`` is interpreted as
         native function tools; no tool is executed by this one-shot call.
+        ``instructions`` are native instruction parts (:func:`inference_request_parameters`).
         """
 
         request_messages = list(messages)
@@ -1349,7 +1360,7 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
             response = self.chat(
                 request_messages,
                 model_settings=settings,
-                model_request_parameters=inference_request_parameters(output_schema),
+                model_request_parameters=inference_request_parameters(output_schema, instructions=instructions),
                 credential=credential,
             )
         except self.request_error_types() as error:
@@ -3126,12 +3137,13 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
     def infer(self, prompt: str, *, output_schema: Mapping[str, Any], timeout: float) -> InferenceResult:
         """Ask this agent's own model once for an object under ``output_schema``, with no session or tools.
 
-        The request carries the agent's instructions, its runtime's request
-        settings and ``timeout`` in seconds, and its deployment is checked just
-        before it is sent. ``PermissionDenied`` or ``InferenceModelUnavailable``
-        says the agent cannot use its model (none selected, a deployment that is
-        not approved, an unusable credential or an unsupported request);
-        otherwise this raises what :meth:`InferenceModel.infer` raises.
+        The request carries the agent's instructions as a static instruction part
+        and the current date (:func:`~angee.agents.context.render_current_date`) as a
+        dynamic one, its runtime's request settings and ``timeout`` in seconds, and
+        its deployment is checked just before it is sent. ``PermissionDenied`` or
+        ``InferenceModelUnavailable`` says the agent cannot use its model (none
+        selected, a deployment that is not approved, an unusable credential or an
+        unsupported request); otherwise this raises what :meth:`InferenceModel.infer` raises.
         """
 
         model = self.model
@@ -3139,11 +3151,13 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
             raise InferenceModelUnavailable("Select an inference model for this agent.")
         self.require_inference_deployment(model)
         settings = cast(ModelSettings, {**(self.runtime_backend.model_settings(model) or {}), "timeout": timeout})
-        request = ModelRequest.user_text_prompt(prompt, instructions=self.instructions.strip() or None)
+        static = self.instructions.strip()
+        instructions = [InstructionPart(static)] if static else []
+        instructions.append(InstructionPart(render_current_date(), dynamic=True))
         try:
             return model.infer(
-                [request], output_schema=output_schema, settings=settings,
-                credential=self.inference_credential_for_runtime(model),
+                [ModelRequest.user_text_prompt(prompt)], output_schema=output_schema, instructions=instructions,
+                settings=settings, credential=self.inference_credential_for_runtime(model),
             )
         except IntegrationError as error:
             raise InferenceModelUnavailable("The agent's inference credential cannot be used.") from error
@@ -5289,7 +5303,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
                         candidates.setdefault(ref.named_record, (ref, label))
         labels = dict(candidates.values())
         for ref in readable_evidence(list(labels), actor, ignore_missing_models=True):
-            yield AgentResultReference(model=ref.model, id=ref.id, label=labels[ref][:200])
+            yield AgentResultReference(model=ref.model, id=ref.id, label=labels[ref].strip()[:SOURCE_LABEL_MAX_CHARS])
 
     def matches_context(self, context: Mapping[str, Any], *, actor: Any) -> bool:
         """Let the current author verify the turn's subject without exposing its context."""
@@ -5311,6 +5325,26 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             )
             for call in map(ToolCallUpdate.model_validate, saved._folded_tool_calls())
         )
+
+    def view_in_effect(self) -> dict[str, Any]:
+        """Return the view this conversation last attached, up to and including this turn.
+
+        The web chat attaches a view to a prompt only when it differs from the one it last sent, so a
+        prompt without a view inherits the latest earlier one of its conversation. The value is the
+        retained ``context`` as posted; a caller decides how far it applies (``readable_viewed_record``).
+        """
+
+        if self.context:
+            return dict(self.context)
+        earlier = (
+            type(self).objects.system_context(reason="agents.turn.view_in_effect")
+            .filter(session_id=self.session_id, index__lt=self.index)
+            .exclude(context={})
+            .order_by("-index")
+            .values_list("context", flat=True)
+            .first()
+        )
+        return dict(earlier or {})
 
     def tool_calls(self, *names: str) -> tuple[ToolCall, ...]:
         """Return named ACP calls in call order, optionally selecting by tool key (``title``).

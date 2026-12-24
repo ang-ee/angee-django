@@ -153,12 +153,6 @@ class ImplClassField[T: RegistryBase = RegistryBase](HeldValueMixin, TextChoices
             raise ImproperlyConfigured(f"{cls.__name__}.{accessor} collides with implementation field {name!r}.")
         setattr(cls, accessor, partialmethod(_resolve_bound_implementation, field=self))
 
-    refuses_unknown_keys = True
-    """Whether writing the column refuses a key outside this field's choices.
-
-    A history copy records the key its live row saved, so its owner turns this off.
-    """
-
     def has_key(self, value: Any) -> bool:
         """Whether ``value`` names one of this field's choices."""
 
@@ -276,7 +270,7 @@ class ImplClassField[T: RegistryBase = RegistryBase](HeldValueMixin, TextChoices
             not hasattr(written, "as_sql")
             and written not in self.empty_values
             and spelled not in tuple(member.value for member in self.choices_enum)
-            and (self.has_key(spelled) or (self.refuses_unknown_keys and self.base_class is not None))
+            and (self.has_key(spelled) or (self.checks_writes and self.base_class is not None))
         ):
             raise ValidationError({self.name: self.invalid_key(written)})
         return super().get_db_prep_save(value, connection)
