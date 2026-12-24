@@ -24,6 +24,31 @@ live in code docstrings.
   and `Field` `description` accept a message key, resolved as labels are; a declared
   `GroupDescriptor` resolves to a `ResolvedGroupDescriptor`. The switch widget's words
   are ui messages (`widget.toggle`, `widget.on`, `widget.off`).
+- **A REBAC-joined unreadable row shows the display fields its model declares.** A
+  related row the reader may not read, which REBAC joins (`rebac_select_related`) and
+  delivers as a display row with its model's display fields (`display.declare` or
+  `Meta.rebac_display_fields`, while `REBAC_DISPLAY_FIELDS` is on), answered only its
+  id, label and redaction ledger in GraphQL. `ReferenceDisplayRead` now also answers
+  each non-relation column such a row holds unredacted, through that column's own
+  resolver; undeclared columns, relations and computed fields still read null, and a
+  model declaring `("id",)`, as the framework's do, stays identity-only. Explicit and
+  prefetched references (`redacted_reference`, `actor_scoped_to_one`,
+  `actor_scoped_public_id`) stay identity-only, whatever the model declares: a known
+  debt until django-zed-rebac delivers display rows per prefetch level
+  (`_RelatedFieldReads.get_prefetch_querysets` through `display.deliver`; blocked on
+  that library change and release). New check `angee.E066` refuses a relation declared
+  as a display field. The backend guideline's rule now reads "Unreadable references
+  retain identity; declared display fields appear on REBAC-joined rows". No migration.
+- **An actorless eager scope of a parent-access model keeps its `system_context`
+  block's admission.** System code builds a lazy selection whose relations it reads
+  inside a `system_context` block; a queryset's own system pin never carries to its
+  relations. `AngeeQuerySet.scoped` on a parent-access model (a stored file, for one)
+  with no reader, inside such a block, now takes REBAC's own eager scope, which keeps
+  the block's admission after it ends as it does for every other model. It returned
+  the lazy rows, so a selection built in the block, such as `Part.attachments()`'s
+  file read, failed closed once the block ended. A pinned reader, and the reader a
+  related manager takes from its instance, keep parent admission inside the block
+  and after it. No migration.
 - **Agents list records by summary and filter them, and know the open vault.**
   A generated `query_*` reader returns a resource's declared `summary_fields`
   (`hasura_model_resource`), else its `record_representation` and status or
