@@ -4864,9 +4864,9 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
     def view_in_effect(self) -> dict[str, Any]:
         """Return the view this conversation last attached, up to and including this turn.
 
-        The web chat attaches a view to a prompt only when it differs from the one it last sent,
-        so a later prompt inherits the earlier view, as the model's own history does. The value
-        is the retained ``context``; a caller admits it for its use (``admitted_view_context``).
+        The web chat attaches a view to a prompt only when it differs from the one it last sent, so a
+        prompt without a view inherits the latest earlier one of its conversation. The value is the
+        retained ``context`` as posted; a caller decides how far it applies (``readable_viewed_record``).
         """
 
         if self.context:

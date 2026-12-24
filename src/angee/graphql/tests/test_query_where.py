@@ -10,6 +10,7 @@ from angee.graphql.data.contracts import (
     DataQueryFilter,
     DataQueryIdentity,
     DataQueryValueMap,
+    DataResourceEnumValueMetadata,
     DataResourceQuery,
     hasura_comparison_operator,
 )
@@ -21,7 +22,10 @@ STATUS = DataQueryFilter(
 QUERY = DataResourceQuery(
     identity=DataQueryIdentity("id"),
     fields={
-        "status": DataQueryField(kind="enum", filter=STATUS),
+        "status": DataQueryField(
+            kind="enum", filter=STATUS,
+            values=(DataResourceEnumValueMetadata("OPEN"), DataResourceEnumValueMetadata("DONE")),
+        ),
         "due_date": DataQueryField(kind="scalar", scalar="Date", filter=DataQueryFilter(
             "due_date", ("gt", "gte", "lt", "lte"), "Date",
         )),
@@ -35,7 +39,7 @@ QUERY = DataResourceQuery(
 
 def test_comparison_maps_symbols_into_the_filter_domain() -> None:
     assert STATUS.comparison("exact", "OPEN") == {"_eq": "open"}
-    assert STATUS.comparison("inList", ["OPEN", "DONE", "other"]) == {"_in": ["open", "done", "other"]}
+    assert STATUS.comparison("inList", ["OPEN", "DONE"]) == {"_in": ["open", "done"]}
     assert STATUS.comparison("isNull", True) == {"_is_null": True}
 
 
@@ -75,6 +79,18 @@ def test_where_refuses_unfiltered_fields_and_empty_conditions() -> None:
         QUERY.where({"body": {"exact": "x"}})
     with pytest.raises(ValueError, match="filter 'status' needs one or more of"):
         QUERY.where({"status": {}})
+
+
+@pytest.mark.parametrize(
+    "conditions",
+    [{"exact": "open"}, {"inList": ["OPEN", "DONE", "other"]}],
+)
+def test_where_refuses_operands_outside_a_closed_domain(conditions: dict[str, object]) -> None:
+    """A field with enum values takes only its symbols, never a raw or unknown value passed through."""
+
+    with pytest.raises(ValueError, match="filter 'status' takes one of: OPEN, DONE"):
+        QUERY.where({"status": conditions})
+    assert QUERY.where({"status": {"isNull": True}}) == {"status": {"_is_null": True}}
 
 
 def test_every_canonical_operator_has_one_hasura_spelling() -> None:

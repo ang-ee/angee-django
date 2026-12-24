@@ -405,11 +405,13 @@ class GraphQLTool:
     :data:`WRITTEN_RECORDS_META` so a caller (a workflow step) can record what the call wrote.
     ``created_or_changed`` reads the projected ``write_operation`` the mutation sets on the record it returns."""
     view_defaults: dict[str, str] = field(default_factory=dict)
-    """Optional, nullable argument → REBAC resource type of the record that supplies it when the call omits it.
+    """Optional, nullable argument → model label of the record that supplies it when the call omits it.
 
-    Published under ``Tool.meta["angee"][VIEW_DEFAULTS_META]``; the tool only declares the binding. A caller
-    that holds a view decides which record applies (``angee.agents.context.view_default_arguments``); an explicit
-    ``null`` keeps the argument's unbound meaning, and a transport without a view passes nothing.
+    The compiler resolves each label to its resource's REBAC type (``DataResourceMetadata.resource_type``)
+    and publishes the binding under ``Tool.meta["angee"][VIEW_DEFAULTS_META]`` (:func:`tool_view_defaults`).
+    The tool only declares it: a caller holding a view decides which record applies
+    (``angee.agents.context.view_default_arguments``); an explicit ``null`` keeps the argument's unbound
+    meaning, and a transport without a view passes nothing.
     """
 
 
@@ -674,7 +676,7 @@ def _compile(spec: GraphQLTool) -> _CompiledTool:
         parameters=parameters,
         output_schema=_output_schema(node, leaves, is_list),
         annotations=ToolAnnotations(readOnlyHint=(op_type == "query"), openWorldHint=spec.open_world),
-        meta=_tool_meta(spec, parameters),
+        meta=_tool_meta(spec, parameters, schemas),
         tags=set(spec.tags),
         schema_name=spec.schema,
         op_type=op_type,
@@ -973,7 +975,7 @@ def _validate_fields(spec: GraphQLTool, node: Any, fields: tuple[ProjectionSpec,
         )
 
 
-def _input_schema(field: Any, spec: GraphQLTool, filter_query: DataResourceQuery | None = None) -> dict[str, Any]:
+def _input_schema(field: Any, spec: GraphQLTool, filter_query: DataResourceQuery | None) -> dict[str, Any]:
     """Build the tool's JSON input schema from the one arg the spec drives."""
 
     properties: dict[str, Any] = {}
@@ -1091,8 +1093,8 @@ def _json_type(gql_type: Any) -> tuple[dict[str, Any], bool]:
     return {}, False
 
 
-def _tool_meta(spec: GraphQLTool, parameters: dict[str, Any]) -> dict[str, Any]:
-    """Publish the actor execution contract, with the view-bound defaults of optional arguments."""
+def _tool_meta(spec: GraphQLTool, parameters: dict[str, Any], schemas: GraphQLSchemas) -> dict[str, Any]:
+    """Publish the actor execution contract, with each view-bound argument's REBAC resource type."""
 
     if not spec.view_defaults:
         return ACTOR_EXECUTION_META
@@ -1102,7 +1104,22 @@ def _tool_meta(spec: GraphQLTool, parameters: dict[str, Any]) -> dict[str, Any]:
     ]
     if unbound:
         raise ImproperlyConfigured(f"MCP tool {spec.name!r}: view_defaults {unbound} must name optional arguments.")
-    return {"angee": {**ACTOR_EXECUTION_META["angee"], VIEW_DEFAULTS_META: dict(spec.view_defaults)}}
+    resource_types = {resource.model_label: resource.resource_type for resource in schemas.resources(spec.schema)}
+    bound = {argument: resource_types.get(label) for argument, label in spec.view_defaults.items()}
+    untyped = sorted(spec.view_defaults[argument] for argument, resource_type in bound.items() if not resource_type)
+    if untyped:
+        raise ImproperlyConfigured(
+            f"MCP tool {spec.name!r}: view_defaults name {untyped}, which {spec.schema} exposes as no typed resource."
+        )
+    return {"angee": {**ACTOR_EXECUTION_META["angee"], VIEW_DEFAULTS_META: bound}}
+
+
+def tool_view_defaults(tool: Tool) -> dict[str, str]:
+    """Return a built-in tool's view-bound arguments, each to the REBAC resource type that supplies it."""
+
+    contract = (tool.meta or {}).get("angee")
+    defaults = contract.get(VIEW_DEFAULTS_META) if isinstance(contract, dict) else None
+    return dict(defaults) if isinstance(defaults, dict) else {}
 
 
 def require_actor_tool(tool: Tool) -> bool:

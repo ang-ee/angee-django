@@ -21,15 +21,14 @@ from django.apps import apps
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from rebac import actor_context
-from rebac.resources import model_resource_type
 
 from angee.base.testing.permissions import grant_test_relation
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
-from angee.mcp.graphql import DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT
-from angee.mcp.protocol import PUBLIC_SOURCES_META, VIEW_DEFAULTS_META, WRITTEN_RECORDS_META
+from angee.mcp.graphql import DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT, tool_view_defaults
+from angee.mcp.protocol import PUBLIC_SOURCES_META, WRITTEN_RECORDS_META
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
 from angee.provenance.evidence import EvidenceReference, readable_evidence
 
@@ -146,16 +145,15 @@ def test_search_pages_passes_named_arguments() -> None:
 
 @pytest.mark.usefixtures("knowledge_discovery")
 def test_searches_bind_their_vault_to_the_viewed_vault() -> None:
-    """Both searches declare the vault binding with Vault's own resource type; null stays a search of every vault."""
+    """Both searches bind vault by model label, published as Vault's REBAC type; null searches readable vaults."""
 
     tools = _registered_tools()
-    vault_type = model_resource_type(apps.get_model("knowledge", "Vault"))
     for name in ("search_pages", "search_passages"):
         tool = tools[name]
-        assert tool.meta["angee"][VIEW_DEFAULTS_META] == {"vault": vault_type}
+        assert tool_view_defaults(tool) == {"vault": "knowledge/vault"}
         assert tool.parameters["properties"]["vault"]["type"] == ["string", "null"]
         assert "conversation last attached" in tool.description
-    assert VIEW_DEFAULTS_META not in tools["read_page"].meta["angee"]
+    assert tool_view_defaults(tools["read_page"]) == {}
 
 
 @pytest.mark.usefixtures("knowledge_discovery")

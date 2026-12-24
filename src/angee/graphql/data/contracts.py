@@ -302,19 +302,24 @@ class DataResourceQuery:
 
         ``{"status": {"inList": ["OPEN"]}, "due_date": {"gte": "2026-03-01"}}`` becomes one
         conjunctive ``where`` over the fields' final bool-exp names (:meth:`DataQueryFilter.comparison`).
-        Raises ``ValueError`` for a field without a filter or an operator it does not execute.
+        A field with a closed domain (its enum values) takes only those symbols. Raises ``ValueError``
+        for a field without a filter, an operator it does not execute or an operand outside its domain.
         """
 
         where: dict[str, Any] = {}
         for name, conditions in filters.items():
             query_field = self.fields.get(name)
-            declared = query_field.filter if query_field is not None else None
-            if declared is None:
+            if query_field is None or (declared := query_field.filter) is None:
                 raise ValueError(f"Cannot filter by {name!r}. Filterable fields: {', '.join(self.filter_names())}.")
             if not isinstance(conditions, Mapping) or not conditions:
                 raise ValueError(f"filter {name!r} needs one or more of: {', '.join(declared.operators)}.")
+            domain = tuple(item.value for item in query_field.values or declared.values)
             comparison: dict[str, Any] = {}
             for operator, operand in conditions.items():
+                if domain and operator != "isNull" and any(
+                    item not in domain for item in (operand if isinstance(operand, list) else [operand])
+                ):
+                    raise ValueError(f"filter {name!r} takes one of: {', '.join(domain)}.")
                 comparison.update(declared.comparison(operator, operand))
             where[declared.field] = comparison
         return where

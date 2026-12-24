@@ -90,12 +90,8 @@ def readable_viewed_record(
 
     if not view or view.get("kind") != "record" or viewer is None:
         return None
-    with system_context(reason="agents.session.view_record_principal"):
-        agent = session.agent
-        if agent.user_id is None:
-            return None
-        principal = agent.principal_subject()
-    if _view_access_status(session, view, viewer=viewer, principal=principal) is not AgentViewAccessStatus.READABLE:
+    evidence = session_access_evidence(session, viewer=viewer, view=view, include_grants=False, grant_offset=0)
+    if evidence is None or evidence.current_view is not AgentViewAccessStatus.READABLE:
         return None
     return ViewedRecord(resource_type=str(view["type"]), public_id=str(view["sqid"]))
 
@@ -105,8 +101,8 @@ def view_default_arguments(
 ) -> dict[str, Any]:
     """Fill each view-bound argument the call omits with the viewed record of its resource type.
 
-    ``defaults`` maps an argument to the resource type that supplies it, as a tool declares it
-    (``GraphQLTool.view_defaults``). Only an absent argument takes the record: an explicit
+    ``defaults`` maps an argument to the REBAC resource type that supplies it, as the tool's meta
+    publishes it (``angee.mcp.graphql.tool_view_defaults``). Only an absent argument takes the record: an explicit
     ``null`` or value stays, so a caller can still widen or redirect the call.
     """
 

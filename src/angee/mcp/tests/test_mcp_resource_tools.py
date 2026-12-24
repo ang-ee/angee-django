@@ -25,6 +25,7 @@ from angee.mcp.graphql import (
     _CompiledTool,
     register_graphql_tools,
     require_actor_tool,
+    tool_view_defaults,
 )
 from angee.mcp.protocol import VIEW_DEFAULTS_META
 from angee.mcp.resource_tools import (
@@ -99,9 +100,9 @@ def test_summary_defaults_to_representation_and_state_fields(monkeypatch: pytest
 @pytest.mark.parametrize(
     ("declared", "message"),
     [
-        (("title", "body"), r"not \['body'\]"),  # unbounded text stays with read_*
-        (("title", "secret"), r"not \['secret'\]"),  # a gated non-null leaf cannot project
-        (("title",) * 9, "at most 8"),
+        (("title", "body"), r"summary_fields \['body'\] that are not readable"),  # unbounded text stays with read_*
+        (("title", "secret"), r"summary_fields \['secret'\] that are not readable"),  # a gated leaf cannot project
+        (("title",) * 9, "declares 9 summary_fields; a summary row carries at most 8"),
     ],
 )
 def test_declared_summary_must_be_bounded_readable_leaves(
@@ -154,6 +155,8 @@ def test_generated_query_filters_compose_the_resource_where(monkeypatch: pytest.
         ({"status": {"isNull": "yes"}}, "isNull takes true or false"),
         ({"status": {"inList": "OPEN"}}, "inList takes a list"),
         ({"status": {"exact": ["OPEN"]}}, "exact takes a single value"),
+        ({"status": {"exact": "open"}}, "takes one of: OPEN, DONE"),
+        ({"status": {"inList": ["OPEN", "other"]}}, "takes one of: OPEN, DONE"),
         ({"status": {}}, "needs one or more of"),
         (["status"], "object keyed by field"),
     ):
@@ -185,27 +188,30 @@ def test_filter_fields_need_a_resource_list_query(monkeypatch: pytest.MonkeyPatc
 
 
 def test_view_defaults_declare_an_optional_nullable_binding(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A view binding publishes in the actor contract and keeps null as the argument's unbound choice."""
+    """A binding by model label publishes its resource's REBAC type and keeps null as the unbound choice."""
 
     schemas = _FakeSchemas((_resource("probes"),))
     monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(lambda cls: schemas))
     server = FastMCP(name="resource-view-defaults")
     listing = GraphQLTool(
         operation="probes", name="list_probes", fields=("sqid",), limit_arg="limit", args=("offset",),
-        description="List.", schema="console", view_defaults={"offset": "tests/probes"},
+        description="List.", schema="console", view_defaults={"offset": "agents.Probes"},
     )
     register_graphql_tools(server, [listing])
     tool = _tool_map(server)["list_probes"]
 
     assert tool.meta == {"angee": {"execution_context": "actor", VIEW_DEFAULTS_META: {"offset": "tests/probes"}}}
+    assert tool_view_defaults(tool) == {"offset": "tests/probes"}
     assert require_actor_tool(tool) is True
     assert tool.parameters["properties"]["offset"] == {"type": ["integer", "null"]}
     assert "offset" not in tool.parameters["required"]
     with pytest.raises(ImproperlyConfigured, match=r"view_defaults \['sqid'\] must name optional arguments"):
         register_graphql_tools(server, [GraphQLTool(
             operation="probes_by_pk", name="read_probe", fields=("sqid",), id_arg="id",
-            description="Read.", schema="console", view_defaults={"sqid": "tests/probes"},
+            description="Read.", schema="console", view_defaults={"sqid": "agents.Probes"},
         )])
+    with pytest.raises(ImproperlyConfigured, match=r"view_defaults name \['agents.Ghost'\], which console exposes"):
+        register_graphql_tools(server, [replace(listing, name="list_ghosts", view_defaults={"offset": "agents.Ghost"})])
 
 
 def test_generated_query_limits_and_search_mapping(monkeypatch: pytest.MonkeyPatch) -> None:

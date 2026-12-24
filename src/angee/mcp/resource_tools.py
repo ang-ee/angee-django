@@ -222,20 +222,25 @@ def _summary_field_names(
     declared = resource.summary_fields
     if declared:
         unavailable = [name for name in declared if name not in candidates]
-        if unavailable or len(declared) > MAX_SUMMARY_FIELDS:
+        if unavailable:
             raise ImproperlyConfigured(
-                f"Resource {resource.model_label!r} declares summary_fields {list(declared)!r}; a summary row "
-                f"carries at most {MAX_SUMMARY_FIELDS} readable bounded leaves (not {unavailable!r})."
+                f"Resource {resource.model_label!r} declares summary_fields {unavailable!r} that are not readable "
+                "bounded leaves of its generated reader."
+            )
+        if len(declared) > MAX_SUMMARY_FIELDS:
+            raise ImproperlyConfigured(
+                f"Resource {resource.model_label!r} declares {len(declared)} summary_fields; a summary row carries "
+                f"at most {MAX_SUMMARY_FIELDS}."
             )
         return declared
     defaulted = (
         resource.record_representation,
-        *(name for name, field in candidates.items() if _is_state_field(field)),
+        *(name for name, field in candidates.items() if _is_status_like(field)),
     )
     return tuple(dict.fromkeys(name for name in defaulted if name in candidates))[:MAX_SUMMARY_FIELDS]
 
 
-def _is_state_field(field: DataResourceFieldMetadata) -> bool:
+def _is_status_like(field: DataResourceFieldMetadata) -> bool:
     """Whether the field's own metadata says where a record stands: a status presentation or a closed choice."""
 
     return field.status_display is not None or field.kind == "enum"

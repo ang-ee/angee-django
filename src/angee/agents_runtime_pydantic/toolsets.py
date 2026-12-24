@@ -53,8 +53,8 @@ from angee.mcp.graphql import (
     MUTATION_UNCONFIRMED,
     MutationOutcome,
     mutation_boundary,
+    tool_view_defaults,
 )
-from angee.mcp.protocol import VIEW_DEFAULTS_META
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
 
 logger = logging.getLogger(__name__)
@@ -384,9 +384,8 @@ class _MCPCalls:
 def _args_validator(tool: Any, viewed: ViewedRecord | None) -> SchemaValidator:
     """Validate native arguments, filling the view-bound arguments the call omits with ``viewed``."""
 
-    contract = (tool.meta or {}).get("angee")
-    defaults = contract.get(VIEW_DEFAULTS_META) if isinstance(contract, dict) else None
-    if not defaults or viewed is None or viewed.resource_type not in defaults.values():
+    defaults = tool_view_defaults(tool)
+    if not defaults or viewed is None:
         return _TOOL_ARGS_VALIDATOR
     fill = partial(view_default_arguments, defaults, viewed=viewed)
     return SchemaValidator(schema=core_schema.no_info_after_validator_function(fill, _TOOL_ARGS_SCHEMA))
