@@ -16,7 +16,7 @@ import {
 
 import { formatNumber } from "../../lib/format-number";
 import { dateFromUnknown, formatDate } from "../../widgets/date-format";
-import { canonicalOptionValue, relationIdList, relationValueId } from "../../widgets/types";
+import { canonicalOptionValue, relationIdList, relationValueId, type WidgetDefinition } from "../../widgets/types";
 import type { UiTranslate } from "../../i18n";
 import {
   fieldWidgetId,
@@ -24,6 +24,7 @@ import {
   isRelationListField,
   type FieldDescriptor,
   type GroupDescriptor,
+  type ResolvedGroupDescriptor,
 } from "../page";
 import type { RelationFieldInfo } from "../resource/model-metadata-defaults";
 import { DATE_TIME_WIDGETS, NUMBER_WIDGETS, emptyValueForField, fieldRuleErrors, refusesSeed, textValue } from "./field-values";
@@ -79,7 +80,7 @@ export interface FormViewFieldLayout {
   statusField: FieldDescriptor | undefined;
   bodyField: FieldDescriptor | undefined;
   gridFields: readonly FieldDescriptor[];
-  gridGroups: readonly GroupDescriptor[];
+  gridGroups: readonly ResolvedGroupDescriptor[];
 }
 
 /** The section key of a form's editable lines, declared by a `lines` group or trailing the form. */
@@ -120,9 +121,9 @@ function groupFieldNames(groups: readonly GroupDescriptor[]): ReadonlySet<string
  */
 export function formSections(
   fields: readonly FieldDescriptor[],
-  groups: readonly GroupDescriptor[],
+  groups: readonly ResolvedGroupDescriptor[],
   sequences: readonly (number | undefined)[] = [],
-  displays: (group: GroupDescriptor) => boolean = () => true,
+  displays: (group: ResolvedGroupDescriptor) => boolean = () => true,
   pageGroupCount = groups.length,
 ): readonly FormSectionModel[] {
   if (groups.length === 0) return [{ key: "fields", fields }];
@@ -161,7 +162,7 @@ export function formSections(
 export function formViewFieldLayout(
   formFields: readonly FieldDescriptor[],
   resolvedFields: readonly FieldDescriptor[],
-  resolvedGroups: readonly GroupDescriptor[],
+  resolvedGroups: readonly ResolvedGroupDescriptor[],
   metadata: ModelMetadata | null,
   isCreate = false,
 ): FormViewFieldLayout {
@@ -972,6 +973,20 @@ export function gridFieldClass(field: FieldDescriptor): string | undefined {
  */
 export function isCompositeFieldDescriptor(field: FieldDescriptor): boolean {
   return Boolean(field.objectTemplate || field.itemTemplate || ("rowTemplate" in field && field.rowTemplate));
+}
+
+/**
+ * Whether a field's label names its control by id (`aria-labelledby`) rather than by a `<label for>`
+ * pointed at one input: a composite field, or a control whose `controlLabelMode` is `group`, the
+ * descriptor's own (a custom control's) else its resolved widget's default.
+ * @kind null
+ * @reason Runtime infrastructure: composition, state, validation or lifecycle support without rendered anatomy.
+ */
+export function fieldLabelNamesGroup(
+  field: FieldDescriptor & { controlLabelMode?: WidgetDefinition["controlLabelMode"] },
+  widget: WidgetDefinition | undefined,
+): boolean {
+  return isCompositeFieldDescriptor(field) || (field.controlLabelMode ?? widget?.controlLabelMode) === "group";
 }
 
 /**

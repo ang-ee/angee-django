@@ -6,6 +6,7 @@ import type {
 } from "@base-ui/react/switch";
 
 import { tv, type VariantProps } from "../lib/variants";
+import { useDisabledReason } from "./disabled-reason";
 import { textRoleVariants } from "./text";
 import { widgetControlPresentationProps, type WidgetControlSurfaceProps } from "./widget-control";
 
@@ -94,18 +95,41 @@ SwitchThumb.displayName = "SwitchThumb";
 
 export type SwitchProps = Omit<SwitchRootProps, "children"> & {
   thumbClassName?: string;
+  /**
+   * Why the switch cannot change; a reason disables it (null, false and "" are no
+   * reason), as `Checkbox.disabledReason` does a box. The reason is the switch's
+   * tooltip and its accessible description, and the switch stays focusable so
+   * keyboard users reach it; a click, Space or Enter changes nothing, and the switch
+   * swallows Space so it does not scroll the page. A switch given this prop, even with
+   * no reason, keeps one element tree as its reason comes and goes.
+   */
+  disabledReason?: React.ReactNode;
 };
 
 /**
  * @kind primitive
  */
 export const Switch = React.forwardRef<HTMLElement, SwitchProps>(
-  function Switch({ size = "sm", presentation, thumbClassName, ...props }, ref) {
-    size = widgetControlPresentationProps(presentation).size ?? size;
-    return (
-      <SwitchRoot ref={ref} size={size} presentation={presentation} {...props}>
+  function Switch(props, ref) {
+    const {
+      size: sizeProp = "sm", presentation, thumbClassName, disabled: _disabled, disabledReason: _disabledReason,
+      "aria-describedby": _describedBy, ...rest
+    } = props;
+    const size = widgetControlPresentationProps(presentation).size ?? sizeProp;
+    const explained = useDisabledReason(props);
+    return explained.explain(
+      <SwitchRoot
+        ref={ref}
+        size={size}
+        presentation={presentation}
+        aria-describedby={explained.describedBy}
+        {...rest}
+        // Base UI ignores a disabled switch's activation and marks it `aria-disabled`; a
+        // reason keeps it in the tab order, where Base UI would take it out.
+        {...explained.focusable}
+      >
         <SwitchThumb size={size} className={thumbClassName} />
-      </SwitchRoot>
+      </SwitchRoot>,
     );
   },
 );
@@ -113,6 +137,7 @@ Switch.displayName = "Switch";
 
 export type SwitchRowProps = Omit<SwitchProps, "className"> & Pick<SwitchRecipeProps, "frame"> & {
   label: React.ReactNode;
+  /** A line under the label; the switch's accessible description, before any reason. */
   description?: React.ReactNode;
   className?: string;
   switchClassName?: string;
@@ -123,19 +148,29 @@ export type SwitchRowProps = Omit<SwitchProps, "className"> & Pick<SwitchRecipeP
  */
 export const SwitchRow = React.forwardRef<HTMLElement, SwitchRowProps>(
   function SwitchRow(
-    { label, description, className, switchClassName, frame, ...props },
+    { label, description, className, switchClassName, frame, "aria-describedby": describedBy, ...props },
     ref,
   ) {
     const styles = switchVariants({ frame });
+    const labelId = React.useId();
+    const descriptionId = React.useId();
+    // The label names the switch unless the caller names it, so the description is announced once.
+    const named = props["aria-label"] !== undefined || props["aria-labelledby"] !== undefined;
     return (
       <label className={styles.row({ className })}>
         <span className={styles.rowText()}>
-          <span className={styles.label()}>{label}</span>
+          <span id={labelId} className={styles.label()}>{label}</span>
           {description ? (
-            <span className={styles.description()}>{description}</span>
+            <span id={descriptionId} className={styles.description()}>{description}</span>
           ) : null}
         </span>
-        <Switch ref={ref} className={switchClassName} {...props} />
+        <Switch
+          ref={ref}
+          className={switchClassName}
+          {...props}
+          aria-labelledby={named ? props["aria-labelledby"] : labelId}
+          aria-describedby={[describedBy, description ? descriptionId : null].filter(Boolean).join(" ") || undefined}
+        />
       </label>
     );
   },
