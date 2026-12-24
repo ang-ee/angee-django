@@ -10,30 +10,52 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
-- **Prefetched references show the display fields their model declares.**
+- **[Prefetched references show the display fields their model declares](docs/backend/guidelines.md#rebac).**
   django-zed-rebac 0.51.0 is the floor (`>=0.51.0,<0.52`). Under
   `REBAC_DISPLAY_FIELDS`, which base's autoconfig sets to `fallback`, REBAC now
-  delivers a target the reader may not read on a caller-supplied to-one `Prefetch`
-  level (a forward foreign key or one-to-one, a reverse one-to-one) as a display row,
-  as its joined reads already did. `actor_scoped_to_one` and
-  `actor_scoped_public_id` therefore answer a page's unreadable references with
-  their model's declared display fields, and a page of one row costs the same queries
-  as a page of many. A row no page prefetched, such as a mutation payload, reads its
-  target through the relation's own native prefetch for that row alone, where it
-  used a private lookup, so it answers the same. To-many levels deliver no display
-  rows. A model declaring `("id",)`, as every framework model does, stays
-  identity-only, and a hidden forward key whose model declares no display fields
-  stays its identity (`redacted_reference`). This retires the debt the joined
-  display-row change below recorded: explicit and prefetched references are no longer
-  identity-only. **Behavior change:** such a level may filter only on the model's key,
-  the relation's matching key and its display fields, through subqueries read as
-  the same actor, and the default manager's filters count; REBAC refuses anything
-  else with `PermissionDenied`. A trashable model that declares display fields must
-  also declare `is_trashed`, which shows nothing more, and `angee.E066` now refuses
-  one that does not at startup instead of every such reference failing at runtime.
-  No framework read is refused. The guideline rule now
-  reads "Unreadable references retain identity; declared display fields appear on
-  every to-one reference". No migration or schema change.
+  delivers a target the reader may not read on a caller-supplied to-one level as a
+  display row, as its joined reads already did. Such a level is a `Prefetch` given a
+  queryset, `rebac_prefetch_related()`, or the strawberry-django optimizer's rewrite
+  of a relation into one, over a forward foreign key or one-to-one or a reverse
+  one-to-one; a bare `Prefetch("fk")` delivers none.
+  - `actor_scoped_to_one` and `actor_scoped_public_id` answer a page's unreadable
+    references with their model's declared display fields, and a page of one row
+    costs the same queries as a page of many.
+  - A row no page prefetched, such as a mutation payload, reads its target on the
+    relation's own level for that row alone, where it used a private lookup, so
+    REBAC decides it as it does a page's. That level reads the target model's
+    default queryset, not the selected type's queryset or optimizer hints. It costs
+    two statements for a display row and one otherwise.
+  - A plain to-one field the optimizer reads on such a level, and any code reading
+    a relation a caller prefetched, now gets the display row where it got null.
+  - A hidden forward key whose model declares no display fields is its identity
+    (`redacted_reference`), on a page now as for a single row when the key is a
+    `to_field` column. To-many levels deliver no display rows.
+  - This retires the debt the joined display-row change below recorded: explicit
+    and prefetched references are no longer identity-only.
+
+  **Behavior change:** a `("id",)` declaration counts. It covers `iam.User` and the
+  25 other framework models that declare it: `tags.Tag`, `money.Currency`,
+  `storage.Backend`, `provenance.Changeset` and the rest. Their caller-supplied
+  to-one levels deliver identity-only display rows. Such a level may filter, group
+  or deduplicate only on the model's key, the relation's matching key and its
+  display fields, the default manager's filters included. REBAC refuses with
+  `PermissionDenied`:
+  - any other filter, `GROUP BY` or `distinct()`, including one across a relation;
+  - a subquery at any depth not read as the level's actor (one carrying its own
+    `sudo()` or `system_context()` is allowed);
+  - a sliced queryset combined with `|` or `^`;
+  - hand-written SQL.
+
+  So a caller's `Prefetch("owner", queryset=User.objects.filter(is_active=True))`
+  now raises. No framework read is refused. A declaring model also declares what
+  its default manager filters, which `AngeeManager.filtered_fields()` names (a
+  trashable model's `is_trashed`). `angee.E066` now refuses one that does not at
+  startup, instead of every such reference failing at runtime. On a prefetch level
+  that column shows nothing more; a joined reference, which does not apply the
+  default manager, shows whether an unreadable target is trashed. The guideline
+  rule now reads "Unreadable references retain identity; declared display fields
+  appear on every to-one reference". No migration or schema change.
 
 - **[Which checklist items run is a selection outside the content token](src/angee/checklists/README.md#switch-items-off).**
   A model declares `ChecklistMixin.checklist_selection_expression()`, the SQL

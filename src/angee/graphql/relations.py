@@ -364,11 +364,16 @@ def actor_scoped_to_one(field_name: str) -> Any:
     read as a display row showing its model's declared display fields. Readable
     targets and display rows hit the cache; a hidden forward key REBAC delivers
     no display row for, its model declaring none, becomes an identity-only
-    reference (``redacted_reference``). An unprefetched root reads its target
-    through the same native prefetch for that row alone. The parent may be
-    actor-scoped or sudo-loaded; cached targets are reused only for the current
-    actor, and ``only`` keeps the parent projection to the FK id. The target
-    prefetch retains the selected type's nested optimizer hints.
+    reference (``redacted_reference``), its primary key read by the FK's target
+    column, one statement per row, when that is not the key. An unprefetched root
+    reads its target on the relation's own prefetch level for that row alone,
+    which REBAC decides as it does a page's. That level reads the target model's
+    default queryset, not the selected type's queryset or optimizer hints, at two
+    statements on the target's table for a display row (the readable rows, then
+    the rows to deliver) and one otherwise, besides REBAC's schema revision reads.
+    The parent may be actor-scoped or sudo-loaded; cached targets are reused only
+    for the current actor, and ``only`` keeps the parent projection to the FK id.
+    The target prefetch retains the selected type's nested optimizer hints.
     """
 
     return _guarded_to_one_field(field_name, _actor_scoped_to_one_resolver(field_name))
@@ -407,20 +412,18 @@ def _actor_scoped_to_one_resolver(field_name: str) -> Callable[[models.Model], A
 
         actor = current_actor()
         related_model = field.related_model
+        related: Any = _UNCACHED
         if actor is not None:
             cached = root._state.fields_cache.get(field.name, _UNCACHED)
-            if cached is not _UNCACHED and cached is not None and cached.actor() == actor:
-                return cached
-            if cached is None:
-                if isinstance(field, models.ForeignKey) and field.target_field.primary_key:
-                    return redacted_reference(related_model, fk_id, actor=actor, using=root._state.db)
-                return None
-
-        # The relation's own native prefetch for this row alone: REBAC scopes it and
-        # delivers a target the reader may not read as a display row, as on a page.
-        queryset = relation_read_queryset(related_model, related_model._default_manager.all())
-        rows = getattr(type(root), field_name).get_prefetch_querysets([root], [queryset])[0]
-        related = next(iter(rows), None)
+            # A page's level answered: its row, display row or absence, for this actor only.
+            if cached is None or (cached is not _UNCACHED and cached.actor() == actor):
+                related = cached
+        if related is _UNCACHED:
+            # The relation's own native prefetch for this row alone: REBAC scopes it and
+            # delivers a target the reader may not read as a display row, as on a page.
+            queryset = relation_read_queryset(related_model, related_model._default_manager.all())
+            rows = getattr(type(root), field_name).get_prefetch_querysets([root], [queryset])[0]
+            related = next(iter(rows), None)
         if related is not None or isinstance(field, models.OneToOneRel):
             return related
         # The source already disclosed its forward key. Resolve only identity

@@ -1209,17 +1209,27 @@ data through REBAC, never a queryset bypass.
   also remain hidden. A cached absent relation is a complete scoped answer, not
   a reason to reload it unscoped. See messaging's
   [`PartManager._parts_for_message`](../../src/angee/messaging/managers.py).
-  On a to-one level whose model declares display fields, REBAC delivers the
-  unreadable target as a display row instead
-  ([Persistence primitives](#persistence-primitives), "Unreadable references
-  retain identity"). Such a level may filter only on the model's key, the
-  relation's matching key and its display fields, and only through subqueries
-  read as the same actor. REBAC refuses any other filter, grouping or
-  deduplication with `PermissionDenied`, the default manager's filters included:
-  declare the column a display field or drop the filter. A trashable model that
-  declares display fields also declares `is_trashed` (`angee.E066` refuses it at
-  startup otherwise), which shows nothing more, since its default manager
-  delivers only rows outside the trash. Keep
+  On a caller-supplied to-one level (a `Prefetch` given a queryset,
+  `rebac_prefetch_related()`, or the strawberry-django optimizer's rewrite of a
+  relation into one) whose model declares display fields, a `("id",)`
+  declaration included, REBAC delivers the unreadable target as a display row
+  instead ([Persistence primitives](#persistence-primitives), "Unreadable
+  references retain identity"); a bare `Prefetch("fk")` delivers none. Such a
+  level may filter, group or deduplicate only on the model's key, the relation's
+  matching key and its display fields, the default manager's filters included.
+  REBAC refuses with `PermissionDenied` a filter, `GROUP BY` or `distinct()` on
+  any other column or across a relation, a subquery at any depth not read as the
+  level's actor (one carrying its own `sudo()` or `system_context()` is allowed),
+  a sliced queryset combined with `|` or `^`, and hand-written SQL; ordering and
+  a subquery the level only selects or orders by are not refused. Declare the
+  column a display field or drop the filter: a caller's
+  `Prefetch("owner", queryset=User.objects.filter(is_active=True))` raises.
+  A declaring model also declares what its default manager filters
+  (`AngeeManager.filtered_fields()`, a trashable model's `is_trashed`;
+  `angee.E066` refuses it at startup otherwise). On a prefetch level that column
+  shows nothing more, since the level delivers only rows the filter keeps; a
+  joined reference does not apply the default manager, so it shows the column of
+  a target the reader may not read, such as whether that target is trashed. Keep
   `select_related` for unguarded rows or selections already restricted to
   readable targets, or a target whose model declares display fields, which REBAC
   delivers as a display row instead of refusing the read; never elevate a
@@ -1635,10 +1645,12 @@ those models ([shared test graph](../../tests/models.py)).
   reference exposes its type and id. With `REBAC_DISPLAY_FIELDS` on, a to-one target
   the reader may not read is delivered as a display row showing its model's display
   fields, from `display.declare` or `Meta.rebac_display_fields`, whether REBAC joins
-  it (`rebac_select_related`) or reads it on a to-one `Prefetch` level (a forward
-  foreign key or one-to-one, a reverse one-to-one). `actor_scoped_to_one` and
-  `actor_scoped_public_id` read such a level for a listed page and for a single row
-  alike. GraphQL answers a display field through the column's own strawberry-django
+  it (`rebac_select_related`) or reads it on a caller-supplied to-one `Prefetch`
+  level (a forward foreign key or one-to-one, a reverse one-to-one; see
+  [REBAC](#rebac), "Load independently guarded relations"). `actor_scoped_to_one`
+  and `actor_scoped_public_id` read such a level for a listed page with the
+  selected type's queryset, and for a row no page prefetched with the target
+  model's default queryset. GraphQL answers a display field through the column's own strawberry-django
   resolver ([`ReferenceDisplayRead`](../../src/angee/graphql/field_types.py)); never
   anything undeclared, a related row (`angee.E066` refuses a relation declared as a
   display field), a cached name or a deferred field that a later resolver could

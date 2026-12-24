@@ -37,6 +37,7 @@ from angee.base.models.identity import SqidMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.trash import TrashMixin, TrashQuerySet
 from angee.base.origins import PublicOriginUnavailable, configured_public_origin
+from angee.base.querysets import AngeeQuerySet
 from angee.base.testing.implementations import BaseImplementation
 from tests.proposals_models import Round
 from tests.test_zed_extensions import _addon, _apply_emitted_schema_paths, _contrib_addon
@@ -343,12 +344,16 @@ def test_display_fields_name_no_relation() -> None:
     ]
 
 
-def test_display_fields_of_a_trashable_model_name_its_trash_flag() -> None:
-    """E066: a trashable model's display fields name ``is_trashed``, as its multi-table child's do."""
+class _RemovableQuerySet(TrashQuerySet, AngeeQuerySet):
+    """A trashable model's queryset, composed as the framework's trashable models compose theirs."""
+
+
+def test_display_fields_name_what_the_default_manager_filters() -> None:
+    """E066: display fields name what the default manager filters: a trashable ``AngeeManager``'s ``is_trashed``."""
 
     with isolate_apps("django.contrib.contenttypes") as isolated:
         class Removable(TrashMixin):
-            objects = TrashQuerySet.as_manager()
+            objects = AngeeManager.from_queryset(_RemovableQuerySet)()
 
             class Meta:
                 app_label = "contenttypes"
@@ -358,33 +363,44 @@ def test_display_fields_of_a_trashable_model_name_its_trash_flag() -> None:
                 app_label = "contenttypes"
 
         class Declared(TrashMixin):
+            objects = AngeeManager.from_queryset(_RemovableQuerySet)()
+
+            class Meta:
+                app_label = "contenttypes"
+
+        class Unfiltered(TrashMixin):
             objects = TrashQuerySet.as_manager()
 
             class Meta:
                 app_label = "contenttypes"
 
         class Undeclared(TrashMixin):
-            objects = TrashQuerySet.as_manager()
+            objects = AngeeManager.from_queryset(_RemovableQuerySet)()
 
             class Meta:
                 app_label = "contenttypes"
 
-        # The declarations a REBAC model's Meta carries; a model declaring none shows nothing.
+        # The declarations a REBAC model's Meta carries; a model declaring none shows nothing, and a plain
+        # manager filters nothing a prefetch level would inherit.
         Removable._meta.rebac_display_fields = ("id",)
         RemovableChild._meta.rebac_display_fields = ("id",)
         Declared._meta.rebac_display_fields = ("id", "is_trashed")
+        Unfiltered._meta.rebac_display_fields = ("id",)
+        assert RemovableChild._default_manager.filtered_fields() == {"is_trashed"}
+        assert Undeclared._default_manager.filtered_fields() == {"is_trashed"}
         errors = check_display_fields(list(isolated.get_app_configs()))
     assert [(error.id, error.obj, error.msg) for error in errors] == [
         (
             "angee.E066", Removable,
-            "contenttypes.Removable declares display fields without its trash flag 'is_trashed'.",
+            "contenttypes.Removable declares display fields without 'is_trashed', which its default manager filters.",
         ),
         (
             "angee.E066", RemovableChild,
-            "contenttypes.RemovableChild declares display fields without its trash flag 'is_trashed'.",
+            "contenttypes.RemovableChild declares display fields without 'is_trashed', which its default manager "
+            "filters.",
         ),
     ]
-    assert {Declared, Undeclared}.isdisjoint(error.obj for error in errors)
+    assert {Declared, Unfiltered, Undeclared}.isdisjoint(error.obj for error in errors)
 
 
 @pytest.mark.parametrize("aliases", [(), ("other",), ("default", "other")])
