@@ -553,9 +553,10 @@ def check_display_fields(
 ) -> list[checks.CheckMessage]:
     """E066: a model's ``Meta.rebac_display_fields`` name its own columns, never a relation.
 
-    An unreadable reference shows its target's display columns (``display_columns``)
-    and never a related row, so a declared relation would read null on every reference
-    path. A name that is no field of the model is REBAC's own declaration error.
+    A row REBAC joins and delivers as a display row shows its declared display fields
+    and never a related row through them (``ReferenceDisplayRead``), so a declared
+    relation would always read null. A name that is no field of the model is REBAC's
+    own declaration error.
     """
 
     del kwargs

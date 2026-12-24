@@ -93,8 +93,6 @@
     "src/angee/base/querysets.py rebac.schema.cache.schema_operation",
     "src/angee/base/querysets.py rebac.watch.KEY_CHUNK",
     "src/angee/base/querysets.py rebac.watch.by_key",
-    "src/angee/base/refs.py rebac.display.fields",
-    "src/angee/base/refs.py rebac.display.mode",
     "src/angee/base/refs.py rebac.field_backing.canonical_model",
     "src/angee/base/refs.py rebac.field_visibility.mark_denied_fields",
     "src/angee/base/refs.py rebac.resources.model_resource_type",

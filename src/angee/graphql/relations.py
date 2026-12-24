@@ -36,8 +36,7 @@ from angee.base.models.base import record_display_label
 from angee.base.models.refs import RecordRefMixin
 from angee.base.permissions import relation_read_queryset
 from angee.base.prefetch import prefetched, prefetched_objects
-from angee.base.querysets import AngeeQuerySet
-from angee.base.refs import RecordRef, display_references, redacted_reference, render_reference
+from angee.base.refs import RecordRef, redacted_reference, render_reference
 from angee.graphql.field_types import ReferenceDisplayRead
 from angee.graphql.ids import PublicID, optional_public_id, require_public_id, to_public_id
 from angee.graphql.introspection import FieldPathError, fields_for_path, is_to_one_relation
@@ -361,41 +360,38 @@ def actor_scoped_to_one(field_name: str) -> Any:
     """Return a nullable forward/reverse to-one field redacting unreadable targets.
 
     The native prefetch carries the selected target's optimized queryset;
-    REBAC scopes and actor-stamps it. Readable targets hit the cache;
-    unreadable ones become display rows: their identity and display columns,
-    read for the whole prefetch by one query (``with_display_references``).
+    REBAC scopes and actor-stamps it. Readable parents hit the cache;
+    unreadable parents become identity-only display rows (``redacted_reference``),
+    without the display fields their model declares, which only a row REBAC joins
+    shows until django-zed-rebac delivers display rows per prefetch level.
     Unprefetched roots fall back to one actor-scoped lookup per row. The parent
     may be actor-scoped or sudo-loaded; cached targets are reused only for the
     current actor, and ``only`` keeps the parent projection to the FK id. The
     target prefetch retains the selected type's nested optimizer hints.
     """
 
-    return _guarded_to_one_field(field_name, _actor_scoped_to_one_resolver(field_name, display=True), display=True)
+    return _guarded_to_one_field(field_name, _actor_scoped_to_one_resolver(field_name))
 
 
 def actor_scoped_public_id(field_name: str) -> Any:
     """Return a related public id, including an unreadable target's identity.
 
     Uses the native prefetch hint scoped and stamped by the REBAC optimizer,
-    sharing :func:`actor_scoped_to_one`'s readable-parent cache; an unprefetched
-    or unreadable target is an identity-only reference, which reads only its key.
+    sharing :func:`actor_scoped_to_one`'s readable-parent cache and identity-only
+    fallback for unprefetched or unreadable targets.
     """
 
-    resolve = _actor_scoped_to_one_resolver(field_name, display=False)
+    resolve = _actor_scoped_to_one_resolver(field_name)
 
     def resolve_public_id(root: models.Model) -> PublicID | None:
         related = resolve(root)
         return to_public_id(type(related), related.pk) if related is not None else None
 
-    return _guarded_to_one_field(field_name, resolve_public_id, display=False)
+    return _guarded_to_one_field(field_name, resolve_public_id)
 
 
-def _actor_scoped_to_one_resolver(field_name: str, *, display: bool) -> Callable[[models.Model], Any]:
-    """Build the shared cached-target resolver with an actor-scoped fallback.
-
-    ``display``: an unreadable target is answered with its display columns; otherwise,
-    and for a model without any, it is an identity-only reference.
-    """
+def _actor_scoped_to_one_resolver(field_name: str) -> Callable[[models.Model], Any]:
+    """Build the shared cached-target resolver with an actor-scoped fallback."""
 
     def resolve(root: models.Model) -> Any:
         field = root._meta.get_field(field_name)
@@ -430,15 +426,12 @@ def _actor_scoped_to_one_resolver(field_name: str, *, display: bool) -> Callable
         pk = fk_id if field.target_field.primary_key else related_model._base_manager.filter(
             **{lookup: fk_id},
         ).values_list("pk", flat=True).first()
-        if pk is None:
-            return None
-        shown = display_references(related_model, [pk], actor=actor, using=root._state.db) if display and actor else {}
-        return shown.get(pk) or redacted_reference(related_model, pk, actor=actor, using=root._state.db)
+        return redacted_reference(related_model, pk, actor=actor, using=root._state.db) if pk is not None else None
 
     return resolve
 
 
-def _guarded_to_one_field(field_name: str, resolver: Callable[[models.Model], Any], *, display: bool) -> Any:
+def _guarded_to_one_field(field_name: str, resolver: Callable[[models.Model], Any]) -> Any:
     """Bind a relation projection to the native hint scoped by the REBAC optimizer."""
 
     return strawberry_django.field(
@@ -446,19 +439,15 @@ def _guarded_to_one_field(field_name: str, resolver: Callable[[models.Model], An
         metadata={ReferenceDisplayRead: True},
         field_name=field_name,
         only=[field_name],
-        prefetch_related=[_guarded_relation_prefetch(field_name, display=display)],
+        prefetch_related=[_guarded_relation_prefetch(field_name)],
     )
 
 
-def _guarded_relation_prefetch(
-    field_name: str, *, display: bool = False,
-) -> Callable[[strawberry.Info], models.Prefetch]:
+def _guarded_relation_prefetch(field_name: str) -> Callable[[strawberry.Info], models.Prefetch]:
     """Apply selected node annotations and nested hints alongside the join key.
 
     The native optimizer resolves ``permissions_field`` annotation callbacks on
     this related queryset, as it does on roots, before any row is materialized.
-    ``display``: a to-one target the reader may not read is prefetched as its display
-    reference (``with_display_references``), one query for the whole list.
     """
 
     def prefetch(info: strawberry.Info) -> models.Prefetch:
@@ -478,10 +467,7 @@ def _guarded_relation_prefetch(
             store.only.append(relation.field.attname)
         elif isinstance(relation, models.ForeignKey):
             store.only.append(relation.target_field.attname)
-        queryset = optimize(queryset, info, store=store)
-        if display and isinstance(queryset, AngeeQuerySet):
-            queryset = queryset.with_display_references()
-        return models.Prefetch(field_name, queryset=queryset)
+        return models.Prefetch(field_name, queryset=optimize(queryset, info, store=store))
 
     return prefetch
 

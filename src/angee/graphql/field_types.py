@@ -155,11 +155,12 @@ def read_implementation_key(field: StrawberryField) -> None:
 class ReferenceDisplayRead(SchemaExtension):
     """Do not execute detail resolvers against a reference the reader cannot read.
 
-    Native display rows and Angee's display references (``redacted_reference``)
+    Native display rows and Angee's identity-only references (``redacted_reference``)
     share this boundary, including computed fields that have no model column. A
-    reference answers its identity, label and redaction ledger, and its display
-    columns (``display_columns``), the non-relation columns the row holds unredacted,
-    through the column's own strawberry-django resolver; every other field reads null.
+    reference answers its identity, label and redaction ledger, and the non-relation
+    columns it holds unredacted, through the column's own strawberry-django resolver:
+    the declared display fields of a row REBAC joins and delivers as a display row,
+    none of an identity-only reference. Every other field reads null.
     Readable rows continue through their native resolver without changing its value
     or query plan.
     """
@@ -192,8 +193,8 @@ def _shows_display_field(row: models.Model, field: StrawberryField) -> bool:
         column = type(row)._meta.get_field(name)
     except FieldDoesNotExist:
         return False
-    # Both display rows, REBAC's and ``redacted_reference``, redact every column but their
-    # display columns (``display_columns``), so the row's ledger holds the decision.
+    # REBAC's display delivery redacts every column but the model's display fields, and
+    # ``redacted_reference`` every column, so the row's ledger holds the decision.
     return (
         isinstance(column, models.Field) and column.concrete and not column.is_relation
         and name not in redacted_fields(row) and column.attname in row.__dict__

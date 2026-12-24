@@ -1086,11 +1086,7 @@ data through REBAC, never a queryset bypass.
   It is the model's unscoped read manager (`Meta.base_manager_name`), with no
   REBAC scope and no audit row. Use it for membership predicates, existence
   probes and owner-internal lookups, including locks and counters; never use it
-  to return rows to a viewer. Viewer-facing reads retain their actor scope. The
-  one viewer-facing exception is a reference's display columns
-  ([`display_references`](../../src/angee/base/refs.py)): it reads only the key and
-  the columns REBAC names the model's display fields, which every reader of a
-  referencing row may see.
+  to return rows to a viewer. Viewer-facing reads retain their actor scope.
 - **System work reads an actor-bound row's relations through
   `<related>.system_context(reason=...)`.** Since REBAC 0.31 a related manager
   keeps its source instance's actor even inside `system_context`. That actor comes
@@ -1620,26 +1616,28 @@ those models ([shared test graph](../../tests/models.py)).
   scope locks; callers never supply an independent path. Bound folder/page
   parent changes use `reparent`; file placement uses `move_to`. These verbs
   require source share and destination write while keeping the drive/vault fixed.
-- **Unreadable references retain identity and their declared display fields.**
+- **Unreadable references retain identity; declared display fields appear on REBAC-joined rows.**
   Use the shared [`render_reference`](../../src/angee/base/refs.py) and the native
   REBAC display-row ledger. Readable labels retain their normal rendering. A hidden
-  reference exposes its type and id, and its display columns: the non-relation
-  columns REBAC names its model's display fields, from `display.declare` or
-  `Meta.rebac_display_fields`, while `REBAC_DISPLAY_FIELDS` is on
-  ([`display_columns`](../../src/angee/base/refs.py)). Two paths show them: a row
-  REBAC joins and delivers as a display row, and the target `actor_scoped_to_one`
-  answers, whose display columns a list reads in one query
-  ([`deliver_display_references`](../../src/angee/base/prefetch.py)).
-  `actor_scoped_public_id` answers identity alone, and relation filters, ordering
-  and SQL scalar projections compare an unreadable target as NULL or its identity,
-  never its display columns. GraphQL reads them through the column's own
-  strawberry-django resolver ([`ReferenceDisplayRead`](../../src/angee/graphql/field_types.py));
-  never anything undeclared, a related row, a cached name or a deferred field that
-  a later resolver could load. A model declaring `("id",)` stays identity-only; its
-  label stays the rendered reference. `angee.E066` refuses a relation declared as a
-  display field. SQL scalar projections use the same public
-  identity renderer as instance references; paths whose target identity is
-  itself unreadable remain NULL. Relation group keys also carry the public id.
+  reference exposes its type and id. A row REBAC joins (`rebac_select_related`, with
+  `REBAC_DISPLAY_FIELDS` on) and delivers as a display row also shows its model's
+  display fields, from `display.declare` or `Meta.rebac_display_fields`, which GraphQL
+  answers through the column's own strawberry-django resolver
+  ([`ReferenceDisplayRead`](../../src/angee/graphql/field_types.py)); never anything
+  undeclared, a related row (`angee.E066` refuses a relation declared as a display
+  field), a cached name or a deferred field that a later resolver could load.
+  Explicit and prefetched references (`redacted_reference`, `actor_scoped_to_one`,
+  `actor_scoped_public_id`) stay identity-only, and relation filters, ordering and
+  SQL scalar projections compare an unreadable target as NULL or its identity. A
+  model declaring `("id",)` stays identity-only everywhere; a display row's label
+  stays the rendered reference. Known debt: explicit and prefetched references stay
+  identity-only until django-zed-rebac delivers display rows per prefetch level; the
+  owner-level cure is REBAC's `_RelatedFieldReads.get_prefetch_querysets` delivering
+  each level's unreadable targets through `display.deliver`, as its joined reads do,
+  and the blocker is that library change and its release. SQL scalar projections use
+  the same public identity renderer as instance references; paths whose target
+  identity is itself unreadable remain NULL. Relation group keys also carry the
+  public id.
 - **Archive and trash are different facts.** `ArchiveMixin` soft-hides a row
   from default pickers. `TrashMixin` removes it: who, when and an optional reason
   are stamped and restore re-grants nothing. The default

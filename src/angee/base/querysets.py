@@ -28,7 +28,6 @@ from angee.base.models.identity import instance_from_public_id
 from angee.base.models.parent_access import PARENT_READ_REASON, ParentAccessMixin
 from angee.base.models.rules import PersistenceRulesQuerySet
 from angee.base.pagination import KeysetOrder, KeysetPage, keyset_signer
-from angee.base.prefetch import deliver_display_references
 
 if TYPE_CHECKING:
     from angee.base.managers import AngeeManager
@@ -417,26 +416,12 @@ class AngeeQuerySet(
     _parent_permission = "read"
     _parent_reader: Any = None
     _parent_result_actor: Any = None
-    _display_references = False
 
     def _clone(self, **kwargs: Any) -> Self:
         clone = super()._clone(**kwargs)
         clone._parent_permission = self._parent_permission
         clone._parent_reader = self._parent_reader
-        clone._display_references = self._display_references
         return clone
-
-    def with_display_references(self) -> Self:
-        """Prefetched as a to-one relation, leave no target its reader may not read unanswered.
-
-        After the listed rows' prefetches, each such target is answered as its display
-        reference, read with every other one of its model by one query
-        (``deliver_display_references``), so a list of references is never a read each.
-        """
-
-        rows = self._chain()
-        rows._display_references = True
-        return rows
 
     def actor(self) -> Any:
         return super().actor() or self._parent_reader
@@ -492,11 +477,7 @@ class AngeeQuerySet(
         # native operation scope includes parent compilation and field delivery;
         # an ambient evaluator remains owned by its caller's unit of work.
         if not self._reads_through_parent():
-            fresh = self._result_cache is None
-            super()._fetch_all()
-            if fresh and self._prefetch_related_lookups and issubclass(self._iterable_class, ModelIterable):
-                deliver_display_references(cast(list[Any], self._result_cache), self._prefetch_related_lookups)
-            return
+            return super()._fetch_all()
         actor = self.effective_actor(strict=True)[0]
         if self._result_cache is None or self._parent_result_actor != actor:
             rows = self._parent_evaluation()
