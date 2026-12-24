@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from enum import StrEnum
 from functools import cached_property
 from hashlib import sha256
 from json import dumps
@@ -33,12 +34,46 @@ ATTENTION_STATUSES: tuple[ChecklistStatus, ...] = (
 PASSING_STATUSES: tuple[ChecklistStatus, ...] = (ChecklistStatus.PASSED, ChecklistStatus.NOT_APPLICABLE)
 """The statuses a content change turns unresolved, and the ones a blocking item needs."""
 
-CHECKLIST_RULE_VERSION = 1
-"""The status rule's version (``angee.checklists.managers.ChecklistStatuses``), part of every :attr:`Checklist.digest`.
+CHECKLIST_RULE_VERSION = 2
+"""The version of the stored answer's rule, part of every :attr:`Checklist.digest`.
 
-Raise it with any change of what the rule answers for the same results, so
-every stored checklist state is assessed again under the new rule.
+The answer a stored checklist state keeps for a record's results
+(``angee.checklists.managers._state_fields``): the status rule's statuses
+(``angee.checklists.managers.ChecklistStatuses``), ``complete``, and what the
+selection leaves ``unapplied`` (:class:`Unapplied`). Raise it with any change of
+what that answer is for the same results, so every stored checklist state is
+assessed again, at the next provision (``manage.py checklist_states``).
 """
+
+SWITCHED_OFF = "switched_off"
+"""The first code of the mark of an item its record's selection switches off."""
+SWITCHED_ON = "switched_on"
+"""The first code of the mark of an item switched on again before its check could run at the token."""
+MARK_CODES: Mapping[str, str] = {
+    SWITCHED_OFF: "Switched off: the check did not run.",
+    SWITCHED_ON: "Switched on: checked once the current check run ends.",
+}
+"""The codes only a selection's marks carry, first, with what each means.
+
+``ChecklistMixin.checklist`` declares them for every item of every model; a
+donor that declares one again is a declaration problem (:meth:`Checklist.problems`),
+and a finding carrying one is refused.
+"""
+
+
+
+class Unapplied(StrEnum):
+    """What an item whose latest result does not follow its record's selection needs (``ChecklistState.unapplied``)."""
+
+    OFF = "off"
+    """Switched off, without its mark at the token: the selection marks it, whatever runs are open."""
+    ON = "on"
+    """Switched on, its latest result still its ``switched_off`` mark: the selection restores its result at the
+    token or marks it ``switched_on``, whatever runs are open."""
+    CHECK = "check"
+    """Switched on, its ``switched_on`` mark standing: only its check settles it, in the run started once none is
+    open at the token."""
+
 
 RESERVED_CATEGORY_KEYS = frozenset({"status", "next_blocking"})
 """Category keys the record's own ``checklist_status`` and ``checklist_next_blocking`` filters claim."""
@@ -261,11 +296,14 @@ class Checklist:
                 if not (isinstance(code, str) and _CODE_FORMAT.fullmatch(code)):
                     problems.append(f"code {code!r} of {owner} is not a lowercase identifier")
             declared = codes if coded is None else (*every_item, *codes)
-            for code in dict.fromkeys(code for code in codes if declared.count(code) > 1):
+            for code in dict.fromkeys(code for code in codes if declared.count(code) > 1 and code not in MARK_CODES):
                 problems.append(f"code {code!r} is declared more than once for {owner}")
             for code, meaning in self.code_meanings.get(coded, {}).items():
                 if not (isinstance(meaning, str) and meaning.strip()):
                     problems.append(f"code {code!r} of {owner} has an empty meaning")
+        for code in MARK_CODES:
+            if every_item.count(code) > 1 or any(code in codes for coded, codes in self.codes.items() if coded):
+                problems.append(f"code {code!r} is reserved for the selection's marks, which ChecklistMixin declares")
         for name, version in sorted(self.logic_versions.items(), key=lambda declared: str(declared[0])):
             if not (isinstance(name, str) and _CODE_FORMAT.fullmatch(name)):
                 problems.append(f"logic version name {name!r} is not an app label")

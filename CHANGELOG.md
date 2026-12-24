@@ -10,6 +10,85 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[Which checklist items run is a selection outside the content token](src/angee/checklists/README.md#switch-items-off).**
+  A model declares `ChecklistMixin.checklist_selection_expression()`, the SQL
+  value of what decides it, and `checklist_switched_off(selection)`, the rule that
+  turns it into the items switched off; `checklist_marks(selection)` validates
+  the rule's answer and orders its codes as the checklist declares them.
+  `ChecklistResultManager.select(record, revision=)` records the selection's
+  marks itself, audited as `checklists.select`, on a record still at `revision`
+  and not closed: `switched_off` for an item switched off, and for one switched
+  on again its latest other result at the token restored when settled
+  (`ChecklistResult.restored_from`), or the mark `switched_on` while its check
+  waits. A check switched off or on records that item alone and moves no token.
+  Gates read what is recorded and do not wait for a check switched on;
+  `checklist_completed`, the stored state's `complete` and the new
+  `ChecklistResultManager.completed(record)`, for a gate that should wait, need
+  every item to follow the selection. A selection's inputs are an authorization
+  surface the product gates. A finding for an item
+  switched off raises `SwitchedOffChecklistItem`; `record_batch` marks the items
+  switched off and raises `StaleChecklistSelection` for a batch of other items.
+  `ChecklistState` keeps the marks it was assessed at (`marks`) and the
+  items not applied yet (`unapplied`, `Unapplied`: `off` to mark, `on` to restore
+  or mark `switched_on`, both applied whatever runs are open, and `check` while a
+  `switched_on` mark waits for the run started once none is open at the token,
+  which the open run's end asks for; `ChecklistRefresh.applies_selection`),
+  and a refresh compares the marks, so a change of the rule reaches the records as
+  a change of its value does.
+  **Breaking:** `ChecklistMixin.checklist()` declares the mark codes
+  `switched_off` and `switched_on` for every item of every model, and a donor
+  that declares either is an `E004` problem; a finding carrying one is refused.
+  A selecting model whose checklist does not extend that declaration is `E006`.
+  `ChecklistStatuses` takes `output=` where it took `select=`.
+- **[A checklist's run applies its selection and withdraws questions it no longer asks](src/angee/workflows_checklists/README.md#refresh-a-records-checklist).**
+  The bridge's refresh withdraws the open question of an item switched off, so
+  its run can end, and applies the selection before starting a run, on any
+  offered record whose token the check workflow's user may read: the checklist
+  owner records the marks, which need no write that a product lends only to an
+  admitted run, and no empty run. A step asks nothing for an item switched off
+  since it was resolved, and the refresh withdraws again once its marks record.
+  An answer about an item switched off is refused when given
+  (`checklist_question_stands`) and never applied by its step.
+- **[The checklist sweep drains between full passes](src/angee/workflows_checklists/README.md#sweep-a-models-records).**
+  A sweep makes the full pass, reading every offered record's token and
+  selection, only when its model is due (`ChecklistSweep.due`): set by
+  `refresh_checklists()` and every hour by `workflows_checklists.full_pass`.
+  The minute's scheduled sweep drains what the stored states say is due
+  (`ChecklistStateManager.stored`). A refresh that starts no run takes no place
+  from `ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY`. **Breaking:**
+  A record outside the check workflow's reach is kept with its token
+  (`ChecklistSweep.unreachable`): the drain leaves it until the token moves, the
+  full pass takes it again, and a sweep says once how many it newly left out.
+  `request_sweep` loses `recover_within`, `request_drain` sends a sweep that
+  leaves the model as due as it is, and `records_to_refresh` returns each taken
+  record's answer by key. **Consumers:** a change no request names now waits up
+  to an hour for the full pass, where the scheduled sweep found it within a
+  minute: call `refresh_checklists()` for what a token or selection reads.
+- **[A change coalesced from a batch names its model](src/angee/base/signals.py).**
+  `publish_bulk_update` sets `ModelChange.coalesced_from` on the rows it observes
+  for an `AngeeModel.change_batch_targets` batch: the stored checklist state's
+  publication of its records names `checklists.ChecklistState`. An observer that
+  refreshes a record's checklist when the record changes skips those, so its
+  refreshes no longer chain sweeps.
+  **Upgrade:** `makemigrations` adds `ChecklistState.marks`,
+  `ChecklistState.unapplied`, `ChecklistResult.restored_from` and
+  `ChecklistSweep.unreachable`; migrate before the workers restart.
+  `CHECKLIST_RULE_VERSION` is 2, so every stored checklist state is assessed
+  again at the next provision. `restored_from` is a foreign key, so its migration also
+  builds an index on the results table. On a large PostgreSQL host, build it
+  concurrently and keep the migration state as declared: wrap the generated
+  `AddField` in `SeparateDatabaseAndState`, with that `AddField` as its
+  `state_operations` and the same field with `db_index=False` as its
+  `database_operations`; then, in a second migration with `atomic = False`, a
+  `SeparateDatabaseAndState` whose `database_operations` are one
+  `AddIndexConcurrently` of `models.Index(fields=["restored_from"], ...)` and
+  whose `state_operations` are empty. The history then agrees with the model, so
+  `makemigrations --check` stays clean, and writes to results go on while the
+  index builds. A host that cannot hold the lock the foreign key's check takes
+  also adds the field with `db_constraint=False` there, and adds the constraint
+  `NOT VALID` and then validates it with `RunSQL`.
+  A model that later stops declaring a selection keeps its marks: bump its
+  check-logic version with that change (`manage.py checklist_states` warns).
 - **Agents know the current date.** An in-process agent answered relative-date questions
   ("due this month", "overdue") against a guessed year: every request sent only the agent's
   stored instructions. `render_current_date` (`angee.agents.context`) states the English

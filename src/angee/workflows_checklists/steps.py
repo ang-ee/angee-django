@@ -17,7 +17,7 @@ from rebac import system_context
 from angee.base.models.identity import public_id_of
 from angee.base.models.persistence import lock_subject_of
 from angee.checklists.contracts import ChecklistStatus
-from angee.checklists.managers import StaleChecklistRevision
+from angee.checklists.managers import StaleChecklistRevision, SwitchedOffChecklistItem
 from angee.checklists.models import ChecklistMixin
 from angee.workflows.decision_steps import DecisionStep, apply_proposals
 from angee.workflows.maps import MapItem
@@ -129,7 +129,10 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
     ``checklist_question_basis`` and records through the checklist owner. An
     item records and asks only at the content token its run was started for;
     the owner's comparison when recording is what refuses a moved record. An
-    answer is applied as the person who gave it, under their own write access.
+    item its record's selection switched off since the run started ends
+    ``stale`` without running, and the owner refuses its finding when it is
+    switched off while it runs: the refresh marks it. An answer is applied as
+    the person who gave it, under their own write access.
 
     The record's lock is its owner's and may be wider than the record, so the
     step reads before it takes it: the finding, the question's basis and the
@@ -164,7 +167,7 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         record = self._record(ctx)
         if ctx.step_run.decision_id is not None:
             return self._answered(ctx, record)
-        if record.checklist_revision() != ctx.input.revision:
+        if record.checklist_revision() != ctx.input.revision or ctx.input.key in record.checklist_switched_off_items():
             return ctx.done(outcome=ItemOutcome.STALE)
         request = record.checklist_resolve(ctx.input.key, actor=ctx.actor)
         # The resolution wrote through the record's own verbs; evaluate what it left.
@@ -179,6 +182,12 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         if recorded.outcome != ItemOutcome.DONE:
             # The record moved again: the run for its new token decides about an earlier question.
             return recorded
+        switched_off = request is not None and ctx.input.key in record.checklist_switched_off_items()
+        if switched_off:
+            # Switched off since it was resolved: it asks nothing, and an earlier question of the item is withdrawn
+            # below. A switch-off committing after this read is marked once this step commits, as the marks wait
+            # for the record's lock its recording holds, and that refresh withdraws the question then.
+            request = None
         earlier = held_question(ctx)
         if earlier is not None and request is not None and earlier.decision.asks_the_same(request):
             # The same question is already open: its people keep it, and nothing is asked or mailed again.
@@ -187,7 +196,10 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         if earlier is not None:
             # Asked differently now, or no longer asked: the earlier question is withdrawn once.
             with system_context(reason="workflows_checklists.replace_question"):
-                earlier.decision.withdraw(actor=ctx.actor, reason="The check asks again.")
+                earlier.decision.withdraw(
+                    actor=ctx.actor,
+                    reason="The check was switched off." if switched_off else "The check asks again.",
+                )
         if request is None:
             return recorded
         return ctx.ask(request, state={"basis": basis})
@@ -198,7 +210,9 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         The test reads, so it is made before the record's lock is taken. Under
         the lock the record's content token is compared with the one the test
         read: unchanged, no edit landed between the test and the write; changed,
-        the question is tested again there.
+        the question is tested again there. That its item is still switched on
+        is tested again under the lock whatever the token, before anything is
+        applied: no answer writes for a check switched off.
         """
         decision = ctx.step_run.decision.with_actor(ctx.actor)
         withdrawn = not decision.is_open and decision.verdict == []
@@ -210,8 +224,10 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         if withdrawn or not record.checklist_question_stands(ctx.input.key, **question):
             return ctx.done(outcome=ItemOutcome.STALE)
         record = lock_subject_of(record)
-        if record.checklist_revision() != tested_at and not record.checklist_question_stands(
-            ctx.input.key, **question,
+        if ctx.input.key in record.checklist_switched_off_items() or (
+            record.checklist_revision() != tested_at and not record.checklist_question_stands(
+                ctx.input.key, **question,
+            )
         ):
             return ctx.done(outcome=ItemOutcome.STALE)
         self.apply(ctx, decision)
@@ -231,7 +247,7 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
 
     @staticmethod
     def _record_finding(ctx: Any, record: Any) -> Any:
-        """Record the item's finding at its token; a moved token ends the item ``advanced``."""
+        """Record the item's finding at its token; a moved token ends the item ``advanced``, a switch-off ``stale``."""
         finding = record.checklist_finding(ctx.input.key, actor=ctx.actor)
         if finding.key != ctx.input.key:
             raise ValidationError(f"The finding for {ctx.input.key!r} names item {finding.key!r}.")
@@ -242,6 +258,8 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
             )
         except StaleChecklistRevision:
             return ctx.done(outcome=ItemOutcome.ADVANCED)
+        except SwitchedOffChecklistItem:
+            return ctx.done(outcome=ItemOutcome.STALE)
         ctx.record(result, "Checklist result", operation="created")
         return ctx.done(ItemOutput(result=public_id_of(result)))
 
@@ -300,7 +318,7 @@ class RecordUncheckedItems(Step[UncheckedInput, None, None]):
                 recorded = record.checklist_record(
                     item.key, ChecklistStatus.UNRESOLVED, UNCHECKED_DETAIL, revision=item.revision,
                 )
-            except StaleChecklistRevision:
+            except (StaleChecklistRevision, SwitchedOffChecklistItem):
                 continue
             ctx.record(recorded, "Checklist result", operation="created")
         return ctx.done()

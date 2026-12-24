@@ -88,10 +88,13 @@ class ChecklistRunSubject(_ChecklistHost):
     def checklist_question_stands(self, key: str, *, revision: str, basis: str | None, actor: Any) -> bool:
         """Whether a question asked at ``revision`` on ``basis`` may still be answered.
 
-        With a basis, the basis must be unchanged; without one, the record must
-        still be at the content token the question was asked at.
+        Its item must still be switched on. With a basis, the basis must be
+        unchanged; without one, the record must still be at the content token the
+        question was asked at.
         """
 
+        if key in cast(Any, self).checklist_switched_off_items():
+            return False
         if basis is not None:
             return self.checklist_question_basis(key, actor=actor) == basis
         with actor_context(actor):
@@ -169,9 +172,10 @@ class ChecklistRunSubject(_ChecklistHost):
 
         ``running`` while a check run of the record is open. ``pending`` when none
         is, the record is offered (:meth:`checklist_sweep_records`) and its stored
-        checklist state says a declared item has no result at its token, or it has
-        no results at all and a token (``ChecklistStateManager.incomplete``): a
-        refresh is due, and the scheduled sweep starts it within a minute. A
+        checklist state says a declared item has no result at its token or does
+        not follow its selection yet, or it has no results at all and a token
+        (``ChecklistStateManager.incomplete``): a refresh is due, and the
+        scheduled sweep starts it within a minute. A
         record without a token is never pending, since the sweep never checks
         it. So a reader is told the checks are being run between one run and the
         next, not that they are unsettled. Like the statuses beside
@@ -211,10 +215,13 @@ class ChecklistRunSubject(_ChecklistHost):
         """Ask for this record's checklist to be run at its current content token.
 
         Call it when the record is created and whenever something its content
-        token covers changes. A worker acts on it once the caller's transaction
-        has committed, so it holds none of the caller's locks; this returns at
-        once. Nothing starts while a run for the current token is open or every
-        item already has a current result, so repeating the call is harmless.
+        token or its selection covers changes. A worker acts on it once the
+        caller's transaction has committed, so it holds none of the caller's
+        locks; this returns at once. Nothing starts while a run for the current
+        token is open or every item already has a current result, so repeating
+        the call is harmless. An observer of the record's changes skips those
+        coalesced from its stored checklist state (``ModelChange.coalesced_from``):
+        the state is no input of the token.
         """
 
         record = cast(Any, self)
@@ -224,13 +231,16 @@ class ChecklistRunSubject(_ChecklistHost):
     def refresh_checklists(cls) -> None:
         """Ask for every record of this model whose checklist is out of date to be refreshed.
 
-        Call it when something a content token may cover changed and the caller
-        cannot say for which records: a row another table keeps, that the token
-        reads. Once the caller's transaction has committed, one sweep finds the
-        records whose token moved and refreshes only those. Calls made before
+        Call it when something a content token or a selection may cover
+        changed and the caller cannot say for which records: a row another table
+        keeps, that the token or the selection reads. Once the caller's
+        transaction has committed, one sweep makes the full pass: it reads every
+        offered record's token and selection, and refreshes only the records
+        whose token moved or whose selection is not applied. Calls made before
         that sweep begins share it, so a burst of them costs one sweep and at
         most one more. The writer that knows its record still calls
-        :meth:`refresh_checklist`.
+        :meth:`refresh_checklist`; an observer skips the changes coalesced from
+        the stored checklist state, as for that method.
         """
 
         transaction.on_commit(partial(request_sweep, cast(Any, cls)), robust=True)
@@ -271,20 +281,27 @@ def checklist_run_subjects() -> list[type[models.Model]]:
     return sorted(subjects, key=attrgetter("_meta.label"))
 
 
-def request_sweep(model: type[models.Model], *, recover_within: float | None = None) -> None:
-    """Mark ``model``'s records due a sweep and send its task if this call marked them.
+def request_sweep(model: type[models.Model]) -> None:
+    """Set ``model`` due a full pass, and send its sweep's task if this call set it.
 
-    A mark already set means a task was sent that has not begun its sweep, and
-    that sweep will see what this caller committed. The scheduled recovery
-    passes ``recover_within``: it sends a task even then, in case the first was
-    lost, and that second task lapses after so many seconds. The task that
-    stands behind a mark never lapses.
+    A model already due means a task was sent that has not begun its sweep,
+    and that sweep will see what this caller committed. The task behind the
+    flag never lapses; one that was lost is made up by the next drain
+    (:func:`request_drain`), the scheduled one within a minute.
     """
 
-    marked = apps.get_model("workflows_checklists", "ChecklistSweep").objects.request(model)
-    if marked or recover_within is not None:
-        expires = None if marked else recover_within
-        enqueue_task(SWEEP_TASK, kwargs={"model_label": model._meta.label}, expires=expires, robust=True)
+    if apps.get_model("workflows_checklists", "ChecklistSweep").objects.request(model):
+        enqueue_task(SWEEP_TASK, kwargs={"model_label": model._meta.label}, robust=True)
+
+
+def request_drain(model: type[models.Model], *, expires: float | None = None) -> None:
+    """Send a sweep of ``model`` that leaves it as due as it is: it refreshes what the stored states say is due.
+
+    It makes the full pass only if the model is due when it begins.
+    ``expires``, in seconds, lets a scheduled drain lapse with its tick.
+    """
+
+    enqueue_task(SWEEP_TASK, kwargs={"model_label": model._meta.label}, expires=expires, robust=True)
 
 
 def check_checklist_run_subjects(**kwargs: Any) -> list[checks.CheckMessage]:
