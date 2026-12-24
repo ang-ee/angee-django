@@ -80,6 +80,27 @@ live in code docstrings.
   `NOT VALID` and then validates it with `RunSQL`.
   A model that later stops declaring a selection keeps its marks: bump its
   check-logic version with that change (`manage.py checklist_states` warns).
+- **Agents know the current date.** An in-process agent answered relative-date questions
+  ("due this month", "overdue") against a guessed year: every request sent only the agent's
+  stored instructions. `render_current_date` (`angee.agents.context`) states the English
+  weekday, ISO date, zone name and UTC offset in Django's current time zone, the project's
+  `TIME_ZONE` unless a caller activated one. `PydanticAISessionRunner` resolves the zone on
+  the task thread and sends the date as the named dynamic instruction `current_date` with
+  `on_change='append'`: stored history keeps it in trusted instruction baseline and delta
+  parts, never in a user prompt part, and a new day keeps the cached instruction prefix.
+  `Agent.infer` (the `agent_call` workflow step) sends the agent's instructions and the date
+  as native instruction parts through the new keyword `instructions` of
+  `InferenceModel.infer` and `inference_request_parameters`, the date a dynamic part after
+  the static text. The bounded runner now trims each request in `before_model_request`,
+  before Pydantic AI settles the instruction prefix, instead of in `prepare_model_request`,
+  which runs after it: a trim that drops the date's baseline or latest change opens a window
+  from today's date. Its request budget counts the instructions sent once, and its history
+  budgets measure messages without each request's recorded instructions, which a later run
+  never sends again. Angee stores no person's time zone, so a turn reads in the project's
+  zone. Operator-rendered runtimes (`claude_code`, `opencode`)
+  receive their instructions once at provisioning and have no per-run seam here.
+  `angee.agents.testing.drivers.freeze_current_date` fixes the stated date in tests. No
+  migration.
 - **Agents link every record a generated reader returns.** A `query_*` or
   `read_*` reader of a model identified by a public `ID` publishes a record
   reference per returned row under `PUBLIC_SOURCES_META`, as `search_pages`
