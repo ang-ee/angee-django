@@ -13,8 +13,7 @@ from django.core.exceptions import ValidationError
 from django.db import connections, models, router, transaction
 from django.db.models.base import ModelBase
 from django.views.decorators.debug import sensitive_variables
-from rebac import PermissionDenied, RebacMixin, current_sudo_reason, is_sudo, system_context
-from rebac.managers import RebacQuerySet
+from rebac import PermissionDenied, RebacMixin, RebacQuerySet, current_sudo_reason, is_sudo, system_context
 
 from angee.base.signals import starts_delete
 

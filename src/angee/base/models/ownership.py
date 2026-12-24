@@ -14,9 +14,9 @@ from django.db import models, transaction
 from rebac import (
     PermissionDenied,
     RebacMixin,
+    RebacQuerySet,
     system_context,
 )
-from rebac.managers import RebacQuerySet
 from rebac.resources import model_resource_type
 from rebac.schema import AllowedSubject, ConstBinding, FieldBinding, PermArrow, PermRef
 

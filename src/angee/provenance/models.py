@@ -18,6 +18,7 @@ from django.db import models, router, transaction
 from django.utils import timezone
 from django_compose.models import Composable
 from rebac import (
+    PermissionDenied,
     RebacMixin,
     RelationshipTuple,
     SubjectRef,
@@ -31,7 +32,6 @@ from rebac import (
     system_context,
     to_object_ref,
 )
-from rebac.errors import PermissionDenied
 from rebac.resources import model_resource_type
 from rebac.schema.walker import subject_allowed_by_relation
 

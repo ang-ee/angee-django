@@ -22,9 +22,8 @@ from django.db.models.expressions import BaseExpression, Combinable, CombinedExp
 from django.db.models.fields.reverse_related import ForeignObjectRel
 from django.db.models.functions import Cast, Concat
 from django.db.models.lookups import Exact, In
-from rebac import PermissionDenied, RebacMixin
+from rebac import PermissionDenied, RebacMixin, RebacQuerySet
 from rebac.graphql.strawberry_django import optimize
-from rebac.managers import RebacQuerySet
 from strawberry.extensions import FieldExtension
 from strawberry.permission import BasePermission, PermissionExtension
 from strawberry.types import get_object_definition

@@ -24,6 +24,7 @@ from django_choices_field import IntegerChoicesField
 from rebac import (
     MissingActorError,
     PermissionDenied,
+    RebacManager,
     RebacMixin,
     RelationshipTuple,
     SubjectRef,
@@ -35,7 +36,6 @@ from rebac import (
 )
 from rebac.graphql.strawberry import RebacExtension
 from rebac.graphql.strawberry_django import RebacDjangoOptimizerExtension
-from rebac.managers import RebacManager
 from strawberry.django.views import GraphQLView
 from strawberry.extensions import SchemaExtension
 from tests.core_persistence import OwnedRow

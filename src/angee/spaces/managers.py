@@ -7,14 +7,14 @@ from typing import TYPE_CHECKING, Any, Self, TypedDict
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from rebac import (
+    MissingActorError,
     PermissionDenied,
     SubjectRef,
     current_actor,
+    is_sudo,
     permission_expression,
     system_context,
 )
-from rebac.actors import is_sudo
-from rebac.errors import MissingActorError
 from rebac.resources import model_resource_type
 
 from angee.base.fields.state import enum_member_for

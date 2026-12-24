@@ -25,8 +25,7 @@ from django.db.models.expressions import Combinable
 from django.utils import timezone
 from django_choices_field import IntegerChoicesField
 from django_compose.models import Composable
-from rebac import PermissionDenied, current_actor, system_context, to_subject_ref
-from rebac.actors import is_sudo
+from rebac import PermissionDenied, current_actor, is_sudo, system_context, to_subject_ref
 from rebac.mixins import RebacModelBase
 
 from angee.base.fields.state import StateField

@@ -17,15 +17,15 @@ from django.db.models.fields.reverse_related import ManyToOneRel
 from django.db.models.functions import Cast
 from rebac import (
     PermissionDenied,
+    RebacManager,
     RebacMixin,
     RebacTrackedMixin,
+    SchemaError,
+    is_sudo,
     system_context,
 )
-from rebac.actors import is_sudo
-from rebac.errors import SchemaError
 from rebac.field_backing import resolve_field_backing
 from rebac.field_visibility import gated_read_fields, redacted_fields
-from rebac.managers import RebacManager
 from rebac.resources import model_resource_type
 from rebac.schema import ConstBinding, FieldBinding
 from simple_history.exceptions import NotHistoricalModelError

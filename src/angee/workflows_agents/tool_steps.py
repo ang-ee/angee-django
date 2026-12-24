@@ -10,8 +10,7 @@ from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationInfo, field_validator
-from rebac import actor_context
-from rebac.actors import to_subject_ref
+from rebac import actor_context, to_subject_ref
 
 from angee.agents.grants import allowed_tools
 from angee.mcp.graphql import MutationOutcome, mutation_boundary

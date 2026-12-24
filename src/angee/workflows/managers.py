@@ -27,10 +27,17 @@ from django.db.models.functions import Cast, Concat, Greatest, Least, Now
 from django_cte import CTE, with_cte
 from pydantic import Field, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
-from rebac import GenericTarget, actor_context, generic_target, system_context, to_subject_ref
-from rebac.actors import is_sudo
-from rebac.errors import MissingActorError, NoActorResolvedError
-from rebac.managers import RebacQuerySet
+from rebac import (
+    GenericTarget,
+    MissingActorError,
+    NoActorResolvedError,
+    RebacQuerySet,
+    actor_context,
+    generic_target,
+    is_sudo,
+    system_context,
+    to_subject_ref,
+)
 from rebac.relation_loading import relation_actor
 
 from angee.base.fields.text import ModelLabelField

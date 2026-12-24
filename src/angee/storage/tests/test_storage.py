@@ -28,6 +28,7 @@ from django.db.utils import OperationalError
 from django.test import Client, RequestFactory
 from django.utils import timezone
 from rebac import (
+    PermissionDenied,
     RelationshipTuple,
     actor_context,
     current_sudo_reason,
@@ -37,7 +38,6 @@ from rebac import (
     to_subject_ref,
     write_relationships,
 )
-from rebac.errors import PermissionDenied
 from rebac.roles import grant
 from tests.mtidemo.models import MtiChild, MtiParent
 

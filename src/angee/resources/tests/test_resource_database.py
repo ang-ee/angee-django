@@ -7,9 +7,8 @@ import yaml
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
-from rebac import backend, system_context
+from rebac import backend, schema_changes, system_context
 from rebac.models import PermissionAuditEvent, SchemaDefinition, SchemaRelation, active_relationship_model
-from rebac.models.schema_write import schema_changes
 
 from angee.resources.models import Resource
 from angee.resources.tests.models import ContentTypeRow

@@ -26,8 +26,7 @@ from django.db import models
 from django.db.models import BooleanField, ExpressionWrapper
 from django.db.models.deletion import ProtectedError
 from django.utils.text import capfirst
-from rebac import schema_operation, system_context
-from rebac.backends import backend
+from rebac import backend, schema_operation, system_context
 from rebac.field_backing import canonical_model
 from rebac.resources import model_for_resource_type
 from rebac.schema import Definition, FieldBinding, Schema

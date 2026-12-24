@@ -25,13 +25,13 @@ from rebac import (
     RebacMixin,
     SubjectRef,
     actor_context,
+    backend,
     current_actor,
+    is_sudo,
     system_context,
     to_object_ref,
     to_subject_ref,
 )
-from rebac.actors import is_sudo
-from rebac.backends import backend
 from rebac.resources import model_resource_type
 
 from angee.base.exceptions import DomainError

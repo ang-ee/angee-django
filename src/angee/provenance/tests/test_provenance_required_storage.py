@@ -2,7 +2,7 @@ from contextlib import nullcontext
 
 import pytest
 from django.apps import apps
-from rebac.errors import MissingActorError
+from rebac import MissingActorError
 
 from angee.provenance.context import ChangesetRequired, changeset, changeset_model_label, current_changeset
 

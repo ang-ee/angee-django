@@ -34,8 +34,7 @@ from django.core.exceptions import ValidationError
 from django.db import connection, transaction
 from django.test import RequestFactory
 from django.test.utils import CaptureQueriesContext, override_settings
-from rebac import actor_context, system_context, to_object_ref, to_subject_ref
-from rebac.backends import backend
+from rebac import actor_context, backend, system_context, to_object_ref, to_subject_ref
 from rebac.roles import grant as grant_role
 
 from angee.base.identity import public_data_id_field

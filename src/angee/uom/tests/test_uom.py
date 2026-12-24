@@ -20,8 +20,7 @@ from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, models, transaction
-from rebac import actor_context, system_context, to_object_ref
-from rebac.evaluator import evaluator_scope
+from rebac import actor_context, evaluator_scope, system_context, to_object_ref
 from rebac.models import active_relationship_model
 from rebac.resources import model_resource_type
 

@@ -10,14 +10,21 @@ from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured
 from django.db import models
-from rebac import CheckResult, PermissionDenied, PermissionDepthExceeded, generic_target, row_alias, schema_operation
-from rebac.backends import backend
-from rebac.conf import app_settings
+from rebac import (
+    CheckResult,
+    PermissionDenied,
+    PermissionDepthExceeded,
+    SubjectRef,
+    app_settings,
+    backend,
+    generic_target,
+    row_alias,
+    schema_operation,
+)
 from rebac.resources import model_resource_type
 from rebac.schema import FieldBinding
 from rebac.schema.introspection import permission_sources
 from rebac.schema.walker import WalkContext, eval_expr, find_permission, find_relation
-from rebac.types import SubjectRef
 
 from angee.base.permissions import candidate_relationships, declared_rebac_definition, effective_rebac_definition
 

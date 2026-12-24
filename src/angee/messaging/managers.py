@@ -63,11 +63,12 @@ from rebac import (
     current_actor,
     evaluator_scope,
     generic_target,
+    is_anonymous_actor,
+    is_sudo,
     system_context,
     to_object_ref,
     to_subject_ref,
 )
-from rebac.actors import is_anonymous_actor, is_sudo
 from rebac.audit import audit_denials, naming_denial
 from rebac.field_visibility import mark_denied_fields
 from rebac.relation_loading import relation_actor
@@ -971,7 +972,7 @@ class ThreadUnscopedManager[T: Thread](_ThreadUnscopedManagerBase[T]):
 
 
 if TYPE_CHECKING:
-    from rebac.managers import RebacQuerySet as _GraphQuerySet
+    from rebac import RebacQuerySet as _GraphQuerySet
 else:
     _GraphQuerySet = models.QuerySet
 

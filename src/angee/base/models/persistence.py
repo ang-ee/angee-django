@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from typing import Any, ClassVar, Self
 
 from django.db import models
-from rebac.managers import RebacQuerySet
+from rebac import RebacQuerySet
 
 from angee.base.models.rules import PersistenceRulesMixin
 from angee.base.querysets import row_lock_paths, row_lock_queryset

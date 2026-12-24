@@ -12,10 +12,10 @@ from django.db import DatabaseError, models, router, transaction
 from django.db.models import F
 from rebac import (
     RebacMixin,
+    RebacQuerySet,
+    is_sudo,
     system_context,
 )
-from rebac.actors import is_sudo
-from rebac.managers import RebacQuerySet
 
 from angee.base.exceptions import DomainError
 from angee.base.models.persistence import PersistenceMixin

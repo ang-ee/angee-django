@@ -61,10 +61,10 @@ from rebac import (
     PermissionDenied,
     SubjectRef,
     check_permission,
+    is_sudo,
     system_context,
     to_subject_ref,
 )
-from rebac.actors import is_sudo
 from rebac.mixins import RebacModelBase
 from simple_history.signals import post_create_historical_record
 from strawberry_django.descriptors import model_property

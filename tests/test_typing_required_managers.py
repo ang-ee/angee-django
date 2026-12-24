@@ -13,7 +13,7 @@ from django.db import models
 from django.test.utils import isolate_apps
 from mypy import api as mypy_api  # noqa: F401 -- initialize the compiled plugin import graph.
 from mypy.nodes import GDEF, Block, ClassDef, SymbolTable, SymbolTableNode, TypeInfo
-from rebac.managers import TrackedManager
+from rebac import TrackedManager
 from rebac.mixins import INJECTED_BASE_MANAGER, RebacModelBase
 
 from angee.base.typing import BaseCompositionContext

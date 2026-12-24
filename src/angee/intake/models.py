@@ -21,13 +21,13 @@ from django_compose.models import Composable
 from rebac import (
     PermissionDenied,
     actor_context,
+    backend,
     check_new,
     current_actor,
     system_context,
     to_object_ref,
     user_subject_type,
 )
-from rebac.backends import backend
 from rebac.relation_loading import relation_actor
 from rebac.resources import model_resource_type
 

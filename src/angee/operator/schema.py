@@ -5,8 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 import strawberry
-from rebac import ObjectRef, SubjectRef, current_actor
-from rebac.backends import backend
+from rebac import ObjectRef, SubjectRef, backend, current_actor
 from rebac.field_visibility import check_field_access
 
 from angee.operator.daemon import OperatorDaemon

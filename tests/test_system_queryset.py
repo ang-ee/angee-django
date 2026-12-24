@@ -11,8 +11,7 @@ from django.db import connection, models, transaction
 from django.db.models import OuterRef
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
-from rebac import MissingActorError, SubjectRef, actor_context, system_context
-from rebac.managers import TrackedQuerySet
+from rebac import MissingActorError, SubjectRef, TrackedQuerySet, actor_context, system_context
 
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.base import AngeeModel

@@ -28,14 +28,14 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rebac import (
     RelationshipTuple,
+    backend,
     current_evaluator,
+    delete_relationships,
     system_context,
     to_object_ref,
     to_subject_ref,
     write_relationships,
 )
-from rebac.backends import backend
-from rebac.relationships import delete_relationships
 from rebac.types import RelationshipFilter
 
 from angee.decisions.contracts import (

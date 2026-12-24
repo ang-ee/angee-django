@@ -14,8 +14,7 @@ from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import IntegrityError, NotSupportedError, connection, models, router, transaction
 from django.db.models import Case, F, Value, When
 from django.db.models.functions import Cast, Concat, Substr
-from rebac import PermissionDenied, is_sudo
-from rebac.managers import RebacQuerySet
+from rebac import PermissionDenied, RebacQuerySet, is_sudo
 
 from angee.base.fields.ordering import FractionalRankField
 from angee.base.indexes import PatternOpsIndex
@@ -142,9 +141,9 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
         """Insert unsaved rows and derive every parent link and path; return them saved.
 
         A row's ``parent`` is a saved row (with its path loaded) or another row of
-        ``rows``, in the same scope. Each row is inserted once, then parent-first
-        UPDATE batches set its parent and path, keeping every non-empty path valid
-        after each statement. Each row records one creation version, path included.
+        ``rows``, in the same scope. After inserting each row once, validate every
+        path before issuing parent-first UPDATE batches. Every non-empty path is
+        valid after each statement. Each row records one creation version, path included.
         No row is saved one by one, so ``save()`` hooks do not run; the caller
         sends what lifecycle signals it owes.
         At the default ``max_length=255``, 19 levels of 12-digit segments fit;
@@ -215,6 +214,11 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
                 for column, values in final_ranks.items():
                     for row, rank in zip(rows, values, strict=True):
                         setattr(row, column.attname, rank)
+                # All generated keys are available. Validate even the deepest path before the first UPDATE.
+                for level in levels:
+                    for row in level:
+                        row.parent = parents[id(row)]
+                        row.path = row._hierarchy_path(row.parent)
                 # One filter key plus one key/value CASE pair per initialized column.
                 width = 5 + 2 * len(final_ranks)
                 # REBAC may split an update by key. No row in a batch may
@@ -222,10 +226,6 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
                 size = query_batch_size(self, width=width)
                 batches = (chunk for level in levels for chunk in batched(level, size))
                 for chunk in batches:
-                    for row in chunk:
-                        parent = parents[id(row)]
-                        row.parent = parent
-                        row.path = row._hierarchy_path(parent)
                     # The caller's queryset carries its authority (a sudo) to this write.
                     batch = cast(AngeeQuerySetMixin, self.filter(pk__in=[row.pk for row in chunk]))
                     super(AngeeQuerySetMixin, batch).update(

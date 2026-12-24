@@ -9,13 +9,13 @@ from django.contrib.auth import get_user_model
 from django.utils import timezone
 from rebac import (
     RelationshipTuple,
+    SchemaError,
     SubjectRef,
     system_context,
     to_object_ref,
     to_subject_ref,
     write_relationships,
 )
-from rebac.errors import SchemaError
 
 from angee.graphql.access import ChangeReadGate
 from angee.graphql.data.metadata import readable_model_field_names

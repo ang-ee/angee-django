@@ -6,8 +6,14 @@ import pytest
 from django.apps import apps
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
-from rebac.relationships import delete_relationships
+from rebac import (
+    RelationshipTuple,
+    delete_relationships,
+    system_context,
+    to_object_ref,
+    to_subject_ref,
+    write_relationships,
+)
 from rebac.types import RelationshipFilter
 
 from angee.decisions import schema as decision_schema

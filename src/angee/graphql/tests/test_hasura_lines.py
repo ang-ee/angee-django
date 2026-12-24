@@ -36,6 +36,7 @@ from angee.base.fields import ImplClassField
 from angee.base.models.identity import SqidMixin
 from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.testing.implementations import BaseImplementation as _BaseImpl
+from angee.base.testing.locks import capture_row_locks
 from angee.base.testing.queries import statement_startswith
 from angee.base.testing.tables import model_tables, store_column
 from angee.graphql.data.hasura import AngeeHasuraWriteBackend, HasuraLines, hasura_model_resource
@@ -532,16 +533,7 @@ def test_save_locks_the_parent_row_before_diffing_lines(db, monkeypatch, documen
     so a manager's unrelated eager joins never become lock targets.
     """
 
-    locked_models: list[tuple[type, tuple[str, ...]]] = []
-    original = models.QuerySet.select_for_update
-
-    def spy(
-        self: Any, nowait: bool = False, skip_locked: bool = False, of: tuple[str, ...] = (), no_key: bool = False,
-    ) -> Any:
-        locked_models.append((self.model, of))
-        return original(self, nowait, skip_locked, of, no_key)
-
-    monkeypatch.setattr(models.QuerySet, "select_for_update", spy)
+    document_locks = capture_row_locks(monkeypatch, Document)
 
     owner = create_user("owner")
     with system_context(reason="seed"):
@@ -556,9 +548,8 @@ def test_save_locks_the_parent_row_before_diffing_lines(db, monkeypatch, documen
         user=owner,
     )
     result_data(result)
-    document_locks = [paths for model, paths in locked_models if model is Document]
     assert document_locks
-    assert all(paths == ("self",) for paths in document_locks)
+    assert all(paths == ("self",) for _, _, paths, _ in document_locks)
 
 
 def test_save_decodes_line_relation_under_the_callers_actor(db, product_schema):

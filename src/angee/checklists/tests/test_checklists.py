@@ -34,6 +34,7 @@ from rebac import (
     RelationshipTuple,
     actor_context,
     current_sudo_reason,
+    delete_relationships,
     evaluator_scope,
     generic_target,
     system_context,
@@ -42,7 +43,6 @@ from rebac import (
     write_relationships,
 )
 from rebac.models import SchemaOverride, SchemaPermission
-from rebac.relationships import delete_relationships
 from rebac.types import RelationshipFilter
 from strawberry import auto
 from tests.checklistdemo.models import CraneInspection, Inspection, Notice, Report, Shipment

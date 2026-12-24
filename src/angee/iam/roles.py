@@ -26,6 +26,7 @@ from rebac import (
     current_evaluator,
     evaluator_scope,
     resolve_subjects,
+    resource_id_attr,
     system_context,
     to_subject_ref,
     user_subject_type,
@@ -39,7 +40,7 @@ from rebac.models.relationship import (
     RelationshipRegistry,
     RelationshipRegistryQuerySet,
 )
-from rebac.resources import model_for_resource_type, model_resource_type, resource_id_attr, stores_rows
+from rebac.resources import model_for_resource_type, model_resource_type, stores_rows
 from rebac.roles import ROLE_INCLUDES_RELATION, ROLE_RELATION, ROLE_TYPE_SUFFIX, is_role_type
 from rebac.schema import (
     Definition,

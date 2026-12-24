@@ -8,7 +8,7 @@ from typing import Any, ClassVar, Self, TypeVar
 from django.core import checks
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import models
-from rebac.managers import RebacQuerySet, TrackedQuerySet
+from rebac import RebacQuerySet, TrackedQuerySet
 
 from angee.base.querysets import AngeeQuerySetMixin, ClosedUpdateQuerySet, OwnerDeleteQuerySet
 

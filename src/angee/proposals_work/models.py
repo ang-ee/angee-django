@@ -8,8 +8,7 @@ from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django_compose.models import Composable
-from rebac import system_context, to_object_ref, to_subject_ref
-from rebac.backends import backend
+from rebac import backend, system_context, to_object_ref, to_subject_ref
 
 
 class TaskTrackQueue(Composable, extends="projects.Task"):

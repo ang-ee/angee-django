@@ -47,6 +47,7 @@ from django_compose.models import Composable
 from rebac import (
     GenericTarget,
     PermissionDenied,
+    RebacManager,
     SubjectRef,
     actor_context,
     current_actor,
@@ -57,7 +58,6 @@ from rebac import (
     to_subject_ref,
 )
 from rebac.audit import audit_denials, naming_denial
-from rebac.managers import RebacManager
 
 from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.fields import ModelLabelField

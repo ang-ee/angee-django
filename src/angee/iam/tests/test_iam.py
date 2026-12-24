@@ -16,9 +16,7 @@ from django.contrib.auth.models import AnonymousUser
 from django.test import RequestFactory
 from django.test.utils import override_settings
 from django.utils.module_loading import import_string
-from rebac import RebacMixin, actor_context, system_context, to_subject_ref
-from rebac.managers import RebacManager
-from rebac.permissions_mixin import RebacPermissionsMixin
+from rebac import RebacManager, RebacMixin, RebacPermissionsMixin, actor_context, system_context, to_subject_ref
 
 
 def test_user_source_model_owns_auth_identity() -> None:

@@ -30,19 +30,19 @@ from django.db.models.signals import post_save
 from django.utils import timezone
 from django_compose.models import Composable
 from rebac import (
+    MissingActorError,
     PermissionDenied,
     SubjectRef,
+    backend,
     check_new,
     current_actor,
     generic_target,
+    is_sudo,
     system_context,
     to_object_ref,
     to_subject_ref,
     user_subject_type,
 )
-from rebac.actors import is_sudo
-from rebac.backends import backend
-from rebac.errors import MissingActorError
 from rebac.mixins import RebacModelBase
 from rebac.resources import model_resource_type
 

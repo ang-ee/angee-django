@@ -1,4 +1,4 @@
-"""Contender connections for PostgreSQL lock-wait races.
+"""Django lock requests and contender connections for PostgreSQL lock-wait races.
 
 A race holds a lock in the test's connection, starts the competing operation
 through :func:`submit`, and proves with :func:`wait_for_lock` that PostgreSQL
@@ -15,7 +15,22 @@ from contextvars import copy_context
 from time import monotonic, sleep
 from typing import Any
 
-from django.db import close_old_connections, connection, connections
+from django.db import close_old_connections, connection, connections, models
+
+
+def capture_row_locks(monkeypatch: Any, model: type[models.Model]) -> list[tuple[bool, bool, tuple[str, ...], bool]]:
+    """Record select_for_update requests for one model, even on SQLite."""
+
+    locked = []
+    original = models.QuerySet.select_for_update
+
+    def capture(rows, nowait=False, skip_locked=False, of=(), no_key=False):
+        if rows.model is model:
+            locked.append((nowait, skip_locked, of, no_key))
+        return original(rows, nowait, skip_locked, of, no_key)
+
+    monkeypatch.setattr(models.QuerySet, "select_for_update", capture)
+    return locked
 
 
 def submit[T](pool: ThreadPoolExecutor, call: Callable[[], T]) -> tuple[Future[T], int]:

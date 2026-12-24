@@ -10,15 +10,22 @@ from typing import TYPE_CHECKING, Any, Self, TypeVar, cast
 from asgiref.sync import sync_to_async
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import EmptyResultSet, ValidationError
-from django.db import connection, models
+from django.db import connections, models
 from django.db.models.expressions import BaseExpression
 from django.db.models.functions import Coalesce, RowNumber
 from django.db.models.query import ModelIterable
-from rebac import KEY_CHUNK, PermissionDenied, current_actor, generic_target, schema_operation
+from rebac import (
+    KEY_CHUNK,
+    PermissionDenied,
+    RebacQuerySet,
+    TrackedQuerySet,
+    current_actor,
+    generic_target,
+    schema_operation,
+)
 from rebac import by_key as native_by_key
 from rebac.field_backing import canonical_model
 from rebac.field_visibility import apply_field_visibility
-from rebac.managers import RebacQuerySet, TrackedQuerySet
 from rebac.relation_loading import guard_selected_related_instances, selected_related_paths
 from rebac.resources import model_resource_type
 
@@ -165,6 +172,7 @@ class OwnerDeleteQuerySet(models.QuerySet[_ModelT]):
 def query_batch_size(queryset: models.QuerySet[Any], *, width: int = 1) -> int:
     """Bound native key batches by this query's remaining database parameters."""
 
+    connection = connections[queryset.db]
     limit = connection.features.max_query_params
     if limit is None:
         return KEY_CHUNK
@@ -437,6 +445,22 @@ class AngeeQuerySet(
         rows._parent_permission = action
         return rows
 
+    def _combination_root[Q: RebacQuerySet](self, rows: Q) -> Q:
+        """A parent's proof covers only its operand. Give the root its reader and admitted action."""
+
+        if self._parent_reader is None:
+            return rows
+        return rows.with_actor(self._parent_reader).with_action(self._parent_permission)
+
+    def _combinator_query(
+        self, combinator: str, *other_qs: Any, all: bool = False,
+    ) -> RebacQuerySet[_ModelT]:
+        return super(AngeeQuerySet, self._combination_root(self))._combinator_query(combinator, *other_qs, all=all)
+
+    def _combined_scope(self, combined: models.QuerySet[_ModelT]) -> RebacQuerySet[_ModelT]:
+        # REBAC restores the left policy even when Django returns the right operand or a base-manager query.
+        return self._combination_root(super()._combined_scope(combined))
+
     def scoped(self) -> Self:
         """Use parent admission at the shared eager-scope boundary.
 
@@ -453,8 +477,9 @@ class AngeeQuerySet(
     def _reads_through_parent(self) -> bool:
         """Whether this read is admitted through its parent: a parent permission of a parent-access model.
 
-        REBAC scopes each operand of a combined query on its own model.
-        Django cannot apply a parent filter after the combination.
+        Set operations use REBAC's per-model operand scopes under the root
+        reader and action. Django cannot filter the set result. Boolean
+        operators instead produce a filterable query on the same model.
         An admitted system scope needs no parent filter.
         """
         return (
@@ -526,7 +551,7 @@ class AngeeQuerySet(
         ):
             return rows.with_action(permission).scoped()
         parent.require_access(self.model.parent_permissions[permission], reader)
-        return rows._parent_delivery(reader)
+        return rows._parent_delivery(reader, permission)
 
     def for_parents(
         self,
@@ -553,10 +578,11 @@ class AngeeQuerySet(
         parents = manager.including_trashed().using(self.db).filter(pk__in=record_ids)
         return rows.through_parent(actor=actor, permission=permission, parents=parents)
 
-    def _parent_delivery(self, actor: Any) -> Self:
+    def _parent_delivery(self, actor: Any, permission: str) -> Self:
         # Native internal capture retains write guards without an operator-bypass audit.
         rows = self._system_capture(reason=PARENT_READ_REASON)
         rows._parent_reader = actor
+        rows._parent_permission = permission
         if rows._iterable_class is ModelIterable:
             rows._iterable_class = _ParentReadIterable
         return rows
@@ -587,12 +613,12 @@ class AngeeQuerySet(
         ):
             return rows.with_action(permission).scoped()
         if rows.query.is_empty():
-            return rows._parent_delivery(reader)
+            return rows._parent_delivery(reader, permission)
         candidates = rows._chain()
         low, high = candidates.query.low_mark, candidates.query.high_mark
         candidates.query.clear_limits()
         condition = self.model.parent_filter(candidates, reader, permission, parents=parents)
-        admitted = candidates.filter(condition)._parent_delivery(reader)
+        admitted = candidates.filter(condition)._parent_delivery(reader, permission)
         admitted.query.set_limits(low, high)
         return admitted
 

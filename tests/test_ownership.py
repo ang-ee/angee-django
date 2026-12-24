@@ -6,6 +6,7 @@ from django.core.exceptions import ValidationError
 from django.db.models.signals import post_save
 from rebac import (
     ObjectRef,
+    PermissionDenied,
     RelationshipTuple,
     SubjectRef,
     actor_context,
@@ -13,7 +14,6 @@ from rebac import (
     to_subject_ref,
     write_relationships,
 )
-from rebac.errors import PermissionDenied
 
 from angee.base.permissions import subject_reaches_user
 from tests.conftest import create_user

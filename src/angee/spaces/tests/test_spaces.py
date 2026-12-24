@@ -11,8 +11,7 @@ from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
 from django.test.utils import CaptureQueriesContext
-from rebac import PermissionDenied, actor_context, system_context, to_object_ref, to_subject_ref
-from rebac.backends import backend
+from rebac import PermissionDenied, actor_context, backend, system_context, to_object_ref, to_subject_ref
 from rebac.models import SchemaRelation, active_relationship_model
 
 from angee.base.build import (

@@ -23,9 +23,8 @@ from django.db.models.expressions import Combinable
 from django.db.models.fields.reverse_related import ForeignObjectRel
 from django.db.models.functions import Cast, JSONObject
 from django.db.models.lookups import Exact, In
-from rebac import current_actor
+from rebac import RebacQuerySet, current_actor
 from rebac.graphql.strawberry_django import optimize
-from rebac.managers import RebacQuerySet
 from rebac.resources import model_resource_type
 from strawberry import Info
 from strawberry_django.fields.field import StrawberryDjangoField

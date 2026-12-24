@@ -15,8 +15,7 @@ from typing import Any, ParamSpec, Self, TypeVar, cast
 import strawberry
 from django.core.exceptions import NON_FIELD_ERRORS, ImproperlyConfigured, ObjectDoesNotExist, ValidationError
 from django.db import models, transaction
-from rebac import PermissionDenied, RebacMixin, system_context
-from rebac.managers import RebacQuerySet
+from rebac import PermissionDenied, RebacMixin, RebacQuerySet, system_context
 from strawberry.scalars import JSON
 from strawberry.utils.str_converters import to_camel_case
 from strawberry_django.auth.utils import get_current_user

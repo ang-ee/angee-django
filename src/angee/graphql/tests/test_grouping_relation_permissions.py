@@ -16,16 +16,18 @@ from django.db import connection, models
 from django.db.models.functions import Coalesce, NullIf
 from django.test.utils import CaptureQueriesContext, override_settings
 from rebac import (
+    LocalBackend,
     MissingActorError,
     RelationshipTuple,
     SubjectRef,
     actor_context,
+    backend,
     system_context,
     to_object_ref,
     to_subject_ref,
     write_relationships,
 )
-from rebac.backends import LocalBackend, backend, reset_backend
+from rebac.backends import reset_backend
 from rebac.resources import model_resource_type
 from rebac.schema import parse_zed
 from rebac.testing import count_scopes, install_schema
