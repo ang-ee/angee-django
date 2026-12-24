@@ -4,9 +4,8 @@ import {
   type CheckboxRootProps as BaseCheckboxRootProps,
 } from "@base-ui/react/checkbox";
 import { Glyph } from "../chrome/Glyph";
-import { shownContent } from "../lib/shown-content";
 import { tv, type VariantProps } from "../lib/variants";
-import { Tooltip } from "./tooltip";
+import { useDisabledReason } from "./disabled-reason";
 import { interactiveSurface, widgetControlPresentationProps, type WidgetControlSurfaceProps } from "./widget-control";
 
 /**
@@ -120,10 +119,9 @@ export const Checkbox = React.forwardRef<HTMLElement, CheckboxProps>(
     } = props;
     const invalid = invalidProp || rest["aria-invalid"] === true || rest["aria-invalid"] === "true";
     const styles = checkboxVariants({ size, ...widgetControlPresentationProps(presentation), invalid });
-    const reasonId = React.useId();
     // A box given the prop keeps one element tree while its reason comes and goes.
-    const reasonGiven = "disabledReason" in props;
-    const reason = shownContent(disabledReason);
+    const explained = useDisabledReason("disabledReason" in props, disabledReason, describedBy);
+    const { reason } = explained;
 
     function handleCheckedChange(
       checked: boolean,
@@ -147,7 +145,7 @@ export const Checkbox = React.forwardRef<HTMLElement, CheckboxProps>(
         data-indeterminate={indeterminate ? "" : undefined}
         indeterminate={indeterminate}
         onCheckedChange={handleCheckedChange}
-        aria-describedby={reason === null ? describedBy : [describedBy, reasonId].filter(Boolean).join(" ")}
+        aria-describedby={explained.describedBy}
         {...rest}
         // Base UI ignores a disabled box's activation and marks it `aria-disabled`; a
         // reason keeps it in the tab order, where Base UI would take it out.
@@ -165,13 +163,7 @@ export const Checkbox = React.forwardRef<HTMLElement, CheckboxProps>(
         {children}
       </BaseCheckbox.Root>
     );
-    if (!reasonGiven) return box;
-    return (
-      <>
-        <Tooltip label={reason} disabled={reason === null}>{box}</Tooltip>
-        <span id={reasonId} hidden>{reason}</span>
-      </>
-    );
+    return explained.explain(box);
   },
 );
 

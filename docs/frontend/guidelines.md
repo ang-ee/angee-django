@@ -774,9 +774,11 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   through `SelectionBarAction` `disabledReason`; both compose `Button`
   `disabledReason`, the reason's tooltip and accessible description, which keeps
   the button's element (and focus) as the reason comes and goes and drops the
-  `href` of a link it renders. A checkbox that cannot change follows the same rule
-  through `Checkbox` `disabledReason` (a list's collapsed group). An empty reason is
-  no reason, in pane rows too. Owner stories:
+  `href` of a link it renders. A checkbox, switch or segmented control that cannot
+  change follows the same rule through its `disabledReason` (`Checkbox`: a list's
+  collapsed group; `Switch`/`SwitchRow` and `SegmentedControl`: a setting that is
+  locked), all through the one `useDisabledReason` owner. An empty reason is no
+  reason, in pane rows too. Owner stories:
   [record action bar](../../packages/storybook/src/stories/RecordActionBar.stories.tsx) (story id `views-recordactionbar--default`) and
   [tooltip](../../packages/storybook/src/stories/Tooltip.stories.tsx) (story id `primitives-tooltip--default`).
 - **The pane row's verb is a control beside the row**, not text inside its button

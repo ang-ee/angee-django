@@ -19,7 +19,7 @@ type WidgetSlot = "read" | "edit" | "cell";
  */
 export function lazyWidget<TValue = unknown, TRow = unknown>(
   load: () => Promise<WidgetDefinition<TValue, TRow>>,
-  slots: { edit?: boolean; cell?: boolean; acceptsRowTemplate?: true } = {},
+  slots: { edit?: boolean; cell?: boolean; acceptsRowTemplate?: true; rendersGroup?: true } = {},
 ): WidgetDefinition<TValue, TRow> {
   // Resolve the module once and share it across the slots' lazy factories — the
   // dynamic import is cached, so this just avoids re-wrapping it per slot.
@@ -29,6 +29,7 @@ export function lazyWidget<TValue = unknown, TRow = unknown>(
   const definition: WidgetDefinition<TValue, TRow> = {
     read: lazySlot(loadOnce, "read"),
     ...(slots.acceptsRowTemplate ? { acceptsRowTemplate: true as const } : {}),
+    ...(slots.rendersGroup ? { rendersGroup: true as const } : {}),
   };
   if (slots.edit) definition.edit = lazySlot(loadOnce, "edit");
   if (slots.cell) definition.cell = lazySlot(loadOnce, "cell");

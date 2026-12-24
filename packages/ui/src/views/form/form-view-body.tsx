@@ -18,6 +18,7 @@ import { Collapsible } from "../../ui/collapsible";
 import { useDeveloperFieldTitle } from "../../chrome/DeveloperMode";
 import { textRoleVariants } from "../../ui/text";
 import { cn } from "../../lib/cn";
+import { useResolvedWidget } from "../../widgets";
 import { optionLabel, relationValueId } from "../../widgets/types";
 import { useStatusTone } from "../../widgets/use-status-tone";
 import { FieldDescriptorControl } from "./field-descriptor-control";
@@ -770,6 +771,9 @@ function BoundFieldRow({
   const effectiveReadOnly = Boolean(readOnly);
   const developerTitle = useDeveloperFieldTitle();
   const composite = isCompositeFieldDescriptor(field);
+  // A composite field, or a widget whose control is a group, is named by the label's id; one control by `<label for>`.
+  const rendersGroup = Boolean(useResolvedWidget(fieldWidgetId(field))?.rendersGroup);
+  const labelledBy = composite || rendersGroup;
   const messages = [...fieldErrorMessages(errors, composite ? field.name : undefined), ...(serverMessages ?? [])];
   const displayedMessages = composite
     ? directDottedPathMessages(messages, field.name)
@@ -783,7 +787,7 @@ function BoundFieldRow({
       .filter(Boolean).join(" ") || undefined,
     "aria-invalid": displayedMessages.length > 0 || undefined,
     "aria-required": field.required && !effectiveReadOnly || undefined,
-    ...(composite ? { "aria-labelledby": `${controlId}-label` } : {}),
+    ...(labelledBy ? { "aria-labelledby": `${controlId}-label` } : {}),
     ...(loading ? { loading: true } : {}),
   };
   return (
@@ -792,7 +796,7 @@ function BoundFieldRow({
       className={cn(FIELD_ROOT_CLASS, gridFieldClass(field), rail && "grid grid-cols-[minmax(0,5.5rem)_minmax(0,1fr)] items-start gap-x-2")}
     >
       <div className="flex items-center gap-1"><FieldLabel variant="eyebrow" className={cn(rail && "mb-0 min-h-8 normal-case tracking-normal")}
-        id={composite ? `${controlId}-label` : undefined} htmlFor={composite || effectiveReadOnly || restricted ? undefined : controlId}
+        id={labelledBy ? `${controlId}-label` : undefined} htmlFor={labelledBy || effectiveReadOnly || restricted ? undefined : controlId}
         title={developerTitle(field.name, field.widget)}>
         {field.label ?? field.name}
       </FieldLabel>

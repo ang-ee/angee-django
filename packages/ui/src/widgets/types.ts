@@ -231,6 +231,12 @@ export interface WidgetDefinition<TValue = unknown, TRow = unknown> {
    * action, or not at all, and decides its own editability. On a create it changes nothing.
    */
   writesOwnValue?: true;
+  /**
+   * The edit control is a group of controls (switches, segments, radios) rather than one: a form
+   * names it by the field's label through `aria-labelledby` (`controlProps`), as it does a composite
+   * field, instead of pointing a `<label for>` at it.
+   */
+  rendersGroup?: true;
   edit?: ComponentType<WidgetRenderProps<TValue, TRow>>;
   read: ComponentType<WidgetRenderProps<TValue, TRow>>;
   cell?: ComponentType<WidgetRenderProps<TValue, TRow>>;

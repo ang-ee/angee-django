@@ -10,6 +10,16 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Locked settings say why, and group controls are named by their label.**
+  `Switch`/`SwitchRow` and `SegmentedControl` take `disabledReason` (the tooltip and
+  accessible description, the control staying focusable), through the one
+  `useDisabledReason` owner that `Button` and `Checkbox` now share; a `SwitchRow`'s
+  `description` describes its switch. `SegmentedControl.itemRef` lands on the pressed
+  (or first enabled) item, for a widget's `controlRef`. A widget whose control is a
+  group declares `WidgetDefinition.rendersGroup`, and the form names it by the
+  field's label (`aria-labelledby`) as it does a composite field. `Group` `hint`
+  and `Field` `description` accept a message key, resolved as labels are. The switch
+  widget's words are ui messages (`widget.toggle`, `widget.on`, `widget.off`).
 - **[A checklist says what its items and codes mean](src/angee/checklists/README.md).**
   `ChecklistItem` takes an optional `description`, and `Checklist.extend(codes=...)`
   accepts a mapping of each code to what it means, read by

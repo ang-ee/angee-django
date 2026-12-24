@@ -9,8 +9,8 @@ import { PAGE_ELEMENT_SLOT } from "./types";
 export interface GroupProps {
   /** The section title: rendered content, or an addon message key the form resolves. */
   label?: ReactNode | LabelKey;
-  /** One sentence beside the label saying what the group holds or where it comes from. */
-  hint?: ReactNode;
+  /** One sentence beside the label saying what the group holds or where it comes from; a message key resolves as `label` does. */
+  hint?: ReactNode | LabelKey;
   /** Who reads this group, shown at the heading's right. */
   audience?: ReactNode;
   columns?: number;

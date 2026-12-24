@@ -268,9 +268,9 @@ function actionDescriptor(props: ActionProps): ActionDescriptor {
 
 function groupDescriptor(props: GroupProps): GroupDescriptor {
   return cachedDescriptor(groupDescriptorCache, props, () => ({
-    // A message-key label rides in the descriptor until the form surface resolves it.
+    // A message-key label or hint rides in the descriptor until the form surface resolves it.
     ...(props.label !== undefined ? { label: props.label as ReactNode } : {}),
-    ...(props.hint !== undefined ? { hint: props.hint } : {}),
+    ...(props.hint !== undefined ? { hint: props.hint as ReactNode } : {}),
     ...(props.audience !== undefined ? { audience: props.audience } : {}),
     ...(props.columns !== undefined ? { columns: props.columns } : {}),
     ...(props.collapsible !== undefined ? { collapsible: props.collapsible } : {}),
