@@ -10,16 +10,10 @@ import {
   type AnyRouteMatch,
   type StaticDataRouteOption,
 } from "@tanstack/react-router";
-
-declare module "@tanstack/react-router" {
-  interface StaticDataRouteOption {
-    /** Whether this child route names its parent's record (`isRecordRoute` in `@angee/app`). */
-    recordRoute?: boolean;
-  }
-}
 import { rowPublicId, useModelMetadata, type Row } from "@angee/metadata";
 import { useBreadcrumbCollectionLink } from "../../chrome/Breadcrumb";
-import { useAppRuntime, routeParameterName } from "../../runtime";
+import { useAppRuntime } from "../../runtime";
+import { normalizeRoutePath, trailingRouteParamName } from "../../runtime/route-href";
 
 import { RECORD_TAB_SEARCH_KEY, parseRecordNavigationScope, recordNavigationHref, recordNavigationSearch, recordTargetHref, recordTargetSearch, routeSearchParam } from "./record-navigation-context";
 import type { ListViewNavigationScope } from "./resource-view-surface";
@@ -204,8 +198,8 @@ function leafIsRecordRoute(matches: readonly AnyRouteMatch[]): boolean {
 }
 
 /**
- * The app stamps `staticData.recordRoute` on every child route from `isRecordRoute`; a router
- * built without it (a test or story tree) keeps the trailing-parameter reading.
+ * The app's route tree stamps `staticData.recordRoute` on every route it builds, index routes
+ * included; the trailing-parameter reading is only for test and story routers built without it.
  */
 function isRecordRouteNode(staticData: StaticDataRouteOption | undefined, fullPath: string): boolean {
   return staticData?.recordRoute ?? Boolean(trailingRouteParamName(fullPath));
@@ -216,16 +210,6 @@ function collectionBasePathFromRoute(fullPath: string): string {
   const segments = normalized.split("/");
   segments.pop();
   return segments.join("/") || "/";
-}
-
-function trailingRouteParamName(fullPath: string): string | undefined {
-  const segment = normalizeRoutePath(fullPath).split("/").at(-1);
-  return segment ? routeParameterName(segment) : undefined;
-}
-
-function normalizeRoutePath(path: string): string {
-  if (path === "/") return "/";
-  return path.replace(/\/+$/, "") || "/";
 }
 
 /** Join the active routed collection base path with a record id. */

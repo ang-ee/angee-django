@@ -535,7 +535,9 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   (Knowledge's `knowledge.vault`), so the chatter attaches it while collections,
   mounts, menus and `useRouteRecordId` never take it for the record route. The
   rule is `isRecordRoute` in `packages/app/src/route-paths.ts`; the route tree
-  stamps it as `staticData.recordRoute` for the router-side readers.
+  stamps it on every route it builds, index routes included, as
+  `staticData.recordRoute` for the router-side readers. Route paths parse once,
+  in `packages/ui/src/runtime/route-href.ts`.
 - In-app anchors compose the [in-app link owner](../../packages/ui/src/lib/in-app-link.tsx),
   mounted by `createApp`; plain clicks route automatically, hover, focus and touch
   preload the route under the router's `defaultPreload: "intent"`, and

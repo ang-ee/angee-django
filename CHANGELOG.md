@@ -18,7 +18,7 @@ live in code docstrings.
   `filter` argument takes the resource's own filters with `exact`, `inList`,
   `gt`, `gte`, `lt`, `lte` and `isNull`
   (`{"project": {"exact": "prj_…"}, "status": {"inList": ["OPEN"]}}`), enum
-  operands as the reader returns them, in the same scoped `where` as `search`;
+  operands only as the reader returns them, in the same scoped `where` as `search`;
   the resource query translates it (`DataResourceQuery.where`,
   `DataQueryFilter.comparison`), and curated tools opt in with
   `GraphQLTool.filter_fields`. `angee.mcp.E001` now compiles every generated
@@ -26,11 +26,14 @@ live in code docstrings.
   chatter attaches it as a `knowledge/vault` record. A `search_pages` or
   `search_passages` call that omits `vault` runs in the vault its conversation
   last attached while the person asking and the agent both read it
-  (`GraphQLTool.view_defaults`, `readable_viewed_record`); an explicit `null`
-  still searches every readable vault. In `@angee/app`, `isRecordRoute` is the
-  one record-route rule: a child route declaring another `recordModel` is not
-  its collection's record route, and the route tree stamps the rule as
-  `staticData.recordRoute` for `useRouteRecordId`. No migration or stack
+  (`GraphQLTool.view_defaults` by model label, published with the resource's
+  REBAC type and read with `tool_view_defaults`; `readable_viewed_record`); an
+  explicit `null` still searches every readable vault. In `@angee/app`,
+  `isRecordRoute` is the one record-route rule: a child route declaring another
+  `recordModel` is not its collection's record route, and the route tree stamps
+  it on every route it builds, index routes included, as
+  `staticData.recordRoute` for `useRouteRecordId`; `@angee/ui/runtime/route-href`
+  owns `normalizeRoutePath` and `trailingRouteParamName`. No migration or stack
   re-render; tool readers change shape, so prompts that relied on the old
   summary leaves should read the record instead.
 - **[A checklist says what its items and codes mean](src/angee/checklists/README.md).**

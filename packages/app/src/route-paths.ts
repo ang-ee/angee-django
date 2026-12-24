@@ -1,5 +1,5 @@
 import type { BaseAddonRoute } from "./define-base-addon";
-import { routeParameterName } from "@angee/ui/runtime";
+import { normalizeRoutePath, trailingRouteParamName } from "@angee/ui/runtime/route-href";
 
 /** Resolve declaration ancestry once before href, menu and runtime projections. */
 export function resolveRoutePaths(routes: readonly BaseAddonRoute[]): readonly BaseAddonRoute[] {
@@ -75,17 +75,6 @@ export function routePathUnderParent(
     return childPath.slice(parentPath.length + 1);
   }
   return childPath.slice(1);
-}
-
-export function normalizeRoutePath(path: string): string {
-  if (path === "/") return "/";
-  const withLeadingSlash = path.startsWith("/") ? path : `/${path}`;
-  return withLeadingSlash.replace(/\/+$/, "");
-}
-
-export function trailingRouteParamName(path: string): string | undefined {
-  const segment = normalizeRoutePath(path).split("/").at(-1);
-  return segment ? routeParameterName(segment) : undefined;
 }
 
 export function childRoutesByParentName(

@@ -14,6 +14,7 @@ import {
   type MenuMatch,
 } from "@angee/ui/chrome/menu-tree";
 import { recordMatchValues, type RemovedMenuItem, type RuntimeResourceRoutes } from "@angee/ui/runtime";
+import { trailingRouteParamName } from "@angee/ui/runtime/route-href";
 
 import type { BaseAddonRoute } from "./define-base-addon";
 import { commonBase } from "./layers";
@@ -23,7 +24,6 @@ import {
   fullRoutePath,
   inheritedRouteFact,
   isRecordRoute,
-  trailingRouteParamName,
 } from "./route-paths";
 
 interface SchemaWithMetadata {

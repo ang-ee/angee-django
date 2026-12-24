@@ -1,5 +1,6 @@
 import type { ChromeMenuExtra, ChromeMenuItem } from "@angee/ui/chrome/menu-tree";
 import type { HiddenMenuItem, MenuItem, RemovedMenuItem } from "@angee/ui/runtime";
+import { normalizeRoutePath } from "@angee/ui/runtime/route-href";
 import { isQueryFilter, type QueryFilter } from "@angee/metadata";
 
 import { positionSiblings } from "@angee/ui/lib/position";
@@ -8,7 +9,6 @@ import type { AddonRoute } from "./define-addon";
 import { DEPLOYMENT_LAYER_ID, assertMayAlter, layerAncestry, overridesField, routeOwners, type Layer } from "./layers";
 import { assertBrand } from "./shell-settings.mjs";
 export { assertBrand } from "./shell-settings.mjs";
-import { normalizeRoutePath } from "./route-paths";
 
 /** An included node, optionally rendered flat into the including node. */
 export type MenuInclude = string | { id: string; flatten?: boolean };

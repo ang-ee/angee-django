@@ -79,10 +79,14 @@ describe("native detail record capabilities", () => {
   });
 
   test.each([
-    { path: "/entries/selected", recordId: "selected", view: "record:catalog/entry:selected" },
+    { path: "/entries/selected", recordId: "selected", view: "record:catalog/entry:selected", teamIndex: false },
     // A child showing another model: the chatter attaches that record; the page has no record of its own.
-    { path: "/entries/teams/blue", recordId: "none", view: "record:catalog/team:blue" },
-  ])("$path stamps one record-route rule for the page and the chatter", async ({ path, recordId, view }) => {
+    { path: "/entries/teams/blue", recordId: "none", view: "record:catalog/team:blue", teamIndex: false },
+    // The child's index route carries the child's stamp, never the trailing-parameter reading.
+    { path: "/entries/teams/blue", recordId: "none", view: undefined, teamIndex: true },
+  ])("$path (index route: $teamIndex) stamps one record-route rule for the page and the chatter", async ({
+    path, recordId, view, teamIndex,
+  }) => {
     const host = document.createElement("div");
     document.body.append(host);
     history.replaceState(null, "", path);
@@ -98,7 +102,10 @@ describe("native detail record capabilities", () => {
         id: "catalog",
         routes: [
           ...resourcePageRoutes("entries", "/entries", Page, "catalog.Entry"),
-          { name: "entries.team", path: "/entries/teams/$team", parent: "entries", recordModel: "catalog.Team" },
+          {
+            name: "entries.team", path: "/entries/teams/$team", parent: "entries", recordModel: "catalog.Team",
+            ...(teamIndex ? { indexComponent: () => null } : {}),
+          },
         ],
       }],
       layouts: { console: { chrome: Chrome, requireAuth: false } },
@@ -118,7 +125,7 @@ describe("native detail record capabilities", () => {
     const root = app.mount(host);
     try {
       await waitFor(() => expect(host.textContent).toContain(`record id ${recordId}`));
-      expect(host.textContent).toContain(`view ${view}`);
+      if (view) expect(host.textContent).toContain(`view ${view}`);
     } finally {
       root.unmount();
       host.remove();

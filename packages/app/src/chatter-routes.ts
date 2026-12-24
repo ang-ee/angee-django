@@ -3,6 +3,7 @@ import {
   type DataResourceMetadata,
 } from "@angee/metadata";
 import type { ChatterRoute } from "@angee/ui/runtime";
+import { trailingRouteParamName } from "@angee/ui/runtime/route-href";
 
 import type { BaseAddonRoute } from "./define-base-addon";
 import {
@@ -10,7 +11,6 @@ import {
   fullRoutePath,
   inheritedRouteFact,
   isRecordRoute,
-  trailingRouteParamName,
 } from "./route-paths";
 
 interface ResourceFacts {
