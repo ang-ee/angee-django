@@ -1662,7 +1662,10 @@ those models ([shared test graph](../../tests/models.py)).
   SQL scalar projections compare an unreadable target as NULL or its identity. A
   model declaring `("id",)` stays identity-only everywhere, and a hidden forward key
   whose model declares no display fields is its identity alone (`redacted_reference`);
-  a display row's label stays the rendered reference. SQL scalar projections use
+  a display row's label stays the rendered reference. A model a foreign key reaches
+  through a non-primary-key `to_field` declares at least `("id",)`: its hidden
+  targets are then display rows of the page's one level, where a model declaring
+  none has each row's identity read from its key, one statement per row. SQL scalar projections use
   the same public identity renderer as instance references; paths whose target
   identity is itself unreadable remain NULL. Relation group keys also carry the
   public id.

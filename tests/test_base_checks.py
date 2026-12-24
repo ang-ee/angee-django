@@ -10,6 +10,7 @@ from django.core import checks
 from django.core.checks.registry import registry
 from django.core.exceptions import ImproperlyConfigured
 from django.db import connection, models
+from django.db.models.expressions import Col
 from django.test import override_settings
 from django.test.utils import isolate_apps
 
@@ -402,6 +403,29 @@ def test_display_fields_name_what_the_default_manager_filters() -> None:
         ),
     ]
     assert {Declared, Unfiltered, Undeclared}.isdisjoint(error.obj for error in errors)
+
+
+def test_filtered_fields_name_what_every_default_manager_filters() -> None:
+    """``AngeeManager.filtered_fields()`` names exactly the columns each addon model's default queryset filters.
+
+    E066 reads the manager's answer, so a manager filtering a column its answer leaves out would let a
+    display-field declaration through that REBAC then refuses on every to-one prefetch level. Models a
+    test module defines register as it is imported, so they are left to the tests that define them.
+    """
+
+    answers = {}
+    for model in apps.get_models():
+        manager = model._default_manager
+        if isinstance(manager, AngeeManager) and not model.__module__.startswith("tests."):
+            filtered = {
+                column.target.name
+                for lookup in manager.get_queryset().query.where.leaves()
+                for column in lookup.flatten()
+                if isinstance(column, Col)
+            }
+            answers[model._meta.label] = (filtered, set(manager.filtered_fields()))
+    assert {label: answer for label, answer in answers.items() if answer[0] != answer[1]} == {}
+    assert answers["parties.Party"] == ({"is_trashed"},) * 2
 
 
 class _Stage(models.TextChoices):

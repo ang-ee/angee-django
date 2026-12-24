@@ -28,7 +28,8 @@ class AngeeManager[T: models.Model](_AngeeManagerBase[T]):
 
         A query built on this manager filters them, a caller's to-one prefetch level
         among them, so a model declaring REBAC display fields declares these too
-        (``angee.E066``).
+        (``angee.E066``). A subclass whose ``get_queryset`` filters more names those
+        columns here as well.
         """
 
         return frozenset((TRASH_FLAG_FIELD,)) if isinstance(super().get_queryset(), TrashQuerySet) else frozenset()

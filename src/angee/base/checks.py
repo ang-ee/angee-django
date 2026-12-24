@@ -573,7 +573,9 @@ def check_display_fields(
     REBAC hides a display row's other columns by assigning them ``None``, which a
     field ``StateTransitions`` guards refuses on a loaded row
     (``TransitionNotAllowed``), joined or prefetched; such a model declares the
-    guarded state a display field, or declares none.
+    guarded state a display field, or declares none. Declaring the state does not
+    help one a ``read__<state>`` gate also guards: REBAC hides a gated field on a
+    display row whatever the declaration, so such a model declares none.
     """
 
     del kwargs

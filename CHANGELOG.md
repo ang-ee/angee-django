@@ -57,8 +57,7 @@ live in code docstrings.
   also refuses a declaring model that omits a state field `StateTransitions`
   guards. REBAC hides a display row's other columns by assigning them `None`,
   which the guard refuses on a loaded row (`TransitionNotAllowed`), joined or
-  prefetched. Declare the state or no display fields; no framework model does
-  either today. The guideline
+  prefetched. Declare the state or no display fields; no framework model needs to. The guideline
   rule now reads "Unreadable references retain identity; declared display fields
   appear on every to-one reference". No migration or schema change.
 
