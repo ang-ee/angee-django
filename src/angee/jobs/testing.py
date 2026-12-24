@@ -93,7 +93,6 @@ def run_worker(
         f"ANGEE_JOBS_DRAIN_DELAY = {delay!r}\n"
         f"CELERY_BROKER_TRANSPORT_OPTIONS = dict(CELERY_BROKER_TRANSPORT_OPTIONS, global_keyprefix={prefix!r})\n"
         f"CELERY_WORKER_ENABLE_REMOTE_CONTROL = {remote_control!r}\n"
-        "CELERY_WORKER_PROC_ALIVE_TIMEOUT = 30\n"
         "CELERY_WORKER_LOST_WAIT = 1\n"
     )
     launcher = """

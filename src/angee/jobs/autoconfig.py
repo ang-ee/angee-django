@@ -32,6 +32,7 @@ class _Settings(TypedDict):
     CELERY_TASK_TRACK_STARTED: bool
     CELERY_TIMEZONE: str
     CELERY_WORKER_PREFETCH_MULTIPLIER: int
+    CELERY_WORKER_PROC_ALIVE_TIMEOUT: float
 
 
 class _BrokerSettings(TypedDict, total=False):
@@ -81,6 +82,10 @@ SETTINGS: _Settings = {
     "CELERY_TASK_TRACK_STARTED": True,
     "CELERY_TIMEZONE": "UTC",
     "CELERY_WORKER_PREFETCH_MULTIPLIER": 1,
+    # A prefork child sets up Django and every addon before it reports up. Billiard
+    # spawns children on macOS, where that takes seconds under load, so Celery's 4 s
+    # default killed each replacement child in turn. A forked child (Linux) is up at once.
+    "CELERY_WORKER_PROC_ALIVE_TIMEOUT": 30,
 }
 """Django settings contributed when the framework job seam is installed."""
 

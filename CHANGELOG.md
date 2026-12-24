@@ -10,6 +10,14 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Prefork children get 30 s to start.** The jobs addon sets
+  `CELERY_WORKER_PROC_ALIVE_TIMEOUT = 30` (Celery's default is 4 s). Since billiard
+  4.3, macOS spawns prefork children, and each one sets up Django and every addon
+  before it reports up. Under load that took longer than 4 s, so Celery killed each
+  replacement child in turn and a worker kept losing children until restarted.
+  Linux still forks, so its children report up at once. Restart workers to apply.
+  No migration.
+
 - **[Combined reads keep the parent reader and permission](src/angee/base/querysets.py).**
   A parent check admits only its own selection. Set operations scope each
   operand on its model, and Boolean combinations apply the reader's permission
