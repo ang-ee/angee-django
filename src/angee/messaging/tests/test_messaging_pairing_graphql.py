@@ -111,7 +111,7 @@ def test_channel_pairing_bounds_arbitrary_backend_value_error(
 
     assert result.errors is not None
     assert result.errors[0].message == "An unexpected error occurred."
-    assert result.errors[0].extensions == {"code": "INTERNAL"}
+    assert result.errors[0].extensions == {"code": "INTERNAL", "kind": "internal"}
     assert secret not in str(result.errors[0])
 
 
@@ -588,7 +588,7 @@ def test_pairing_verbs_deny_non_admin_before_elevated_lookup(
 
     assert result.errors is not None
     assert result.errors[0].message == "Platform admin permission required."
-    assert result.errors[0].extensions == {"code": "PERMISSION_DENIED"}
+    assert result.errors[0].extensions == {"code": "PERMISSION_DENIED", "kind": "denial"}
     assert lookups == []
 
 

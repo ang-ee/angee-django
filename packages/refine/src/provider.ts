@@ -53,7 +53,7 @@ export interface AngeeHasuraClientOptions {
   connection?: ServerConnection;
   /**
    * Which server error messages reach the UI. `public` (the default) keeps only
-   * errors whose code the console marks public; `all` keeps every message and its
+   * errors whose `kind` is `refusal` or `denial`; `all` keeps every message and its
    * extensions, for an admin surface whose server writes its errors for the people
    * operating it (the operator daemon).
    */
@@ -218,15 +218,23 @@ function serverGraphQLError(value: unknown): PublicGraphQLError | null {
   return { message: error.message, extensions: recordValue(error.extensions) ?? {} };
 }
 
+/**
+ * The kinds of answer a client shows. The server sends a bug as `internal`, its message hidden;
+ * an error without a kind (graphql-core's own, or any answer built without one) stays hidden too.
+ */
+const PUBLIC_KINDS: ReadonlySet<unknown> = new Set(["refusal", "denial"]);
+
 export function publicGraphQLError(value: unknown): PublicGraphQLError | null {
   const error = recordValue(value);
   const extensions = recordValue(error?.extensions);
   const code = extensions?.code;
-  if (typeof error?.message !== "string" || !isPublicGraphQLErrorCode(code)) return null;
+  const kind = extensions?.kind;
+  if (typeof error?.message !== "string" || typeof code !== "string" || !PUBLIC_KINDS.has(kind)) return null;
   return {
     message: error.message,
     extensions: {
       code,
+      kind,
       ...(code === "VALIDATION"
         ? {
             validationErrors: extensions?.validationErrors,
@@ -237,19 +245,6 @@ export function publicGraphQLError(value: unknown): PublicGraphQLError | null {
           ? { current_revision: extensions.current_revision } : {}),
     },
   };
-}
-
-/** Codes that refuse who may write. */
-export const DENIALS: ReadonlySet<unknown> = new Set([
-  "PERMISSION_DENIED", "FORBIDDEN", "UNAUTHENTICATED", "VIEW_AS_READ_ONLY",
-]);
-/** Codes that refuse the write itself. */
-export const REFUSALS: ReadonlySet<unknown> = new Set([
-  "VALIDATION", "BAD_USER_INPUT", "STALE_REVISION", "UPLOAD_CONFLICT",
-]);
-
-export function isPublicGraphQLErrorCode(code: unknown): boolean {
-  return DENIALS.has(code) || REFUSALS.has(code) || code === "CREATION_KEY_CONFLICT";
 }
 
 /** Read and safely project the native graphql-request and urql error containers. */

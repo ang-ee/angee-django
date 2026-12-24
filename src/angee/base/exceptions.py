@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
+from typing import Literal
 
 from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
 from pydantic import ValidationError as PydanticValidationError
@@ -34,16 +35,20 @@ class DomainError(Exception):
         class QuotaExceeded(DomainError):
             code = "QUOTA_EXCEEDED"
 
-    ``message`` is the sentence clients show; it defaults to the code.
+    ``message`` is the sentence clients show; it defaults to the code. ``kind`` is
+    ``"refusal"``, or ``"denial"`` for a refusal of who may act.
     """
 
     code: str = ""
     message: str = ""
+    kind: Literal["refusal", "denial"] = "refusal"
 
     def __init_subclass__(cls) -> None:
         super().__init_subclass__()
         if not isinstance(cls.code, str) or not cls.code.strip():
             raise TypeError("DomainError subclasses require a non-empty string code.")
+        if cls.kind not in ("refusal", "denial"):
+            raise TypeError('DomainError kind is "refusal" or "denial".')
 
     def __init__(self, message: str = "") -> None:
         self.message = message

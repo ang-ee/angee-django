@@ -546,6 +546,19 @@ def test_nonexistent_dns_host_is_a_permanent_target_error(monkeypatch: pytest.Mo
     assert dialled == []
 
 
+def test_host_name_the_idna_codec_refuses_is_a_permanent_target_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise UnicodeError("encoding with 'idna' codec failed (UnicodeError: label empty or too long)")
+
+    monkeypatch.setattr(socket, "getaddrinfo", fail)
+    dialled = _record_dials(monkeypatch)
+    with pytest.raises(AddressResolutionError):
+        resolved_addresses("a..example.com", 443)
+    with pytest.raises(AddressResolutionError):
+        HttpClient().get("http://a..example.com/")
+    assert dialled == []
+
+
 def test_tls_handshake_failure_is_not_sent(monkeypatch: pytest.MonkeyPatch) -> None:
     def fail(self: Any, request: httpx2.Request) -> Any:
         raise httpx2.ConnectError("TLS handshake diagnostic", request=request)

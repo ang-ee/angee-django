@@ -69,9 +69,9 @@ const FAILURES: readonly { kind: string; shown: string; fetch: typeof globalThis
   { kind: "a network error", shown: "Request failed.", fetch: async () => { throw new TypeError("Failed to fetch"); } },
   { kind: "a GraphQL error", shown: "Request failed.", fetch: answeredWith(new GraphQLError("Track storage is unavailable.")) },
   { kind: "an authorization error", shown: "You may not change this proposal.",
-    fetch: answeredWith(new GraphQLError("You may not change this proposal.", { extensions: { code: "PERMISSION_DENIED" } })) },
+    fetch: answeredWith(new GraphQLError("You may not change this proposal.", { extensions: { code: "PERMISSION_DENIED", kind: "denial" } })) },
   { kind: "a sign-in error", shown: "Sign in to continue.",
-    fetch: answeredWith(new GraphQLError("Sign in to continue.", { extensions: { code: "UNAUTHENTICATED" } })) },
+    fetch: answeredWith(new GraphQLError("Sign in to continue.", { extensions: { code: "UNAUTHENTICATED", kind: "denial" } })) },
 ];
 
 /** A form's declared verb bound with `useRecordActionMutation`: its bar toasts the failure. */

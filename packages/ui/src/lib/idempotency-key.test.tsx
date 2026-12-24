@@ -12,8 +12,8 @@ import {
 
 afterEach(cleanup);
 
-const answered = (status: number, errors: readonly { code: string }[], data?: unknown) => boundedGraphQLTransportError({
-  request: {}, response: { status, ...(data === undefined ? {} : { data }), errors: errors.map(({ code }) => ({ message: `Refused: ${code}.`, extensions: { code } })) },
+const answered = (status: number, errors: readonly { code: string; kind?: string }[], data?: unknown) => boundedGraphQLTransportError({
+  request: {}, response: { status, ...(data === undefined ? {} : { data }), errors: errors.map((extensions) => ({ message: `Refused: ${extensions.code}.`, extensions })) },
 });
 
 /** Keys under one app runtime, as a page has them. */
@@ -63,19 +63,19 @@ describe("useIdempotencyKeys", () => {
     ["a gateway's own page", boundedGraphQLTransportError({ request: {}, response: { status: 504, error: "<html>timeout</html>" } }), "unconfirmed", true],
     ["a 401 page", boundedGraphQLTransportError({ request: {}, response: { status: 401, error: "<html>sign in</html>" } }), "unconfirmed", true],
     ["a request the connection boundary refused before sending", new ServerUnavailableError(), "not-sent", false],
-    ["a masked server error", answered(200, [{ code: "INTERNAL" }]), "unconfirmed", true],
-    ["partial data beside a masked error", answered(200, [{ code: "INTERNAL" }], { post: { ok: true } }), "unconfirmed", true],
-    ["a 500 with an errors body", answered(500, [{ code: "INTERNAL" }]), "unconfirmed", true],
+    ["a masked server error", answered(200, [{ code: "INTERNAL", kind: "internal" }]), "unconfirmed", true],
+    ["partial data beside a masked error", answered(200, [{ code: "INTERNAL", kind: "internal" }], { post: { ok: true } }), "unconfirmed", true],
+    ["a 500 with an errors body", answered(500, [{ code: "INTERNAL", kind: "internal" }]), "unconfirmed", true],
     ["a 429 with an errors body", answered(429, [{ code: "THROTTLED" }]), "unconfirmed", true],
-    ["a validation answer", answered(200, [{ code: "VALIDATION" }]), "refused", false],
-    ["a bad input answer", answered(200, [{ code: "BAD_USER_INPUT" }]), "refused", false],
-    ["a stale revision", answered(200, [{ code: "STALE_REVISION" }]), "refused", false],
+    ["a validation answer", answered(200, [{ code: "VALIDATION", kind: "refusal" }]), "refused", false],
+    ["a bad input answer", answered(200, [{ code: "BAD_USER_INPUT", kind: "refusal" }]), "refused", false],
+    ["a stale revision", answered(200, [{ code: "STALE_REVISION", kind: "refusal" }]), "refused", false],
     ["an in-band envelope refusal", new AuthoredEnvelopeError("Comments are closed.", "BAD_MESSAGE"), "refused", false],
     ["an in-band refusal of who may write", new AuthoredEnvelopeError("Not allowed.", "PERMISSION_DENIED"), "denied", false],
-    ["a permission refusal", answered(200, [{ code: "PERMISSION_DENIED" }]), "denied", false],
-    ["a forbidden answer", answered(403, [{ code: "FORBIDDEN" }]), "denied", false],
-    ["a sign-in answer", answered(200, [{ code: "UNAUTHENTICATED" }]), "denied", false],
-    ["a preview's refusal", answered(200, [{ code: "VIEW_AS_READ_ONLY" }]), "denied", false],
+    ["a permission refusal", answered(200, [{ code: "PERMISSION_DENIED", kind: "denial" }]), "denied", false],
+    ["a forbidden answer", answered(403, [{ code: "FORBIDDEN", kind: "denial" }]), "denied", false],
+    ["a sign-in answer", answered(200, [{ code: "UNAUTHENTICATED", kind: "denial" }]), "denied", false],
+    ["a preview's refusal", answered(200, [{ code: "VIEW_AS_READ_ONLY", kind: "denial" }]), "denied", false],
   ])("%s keeps the draft's key, and says what it told", async (_name, failure, outcome, uncertain) => {
     const keys = keysUnderRuntime();
     const first = await send(keys.current, "chatter:task-1", failure);
@@ -124,14 +124,14 @@ describe("useIdempotencyKeys", () => {
   test("a refusal after a lost attempt keeps saying the attempt may have been written", async () => {
     const keys = keysUnderRuntime();
     const first = await send(keys.current, "compose", new TypeError("Failed to fetch"));
-    expect(await send(keys.current, "compose", answered(200, [{ code: "PERMISSION_DENIED" }]))).toBe(first);
+    expect(await send(keys.current, "compose", answered(200, [{ code: "PERMISSION_DENIED", kind: "denial" }]))).toBe(first);
     expect(keys.state("compose")).toEqual({ outcome: "denied", uncertain: true });
-    expect(await send(keys.current, "compose", answered(200, [{ code: "VALIDATION" }]))).toBe(first);
+    expect(await send(keys.current, "compose", answered(200, [{ code: "VALIDATION", kind: "refusal" }]))).toBe(first);
     expect(keys.state("compose")).toEqual({ outcome: "refused", uncertain: true });
   });
 
   test.each([
-    ["the server's answer", answered(200, [{ code: "CREATION_KEY_CONFLICT" }])],
+    ["the server's answer", answered(200, [{ code: "CREATION_KEY_CONFLICT", kind: "refusal" }])],
     ["an in-band answer", new AuthoredEnvelopeError("An earlier attempt already created it.", "CREATION_KEY_CONFLICT")],
   ])("a spent key (%s) says so until the draft's next send, which starts a new draft with a new key", async (_name, conflict) => {
     const keys = keysUnderRuntime();
@@ -149,7 +149,7 @@ describe("useIdempotencyKeys", () => {
 
   test("a draft given up with nothing possibly written ends; one given up after a lost attempt keeps its key", async () => {
     const keys = keysUnderRuntime();
-    const refused = await send(keys.current, "dialog:a", answered(200, [{ code: "VALIDATION" }]));
+    const refused = await send(keys.current, "dialog:a", answered(200, [{ code: "VALIDATION", kind: "refusal" }]));
     act(() => { keys.current.discard("dialog:a"); });
     expect(await send(keys.current, "dialog:a", { ok: true })).not.toBe(refused);
     const lost = await send(keys.current, "dialog:b", new TypeError("Failed to fetch"));
@@ -169,7 +169,7 @@ describe("useIdempotencyKeys", () => {
       }).catch(() => undefined);
     });
     act(() => { keys.current.discard("box:pending"); });
-    for (let n = 0; n <= 100; n += 1) await send(keys.current, `refused-${n}`, answered(200, [{ code: "VALIDATION" }]));
+    for (let n = 0; n <= 100; n += 1) await send(keys.current, `refused-${n}`, answered(200, [{ code: "VALIDATION", kind: "refusal" }]));
     await act(async () => { answer(new TypeError("Failed to fetch")); await inFlight; });
     expect(await send(keys.current, "box:pending", { ok: true })).toBe(carried);
   });
@@ -199,7 +199,7 @@ describe("useIdempotencyKeys", () => {
 
   test("every error is rethrown as it was; an answer is returned as it was", async () => {
     const keys = keysUnderRuntime();
-    const failure = answered(200, [{ code: "PERMISSION_DENIED" }]);
+    const failure = answered(200, [{ code: "PERMISSION_DENIED", kind: "denial" }]);
     await expect(keys.current.send("x", async () => { throw failure; })).rejects.toBe(failure);
     const result = { ok: true };
     await expect(keys.current.send("x", async () => result)).resolves.toBe(result);
@@ -255,10 +255,10 @@ describe("useIdempotencyKeys", () => {
   test("the store keeps a hundred settled drafts, dropping the oldest, and never drops one that may have been written", async () => {
     const keys = keysUnderRuntime();
     const lost = await send(keys.current, "lost", new TypeError("Failed to fetch"));
-    const firstRefused = await send(keys.current, "refused-0", answered(200, [{ code: "VALIDATION" }]));
-    for (let n = 1; n <= 100; n += 1) await send(keys.current, `refused-${n}`, answered(200, [{ code: "VALIDATION" }]));
+    const firstRefused = await send(keys.current, "refused-0", answered(200, [{ code: "VALIDATION", kind: "refusal" }]));
+    for (let n = 1; n <= 100; n += 1) await send(keys.current, `refused-${n}`, answered(200, [{ code: "VALIDATION", kind: "refusal" }]));
     expect(await send(keys.current, "lost", new TypeError("Failed to fetch"))).toBe(lost);
-    expect(await send(keys.current, "refused-0", answered(200, [{ code: "VALIDATION" }]))).not.toBe(firstRefused);
+    expect(await send(keys.current, "refused-0", answered(200, [{ code: "VALIDATION", kind: "refusal" }]))).not.toBe(firstRefused);
   });
 
   test("a keyed write sent outside any app runtime says what it needs", async () => {

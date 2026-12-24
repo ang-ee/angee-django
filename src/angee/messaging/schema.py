@@ -21,7 +21,6 @@ from django.core.exceptions import BadRequest, ImproperlyConfigured, ValidationE
 from django.db import models, transaction
 from django.db.models.deletion import ProtectedError, RestrictedError
 from django.views.decorators.debug import sensitive_variables
-from graphql import GraphQLError
 from rebac import PermissionDenied, RebacMixin, current_actor
 from rebac.resources import model_resource_type
 from strawberry import auto
@@ -145,17 +144,8 @@ class ChannelType(BridgeTypeMixin, AngeeNode):
 
         try:
             return cast(Any, self).require_live_backend().pairing_state()
-        except ValueError:
+        except (PairingActionError, ValueError):
             return None
-
-
-def _pairing_result(operation: Any, *args: Any, **kwargs: Any) -> Any:
-    """Expose only pairing-owner failures whose text is deliberately public."""
-
-    try:
-        return operation(*args, **kwargs)
-    except PairingActionError as error:
-        raise GraphQLError(str(error), extensions={"code": "BAD_USER_INPUT"}) from error
 
 
 @strawberry.type
@@ -172,7 +162,7 @@ class MessagingPairingQuery:
             queryset=Channel.objects.of_concrete_type(),
             reason="messaging.graphql.channel_pairing",
         )
-        return _pairing_result(channel.pairing)
+        return channel.pairing()
 
 
 @strawberry.type
@@ -186,7 +176,7 @@ class MessagingPairingMutation:
         with action_target(
             Channel, id, queryset=Channel.objects.of_concrete_type(), reason="messaging.graphql.resume_channel_pairing"
         ) as channel:
-            _pairing_result(channel.resume_pairing)
+            channel.resume_pairing()
         return ActionResult(ok=True, message="Channel connection started.")
 
     @strawberry.mutation(permission_classes=ADMIN_PERMISSION_CLASSES)
@@ -197,7 +187,7 @@ class MessagingPairingMutation:
         with action_target(
             Channel, id, queryset=Channel.objects.of_concrete_type(), reason="messaging.graphql.submit_channel_password"
         ) as channel:
-            _pairing_result(channel.submit_pairing_password, password)
+            channel.submit_pairing_password(password)
         return ActionResult(ok=True, message="Password submitted.")
 
     @strawberry.mutation(permission_classes=ADMIN_PERMISSION_CLASSES)
@@ -207,7 +197,7 @@ class MessagingPairingMutation:
         with action_target(
             Channel, id, queryset=Channel.objects.of_concrete_type(), reason="messaging.graphql.skip_channel_password"
         ) as channel:
-            _pairing_result(channel.skip_pairing_password)
+            channel.skip_pairing_password()
         return ActionResult(ok=True, message="Password skipped.")
 
     @strawberry.mutation(permission_classes=ADMIN_PERMISSION_CLASSES)
@@ -217,7 +207,7 @@ class MessagingPairingMutation:
         with action_target(
             Channel, id, queryset=Channel.objects.of_concrete_type(), reason="messaging.graphql.reset_channel_pairing"
         ) as channel:
-            _pairing_result(channel.reset_pairing)
+            channel.reset_pairing()
         return ActionResult(ok=True, message="Pairing reset; link the channel again.")
 
     @strawberry.mutation(permission_classes=ADMIN_PERMISSION_CLASSES)
@@ -227,7 +217,7 @@ class MessagingPairingMutation:
         with action_target(
             Channel, id, queryset=Channel.objects.of_concrete_type(), reason="messaging.graphql.disconnect_channel"
         ) as channel:
-            _pairing_result(channel.disconnect_pairing)
+            channel.disconnect_pairing()
         return ActionResult(ok=True, message="Disconnected channel.")
 
 

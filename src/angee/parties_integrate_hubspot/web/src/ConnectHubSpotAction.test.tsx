@@ -120,7 +120,7 @@ describe("ConnectHubSpotAction", () => {
 
   test("shows HubSpot's refusal in the dialog and refreshes nothing", async () => {
     mocks.custom.mockRejectedValueOnce(Object.assign(new Error(REFUSAL), {
-      graphQLErrors: [{ message: REFUSAL, extensions: { code: "VALIDATION", formErrors: [REFUSAL] } }],
+      graphQLErrors: [{ message: REFUSAL, extensions: { code: "VALIDATION", kind: "refusal", formErrors: [REFUSAL] } }],
     }));
     renderAction();
     await waitFor(() => expect(mocks.getList).toHaveBeenCalledOnce());

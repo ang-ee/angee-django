@@ -810,7 +810,7 @@ class AgentChatPermission(BasePermission):
     """Require chat connection access and the runtime’s transport policy."""
 
     message = PlatformAdminPermission.message
-    error_extensions = {"code": "PERMISSION_DENIED"}
+    error_extensions = {"code": "PERMISSION_DENIED", "kind": "denial"}
 
     def has_permission(self, source: Any, info: strawberry.Info, **kwargs: Any) -> bool:
         agent = Agent.objects.for_chat_connection(session_user(info), kwargs["id"])

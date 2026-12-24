@@ -60,10 +60,8 @@ class ViewAsMiddleware:
                 target_id,
                 request.path,
             )
-            return JsonResponse(
-                {"errors": [{"message": "View-as is not permitted.", "extensions": {"code": "FORBIDDEN"}}]},
-                status=403,
-            )
+            refusal = {"message": "View-as is not permitted.", "extensions": {"code": "FORBIDDEN", "kind": "denial"}}
+            return JsonResponse({"errors": [refusal]}, status=403)
         preview = ViewAs(real_user=real_user, target=target)
         request.view_as = preview
         request.user = target

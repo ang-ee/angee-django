@@ -1707,7 +1707,7 @@ test("updates send the edit baseline revision and retain a stale draft", async (
   f.setRecord({ id: "note-1", title: "Remote edit", body: "Fresh body", revision: 2 });
   await act(async () => f.surface().reload());
   await waitFor(() => expect(f.surface().displayRecord?.revision).toBe(2));
-  f.update.mockRejectedValueOnce({ graphQLErrors: [{ message: "Changed", extensions: { code: "STALE_REVISION" } }] });
+  f.update.mockRejectedValueOnce({ graphQLErrors: [{ message: "Changed", extensions: { code: "STALE_REVISION", kind: "refusal" } }] });
   await act(async () => f.surface().submitForm());
   expect(f.update).toHaveBeenCalledWith(expect.objectContaining({
     variables: { title: "Local edit" }, meta: expect.objectContaining({ gqlVariables: { expected_revision: 1 } }),
@@ -1749,7 +1749,7 @@ test("CREATION_KEY_CONFLICT keeps the draft and renews the next attempt's key", 
   const f = await fixture({ id: null, rootArguments: true, mountedFields: ["title", "body", "deadline"] });
   edit("title", "My record");
   edit("deadline", "2026-09-28");
-  f.update.mockRejectedValueOnce({ graphQLErrors: [{ message: "Conflict", extensions: { code: "CREATION_KEY_CONFLICT" } }] });
+  f.update.mockRejectedValueOnce({ graphQLErrors: [{ message: "Conflict", extensions: { code: "CREATION_KEY_CONFLICT", kind: "refusal" } }] });
   await act(async () => f.surface().submitForm());
   // A spent key is no stale edit: the stale banner and its reload are not offered.
   expect(f.surface().saveConflict).toBe(false);
@@ -1766,7 +1766,7 @@ test("a create whose key an earlier attempt spent is told in the form's own word
     viewFields: [{ name: "title", label: "Title" }, { name: "deadline", label: "Deadline" }] });
   fireEvent.change(await screen.findByRole("textbox", { name: "Title" }), { target: { value: "My record" } });
   fireEvent.change(screen.getByRole("textbox", { name: "Deadline" }), { target: { value: "2026-09-28" } });
-  f.update.mockRejectedValueOnce({ graphQLErrors: [{ message: "CREATION_KEY_CONFLICT", extensions: { code: "CREATION_KEY_CONFLICT" } }] });
+  f.update.mockRejectedValueOnce({ graphQLErrors: [{ message: "CREATION_KEY_CONFLICT", extensions: { code: "CREATION_KEY_CONFLICT", kind: "refusal" } }] });
   fireEvent.click(screen.getByRole("button", { name: "Create" }));
   expect(await screen.findByText("Created earlier")).toBeTruthy();
   expect(screen.getByText("An earlier attempt to save from this form already created a record; find it among the existing ones before saving again.")).toBeTruthy();
@@ -1774,7 +1774,7 @@ test("a create whose key an earlier attempt spent is told in the form's own word
   expect(screen.queryByRole("button", { name: "Reload saved record" })).toBeNull();
   expect((screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe("My record");
 
-  f.update.mockRejectedValueOnce({ graphQLErrors: [{ message: "Changed", extensions: { code: "STALE_REVISION" } }] });
+  f.update.mockRejectedValueOnce({ graphQLErrors: [{ message: "Changed", extensions: { code: "STALE_REVISION", kind: "refusal" } }] });
   fireEvent.click(screen.getByRole("button", { name: "Create" }));
   expect(await screen.findByText("Record changed")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Reload saved record" })).toBeTruthy();
@@ -1811,10 +1811,10 @@ test("a new record is one draft: a refused create keeps its key for the correcte
   edit("title", "Refused");
   edit("deadline", "2026-09-28");
   f.update.mockRejectedValueOnce({ graphQLErrors: [{ message: "Invalid.", extensions: {
-    code: "VALIDATION", validationErrors: { title: ["Taken."] }, formErrors: [] } }] });
+    code: "VALIDATION", kind: "refusal", validationErrors: { title: ["Taken."] }, formErrors: [] } }] });
   await act(async () => f.surface().submitForm());
   f.update.mockRejectedValueOnce({ graphQLErrors: [{ message: "Invalid.", extensions: {
-    code: "VALIDATION", validationErrors: { title: ["Taken."] }, formErrors: [] } }] });
+    code: "VALIDATION", kind: "refusal", validationErrors: { title: ["Taken."] }, formErrors: [] } }] });
   edit("title", "Corrected");
   await act(async () => f.surface().submitForm());
   act(() => f.surface().discardChanges());
@@ -1908,7 +1908,7 @@ test.each([
   const document = gql`mutation CreateNote($data: NoteInput!) { create_note(data: $data) { id } }` as TypedDocumentNode<{ create_note: Row }, { data: Row }>;
   const corrected = field.name === "parent" ? "note-2" : "Corrected";
   const custom = vi.fn().mockRejectedValueOnce({ graphQLErrors: [{
-    message: "Validation failed", extensions: { code: "VALIDATION", validationErrors: { [field.name]: ["Choose a different value."] }, formErrors: [] },
+    message: "Validation failed", extensions: { code: "VALIDATION", kind: "refusal", validationErrors: { [field.name]: ["Choose a different value."] }, formErrors: [] },
   }] }).mockResolvedValue({ data: { create_note: { id: "note-1", [field.name]: corrected } } });
   const notify = vi.fn();
   const onSaved = vi.fn();
@@ -2029,7 +2029,7 @@ test("native validation includes unmounted required fields and respects visibili
 });
 
 test("nested server errors and root failures share the native form store", async () => {
-  const f = await fixture({ submit: async () => { throw { graphQLErrors: [{ message: "Validation failed.", extensions: { code: "VALIDATION", validationErrors: { "lines.0.title": ["Invalid line"], title: ["Invalid title"] }, formErrors: ["Cannot save"] } }] }; } });
+  const f = await fixture({ submit: async () => { throw { graphQLErrors: [{ message: "Validation failed.", extensions: { code: "VALIDATION", kind: "refusal", validationErrors: { "lines.0.title": ["Invalid line"], title: ["Invalid title"] }, formErrors: ["Cannot save"] } }] }; } });
   edit("title", "Rejected");
   await act(async () => f.surface().submitForm());
   expect(f.surface().form.getFieldState("lines.0.title").error?.message).toBe("Invalid line");

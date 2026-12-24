@@ -37,6 +37,7 @@ class ViewAsReadOnly(DomainError):
     """A preview accepts queries only."""
 
     code = "VIEW_AS_READ_ONLY"
+    kind = "denial"
 
 
 class ViewAsReadOnlyExtension(SchemaExtension):

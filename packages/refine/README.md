@@ -25,7 +25,7 @@ metadata; unknown argument names fail before transport. Advertised
 `meta.gqlVariables`, separately from editable `variables`. The provider builds
 the corresponding native CRUD document; an authored `meta.gqlMutation` is kept.
 `ResourceSaveVariables.expected_revision` also forwards the precondition to a
-generated save document. `STALE_REVISION`, `CREATION_KEY_CONFLICT` and
-`VIEW_AS_READ_ONLY` survive bounded transport-error normalization.
+generated save document. Bounded transport-error normalization keeps the
+errors whose `extensions.kind` is `refusal` or `denial`, with their code.
 
 [React documentation](https://docs.angee.ai/react/) · [Package reference](https://docs.angee.ai/react/reference/refine/)

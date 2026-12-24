@@ -192,7 +192,7 @@ def test_grouping_addons_by_a_category_no_longer_offered_is_refused_publicly_in_
     assert [(error.message, error.extensions) for error in result.errors or []] == [(
         "A record holds a category that is no longer offered, "
         "so this list cannot be grouped by it until that is resolved.",
-        {"code": "BAD_USER_INPUT"},
+        {"code": "BAD_USER_INPUT", "kind": "refusal"},
     )]
 
 

@@ -3364,7 +3364,7 @@ def test_channel_delete_preview_refuses_a_writer_without_delete(db: None) -> Non
             user=channel.owner,
         )
         assert result.errors is not None
-        assert result.errors[0].extensions == {"code": "PERMISSION_DENIED"}
+        assert result.errors[0].extensions == {"code": "PERMISSION_DENIED", "kind": "denial"}
         assert result.data is None
         assert Channel._base_manager.filter(pk=channel.pk).exists()
         assert messaging_models.Thread._base_manager.filter(pk=thread.pk).exists()

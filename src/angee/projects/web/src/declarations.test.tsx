@@ -156,7 +156,7 @@ describe("composable standard project and task declarations", () => {
     const run = parsePageActions(propsOf<FormProps>(result.current).children).find(({ id }) => id === "create-from-template")!.run as unknown as (id: string) => Promise<void>;
     fromTemplate.mockReset()
       .mockRejectedValueOnce(boundedGraphQLTransportError({ request: {}, response: { status: 200, errors: [{
-        message: "Already created.", extensions: { code: "CREATION_KEY_CONFLICT" } }] } }))
+        message: "Already created.", extensions: { code: "CREATION_KEY_CONFLICT", kind: "refusal" } }] } }))
       .mockResolvedValueOnce({ ok: true, message: "Project created.", id: "prj_new" });
     await run("prj_conflict");
     await run("prj_conflict");

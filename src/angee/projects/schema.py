@@ -11,7 +11,6 @@ import strawberry_django
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import BadRequest, ObjectDoesNotExist, ValidationError
-from graphql import GraphQLError
 from rebac import current_actor
 from rebac.graphql.strawberry_django import optimize
 from rebac.resources import model_for_resource_type
@@ -223,10 +222,7 @@ def selectable_project_milestones(root: Any, info: strawberry.Info) -> list["Mil
     """
 
     if any(isinstance(part, int) for part in info.path.as_list()):
-        raise GraphQLError(
-            "selectable_milestones is only available on single-project reads such as projects_by_pk.",
-            extensions={"code": "BAD_USER_INPUT"},
-        )
+        raise BadRequest("selectable_milestones is only available on single-project reads such as projects_by_pk.")
     actor = current_actor()
     if actor is None:
         return []

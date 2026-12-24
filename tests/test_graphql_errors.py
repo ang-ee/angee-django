@@ -17,6 +17,11 @@ class QuotaExceeded(DomainError):
     code = "QUOTA_EXCEEDED"
 
 
+class PreviewOnly(DomainError):
+    code = "PREVIEW_ONLY"
+    kind = "denial"
+
+
 class KeySpent(DomainError):
     code = "KEY_SPENT"
 
@@ -36,18 +41,25 @@ def answer(error: BaseException) -> dict:
     return only.formatted
 
 
+REFUSED = "The requested operation was refused."
+
+
 @pytest.mark.parametrize("error,message,extensions", [
-    (MissingActorError(), "Authentication required.", {"code": "UNAUTHENTICATED"}),
-    (PermissionDenied("actor 7 lacks note:edit"), "Permission denied.", {"code": "PERMISSION_DENIED"}),
-    (QuotaExceeded(), "QUOTA_EXCEEDED", {"code": "QUOTA_EXCEEDED"}),
-    (QuotaExceeded("You are over your quota."), "You are over your quota.", {"code": "QUOTA_EXCEEDED"}),
-    (KeySpent("key 7 holds other content"), "KEY_SPENT", {"code": "KEY_SPENT"}),
-    (StaleRevisionError(expected=3, current=4), "STALE_REVISION", {"code": "STALE_REVISION", "current_revision": 4}),
+    (MissingActorError(), "Authentication required.", {"code": "UNAUTHENTICATED", "kind": "denial"}),
+    (PermissionDenied("actor 7 lacks note:edit"), "Permission denied.",
+     {"code": "PERMISSION_DENIED", "kind": "denial"}),
+    (QuotaExceeded(), "QUOTA_EXCEEDED", {"code": "QUOTA_EXCEEDED", "kind": "refusal"}),
+    (QuotaExceeded("You are over your quota."), "You are over your quota.",
+     {"code": "QUOTA_EXCEEDED", "kind": "refusal"}),
+    (KeySpent("key 7 holds other content"), "KEY_SPENT", {"code": "KEY_SPENT", "kind": "refusal"}),
+    (PreviewOnly(), "PREVIEW_ONLY", {"code": "PREVIEW_ONLY", "kind": "denial"}),
+    (StaleRevisionError(expected=3, current=4), "STALE_REVISION",
+     {"code": "STALE_REVISION", "kind": "refusal", "current_revision": 4}),
     (StaleRevisionError(expected=3, current=None), "STALE_REVISION",
-     {"code": "STALE_REVISION", "current_revision": None}),
-    (TransitionNotAllowed("draft -> archived"), "The requested operation was refused.", {"code": "BAD_USER_INPUT"}),
-    (ObjectDoesNotExist("Note 9"), "The requested operation was refused.", {"code": "BAD_USER_INPUT"}),
-    (BadRequest("Pass either id or key."), "Pass either id or key.", {"code": "BAD_USER_INPUT"}),
+     {"code": "STALE_REVISION", "kind": "refusal", "current_revision": None}),
+    (TransitionNotAllowed("draft -> archived"), REFUSED, {"code": "BAD_USER_INPUT", "kind": "refusal"}),
+    (ObjectDoesNotExist("Note 9"), REFUSED, {"code": "BAD_USER_INPUT", "kind": "refusal"}),
+    (BadRequest("Pass either id or key."), "Pass either id or key.", {"code": "BAD_USER_INPUT", "kind": "refusal"}),
 ])
 def test_refusals_carry_their_code(error, message, extensions):
     formatted = answer(error)
@@ -71,7 +83,7 @@ def test_validation_messages_keep_the_schema_field_names():
 
 def test_validation_without_fields_is_a_form_error():
     assert answer(ValidationError("Not ready."))["extensions"] == {
-        "code": "VALIDATION", "validationErrors": {}, "formErrors": ["Not ready."],
+        "code": "VALIDATION", "kind": "refusal", "validationErrors": {}, "formErrors": ["Not ready."],
     }
 
 
@@ -94,7 +106,7 @@ def test_bug_raised_while_handling_a_validation_error_is_still_a_bug():
             {}["missing"]
     except KeyError as error:
         bug = error
-    assert answer(bug)["extensions"] == {"code": "INTERNAL"}
+    assert answer(bug)["extensions"] == {"code": "INTERNAL", "kind": "internal"}
 
 
 def test_pydantic_error_from_our_own_code_is_a_bug():
@@ -105,14 +117,14 @@ def test_pydantic_error_from_our_own_code_is_a_bug():
         Reply(count="many")
     except PydanticValidationError as error:
         bad_reply = error
-    assert answer(bad_reply)["extensions"] == {"code": "INTERNAL"}
+    assert answer(bad_reply)["extensions"] == {"code": "INTERNAL", "kind": "internal"}
 
 
 def test_bug_is_hidden_from_client_and_logged_without_its_value(caplog):
     with caplog.at_level(logging.ERROR, logger="angee.graphql.schema"):
         formatted = answer(RuntimeError("token=s3cret"))
     assert formatted["message"] == "An unexpected error occurred."
-    assert formatted["extensions"] == {"code": "INTERNAL"}
+    assert formatted["extensions"] == {"code": "INTERNAL", "kind": "internal"}
     assert "RuntimeError" in caplog.text
     assert "s3cret" not in caplog.text
 
@@ -124,3 +136,9 @@ def test_query_errors_pass_through_unchanged():
 
     (error,) = AngeeSchema(query=Query).execute_sync("{ missing }").errors
     assert "missing" in error.message
+
+
+@pytest.mark.parametrize("attributes", [{"code": ""}, {"code": "SEAT_DENIED", "kind": "denied"}])
+def test_a_domain_error_without_a_code_or_with_an_unknown_kind_is_refused_at_definition(attributes):
+    with pytest.raises(TypeError):
+        type("Broken", (DomainError,), attributes)

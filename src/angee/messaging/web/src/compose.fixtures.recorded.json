@@ -9,7 +9,7 @@
  "conflict": {
   "error": {
    "extensions": {
-    "code": "CREATION_KEY_CONFLICT"
+    "code": "CREATION_KEY_CONFLICT", "kind": "refusal"
    },
    "message": "CREATION_KEY_CONFLICT",
    "path": [
@@ -6892,7 +6892,7 @@
     "sales": {
      "error": {
       "extensions": {
-       "code": "VALIDATION",
+       "code": "VALIDATION", "kind": "refusal",
        "formErrors": [
         "thread not found"
        ],
@@ -7723,7 +7723,7 @@
     "sales": {
      "error": {
       "extensions": {
-       "code": "VALIDATION",
+       "code": "VALIDATION", "kind": "refusal",
        "formErrors": [
         "thread not found"
        ],
@@ -10794,7 +10794,7 @@
    "answer": {
     "error": {
      "extensions": {
-      "code": "PERMISSION_DENIED"
+      "code": "PERMISSION_DENIED", "kind": "denial"
      },
      "message": "Denied: the current actor lacks 'comment' on messaging/channel:chn_support.",
      "path": [
@@ -10813,7 +10813,7 @@
    "answer": {
     "error": {
      "extensions": {
-      "code": "PERMISSION_DENIED"
+      "code": "PERMISSION_DENIED", "kind": "denial"
      },
      "message": "Denied: the current actor lacks 'comment' on messaging/channel:chn_support.",
      "path": [

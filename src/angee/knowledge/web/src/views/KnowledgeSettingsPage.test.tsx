@@ -75,7 +75,7 @@ test("the clone dialog of one template is one draft: it declares its scope, and 
 
 test("an earlier attempt that already created the vault says so, returned as the conflict the dialog's draft ends on", async () => {
   mocks.mutation.mockRejectedValueOnce(boundedGraphQLTransportError({ request: {}, response: { status: 200, errors: [{
-    message: "Already created.", extensions: { code: "CREATION_KEY_CONFLICT" } }] } }));
+    message: "Already created.", extensions: { code: "CREATION_KEY_CONFLICT", kind: "refusal" } }] } }));
   render(<KnowledgeSettingsPage />, { wrapper: AppRuntime });
   const refusal = await submit("Copy");
   expect(refusal).toEqual({ ok: false, code: "CREATION_KEY_CONFLICT", message: "An earlier attempt already created a vault from this template." });

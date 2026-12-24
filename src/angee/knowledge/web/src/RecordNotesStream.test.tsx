@@ -172,10 +172,10 @@ test("the note box is one draft: a lost send, an edit and a resend carry one key
 test("a keyed insert refused with a validation error keeps its key for the corrected note; an earlier version already saved starts a new draft", async () => {
   sdk.createNote.mockReset()
     .mockRejectedValueOnce(boundedGraphQLTransportError({ request: {}, response: { status: 200, errors: [{
-      message: "Fix the highlighted fields.", extensions: { code: "VALIDATION", validationErrors: { body: ["Too long."] }, formErrors: [] },
+      message: "Fix the highlighted fields.", extensions: { code: "VALIDATION", kind: "refusal", validationErrors: { body: ["Too long."] }, formErrors: [] },
     }] } }))
     .mockRejectedValueOnce(boundedGraphQLTransportError({ request: {}, response: { status: 200, errors: [{
-      message: "Already created.", extensions: { code: "CREATION_KEY_CONFLICT" } }] } }))
+      message: "Already created.", extensions: { code: "CREATION_KEY_CONFLICT", kind: "refusal" } }] } }))
     .mockResolvedValueOnce({ create_record_note: { id: "binding_new", page: "pg_new" } });
   render(<RecordNotesStream target={target} role="notes" vault="vlt_1" />);
   const submit = lastChildSource().createAction!.submit;

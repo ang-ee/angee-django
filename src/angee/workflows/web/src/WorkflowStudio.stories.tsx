@@ -65,13 +65,13 @@ export function StudioStory({ appearance, conflict = false, invalid = false, unr
       }, contributions: [{ addon: "tests.extcontrib", extends: "wfl_example", at: "after_entry", sequence: 20, nodes: ["contributed_review"] }] };
     };
     const invalidDraft = (validationErrors: Record<string, string[]>) =>
-      new GraphQLError("Invalid draft.", { extensions: { code: "VALIDATION", validationErrors, formErrors: [] } });
+      new GraphQLError("Invalid draft.", { extensions: { code: "VALIDATION", kind: "refusal", validationErrors, formErrors: [] } });
     return storySchema({
       save_workflow_draft: (args) => {
         if (saveInvalid) throw invalidDraft({ "nodes.entry.config.threshold": ["Threshold is too small."] });
         if (conflict && !refused) {
           refused = true; revision = 2;
-          throw new GraphQLError("Draft changed since it was loaded.", { extensions: { code: "STALE_REVISION", current_revision: revision } });
+          throw new GraphQLError("Draft changed since it was loaded.", { extensions: { code: "STALE_REVISION", kind: "refusal", current_revision: revision } });
         }
         revision++; draft = args.draft; layout = args.layout;
         return { ok: true, revision, diagnostics: savedDiagnostics ? [

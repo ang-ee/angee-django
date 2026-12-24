@@ -2694,7 +2694,7 @@ test("a preset opening on a contributed view kind needs a resource#views child o
 });
 
 describe("the app's retry rule for a failed read", () => {
-  const refusal = { response: { status: 200, errors: [{ message: "Not allowed.", extensions: { code: "PERMISSION_DENIED" } }] } };
+  const refusal = { response: { status: 200, errors: [{ message: "Not allowed.", extensions: { code: "PERMISSION_DENIED", kind: "denial" } }] } };
 
   test("a refused request is never retried: a retry repeats the answer", () => {
     expect(retryAppQuery(0, refusal)).toBe(false);

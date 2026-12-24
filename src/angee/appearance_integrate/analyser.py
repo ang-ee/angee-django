@@ -8,11 +8,13 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin, urlunsplit
 
 from django.core.cache import cache
+from django.core.exceptions import ValidationError
 from rebac import MissingActorError, current_actor, is_anonymous_actor
 
 from angee.base.cache import increment_window
+from angee.base.exceptions import DomainError
 from angee.integrate.http import HttpClient, OutboundBudget, OutboundBudgetState
-from angee.integrate.net import parse_http_url
+from angee.integrate.net import AddressResolutionError, parse_http_url
 
 _HEX = re.compile(r"#[0-9a-fA-F]{6}\b")
 _FONT = re.compile(r"font-family\s*:\s*([^;}{]{1,160})", re.IGNORECASE)
@@ -78,12 +80,10 @@ class WebsiteFactsParser(HTMLParser):
             self.styles.append(data)
 
 
-class AppearanceAnalysisError(Exception):
-    """An analysis admission refusal with a stable public error code."""
+class AnalysisRateLimited(DomainError):
+    """The actor used up its analyses for this minute."""
 
-    def __init__(self, message: str, *, code: str) -> None:
-        super().__init__(message)
-        self.code = code
+    code = "RATE_LIMITED"
 
 
 def analyse_for_actor(url: str) -> dict[str, object]:
@@ -97,14 +97,9 @@ def analyse_for_actor(url: str) -> dict[str, object]:
     actor = current_actor()
     if actor is None or is_anonymous_actor(actor):
         raise MissingActorError("Authentication required.")
-    try:
-        count = increment_window(cache, f"appearance:analysis-rate:{actor.object}", timeout=60)
-    except Exception as error:
-        raise AppearanceAnalysisError(
-            "Appearance analysis is temporarily unavailable.", code="SERVICE_UNAVAILABLE",
-        ) from error
+    count = increment_window(cache, f"appearance:analysis-rate:{actor.object}", timeout=60)
     if count > 10:
-        raise AppearanceAnalysisError("Appearance analysis rate limit exceeded.", code="RATE_LIMITED")
+        raise AnalysisRateLimited("Appearance analysis rate limit exceeded.")
     return analyse_website(url, cache_partition=str(actor.object))
 
 
@@ -128,27 +123,35 @@ def analyse_website(url: str, *, cache_partition: str) -> dict[str, object]:
         max_redirects=3,
     )
     if result is None:
-        raise ValueError("The website could not be downloaded within the analysis budget.")
+        raise ValidationError({"url": "The website could not be downloaded within the analysis budget."})
     if "html" not in result.content_type.lower() and not result.content.lstrip().startswith(b"<"):
-        raise ValueError("The URL did not return HTML.")
+        raise ValidationError({"url": "The URL did not return HTML."})
     parser = WebsiteFactsParser()
     parser.feed(result.content.decode("utf-8", errors="replace"))
     css_parts = ["\n".join(parser.styles)]
     warnings: list[str] = []
     seen_stylesheets: set[str] = set()
     for href in parser.stylesheets:
-        stylesheet_url = urljoin(result.final_url, href)
+        try:
+            stylesheet_url = urljoin(result.final_url, href)
+        except ValueError:
+            warnings.append(f"A linked stylesheet has a malformed address: {href[:200]}")
+            continue
         if stylesheet_url in seen_stylesheets:
             continue
         seen_stylesheets.add(stylesheet_url)
-        sheet = client.download_bounded(
-            stylesheet_url,
-            headers={"Accept": "text/css", "User-Agent": "Angee Appearance Analyser/1"},
-            budget=_OPERATION_BUDGET,
-            budget_state=budget_state,
-            max_bytes=_STYLESHEET_BYTES,
-            max_redirects=3,
-        )
+        try:
+            sheet = client.download_bounded(
+                stylesheet_url,
+                headers={"Accept": "text/css", "User-Agent": "Angee Appearance Analyser/1"},
+                budget=_OPERATION_BUDGET,
+                budget_state=budget_state,
+                max_bytes=_STYLESHEET_BYTES,
+                max_redirects=3,
+            )
+        except AddressResolutionError:
+            warnings.append("A linked stylesheet's host could not be resolved.")
+            continue
         if sheet is None:
             warnings.append(
                 f"A linked stylesheet could not be analysed within the operation budget: {stylesheet_url[:200]}"
@@ -191,10 +194,10 @@ def analyse_website(url: str, *, cache_partition: str) -> dict[str, object]:
 
 def _normalize_url(url: str) -> str:
     if not isinstance(url, str) or not url.strip() or len(url) > 2048:
-        raise ValueError("Website URL must contain between 1 and 2048 characters.")
+        raise ValidationError({"url": "Website URL must contain between 1 and 2048 characters."})
     parsed = parse_http_url(url.strip())
     if parsed.username or parsed.password:
-        raise ValueError("Website URL must not include credentials.")
+        raise ValidationError({"url": "Website URL must not include credentials."})
     return urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path or "/", parsed.query, ""))
 
 

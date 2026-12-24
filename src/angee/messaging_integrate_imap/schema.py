@@ -11,9 +11,8 @@ from typing import Annotated, Any, cast
 import strawberry
 import strawberry.experimental.pydantic
 from django.apps import apps
-from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.core.exceptions import BadRequest, ImproperlyConfigured, ValidationError
 from django.views.decorators.debug import sensitive_variables
-from graphql import GraphQLError
 
 from angee.base.exceptions import exception_text
 from angee.graphql.actions import (
@@ -36,7 +35,6 @@ from angee.messaging_integrate_imap.backend import (
     ImapSamplePreviewRequest,
 )
 from angee.messaging_integrate_imap.connect import (
-    ImapConnectError,
     connect_imap_account,
     connect_imap_channel,
     imap_account_vendors,
@@ -48,14 +46,12 @@ Credential = apps.get_model("integrate", "Credential")
 
 @contextmanager
 def _imap_errors() -> Generator[None]:
-    """Expose only addon-owned safe IMAP failures with one GraphQL error code."""
+    """Expose an IMAP failure's public text as a refusal the operator can act on."""
 
     try:
         yield
     except ImapError as error:
-        raise GraphQLError(error.public_message, extensions={"code": "BAD_USER_INPUT"}) from error
-    except ImapConnectError as error:
-        raise GraphQLError(str(error), extensions={"code": "BAD_USER_INPUT"}) from error
+        raise ValidationError(error.public_message) from error
 
 
 @contextmanager
@@ -70,9 +66,9 @@ def _connect_errors() -> Generator[None]:
         with _imap_errors():
             yield
     except IntegrationError as error:
-        raise GraphQLError(error.public_message, extensions={"code": "BAD_USER_INPUT"}) from error
+        raise ValidationError(error.public_message) from error
     except ImproperlyConfigured as error:
-        raise GraphQLError("IMAP integration is not configured.", extensions={"code": "BAD_USER_INPUT"}) from error
+        raise ValidationError("IMAP integration is not configured.") from error
 
 
 @strawberry.experimental.pydantic.type(model=ImapSampleMessage, all_fields=True, name="ImapSampleMessage")
@@ -136,9 +132,7 @@ class MessagingImapQuery:
             ]
         channel = authorized_action_target(info, Channel, id, "write")
         if channel.backend_class != ImapChannelBackend.key:
-            raise GraphQLError(
-                "Only an IMAP channel signs in with a mailbox account.", extensions={"code": "BAD_USER_INPUT"},
-            )
+            raise BadRequest("Only an IMAP channel signs in with a mailbox account.")
         entries: list[ImapAccountProviderType] = []
         for vendor in imap_account_vendors():
             # The channel as the switch would leave it: a copy of the row, through the vendor's client; never saved.

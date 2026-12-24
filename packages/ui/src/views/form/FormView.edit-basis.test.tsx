@@ -26,7 +26,7 @@ const PAGE: FieldDescriptor[] = [{ name: "title", title: true }, { name: "note",
 const NOTE: Row = { id: "note-1", title: "First", note: "n", revision: 1, config: { root: "/r", other: "o" },
   permissions: ["read", "write"] };
 const refused = (errors: Record<string, string[]>) => ({ graphQLErrors: [{ message: "Validation failed",
-  extensions: { code: "VALIDATION", validationErrors: errors, formErrors: [] } }] });
+  extensions: { code: "VALIDATION", kind: "refusal", validationErrors: errors, formErrors: [] } }] });
 
 /** Each committed render's record shown, edit basis and dirtiness, as the form's own surface holds them. */
 function Recorder({ form, commits }: { form: Surface; commits: Commit[] }) {

@@ -312,7 +312,7 @@ def test_generated_vault_idempotency_replays_through_its_factory(db: None) -> No
     assert result_data(execute_schema(schema, mutation, {"name": "Reading"}, user=actor)) == first
     conflict = execute_schema(schema, mutation, {"name": "Changed"}, user=actor)
     assert conflict.errors is not None
-    assert conflict.errors[0].extensions == {"code": "CREATION_KEY_CONFLICT"}
+    assert conflict.errors[0].extensions == {"code": "CREATION_KEY_CONFLICT", "kind": "refusal"}
     with actor_context(actor):
         claim = changeset_model()._base_manager.get(key="vault-request")
         vault = claim.created_row
@@ -811,7 +811,7 @@ def test_knowledge_delete_preview_requires_delete_permission(
         user=reader,
     )
     assert result.errors is not None
-    assert result.errors[0].extensions == {"code": "PERMISSION_DENIED"}
+    assert result.errors[0].extensions == {"code": "PERMISSION_DENIED", "kind": "denial"}
     assert result.data is None
     assert type(target).objects.as_user(owner).filter(pk=target.pk).exists()
 

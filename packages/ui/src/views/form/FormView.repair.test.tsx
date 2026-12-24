@@ -31,7 +31,7 @@ const RETIRED = { id: "note-1", title: "First", note: "n", backend: null, config
 const WITH_NOTE: FieldDescriptor[] = [...PAGE, { name: "note", label: "Note" }];
 const CREATE_ONLY = "Implementation selection is create-only.";
 // The server's refusal of a selector change once the stored key is registered, as the update answers it.
-const refusedAsCreateOnly = { graphQLErrors: [{ message: "Validation failed", extensions: { code: "VALIDATION",
+const refusedAsCreateOnly = { graphQLErrors: [{ message: "Validation failed", extensions: { code: "VALIDATION", kind: "refusal",
   validationErrors: { backend: [CREATE_ONLY] }, formErrors: [] } }] };
 const ONCE = "Its implementation cannot run until another is chosen. Once saved, the choice cannot be changed.";
 const UNCHANGEABLE = "Its implementation cannot run. It cannot be changed here.";

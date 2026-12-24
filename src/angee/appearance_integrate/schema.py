@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import strawberry
 from django.core.exceptions import ValidationError
-from graphql import GraphQLError
 
-from angee.appearance_integrate.analyser import AppearanceAnalysisError, analyse_for_actor
+from angee.appearance_integrate.analyser import analyse_for_actor
 from angee.integrate.errors import RequestNotSentError
 
 
@@ -29,10 +28,8 @@ class AppearanceIntegrateQuery:
 
         try:
             facts = analyse_for_actor(url)
-        except AppearanceAnalysisError as error:
-            raise GraphQLError(str(error), extensions={"code": error.code}) from error
-        except (RequestNotSentError, OSError, ValidationError, ValueError) as error:
-            raise GraphQLError(str(error), extensions={"code": "BAD_USER_INPUT"}) from error
+        except RequestNotSentError as error:
+            raise ValidationError({"url": error.public_message}) from error
         return AppearanceAnalysis(**facts)  # type: ignore[arg-type]
 
 

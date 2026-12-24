@@ -772,7 +772,7 @@ def test_studio_save_conflict_precedes_validation_and_publish_checks_revision(sc
     assert saved == {"revision": revision + 1, "diagnostics": []}
     variables["draft"] = {"invalid": True}
     stale = execute_schema(schema, query, variables, user=editor)
-    assert stale.errors[0].extensions == {"code": "STALE_REVISION", "current_revision": revision + 1}
+    assert stale.errors[0].extensions == {"code": "STALE_REVISION", "kind": "refusal", "current_revision": revision + 1}
     assert Workflow.system_queryset().get(pk=workflow.pk).draft == draft
     publish = """mutation($id: ID!, $revision: Int!) {
       publish_workflow(id: $id, expected_revision: $revision) { number dependents document }
@@ -1173,7 +1173,7 @@ def test_record_start_as_starter_replays_the_same_request(schema, callers):
     assert (run.sqid, run.run_as_id, run.subject_object_id) == (started["id"], actor.pk, subject.pk)
     # A reused key with other content is the keyed creates' conflict, not a validation refusal.
     conflict = execute_start_on_record(schema, workflow, subject, actor, input={"value": 1}, request_key=key)
-    assert conflict.errors[0].extensions == {"code": "CREATION_KEY_CONFLICT"}
+    assert conflict.errors[0].extensions == {"code": "CREATION_KEY_CONFLICT", "kind": "refusal"}
     assert WorkflowRun.system_queryset().count() == 1
 
 
