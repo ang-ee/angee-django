@@ -52,3 +52,10 @@ test("a row's description describes its switch, before a reason and after the ca
     .toBe("Runs on every bill. What it does Other checks depend on it.");
   expect(screen.getByRole("switch", { name: "Tax" }).hasAttribute("aria-describedby")).toBe(false);
 });
+
+test("a row names its switch by its label, so the description is announced once, as the description", () => {
+  render(<SwitchRow label="Duplicate" description="Looks for the same number." />);
+  const control = screen.getByRole("switch", { name: "Duplicate" });
+  expect(control.getAttribute("aria-labelledby")).toBeTruthy();
+  expect(description(control)).toBe("Looks for the same number.");
+});

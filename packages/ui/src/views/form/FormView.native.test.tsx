@@ -335,9 +335,13 @@ test("a widget whose control is a group is named by its field label", async () =
   const edit: WidgetDefinition["read"] = ({ field }) => (
     <div role="group" {...field?.controlProps}><input aria-label="One" /><input aria-label="Two" /></div>
   );
-  const f = await fixture({ publicView: true, widgets: { pair: { read: edit, edit, rendersGroup: true } } });
+  const f = await fixture({ publicView: true, widgets: { pair: { read: edit, edit, controlLabelMode: "group" } } });
   f.rerender({ viewFields: [{ name: "title", label: "Title" }, { name: "deadline", label: "Deadline", widget: "pair" }] });
-  expect((await screen.findByRole("group", { name: "Deadline" })).getAttribute("aria-labelledby")).toBeTruthy();
+  const group = await screen.findByRole("group", { name: "Deadline" });
+  const label = document.getElementById(group.getAttribute("aria-labelledby") ?? "");
+  // The label names the group by its id; it points no `for` at one control.
+  expect(label?.textContent).toContain("Deadline");
+  expect(label?.hasAttribute("for")).toBe(false);
   expect(screen.getByRole("textbox", { name: "Title" })).toBeTruthy();
 });
 

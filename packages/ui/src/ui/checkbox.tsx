@@ -112,16 +112,15 @@ export const Checkbox = React.forwardRef<HTMLElement, CheckboxProps>(
       children,
       onChange,
       onCheckedChange,
-      disabled,
-      disabledReason,
-      "aria-describedby": describedBy,
+      disabled: _disabled,
+      disabledReason: _disabledReason,
+      "aria-describedby": _describedBy,
       ...rest
     } = props;
     const invalid = invalidProp || rest["aria-invalid"] === true || rest["aria-invalid"] === "true";
     const styles = checkboxVariants({ size, ...widgetControlPresentationProps(presentation), invalid });
     // A box given the prop keeps one element tree while its reason comes and goes.
-    const explained = useDisabledReason("disabledReason" in props, disabledReason, describedBy);
-    const { reason } = explained;
+    const explained = useDisabledReason(props);
 
     function handleCheckedChange(
       checked: boolean,
@@ -130,13 +129,6 @@ export const Checkbox = React.forwardRef<HTMLElement, CheckboxProps>(
       onCheckedChange?.(checked, eventDetails);
       onChange?.(checkboxChangeEvent(checked));
     }
-
-    // Base UI skips a disabled box's key handlers, so a box a reason keeps focusable
-    // swallows Space itself, which would scroll the page; its capture handler still runs.
-    const swallowSpace: CheckboxProps["onKeyDownCapture"] = (event) => {
-      rest.onKeyDownCapture?.(event);
-      if (event.key === " ") event.preventDefault();
-    };
 
     const box = (
       <BaseCheckbox.Root
@@ -149,8 +141,7 @@ export const Checkbox = React.forwardRef<HTMLElement, CheckboxProps>(
         {...rest}
         // Base UI ignores a disabled box's activation and marks it `aria-disabled`; a
         // reason keeps it in the tab order, where Base UI would take it out.
-        disabled={disabled || reason !== null}
-        {...(reason === null ? {} : { tabIndex: rest.tabIndex ?? 0, onKeyDownCapture: swallowSpace })}
+        {...explained.focusable}
       >
         <BaseCheckbox.Indicator
           className={styles.indicator()}

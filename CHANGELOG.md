@@ -14,12 +14,16 @@ live in code docstrings.
   `Switch`/`SwitchRow` and `SegmentedControl` take `disabledReason` (the tooltip and
   accessible description, the control staying focusable), through the one
   `useDisabledReason` owner that `Button` and `Checkbox` now share; a `SwitchRow`'s
-  `description` describes its switch. `SegmentedControl.focusRef` lands on the pressed
-  (or first enabled) item, for a widget's `controlRef`. A widget whose control is a
-  group declares `WidgetDefinition.rendersGroup`, and the form names it by the
-  field's label (`aria-labelledby`) as it does a composite field. `Group` `hint`
-  and `Field` `description` accept a message key, resolved as labels are. The switch
-  widget's words are ui messages (`widget.toggle`, `widget.on`, `widget.off`).
+  `description` describes its switch, which its label names. `SegmentedControl.controlRef`
+  lands on the pressed (or first enabled) item, for a widget's `controlRef`; its reason
+  wins over `disabled`, keeping its items reachable; without `value` it keeps its own
+  choice from `defaultValue`; its unused `allowEmpty` is removed. A widget whose
+  control is a group declares `WidgetDefinition.controlLabelMode: "group"` (a
+  `DescriptorField`'s own mode overrides it), and both form paths name it by the
+  field's label (`aria-labelledby`) through `fieldLabelNamesGroup`. `Group` `hint`
+  and `Field` `description` accept a message key, resolved as labels are; a declared
+  `GroupDescriptor` resolves to a `ResolvedGroupDescriptor`. The switch widget's words
+  are ui messages (`widget.toggle`, `widget.on`, `widget.off`).
 - **Agents list records by summary and filter them, and know the open vault.**
   A generated `query_*` reader returns a resource's declared `summary_fields`
   (`hasura_model_resource`), else its `record_representation` and status or

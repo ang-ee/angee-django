@@ -551,6 +551,10 @@ describe("ActionFormDialog", () => {
     });
     const content = await screen.findByRole("textbox", { name: "Payload" });
     const editor = EditorView.findFromDOM(content)!;
+    // happy-dom dispatches `selectionchange` synchronously when CodeMirror writes a focused editor's
+    // selection, which re-enters EditorView.update ("not allowed while an update is in progress"); a
+    // browser queues it. The edits are dispatched to the editor unfocused, so no selection is written.
+    act(() => content.blur());
     act(() => {
       editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: "{" } });
       fireEvent.click(screen.getByRole("button", { name: "Collect" }));

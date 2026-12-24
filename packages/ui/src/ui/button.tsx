@@ -128,7 +128,7 @@ export const Button = React.forwardRef<HTMLElement, ButtonProps>(function Button
     ...rest
   } = props;
   // A button given the prop keeps one element tree while its reason comes and goes.
-  const explained = useDisabledReason("disabledReason" in props, disabledReason, describedBy);
+  const explained = useDisabledReason(props);
   const { reason } = explained;
   const child = asChild
     ? (React.Children.only(children) as React.ReactElement<Record<string, unknown>>)

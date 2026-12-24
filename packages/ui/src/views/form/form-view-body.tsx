@@ -41,6 +41,7 @@ import {
   fieldErrorMessages,
   fieldIsRedacted,
   gridFieldClass,
+  fieldLabelNamesGroup,
   isCompositeFieldDescriptor,
   isEmptySection,
   recordRepresentationValue,
@@ -771,9 +772,7 @@ function BoundFieldRow({
   const effectiveReadOnly = Boolean(readOnly);
   const developerTitle = useDeveloperFieldTitle();
   const composite = isCompositeFieldDescriptor(field);
-  // A composite field, or a widget whose control is a group, is named by the label's id; one control by `<label for>`.
-  const rendersGroup = Boolean(useResolvedWidget(fieldWidgetId(field))?.rendersGroup);
-  const labelledBy = composite || rendersGroup;
+  const labelledBy = fieldLabelNamesGroup(field, useResolvedWidget(fieldWidgetId(field)));
   const messages = [...fieldErrorMessages(errors, composite ? field.name : undefined), ...(serverMessages ?? [])];
   const displayedMessages = composite
     ? directDottedPathMessages(messages, field.name)

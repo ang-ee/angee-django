@@ -232,11 +232,12 @@ export interface WidgetDefinition<TValue = unknown, TRow = unknown> {
    */
   writesOwnValue?: true;
   /**
-   * The edit control is a group of controls (switches, segments, radios) rather than one: a form
-   * names it by the field's label through `aria-labelledby` (`controlProps`), as it does a composite
-   * field, instead of pointing a `<label for>` at it.
+   * How a form names the edit control by the field's label: `input` (the default) points a
+   * `<label for>` at it; `group`, for a control made of several (switches, segments, radios), names
+   * it by the label's id (`aria-labelledby` in `controlProps`), as a composite field is. A
+   * descriptor's own `controlLabelMode` overrides it (`fieldLabelNamesGroup`).
    */
-  rendersGroup?: true;
+  controlLabelMode?: "input" | "group";
   edit?: ComponentType<WidgetRenderProps<TValue, TRow>>;
   read: ComponentType<WidgetRenderProps<TValue, TRow>>;
   cell?: ComponentType<WidgetRenderProps<TValue, TRow>>;

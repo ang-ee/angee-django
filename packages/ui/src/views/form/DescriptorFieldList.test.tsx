@@ -119,6 +119,26 @@ describe("DescriptorFieldList", () => {
     expect(row.contains(screen.getByText("Applies to new documents"))).toBe(false);
   });
 
+  test("a widget whose control is a group is named by its label, unless the descriptor overrides it", () => {
+    const pair: WidgetDefinition["read"] = ({ field }) => (
+      <div role="group" {...field?.controlProps}><input aria-label="One" /><input aria-label="Two" /></div>
+    );
+    function Harness() {
+      const form = useForm({ defaultValues: { grouped: null, single: null } });
+      return <AppRuntimeProvider runtime={{ widgets: { ...defaultWidgets, pair: { read: pair, edit: pair, controlLabelMode: "group" } } }}>
+        <FormOwner form={form}><DescriptorFieldList fields={[
+          { name: "grouped", label: "Grouped", widget: "pair" },
+          { name: "single", label: "Single", widget: "pair", controlLabelMode: "input" },
+        ]} /></FormOwner>
+      </AppRuntimeProvider>;
+    }
+    render(<Harness />);
+    const group = screen.getByRole("group", { name: "Grouped" });
+    expect(document.getElementById(group.getAttribute("aria-labelledby") ?? "")?.hasAttribute("for")).toBe(false);
+    // The descriptor's own mode wins: its label points at the control as an input's does.
+    expect(screen.getByText("Single").closest("label")?.getAttribute("for")).toBeTruthy();
+  });
+
   test("registry widgets receive live sibling values in descriptor forms", () => {
     const read: WidgetDefinition["read"] = ({ row }) => <output aria-label="Sibling model">{row && typeof row === "object" && "model" in row ? String(row.model) : ""}</output>;
     function Harness() {

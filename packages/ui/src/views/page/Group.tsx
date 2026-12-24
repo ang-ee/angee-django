@@ -37,9 +37,10 @@ export interface GroupProps {
   children?: ReactNode;
 }
 
+/** A group as declared: its label and hint may be addon message keys until the form resolves them. */
 export interface GroupDescriptor {
-  label?: ReactNode;
-  hint?: ReactNode;
+  label?: ReactNode | LabelKey;
+  hint?: ReactNode | LabelKey;
   audience?: ReactNode;
   columns?: number;
   collapsible?: boolean;
@@ -62,6 +63,9 @@ export interface GroupDescriptor {
   /** The container child that contributed it, when the record decides (its `impl` or a variant); set by FormView. */
   containerChild?: string;
 }
+
+/** A group with its label and hint resolved to rendered content (`resolveGroupLabels`). */
+export type ResolvedGroupDescriptor = Omit<GroupDescriptor, "label" | "hint"> & { label?: ReactNode; hint?: ReactNode };
 
 function GroupMarker(_props: GroupProps): null {
   return null;

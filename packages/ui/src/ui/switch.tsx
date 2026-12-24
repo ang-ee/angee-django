@@ -112,18 +112,11 @@ export type SwitchProps = Omit<SwitchRootProps, "children"> & {
 export const Switch = React.forwardRef<HTMLElement, SwitchProps>(
   function Switch(props, ref) {
     const {
-      size: sizeProp = "sm", presentation, thumbClassName, disabled, disabledReason,
-      "aria-describedby": describedBy, ...rest
+      size: sizeProp = "sm", presentation, thumbClassName, disabled: _disabled, disabledReason: _disabledReason,
+      "aria-describedby": _describedBy, ...rest
     } = props;
     const size = widgetControlPresentationProps(presentation).size ?? sizeProp;
-    const explained = useDisabledReason("disabledReason" in props, disabledReason, describedBy);
-    const { reason } = explained;
-    // Base UI skips a disabled switch's key handlers, so a switch a reason keeps focusable
-    // swallows Space itself, which would scroll the page; its capture handler still runs.
-    const swallowSpace: SwitchProps["onKeyDownCapture"] = (event) => {
-      rest.onKeyDownCapture?.(event);
-      if (event.key === " ") event.preventDefault();
-    };
+    const explained = useDisabledReason(props);
     return explained.explain(
       <SwitchRoot
         ref={ref}
@@ -133,8 +126,7 @@ export const Switch = React.forwardRef<HTMLElement, SwitchProps>(
         {...rest}
         // Base UI ignores a disabled switch's activation and marks it `aria-disabled`; a
         // reason keeps it in the tab order, where Base UI would take it out.
-        disabled={disabled || reason !== null}
-        {...(reason === null ? {} : { tabIndex: rest.tabIndex ?? 0, onKeyDownCapture: swallowSpace })}
+        {...explained.focusable}
       >
         <SwitchThumb size={size} className={thumbClassName} />
       </SwitchRoot>,
@@ -160,11 +152,14 @@ export const SwitchRow = React.forwardRef<HTMLElement, SwitchRowProps>(
     ref,
   ) {
     const styles = switchVariants({ frame });
+    const labelId = React.useId();
     const descriptionId = React.useId();
+    // The label names the switch unless the caller names it, so the description is announced once.
+    const named = props["aria-label"] !== undefined || props["aria-labelledby"] !== undefined;
     return (
       <label className={styles.row({ className })}>
         <span className={styles.rowText()}>
-          <span className={styles.label()}>{label}</span>
+          <span id={labelId} className={styles.label()}>{label}</span>
           {description ? (
             <span id={descriptionId} className={styles.description()}>{description}</span>
           ) : null}
@@ -172,6 +167,7 @@ export const SwitchRow = React.forwardRef<HTMLElement, SwitchRowProps>(
         <Switch
           ref={ref}
           className={switchClassName}
+          aria-labelledby={named ? undefined : labelId}
           aria-describedby={[describedBy, description ? descriptionId : null].filter(Boolean).join(" ") || undefined}
           {...props}
         />
