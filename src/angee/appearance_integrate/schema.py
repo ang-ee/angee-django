@@ -30,8 +30,6 @@ class AppearanceIntegrateQuery:
             facts = analyse_for_actor(url)
         except RequestNotSentError as error:
             raise ValidationError({"url": error.public_message}) from error
-        except OSError as error:
-            raise ValidationError({"url": "The website could not be reached."}) from error
         return AppearanceAnalysis(**facts)  # type: ignore[arg-type]
 
 

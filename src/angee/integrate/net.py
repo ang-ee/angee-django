@@ -109,6 +109,9 @@ def resolved_addresses(hostname: str, port: int | None, *, timeout: float | None
 
     try:
         results = _getaddrinfo(hostname, port, timeout)
+    except UnicodeError as error:
+        # The IDNA codec refuses a name no DNS server can hold, such as one with an empty label.
+        raise AddressResolutionError() from error
     except socket.gaierror as error:
         # Only a definitive answer proves the host absent. Any other resolver
         # failure, including EAI_FAIL (often a resolver-side refusal), leaves

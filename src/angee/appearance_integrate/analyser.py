@@ -14,7 +14,7 @@ from rebac import MissingActorError, current_actor, is_anonymous_actor
 from angee.base.cache import increment_window
 from angee.base.exceptions import DomainError
 from angee.integrate.http import HttpClient, OutboundBudget, OutboundBudgetState
-from angee.integrate.net import parse_http_url
+from angee.integrate.net import AddressResolutionError, parse_http_url
 
 _HEX = re.compile(r"#[0-9a-fA-F]{6}\b")
 _FONT = re.compile(r"font-family\s*:\s*([^;}{]{1,160})", re.IGNORECASE)
@@ -140,14 +140,18 @@ def analyse_website(url: str, *, cache_partition: str) -> dict[str, object]:
         if stylesheet_url in seen_stylesheets:
             continue
         seen_stylesheets.add(stylesheet_url)
-        sheet = client.download_bounded(
-            stylesheet_url,
-            headers={"Accept": "text/css", "User-Agent": "Angee Appearance Analyser/1"},
-            budget=_OPERATION_BUDGET,
-            budget_state=budget_state,
-            max_bytes=_STYLESHEET_BYTES,
-            max_redirects=3,
-        )
+        try:
+            sheet = client.download_bounded(
+                stylesheet_url,
+                headers={"Accept": "text/css", "User-Agent": "Angee Appearance Analyser/1"},
+                budget=_OPERATION_BUDGET,
+                budget_state=budget_state,
+                max_bytes=_STYLESHEET_BYTES,
+                max_redirects=3,
+            )
+        except AddressResolutionError:
+            warnings.append("A linked stylesheet's host could not be resolved.")
+            continue
         if sheet is None:
             warnings.append(
                 f"A linked stylesheet could not be analysed within the operation budget: {stylesheet_url[:200]}"

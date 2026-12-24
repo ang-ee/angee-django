@@ -1,5 +1,6 @@
 """Appearance analysis admits authenticated actors, never the anonymous one, through one bounded window."""
 
+import socket
 from collections.abc import Iterator
 from typing import Any
 
@@ -14,6 +15,8 @@ from angee.appearance_integrate.schema import AppearanceIntegrateQuery
 from angee.base.cache import increment_window
 from angee.graphql.testing.documents import execute_schema
 from angee.graphql.testing.schemas import addon_schema
+from angee.integrate.http import DownloadResult, HttpClient
+from angee.integrate.net import AddressResolutionError
 
 _FACTS: dict[str, object] = {
     "final_url": "https://example.com", "title": "Example", "site_name": "Example",
@@ -118,3 +121,42 @@ def test_anonymous_caller_is_refused_before_the_rate_window_and_outbound_work(
     assert admitted.data == {"analyseAppearance": {"title": "Example"}}
     assert windows == [f"appearance:analysis-rate:{actor.object}"]
     assert analysis == [str(actor.object)]
+
+
+def test_unresolvable_website_host_is_a_validation_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise UnicodeError("encoding with 'idna' codec failed (UnicodeError: label empty or too long)")
+
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    cache.clear()
+    result = execute_schema(
+        addon_schema(appearance_schema.schemas, "console"),
+        '{ analyse_appearance(url: "http://a..example.com") { title } }',
+        actor=SubjectRef.of("test/actor", "one"),
+    )
+    cache.clear()
+
+    assert result.errors is not None
+    assert result.errors[0].extensions is not None
+    assert (result.errors[0].extensions["code"], result.errors[0].extensions["kind"]) == ("VALIDATION", "refusal")
+
+
+def test_unresolvable_stylesheet_host_is_a_warning_without_its_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = b'<html><head><title>Example</title><link rel="stylesheet" href="http://a..example.com/site.css"></head></html>'
+    requested: list[str] = []
+
+    def download(self: HttpClient, url: str, **kwargs: Any) -> DownloadResult:
+        requested.append(url)
+        if len(requested) == 1:
+            return DownloadResult(content=page, final_url=url, content_type="text/html", status_code=200)
+        raise AddressResolutionError()
+
+    monkeypatch.setattr(HttpClient, "download_bounded", download)
+    cache.clear()
+    facts = analyser.analyse_website("https://example.com", cache_partition="one")
+    cache.clear()
+
+    assert requested == ["https://example.com/", "http://a..example.com/site.css"]
+    assert facts["title"] == "Example"
+    assert "A linked stylesheet's host could not be resolved." in facts["warnings"]  # type: ignore[operator]
+    assert not any("a..example.com" in warning for warning in facts["warnings"])  # type: ignore[union-attr]
