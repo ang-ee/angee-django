@@ -103,12 +103,12 @@ DEFAULT_QUERY_LIMIT = 25
 """Rows returned by a collection tool when its caller omits the limit."""
 
 MAX_QUERY_LIMIT = 50
-"""Maximum rows a caller may request from a collection tool, and record links one answer publishes."""
+"""Maximum rows a caller may request from a collection tool, and record references one answer publishes."""
 
 RECORD_REPRESENTATION = "<record representation>"
 """``GraphQLTool.source_label`` value naming the operation's data resource ``record_representation``.
 
-No GraphQL field can carry this name. It labels each link with that field when the tool projects it
+No GraphQL field can carry this name. It labels each reference with that field when the tool projects it
 and the label rule admits it; otherwise the label is empty and the viewer's display reads the name.
 """
 
@@ -518,10 +518,10 @@ def project_row(projections: tuple[_Projection, ...], row: dict[str, Any]) -> di
     return {projection.key: projection.value(row) for projection in projections}
 
 
-def _link_label(label: Any) -> str:
-    """Return a row's own label for its record link, cut to ``SOURCE_LABEL_MAX_CHARS``; empty when it has none."""
+def _reference_label(label: Any) -> str:
+    """Return a row's own label for its record reference, stripped and cut to ``SOURCE_LABEL_MAX_CHARS``."""
 
-    return label[:SOURCE_LABEL_MAX_CHARS] if isinstance(label, str) and label.strip() else ""
+    return label.strip()[:SOURCE_LABEL_MAX_CHARS] if isinstance(label, str) else ""
 
 
 class _CompiledTool(Tool):
@@ -552,7 +552,7 @@ class _CompiledTool(Tool):
     """The resource query narrowed to the offered fields and operators; it translates ``filter``."""
     result_metadata: dict[str, tuple[str, ...]] = {}
     record_source: tuple[str, str | None] | None = None
-    """The returned rows' model label and the projected field labelling each link, if any field does."""
+    """The returned rows' model label and the projected field labelling each reference, if any field does."""
     writes: str | None = None
 
     def _written(self, row: dict[str, Any]) -> str:
@@ -596,7 +596,10 @@ class _CompiledTool(Tool):
         if self.record_source is not None:
             model, label_field = self.record_source
             written = [
-                ({"model": model, "id": sqid, "label": _link_label(row[label_field] if label_field else None)}, row)
+                (
+                    {"model": model, "id": sqid, "label": _reference_label(row[label_field] if label_field else None)},
+                    row,
+                )
                 for row in projected
                 if isinstance(sqid := row["sqid"], str) and sqid
             ]
@@ -726,11 +729,11 @@ def _compile(spec: GraphQLTool) -> _CompiledTool:
 def _record_source(
     spec: GraphQLTool, schemas: GraphQLSchemas, node: Any, leaves: tuple[_Projection, ...], op_type: str,
 ) -> tuple[str, str | None] | None:
-    """Resolve declared record links to their Django model label and the projected field labelling each.
+    """Resolve declared record references to their Django model label and the projected field labelling each.
 
     A named ``source_label`` must pass :func:`_is_text_label`. :data:`RECORD_REPRESENTATION` takes the
     operation's resource representation when the tool projects it and the same rule admits it, else no
-    field: each link then carries an empty label for the viewer's display to read.
+    field: each reference then carries an empty label for the viewer's display to read.
     """
 
     label = spec.source_label
@@ -780,10 +783,10 @@ def _record_source(
 
 
 def _is_text_label(model: type[models.Model], field: Any) -> bool:
-    """Whether a GraphQL field may label a record link: it directly reads a concrete Django text field
+    """Whether a GraphQL field may label a record reference: it directly reads a concrete Django text field
     that no ``read__`` permission gates in the model's declared policy.
 
-    A link's label is shown to everyone who reads the record, so a resolver, a field extension or a gated
+    A reference's label is shown to everyone who reads the record, so a resolver, a field extension or a gated
     column disqualifies it even when the calling actor reads the value.
     """
 

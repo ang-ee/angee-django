@@ -106,7 +106,7 @@ def resource_tool_specs(
         query_name = f"query_{resource_name}"
         read_name = f"read_{resource_name}"
         description = _resource_description(resource)
-        source_label = RECORD_REPRESENTATION if _has_record_links(resource) else None
+        source_label = RECORD_REPRESENTATION if _has_record_references(resource) else None
         specs.extend(
             (
                 GraphQLTool(
@@ -316,11 +316,11 @@ def _model_field(
     return None if field.model_field_name is None else model._meta.get_field(field.model_field_name)
 
 
-def _has_record_links(resource: DataResourceMetadata) -> bool:
-    """Whether the readers link each returned row to its record: a model's rows identified by a public ``ID``.
+def _has_record_references(resource: DataResourceMetadata) -> bool:
+    """Whether the readers publish a record reference per returned row: a model's rows identified by a public ``ID``.
 
     Such readers declare ``source_label=RECORD_REPRESENTATION``, which the compiler resolves; a computed
-    resource, or one keyed by another scalar, has no record identity to link.
+    resource, or one keyed by another scalar, has no record identity to reference.
     """
 
     identity = next((field for field in resource.fields if field.name == resource.query.identity.field), None)

@@ -156,10 +156,11 @@ def test_message_and_read_exact_turn_under_the_right_principals(
         {"model": "agents.Agent", "id": str(record.sqid), "label": record.name}
         for record in (*visible, hidden)
     ]
-    # A link published without a label reaches the agent named by its id; a long label is cut.
-    source_links[1]["label"] = ""
+    # A reference published without a label stays empty, so no public id is journaled as a label; a long one is cut.
+    source_links[1]["label"] = " "
     source_links[2]["label"] = "x" * (SOURCE_LABEL_MAX_CHARS + 1)
-    answered = [{**link, "label": (link["label"] or link["id"])[:SOURCE_LABEL_MAX_CHARS]} for link in source_links]
+    answered = [{**link, "label": link["label"].strip()[:SOURCE_LABEL_MAX_CHARS]} for link in source_links]
+    assert "empty label, cite the record by its ID" in tools["read_agent_result"].description
     answer = "é" * (AGENT_RESULT_TEXT_CHARS + 2)
     runner.outcome = TurnOutcome(kind="completed", text=answer, replay_state=[{"secret": "Private replay"}])
 

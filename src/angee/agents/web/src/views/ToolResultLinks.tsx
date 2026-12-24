@@ -8,8 +8,8 @@ const Text = v.pipe(v.string(), v.trim(), v.nonEmpty());
 const RecordResult = v.object({
   model: Text,
   id: v.string(),
-  /** Absent or empty: the viewer's own read of the record names it. */
-  label: v.optional(v.pipe(v.string(), v.trim())),
+  /** Empty: the viewer's own read of the record names it. */
+  label: v.pipe(v.string(), v.trim()),
 });
 const QueryResult = v.object({
   resource: Text,
@@ -36,7 +36,7 @@ export function ToolResultLinks({ sources }: { sources: unknown }) {
   );
 }
 
-/** Keep the well-formed links; the unlabelled records share one bounded label read per model. */
+/** Keep the well-formed references; the unlabelled ones share one bounded label read per model. */
 function parseLinks(sources: unknown) {
   const parsed = v.safeParse(ToolResult, sources);
   if (!parsed.success) return null;

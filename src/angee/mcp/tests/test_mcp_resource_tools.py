@@ -80,8 +80,8 @@ def test_generated_resource_names_projections_and_order(monkeypatch: pytest.Monk
     assert all(spec.source_label == RECORD_REPRESENTATION for spec in specs)
 
 
-def test_readers_link_rows_only_of_a_model_identified_by_a_public_id() -> None:
-    """A computed resource, or one keyed by another scalar, has no record to link."""
+def test_readers_reference_rows_only_of_a_model_identified_by_a_public_id() -> None:
+    """A computed resource, or one keyed by another scalar, has no record to reference."""
 
     resource = _resource("probes")
     integer_id = tuple(replace(field, scalar="Int") if field.name == "id" else field for field in resource.fields)
@@ -95,8 +95,8 @@ def test_readers_link_rows_only_of_a_model_identified_by_a_public_id() -> None:
         assert [spec.source_label for spec in specs] == [label, label]
 
 
-def test_record_representation_labels_only_a_projected_admissible_field(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The representation labels links only when the label rule admits it; links themselves need sqid."""
+def test_record_representation_labels_by_the_projected_representation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The representation labels references only while the tool projects it; references themselves need sqid."""
 
     schemas = _FakeSchemas((_resource("probes"),))
     monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(lambda cls: schemas))
@@ -106,11 +106,12 @@ def test_record_representation_labels_only_a_projected_admissible_field(monkeypa
         schema="console", source_label=RECORD_REPRESENTATION,
     )
 
-    register_graphql_tools(server, [listing])
-    # The introspected probe title has no Strawberry definition, so no field labels the links.
-    assert _tool_map(server)["list_probes"].record_source == ("agents.ResourceToolProbe", None)
+    register_graphql_tools(server, [listing, replace(listing, name="list_probe_bodies", fields=("sqid", "body"))])
+    tools = _tool_map(server)
+    assert tools["list_probes"].record_source == ("agents.ResourceToolProbe", "title")
+    assert tools["list_probe_bodies"].record_source == ("agents.ResourceToolProbe", None)
     with pytest.raises(ImproperlyConfigured, match="source_label requires projected sqid"):
-        register_graphql_tools(server, [replace(listing, name="unlinked", fields=("title",))])
+        register_graphql_tools(server, [replace(listing, name="unreferenced", fields=("title",))])
 
 
 @strawberry_django.type(ScopedDoc)
@@ -204,10 +205,10 @@ def _docs(reader: Any, *titles: str, relation: str = "reader", caption: str | No
     return docs
 
 
-def _links(result: Any, label: Callable[[dict[str, Any]], str] = lambda row: "") -> dict[str, Any]:
-    """The document links a result should publish: one per returned row, in row order, labelled by ``label``.
+def _references(result: Any, label: Callable[[dict[str, Any]], str] = lambda row: "") -> dict[str, Any]:
+    """The document references a result should publish: one per returned row, in row order, labelled by ``label``.
 
-    The default is the empty label a link carries when no admissible field labels it: the viewer's display
+    The default is the empty label a reference carries when no admissible field labels it: the viewer's display
     reads the record's name.
     """
 
@@ -222,10 +223,10 @@ def _by_sqid(row: dict[str, Any]) -> str:
 
 
 @pytest.mark.usefixtures("strict_rebac")
-def test_query_reader_links_each_returned_row_to_its_record(
+def test_query_reader_references_each_returned_row(
     transactional_db: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each row the query returns carries its record link, labelled by the representation it projects."""
+    """Each row the query returns carries its record reference, labelled by the representation it projects."""
 
     viewer = create_user("mcp-link-reader")
     tools = _doc_readers(monkeypatch)
@@ -236,14 +237,14 @@ def test_query_reader_links_each_returned_row_to_its_record(
 
     rows = result.structured_content["result"]
     assert sorted(rows, key=_by_sqid) == sorted(({"sqid": doc.sqid, "title": doc.title} for doc in docs), key=_by_sqid)
-    assert result.meta == _links(result, lambda row: row["title"])
+    assert result.meta == _references(result, lambda row: row["title"])
 
 
 @pytest.mark.usefixtures("strict_rebac")
-def test_link_title_comes_from_the_declared_representation(
+def test_reference_label_comes_from_the_declared_representation(
     transactional_db: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The resource's declared display field labels its links, the one its summary row projects."""
+    """The resource's declared display field labels its references, the one its summary row projects."""
 
     viewer = create_user("mcp-link-declared")
     tools = _doc_readers(monkeypatch, representation="label")
@@ -252,9 +253,9 @@ def test_link_title_comes_from_the_declared_representation(
     with actor_context(viewer):
         result = async_to_sync(tools["query_linked_docs"].run)({})
 
-    # The summary row projects only the declared field, so it alone can label the link.
+    # The summary row projects only the declared field, so it alone can label the reference.
     assert result.structured_content == {"result": [{"sqid": doc.sqid, "label": "Declared"}]}
-    assert result.meta == _links(result, lambda row: "Declared")
+    assert result.meta == _references(result, lambda row: "Declared")
 
 
 @pytest.mark.usefixtures("strict_rebac")
@@ -263,10 +264,10 @@ def test_link_title_comes_from_the_declared_representation(
     [("heading", ""), ("title", "title")],
     ids=["computed-representation", "gated-title"],
 )
-def test_links_without_an_admissible_title_leave_the_label_to_the_viewer(
+def test_references_without_an_admissible_title_leave_the_label_to_the_viewer(
     transactional_db: None, monkeypatch: pytest.MonkeyPatch, representation: str, gated: str,
 ) -> None:
-    """A computed or field-gated representation never labels a link: its label stays empty."""
+    """A computed or field-gated representation never labels a reference: its label stays empty."""
 
     viewer = create_user("mcp-link-identity")
     tools = _doc_readers(monkeypatch, representation=representation, gated=gated)
@@ -277,18 +278,18 @@ def test_links_without_an_admissible_title_leave_the_label_to_the_viewer(
         read = async_to_sync(tools["read_linked_docs"].run)({"sqid": docs[0].sqid})
 
     assert {row["sqid"] for row in listed.structured_content["result"]} == {doc.sqid for doc in docs}
-    assert listed.meta == _links(listed)
+    assert listed.meta == _references(listed)
     assert read.structured_content["sqid"] == docs[0].sqid
-    assert read.meta == _links(read)
+    assert read.meta == _references(read)
 
 
 @pytest.mark.usefixtures("strict_rebac")
-def test_a_gated_representation_the_agent_reads_never_labels_a_link(
+def test_a_gated_representation_the_agent_reads_never_labels_a_reference(
     transactional_db: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A nullable gated representation is projected for an agent who reads it, yet its link stays unlabelled.
+    """A nullable gated representation is projected for an agent who reads it, yet its reference stays unlabelled.
 
-    Everyone who reads the record sees a link's label, so the viewer's display resolves the name instead.
+    Everyone who reads the record sees a reference's label, so the viewer's display resolves the name instead.
     """
 
     agent = create_user("mcp-link-secret-reader")
@@ -300,16 +301,16 @@ def test_a_gated_representation_the_agent_reads_never_labels_a_link(
         read = async_to_sync(tools["read_linked_docs"].run)({"sqid": doc.sqid})
 
     assert listed.structured_content == {"result": [{"sqid": doc.sqid, "caption": "Gated caption"}]}
-    assert listed.meta == _links(listed)
+    assert listed.meta == _references(listed)
     assert read.structured_content["caption"] == "Gated caption"
-    assert read.meta == _links(read)
+    assert read.meta == _references(read)
 
 
 @pytest.mark.usefixtures("strict_rebac")
 def test_a_row_with_a_blank_title_publishes_an_empty_label(
     transactional_db: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The representation labels each row that has one; a blank row's link carries an empty label."""
+    """The representation labels each row that has one; a blank row's reference carries an empty label."""
 
     viewer = create_user("mcp-link-blank")
     tools = _doc_readers(monkeypatch)
@@ -319,14 +320,14 @@ def test_a_row_with_a_blank_title_publishes_an_empty_label(
         result = async_to_sync(tools["query_linked_docs"].run)({})
 
     assert {row["sqid"] for row in result.structured_content["result"]} == {titled.sqid, blank.sqid}
-    assert result.meta == _links(result, lambda row: row["title"])
+    assert result.meta == _references(result, lambda row: row["title"])
 
 
 @pytest.mark.usefixtures("strict_rebac")
-def test_an_answer_carries_at_most_the_list_limit_of_links(
+def test_an_answer_carries_at_most_the_list_limit_of_references(
     transactional_db: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The generated reader's limit bounds its links; a resolver returning more still links only 50."""
+    """The generated reader's limit bounds its references; a resolver returning more still references only 50."""
 
     viewer = create_user("mcp-link-cap")
     tools = _doc_readers(monkeypatch)
@@ -343,8 +344,8 @@ def test_an_answer_carries_at_most_the_list_limit_of_links(
         overflowing = async_to_sync(_tool_map(server)["every_doc"].run)({"first": 1})
 
     assert len(bounded.structured_content["result"]) == MAX_QUERY_LIMIT
-    assert bounded.meta == _links(bounded, lambda row: row["title"])
-    # The resolver ignores its bound: every row returns, and only the first 50 are linked.
+    assert bounded.meta == _references(bounded, lambda row: row["title"])
+    # The resolver ignores its bound: every row returns, and only the first 50 are referenced.
     assert overflowing.structured_content["result"] == [{"sqid": doc.sqid, "title": doc.title} for doc in docs]
     assert overflowing.meta == {PUBLIC_SOURCES_META: {"references": [
         {"model": "scopedemo.ScopedDoc", "id": doc.sqid, "label": doc.title} for doc in docs[:MAX_QUERY_LIMIT]
@@ -352,8 +353,8 @@ def test_an_answer_carries_at_most_the_list_limit_of_links(
 
 
 @pytest.mark.usefixtures("strict_rebac")
-def test_read_reader_links_its_single_record(transactional_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A read returns one record and publishes exactly its link."""
+def test_read_reader_references_its_single_record(transactional_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read returns one record and publishes exactly its reference."""
 
     viewer = create_user("mcp-link-single")
     tools = _doc_readers(monkeypatch)
@@ -370,7 +371,7 @@ def test_read_reader_links_its_single_record(transactional_db: None, monkeypatch
 
 
 @pytest.mark.usefixtures("strict_rebac")
-def test_rows_the_actor_cannot_read_are_never_linked(
+def test_rows_the_actor_cannot_read_are_never_referenced(
     transactional_db: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Links come only from the actor-scoped rows a tool returned, so a hidden record has none."""
@@ -390,12 +391,12 @@ def test_rows_the_actor_cannot_read_are_never_linked(
         owned = async_to_sync(tools["query_linked_docs"].run)({})
 
     assert listed.structured_content == {"result": [{"sqid": visible.sqid, "title": "Visible"}]}
-    assert listed.meta == _links(listed, lambda row: "Visible")
+    assert listed.meta == _references(listed, lambda row: "Visible")
     assert searched.structured_content == {"result": []}
     assert searched.meta is None
-    # Positive control: the owner reads the hidden record, so its own query links it.
+    # Positive control: the owner reads the hidden record, so its own query references it.
     assert owned.structured_content == {"result": [{"sqid": hidden.sqid, "title": "Hidden"}]}
-    assert owned.meta == _links(owned, lambda row: "Hidden")
+    assert owned.meta == _references(owned, lambda row: "Hidden")
 
 
 def test_projection_reads_the_backing_field_of_an_aliased_wire_name(monkeypatch: pytest.MonkeyPatch) -> None:

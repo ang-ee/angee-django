@@ -4827,10 +4827,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
     def _public_result_references(
         self, actor: Any, session: AgentResultReference, effective: list[dict[str, Any]],
     ) -> Iterator[AgentResultReference]:
-        """Carry only record links, whose model and id preserve their read proof.
-
-        The answer is text for an agent, so a link published without a label names its record by public id.
-        """
+        """Carry only record links, whose model and id preserve their read proof."""
 
         session_key = EvidenceReference(model=session["model"], id=session["id"]).named_record
         candidates: dict[tuple[str, str], tuple[EvidenceReference, str]] = {}
@@ -4842,8 +4839,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
                         candidates.setdefault(ref.named_record, (ref, label))
         labels = dict(candidates.values())
         for ref in readable_evidence(list(labels), actor, ignore_missing_models=True):
-            label = labels[ref].strip() or ref.id
-            yield AgentResultReference(model=ref.model, id=ref.id, label=label[:SOURCE_LABEL_MAX_CHARS])
+            yield AgentResultReference(model=ref.model, id=ref.id, label=labels[ref].strip()[:SOURCE_LABEL_MAX_CHARS])
 
     def matches_context(self, context: Mapping[str, Any], *, actor: Any) -> bool:
         """Let the current author verify the turn's subject without exposing its context."""

@@ -831,9 +831,9 @@ def test_production_reader_grant_path_advertises_and_executes_generated_tool(
     )
     assert isinstance(result, ToolReturn)
     assert [row["sqid"] for row in result.return_value] == [str(session.sqid)]
-    # The reader links its returned row; no probe field may label it, so the viewer's display names the record.
+    # The reader references its returned row, labelled by the probe's representation.
     assert result.metadata == {PUBLIC_SOURCES_META: {"references": [
-        {"model": "agents.ResourceToolProbe", "id": str(session.sqid), "label": ""},
+        {"model": "agents.ResourceToolProbe", "id": str(session.sqid), "label": "owner-visible"},
     ]}}
 
 

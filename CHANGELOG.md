@@ -12,22 +12,22 @@ live in code docstrings.
 
 - **Agents link every record a generated reader returns.** A `query_*` or
   `read_*` reader of a model identified by a public `ID` publishes a record
-  link per returned row under `PUBLIC_SOURCES_META`, as `search_pages` and
-  `read_page` do, so the chat lists the rows as links to their records' pages.
-  It declares `source_label=RECORD_REPRESENTATION`: the resource's
-  `record_representation` labels each link when the row projects it as a
+  reference per returned row under `PUBLIC_SOURCES_META`, as `search_pages`
+  and `read_page` do, so the chat lists the rows as links to their records'
+  pages. It declares `source_label=RECORD_REPRESENTATION`: the resource's
+  `record_representation` labels each reference when the row projects it as a
   directly read text field every record reader may read (the `source_label`
   rule); otherwise the label is empty, and the chat's `RecordReference` reads
-  the record's name as the viewer in one batched read per model, so people,
-  organizations and parties show their names. Only `read_agent_result`, whose
-  answer is text for an agent, names an unlabelled record by its public id.
-  Links come only from the rows the actor-scoped call returned, at most
-  `MAX_QUERY_LIMIT` (50) per answer, each label cut to
-  `SOURCE_LABEL_MAX_CHARS` (200). A row with a blank label is now linked with
-  an empty label instead of being left out, and a written record with one is
-  recorded as written, its run record label left empty. A run record's label
-  now keeps what its column holds instead of overflowing it. No migration or
-  schema change.
+  the record's name as the viewer, in one batched read per model for each tool
+  result, so people, organizations and parties show their names. An agent
+  cites a record whose reference has an empty label by its ID
+  (`read_agent_result`'s description). References come only from the rows the
+  actor-scoped call returned, at most `MAX_QUERY_LIMIT` (50) per answer, each
+  label stripped and cut to `SOURCE_LABEL_MAX_CHARS` (200). A row with a blank
+  label is now referenced with an empty label instead of being left out, and a
+  written record with one is recorded as written, its run record label left
+  empty. A run record's label now keeps what its column holds instead of
+  overflowing it. No migration or schema change.
 - **Agents list records by summary and filter them, and know the open vault.**
   A generated `query_*` reader returns a resource's declared `summary_fields`
   (`hasura_model_resource`), else its `record_representation` and status or

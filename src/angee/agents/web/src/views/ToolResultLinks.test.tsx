@@ -22,7 +22,7 @@ const runtime = {
   routesByResource: { "notes.Note": { collection: "notes", record: { name: "notes.record", param: "id" } } },
 };
 
-test("names unlabelled record links through one read of the viewer's own and keeps published labels", async () => {
+test("names unlabelled record references through one read of the viewer's own and keeps published labels", async () => {
   const getOne = vi.fn();
   const getList = vi.fn(async () => ({
     data: [{ id: "nte_1", title: "First note" }, { id: "nte_2", title: "Second note" }], total: 2,
@@ -31,7 +31,7 @@ test("names unlabelled record links through one read of the viewer's own and kee
     <ToolResultLinks sources={{ references: [
       { model: "notes.Note", id: "nte_2", label: "" },
       { model: "notes.Note", id: "nte_3", label: "Published label" },
-      { model: "notes.Note", id: "nte_1" },
+      { model: "notes.Note", id: "nte_1", label: "  " },
       { model: "notes.Note", id: "nte_4", label: 4 },
     ] }} />
   </AppRuntimeProvider></Provider>);
@@ -40,7 +40,8 @@ test("names unlabelled record links through one read of the viewer's own and kee
   expect(screen.getByRole("link", { name: "Second note" }).getAttribute("href")).toBe("/notes/nte_2");
   expect(screen.getByRole("link", { name: "Published label" }).getAttribute("href")).toBe("/notes/nte_3");
   expect(screen.getAllByRole("link").map((link) => link.textContent)).toEqual(["Second note", "Published label", "First note"]);
-  // Only the unlabelled links are read, once, through the viewer's own data provider.
+  // A reference whose label is no string is malformed and dropped; only the empty labels are read, once,
+  // through the viewer's own data provider.
   expect(getList).toHaveBeenCalledOnce();
   expect(getList).toHaveBeenCalledWith(expect.objectContaining({
     resource: "notes", filters: [{ field: "id", operator: "in", value: ["nte_1", "nte_2"] }],
