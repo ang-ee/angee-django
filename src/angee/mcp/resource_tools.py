@@ -25,7 +25,13 @@ from angee.base.permissions import declared_rebac_definition
 from angee.graphql.access import is_gated_read_axis
 from angee.graphql.data.contracts import DataResourceFieldMetadata, DataResourceMetadata
 from angee.graphql.schema import GraphQLSchemas
-from angee.mcp.graphql import ACTOR_EXECUTION_META, FILTER_OPERATORS, GraphQLTool, register_graphql_tools
+from angee.mcp.graphql import (
+    ACTOR_EXECUTION_META,
+    FILTER_OPERATORS,
+    RECORD_REPRESENTATION,
+    GraphQLTool,
+    register_graphql_tools,
+)
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG, RESOURCE_READER_TOOL_TAG
 from mcp.types import ToolAnnotations
 
@@ -100,6 +106,7 @@ def resource_tool_specs(
         query_name = f"query_{resource_name}"
         read_name = f"read_{resource_name}"
         description = _resource_description(resource)
+        source_label = RECORD_REPRESENTATION if _has_record_references(resource) else None
         specs.extend(
             (
                 GraphQLTool(
@@ -113,6 +120,7 @@ def resource_tool_specs(
                     search_fields=search_fields,
                     filter_fields=filter_fields,
                     tags=frozenset({RESOURCE_READER_TOOL_TAG}),
+                    source_label=source_label,
                 ),
                 GraphQLTool(
                     operation=detail_name,
@@ -122,6 +130,7 @@ def resource_tool_specs(
                     schema=RESOURCE_SCHEMA,
                     id_arg=id_arg,
                     tags=frozenset({RESOURCE_READER_TOOL_TAG}),
+                    source_label=source_label,
                 ),
             )
         )
@@ -305,6 +314,17 @@ def _model_field(
     """
 
     return None if field.model_field_name is None else model._meta.get_field(field.model_field_name)
+
+
+def _has_record_references(resource: DataResourceMetadata) -> bool:
+    """Whether the readers publish a record reference per returned row: a model's rows identified by a public ``ID``.
+
+    Such readers declare ``source_label=RECORD_REPRESENTATION``, which the compiler resolves; a computed
+    resource, or one keyed by another scalar, has no record identity to reference.
+    """
+
+    identity = next((field for field in resource.fields if field.name == resource.query.identity.field), None)
+    return resource.model is not None and identity is not None and identity.scalar == "ID"
 
 
 def _resource_description(resource: DataResourceMetadata) -> str:

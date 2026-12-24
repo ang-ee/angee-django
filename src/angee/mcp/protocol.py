@@ -3,6 +3,12 @@
 PUBLIC_SOURCES_META = "angee/sources"
 """Result metadata for public record references and query links."""
 
+SOURCE_LABEL_MAX_CHARS = 200
+"""Most characters a published record reference's label carries; a longer label is cut to it.
+
+An empty label is a deliberate value: the viewer's display reads the record's own name.
+"""
+
 WRITTEN_RECORDS_META = "angee/written"
 """Result metadata for the records a write tool created or changed.
 
