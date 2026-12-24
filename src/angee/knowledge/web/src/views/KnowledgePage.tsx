@@ -6,7 +6,7 @@ import {
   CollectionTreeView, EmptyState, ErrorBanner, InlineTextAction, PaneToolbar, PaneToolbarMenu, RemovedRecords,
   ResourceViewProvider, ScopedExplorerPane, errorMessage, useAppRuntime, useBreadcrumbCollectionLink,
   useBreadcrumbLeafLabel, useListRecordNavigation, useRouteHref, useRouteRecordId, useRuntimeViewAs,
-  useResourceView, useRouteSearch, useLatestRef, useScopedTreeExplorer, parseRecordNavigationScope, recordNavigationSearch,
+  useResourceView, useRouteParam, useRouteSearch, useLatestRef, useScopedTreeExplorer, parseRecordNavigationScope, recordNavigationSearch,
   type CollectionPageRequest, type ListViewNavigationScope, type ListViewProps, type ScopedExplorerController,
 } from "@angee/ui";
 import {
@@ -34,6 +34,8 @@ export function KnowledgePage() {
   const router = useRouter();
   const href = useRouteHref();
   const openId = useRouteRecordId() ?? null;
+  // The vault route (`knowledge.vault`) names the open vault; it is not a page's record route.
+  const routeVaultId = useRouteParam("vault") ?? null;
   const metadata = useModelMetadata(PAGE_MODEL);
   const vaultMetadata = useModelMetadata("knowledge.Vault");
   const search = useRouteSearch();
@@ -41,13 +43,16 @@ export function KnowledgePage() {
   const { defaultResourceFilter } = useAppRuntime();
   const scope = defaultResourceFilter?.resource === PAGE_MODEL ? defaultResourceFilter.filter : undefined;
   const home = href("knowledge.home");
+  // A mounted collection keeps its own route; the wiki opens each vault at its route.
+  const vaultHref = useCallback((vault: string) => scope ? home : href("knowledge.vault", { vault }), [home, href, scope]);
   const [vaultSearch, setVaultSearch] = useState("");
-  const handleRootChange = useCallback(async () => {
-    await navigate({ to: home });
-    const accepted = router.state.location.pathname === home;
+  const handleRootChange = useCallback(async (rootId: string) => {
+    const target = vaultHref(rootId);
+    await navigate({ to: target });
+    const accepted = router.state.location.pathname === target;
     if (accepted) setVaultSearch("");
     return accepted;
-  }, [home, navigate, router]);
+  }, [navigate, router, vaultHref]);
   const detailRead = useAuthoredQuery(KnowledgePageQuery, { id: openId ?? "" }, {
     enabled: Boolean(openId), models: PAGE_READ_MODELS,
   });
@@ -60,10 +65,15 @@ export function KnowledgePage() {
   }, { enabled: Boolean(vaultMetadata), models: ["knowledge.Vault"] });
   const controller = useScopedTreeExplorer({
     roots: vaults.data?.vaults ?? [], getRootId: rootId, getTreeRows: noRows,
-    selectedRootId: openId ? detail?.vault ?? null : undefined,
+    selectedRootId: routeVaultId ?? (openId ? detail?.vault ?? null : undefined),
     onRootIdChange: handleRootChange,
   });
   const activeVaultId = controller.rootId;
+  // The wiki shows one vault at a time; the vault it opens on gets that vault's route.
+  const landingVaultId = !scope && !openId && !routeVaultId ? activeVaultId : "";
+  useEffect(() => {
+    if (landingVaultId) void navigate({ to: vaultHref(landingVaultId), replace: true });
+  }, [landingVaultId, navigate, vaultHref]);
   const [creating, setCreating] = useState<Insertion | null>(null);
   if (creating && creating.vault !== activeVaultId) setCreating(null);
   const vault = useAuthoredQuery(KnowledgeVault, { id: activeVaultId }, {
@@ -80,8 +90,8 @@ export function KnowledgePage() {
   ].map((row) => [row.id, row])).values()], [vaults.data, vault.data, activeVaultId]);
   const canSearch = !openId && !defaultResourceFilter && (Boolean(activeVaultId) || roots.length > 0);
   const knowledgeSearch = useKnowledgeSearch(activeVaultId, canSearch);
-  useBreadcrumbLeafLabel(detail?.title ?? null);
-  useBreadcrumbCollectionLink(home, openId ? home : null);
+  useBreadcrumbLeafLabel(detail?.title ?? (routeVaultId ? vault.data?.vaults_by_pk?.name ?? null : null));
+  useBreadcrumbCollectionLink(home, openId || routeVaultId ? home : null);
   const openPage = useCallback((id: string, context?: ListViewNavigationScope) => {
     void navigate({ to: href("knowledge.page", { id }),
       search: (current: Record<string, unknown>) => recordNavigationSearch(current, metadata?.resource, context ?? null) });

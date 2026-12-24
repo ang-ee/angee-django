@@ -300,6 +300,24 @@ describe("app resource projection", () => {
     ])).toThrow(/multiple record routes/);
   });
 
+  test("a child showing another model projects it inside the page and is not the collection's record route", () => {
+    const index = resourceRouteIndex([
+      ...resourcePageRoutes("one", "/one", Page, "records.Record"),
+      { name: "one.team", path: "/one/teams/$team", parent: "one", recordModel: "teams.Team" },
+    ]);
+    expect(index["records.Record"]?.record).toEqual({ name: "one.record", param: "id" });
+    const chatter = chatterRouteIndex(
+      resolveRoutePaths([
+        ...resourcePageRoutes("one", "/one", Page, "records.Record"),
+        { name: "one.team", path: "teams/$team", parent: "one", recordModel: "teams.Team" },
+      ]),
+      [testDataResource("records.Record"), testDataResource("teams.Team", { resourceType: "teams/team" })],
+    );
+    expect(chatter.find((route) => route.name === "one.team")).toMatchObject({
+      path: "/one/teams/$team", viewType: "teams/team", modelLabel: "teams.Team", recordParam: "team",
+    });
+  });
+
   test("record projections retain model-aware aside metadata", () => {
     const index = chatterRouteIndex(routes, [testDataResource("records.Record"), testDataResource("teams.Team")]);
     expect(index.find((route) => route.name === "desk.review.record")).toMatchObject({

@@ -16,6 +16,7 @@ import {
 } from "@angee/ui";
 import { AppShellTestProviders, type AppShellTestProvidersProps } from "@angee/ui/testing/shell";
 import type { AppRuntime, ContainerAlteration, ContainerChild } from "@angee/ui/runtime";
+import { trailingRouteParamName } from "@angee/ui/runtime/route-href";
 
 import {
   PassthroughChrome,
@@ -30,7 +31,6 @@ import {
 } from "@angee/ui/chrome/menu-tree";
 import { ChromePlaceProvider, useChromeMenuItems, useChromePlace } from "@angee/ui/chrome/refine-menu";
 import { testDataResource } from "@angee/metadata/testing";
-import { trailingRouteParamName } from "./route-paths";
 import { compileContainers } from "./containers";
 import { CORE_CONTAINERS } from "./core-containers";
 import type { BaseAddonRoute } from "./define-base-addon";

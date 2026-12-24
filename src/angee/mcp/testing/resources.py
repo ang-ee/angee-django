@@ -3,6 +3,8 @@
 from django.db import models
 from graphql import (
     GraphQLArgument,
+    GraphQLBoolean,
+    GraphQLEnumType,
     GraphQLField,
     GraphQLID,
     GraphQLInputField,
@@ -16,16 +18,26 @@ from graphql import (
 )
 from rebac.schema import parse_zed
 
+from angee.base.fields.state import StateField
 from angee.graphql.data.contracts import (
     DataQueryField,
     DataQueryFilter,
     DataQueryIdentity,
+    DataQueryValueMap,
+    DataResourceEnumValueMetadata,
     DataResourceFieldMetadata,
     DataResourceMetadata,
     DataResourceQuery,
     DataResourceRoots,
     DataResourceTypeNames,
 )
+
+
+class ProbeStatus(models.TextChoices):
+    """A probe record's lifecycle; its GraphQL symbols differ from the stored values."""
+
+    OPEN = "open", "Open"
+    DONE = "done", "Done"
 
 
 class ResourceToolProbe(models.Model):
@@ -35,6 +47,7 @@ class ResourceToolProbe(models.Model):
     body = models.TextField()
     secret = models.CharField(max_length=100)
     optional_secret = models.CharField(max_length=100, null=True)
+    status = StateField(choices_enum=ProbeStatus, default=ProbeStatus.OPEN)
 
     class Meta:
         app_label = "agents"
@@ -70,17 +83,28 @@ class ResourceToolSchemas:
 
 
 def probe_resource(name: str) -> DataResourceMetadata:
-    """Return one resource declaration whose roots are named by ``name``."""
+    """Return one resource declaration whose roots are named by ``name``.
 
-    fields = tuple(
+    ``title`` represents a probe; ``status`` is its state field, filterable by
+    equality and membership through the value map its GraphQL symbols need.
+    """
+
+    status_values = tuple(DataResourceEnumValueMetadata(symbol) for symbol in ("OPEN", "DONE"))
+    fields = (
+        *(
+            DataResourceFieldMetadata(
+                name=column,
+                model_field_name=column,
+                kind="scalar",
+                scalar="ID" if column == "id" else "String",
+                readable=True,
+            )
+            for column in ("id", "title", "body", "secret", "optional_secret")
+        ),
         DataResourceFieldMetadata(
-            name=column,
-            model_field_name=column,
-            kind="scalar",
-            scalar="ID" if column == "id" else "String",
-            readable=True,
-        )
-        for column in ("id", "title", "body", "secret", "optional_secret")
+            name="status", model_field_name="status", kind="enum", scalar="ProbeStatus",
+            values=status_values, readable=True,
+        ),
     )
     return DataResourceMetadata(
         model=ResourceToolProbe,
@@ -91,16 +115,30 @@ def probe_resource(name: str) -> DataResourceMetadata:
         query=DataResourceQuery(
             identity=DataQueryIdentity("id"),
             fields={
-                name: DataQueryField(
-                    kind="scalar", scalar="String", filter=DataQueryFilter(name, ("iContains",), "String")
-                )
-                for name in ("title", "body")
+                **{
+                    column: DataQueryField(
+                        kind="scalar", scalar="String", filter=DataQueryFilter(column, ("iContains",), "String")
+                    )
+                    for column in ("title", "body")
+                },
+                "status": DataQueryField(
+                    kind="enum",
+                    scalar="ProbeStatus",
+                    values=status_values,
+                    filter=DataQueryFilter(
+                        "status",
+                        ("exact", "inList", "isNull"),
+                        "String",
+                        value_map=(DataQueryValueMap("OPEN", "open"), DataQueryValueMap("DONE", "done")),
+                    ),
+                ),
             },
         ),
         roots=DataResourceRoots(list_name=name, detail_name=f"{name}_by_pk"),
         type_names=DataResourceTypeNames(node="ResourceToolProbe"),
         capabilities=("list", "detail"),
         fields=fields,
+        record_representation="title",
     )
 
 
@@ -115,17 +153,27 @@ def _probe_schema(resources: tuple[DataResourceMetadata, ...]) -> GraphQLSchema:
             "body": GraphQLField(GraphQLNonNull(GraphQLString)),
             "secret": GraphQLField(GraphQLNonNull(GraphQLString)),
             "optional_secret": GraphQLField(GraphQLString),
+            "status": GraphQLField(GraphQLNonNull(GraphQLEnumType("ProbeStatus", {"OPEN": "open", "DONE": "done"}))),
         },
     )
     string_filter = GraphQLInputObjectType(
         "ProbeStringFilter",
         {"_ilike": GraphQLInputField(GraphQLString)},
     )
+    status_filter = GraphQLInputObjectType(
+        "ProbeStatusFilter",
+        {
+            "_eq": GraphQLInputField(GraphQLString),
+            "_in": GraphQLInputField(GraphQLList(GraphQLNonNull(GraphQLString))),
+            "_is_null": GraphQLInputField(GraphQLBoolean),
+        },
+    )
     where = GraphQLInputObjectType(
         "ProbeWhere",
         {
             "title": GraphQLInputField(string_filter),
             "body": GraphQLInputField(string_filter),
+            "status": GraphQLInputField(status_filter),
         },
     )
     fields: dict[str, GraphQLField] = {}

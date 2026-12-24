@@ -26,6 +26,15 @@ _BACKLINKS = ("backlinks", ("page", "title", "display_text"))
 # Outline-aware body read: the markdown child (nullable) with its heading outline.
 _MARKDOWN = ("markdown", ("body", "body_hash", "word_count", ("outline", ("level", "text", "slug"))))
 
+# A search that omits vault runs in the vault the conversation last attached (its own route), when the
+# agent reads it; an explicit null searches the readable vaults.
+_VIEWED_VAULT = {"vault": "knowledge.Vault"}
+_VAULT_SCOPE = (
+    "Omit vault to search the vault this conversation last attached, when you can read it. "
+    f"Pass null to search the first {MAX_SEARCH_VAULTS} readable vaults in name and id order, "
+    "as when no vault is attached. "
+)
+
 # Every body write returns the shared payload; project the fresh hash for the next edit.
 _BODY_RESULT = ("ok", "error", "error_code", ("markdown", ("body_hash",)))
 
@@ -75,9 +84,10 @@ def register(server: FastMCP) -> None:
                 args=("vault", "query"),
                 limit_arg="first",
                 tags=frozenset({ALWAYS_LOADED_TOOL_TAG}),
-                description="Search readable pages. Supply a vault public id to restrict the search, "
-                f"or omit vault to search the first {MAX_SEARCH_VAULTS} readable vaults in name and id order. "
-                "Use list_vaults to discover vault ids. first bounds the total result count.",
+                view_defaults=_VIEWED_VAULT,
+                description="Search readable pages. Supply a vault public id to restrict the search. "
+                + _VAULT_SCOPE
+                + "Use list_vaults to discover vault ids. first bounds the total result count.",
             ),
             GraphQLTool(
                 operation="search_passages",
@@ -90,10 +100,11 @@ def register(server: FastMCP) -> None:
                 ),
                 args=("vault", "query"),
                 limit_arg="first",
+                view_defaults=_VIEWED_VAULT,
                 description="Search readable knowledge and return each page's best passage with source offsets. "
                 "Lexical vaults return page-only hits. "
-                f"Omit vault to search the first {MAX_SEARCH_VAULTS} readable vaults in name and id order. "
-                "Use list_vaults to discover vault ids for a scoped search.",
+                + _VAULT_SCOPE
+                + "Use list_vaults to discover vault ids for a scoped search.",
             ),
             GraphQLTool(
                 operation="patch_page_section",
