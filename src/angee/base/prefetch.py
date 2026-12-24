@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Iterable
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
+from django.core.exceptions import FieldDoesNotExist
 from django.db import models
 from django.db.models.query import EmptyQuerySet
 from rebac import to_subject_ref
 from rebac.actors import is_sudo
 from rebac.relation_loading import relation_actor
+
+from angee.base.refs import display_references
 
 
 class InstancePrefetch:
@@ -109,6 +112,69 @@ def prefetched_objects(row: models.Model, relation: str) -> list[Any] | None:
     # Django creates this native cache only when relations are prefetched.
     queryset = getattr(row, "_prefetched_objects_cache", {}).get(relation)
     return queryset._result_cache if queryset is not None else None
+
+
+def deliver_display_references(rows: list[Any], lookups: Iterable[Any]) -> None:
+    """Answer each prefetched to-one target the reader may not read as its display reference.
+
+    Walks the listed rows' prefetch hints after Django ran them. A to-one hint whose
+    queryset asks for display references (``AngeeQuerySet.with_display_references``)
+    left ``None`` for each target its reader may not read; those of a level are read by
+    one query (``display_references``) and cached in their place, so a list of
+    references is never a read each. Nested hints are walked on the rows their hint
+    prefetched. A system read, a hint without a reader and a model without display
+    columns leave ``None``.
+    """
+
+    for lookup in lookups:
+        if not rows or not isinstance(lookup, models.Prefetch) or lookup.queryset is None:
+            continue
+        name = lookup.prefetch_through
+        try:
+            field = type(rows[0])._meta.get_field(name)
+        except FieldDoesNotExist:
+            continue
+        queryset = lookup.queryset
+        if getattr(queryset, "_display_references", False) and isinstance(field, models.ForeignKey):
+            _answer_display_references(rows, field, queryset)
+        nested = getattr(queryset, "_prefetch_related_lookups", ())
+        if nested:
+            deliver_display_references(_prefetched_rows(rows, field, lookup.to_attr), nested)
+
+
+def _answer_display_references(rows: list[Any], field: models.ForeignKey[Any, Any], queryset: Any) -> None:
+    reader, bypass = queryset.effective_actor(strict=False)
+    if reader is None or bypass or not field.target_field.primary_key:
+        return
+    missing: dict[Any, list[Any]] = {}
+    for row in rows:
+        key = vars(row).get(field.attname)
+        if key is not None and field.name in row._state.fields_cache and row._state.fields_cache[field.name] is None:
+            missing.setdefault(key, []).append(row)
+    references = display_references(
+        cast(type[models.Model], field.related_model), missing, actor=reader, using=rows[0]._state.db,
+    )
+    for key, reference in references.items():
+        for row in missing[key]:
+            row._state.fields_cache[field.name] = reference
+
+
+def _prefetched_rows(rows: list[Any], field: Any, to_attr: str | None) -> list[Any]:
+    """The related rows a hint prefetched onto ``rows``, flattened."""
+
+    related: list[Any] = []
+    for row in rows:
+        if to_attr:
+            value = vars(row).get(to_attr)
+        elif field.many_to_many or field.one_to_many:
+            value = prefetched_objects(row, field.name)
+        else:
+            value = row._state.fields_cache.get(field.name)
+        if isinstance(value, list):
+            related.extend(value)
+        elif isinstance(value, models.Model):
+            related.append(value)
+    return related
 
 
 class ReaderMemo:

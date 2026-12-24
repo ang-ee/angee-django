@@ -547,6 +547,39 @@ def check_sqid_prefixes(
     return errors
 
 
+def check_display_fields(
+    app_configs: Sequence[AppConfig] | None = None,
+    **kwargs: object,
+) -> list[checks.CheckMessage]:
+    """E066: a model's ``Meta.rebac_display_fields`` name its own columns, never a relation.
+
+    An unreadable reference shows its target's display columns (``display_columns``)
+    and never a related row, so a declared relation would read null on every reference
+    path. A name that is no field of the model is REBAC's own declaration error.
+    """
+
+    del kwargs
+    selected = (
+        apps.get_models() if app_configs is None
+        else [model for config in app_configs for model in config.get_models()]
+    )
+    errors: list[checks.CheckMessage] = []
+    for model in selected:
+        for name in getattr(model._meta, "rebac_display_fields", ()) or ():
+            try:
+                field = model._meta.get_field(name)
+            except FieldDoesNotExist:
+                continue
+            if field.is_relation:
+                errors.append(checks.Error(
+                    f"{model._meta.label} declares the relation {name!r} as a display field.",
+                    hint="Declare the related model's own display fields: a reference never shows a related row.",
+                    obj=model,
+                    id="angee.E066",
+                ))
+    return errors
+
+
 def stored_rows_current(alias: str, *read: type[models.Model]) -> bool:
     """Whether every table and column these models read is already in the database.
 

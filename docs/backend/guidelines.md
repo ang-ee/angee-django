@@ -1086,7 +1086,11 @@ data through REBAC, never a queryset bypass.
   It is the model's unscoped read manager (`Meta.base_manager_name`), with no
   REBAC scope and no audit row. Use it for membership predicates, existence
   probes and owner-internal lookups, including locks and counters; never use it
-  to return rows to a viewer. Viewer-facing reads retain their actor scope.
+  to return rows to a viewer. Viewer-facing reads retain their actor scope. The
+  one viewer-facing exception is a reference's display columns
+  ([`display_references`](../../src/angee/base/refs.py)): it reads only the key and
+  the columns REBAC names the model's display fields, which every reader of a
+  referencing row may see.
 - **System work reads an actor-bound row's relations through
   `<related>.system_context(reason=...)`.** Since REBAC 0.31 a related manager
   keeps its source instance's actor even inside `system_context`. That actor comes
@@ -1620,15 +1624,20 @@ those models ([shared test graph](../../tests/models.py)).
   Use the shared [`render_reference`](../../src/angee/base/refs.py) and the native
   REBAC display-row ledger. Readable labels retain their normal rendering. A hidden
   reference exposes its type and id, and its display columns: the non-relation
-  columns its model declares in `Meta.rebac_display_fields`
-  ([`display_columns`](../../src/angee/base/refs.py)). Every reference path shows the
-  same: a row REBAC joins and delivers as a display row, and the reference
-  `actor_scoped_to_one` and `actor_scoped_public_id` build (`redacted_reference`),
-  which reads those columns by key. GraphQL reads them through the column's own
+  columns REBAC names its model's display fields, from `display.declare` or
+  `Meta.rebac_display_fields`, while `REBAC_DISPLAY_FIELDS` is on
+  ([`display_columns`](../../src/angee/base/refs.py)). Two paths show them: a row
+  REBAC joins and delivers as a display row, and the target `actor_scoped_to_one`
+  answers, whose display columns a list reads in one query
+  ([`deliver_display_references`](../../src/angee/base/prefetch.py)).
+  `actor_scoped_public_id` answers identity alone, and relation filters, ordering
+  and SQL scalar projections compare an unreadable target as NULL or its identity,
+  never its display columns. GraphQL reads them through the column's own
   strawberry-django resolver ([`ReferenceDisplayRead`](../../src/angee/graphql/field_types.py));
   never anything undeclared, a related row, a cached name or a deferred field that
   a later resolver could load. A model declaring `("id",)` stays identity-only; its
-  label stays the rendered reference. SQL scalar projections use the same public
+  label stays the rendered reference. `angee.E066` refuses a relation declared as a
+  display field. SQL scalar projections use the same public
   identity renderer as instance references; paths whose target identity is
   itself unreadable remain NULL. Relation group keys also carry the public id.
 - **Archive and trash are different facts.** `ArchiveMixin` soft-hides a row

@@ -6,8 +6,9 @@ import strawberry_django
 from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from rebac import actor_context, system_context
+from rebac import actor_context, display, system_context
 from rebac.display import is_display_row
+from rebac.graphql.strawberry_django import optimize
 from strawberry import auto
 from strawberry.schema.config import StrawberryConfig
 
@@ -114,12 +115,26 @@ class DisplayFieldNode(AngeeNode):
         return self.name.upper()
 
 
+def declare_display_fields(monkeypatch, request, how, declared):
+    """Declare ``ProposalTarget``'s display fields in its ``Meta``, or through REBAC over a ``Meta`` naming its key."""
+
+    if how == "meta":
+        monkeypatch.setattr(ProposalTarget._meta, "rebac_display_fields", declared, raising=False)
+        return
+    monkeypatch.setattr(ProposalTarget._meta, "rebac_display_fields", ("id",), raising=False)
+    display.declare(ProposalTarget, *declared)
+    request.addfinalizer(lambda: display.declare(ProposalTarget))
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("declared", [("name",), ("id",), ("name", "parent")])
-def test_graphql_references_answer_only_their_declared_display_columns(settings, monkeypatch, declared):
-    # Every reference path shows the non-relation columns the model declares: a row REBAC joins beside a
-    # readable one, and the identity reference actor_scoped_to_one builds. A declaration of the key alone
-    # stays identity-only; undeclared columns, a declared relation and computed fields read null.
+@pytest.mark.parametrize(("how", "declared"), [
+    ("meta", ("name",)), ("rebac", ("name",)), ("meta", ("id",)), ("meta", ("name", "parent")),
+])
+def test_graphql_references_answer_only_their_declared_display_columns(settings, monkeypatch, request, how, declared):
+    # Both reference paths show the non-relation columns REBAC names the model's display fields: a row REBAC joins
+    # beside a readable one, and the reference actor_scoped_to_one answers. REBAC's own declaration wins over the
+    # Meta. A declaration of the key alone stays identity-only; undeclared columns, a declared relation and computed
+    # fields read null.
     settings.REBAC_DISPLAY_FIELDS = "fallback"
     reader = get_user_model().objects.create_user(username="display-field-reader")
     owner = get_user_model().objects.create_user(username="display-field-owner")
@@ -141,7 +156,7 @@ def test_graphql_references_answer_only_their_declared_display_columns(settings,
 
     schema = AngeeSchema(query=Query, config=StrawberryConfig(auto_camel_case=False))
     shown = "Shown name" if "name" in declared else None
-    monkeypatch.setattr(ProposalTarget._meta, "rebac_display_fields", declared, raising=False)
+    declare_display_fields(monkeypatch, request, how, declared)
     with actor_context(reader):
         result = schema.execute_sync("""{
             joined { name parent { id display_name name locked_value computed parent { id } } }
@@ -172,3 +187,64 @@ def test_graphql_references_answer_only_their_declared_display_columns(settings,
         shown is None, True,
     )
     assert counts[0] == counts[1]
+
+
+@pytest.mark.django_db
+def test_a_list_of_unreadable_references_reads_their_display_columns_in_one_query(settings, monkeypatch):
+    # A list's references are prefetched: the targets the reader may not read are answered with their display
+    # columns by one read for the whole list, so the query count does not grow with the list.
+    settings.REBAC_DISPLAY_FIELDS = "fallback"
+    monkeypatch.setattr(ProposalTarget._meta, "rebac_display_fields", ("name",), raising=False)
+    reader = get_user_model().objects.create_user(username="display-list-reader")
+    owner = get_user_model().objects.create_user(username="display-list-owner")
+    with system_context(reason="test.reference.display_list"):
+        for index in range(3):
+            hidden = ProposalTarget.objects.create(name=f"Shown {index}", owner=owner)
+            ProposalTarget.objects.create(name=f"Readable {index}", owner=reader, parent=hidden)
+
+    @strawberry.type
+    class Query:
+        @strawberry.field
+        def sources(self, info: strawberry.Info, names: list[str]) -> list[DisplayFieldNode]:
+            return list(optimize(ProposalTarget.objects.filter(name__in=names).order_by("name"), info))
+
+    schema = AngeeSchema(query=Query, config=StrawberryConfig(auto_camel_case=False))
+    document = "query($names: [String!]!) { sources(names: $names) { name reference { name locked_value } } }"
+    answers, counts = [], []
+    with actor_context(reader):
+        for size in (1, 3):
+            names = [f"Readable {index}" for index in range(size)]
+            with CaptureQueriesContext(connection) as queries:
+                result = schema.execute_sync(document, variable_values={"names": names})
+            assert result.errors is None
+            answers.append(result.data["sources"])
+            counts.append(len(queries))
+    assert answers[1] == [
+        {"name": f"Readable {index}", "reference": {"name": f"Shown {index}", "locked_value": None}}
+        for index in range(3)
+    ]
+    assert counts[0] == counts[1]
+
+
+@pytest.mark.django_db
+def test_display_fields_switched_off_leave_an_unreadable_reference_identity_only(settings, monkeypatch):
+    settings.REBAC_DISPLAY_FIELDS = ""
+    monkeypatch.setattr(ProposalTarget._meta, "rebac_display_fields", ("name",), raising=False)
+    reader = get_user_model().objects.create_user(username="display-off-reader")
+    owner = get_user_model().objects.create_user(username="display-off-owner")
+    with system_context(reason="test.reference.display_off"):
+        hidden = ProposalTarget.objects.create(name="Not shown", owner=owner)
+        source = ProposalTarget.objects.create(name="Readable", owner=reader, parent=hidden)
+
+    @strawberry.type
+    class Query:
+        @strawberry.field
+        def unjoined(self) -> DisplayFieldNode:
+            return ProposalTarget.objects.get(pk=source.pk)
+
+    schema = AngeeSchema(query=Query, config=StrawberryConfig(auto_camel_case=False))
+    with actor_context(reader):
+        result = schema.execute_sync("{ unjoined { reference { id name redacted_fields } } }")
+    assert result.errors is None
+    reference = result.data["unjoined"]["reference"]
+    assert (reference["id"], reference["name"], "name" in reference["redacted_fields"]) == (hidden.sqid, None, True)

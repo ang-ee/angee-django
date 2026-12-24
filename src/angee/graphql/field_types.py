@@ -155,7 +155,7 @@ def read_implementation_key(field: StrawberryField) -> None:
 class ReferenceDisplayRead(SchemaExtension):
     """Do not execute detail resolvers against a reference the reader cannot read.
 
-    Native display rows and explicit reference projections (``redacted_reference``)
+    Native display rows and Angee's display references (``redacted_reference``)
     share this boundary, including computed fields that have no model column. A
     reference answers its identity, label and redaction ledger, and its display
     columns (``display_columns``), the non-relation columns the row holds unredacted,

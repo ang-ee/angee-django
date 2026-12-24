@@ -12,16 +12,22 @@ live in code docstrings.
 
 - **An unreadable reference shows the display fields its model declares.** A related
   row the reader may not read answered only its id, label and redaction ledger in
-  GraphQL, whatever its model declared in `Meta.rebac_display_fields`. Every reference
-  path now shows its display columns (`angee.base.refs.display_columns`: the declared
-  non-relation columns): a row REBAC joins and delivers as a display row, and the
-  `redacted_reference` that `actor_scoped_to_one` and `actor_scoped_public_id` build,
-  which reads them by key. `ReferenceDisplayRead` answers them through the column's
-  own resolver; undeclared columns, relations and computed fields still read null. A
-  model declaring `("id",)`, as the framework's do, stays identity-only and reads
-  nothing more, and a display row's label is still the rendered reference. The backend
-  guideline's rule now reads "Unreadable references retain identity and their declared
-  display fields". No migration.
+  GraphQL, whatever its model declared. Its display columns now show
+  (`angee.base.refs.display_columns`: the non-relation columns REBAC names its display
+  fields, from `display.declare` or `Meta.rebac_display_fields`, none while
+  `REBAC_DISPLAY_FIELDS` is off) on a row REBAC joins and delivers as a display row, and
+  on the target `actor_scoped_to_one` answers: a list's targets are read in one query
+  after its prefetches (`AngeeQuerySet.with_display_references`,
+  `angee.base.prefetch.deliver_display_references`, `angee.base.refs.display_references`),
+  never a query each. `redacted_reference` reads nothing itself and takes the display
+  columns its caller read; `actor_scoped_public_id` stays identity-only, and relation
+  filters and ordering still compare an unreadable target as NULL or its identity.
+  `ReferenceDisplayRead` answers the shown columns through their own resolver;
+  undeclared columns, relations and computed fields still read null. A model declaring
+  `("id",)`, as the framework's do, stays identity-only, and a display row's label is
+  still the rendered reference. New check `angee.E066` refuses a relation declared as a
+  display field. The backend guideline's rule now reads "Unreadable references retain
+  identity and their declared display fields". No migration.
 - **An actorless eager scope of a parent-access model keeps its `system_context`
   block's admission.** System code builds a lazy selection whose relations it reads
   inside a `system_context` block; a queryset's own system pin never carries to its
