@@ -1,15 +1,17 @@
-"""Retain view identities for prompts and evaluate current access for chat."""
+"""Retain view identities and state the current date for prompts; evaluate current access for chat."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import tzinfo
 from enum import Enum
 from itertools import islice
 from typing import TYPE_CHECKING, Any, TypeGuard
 
 from django.conf import settings
 from django.db import models
+from django.utils.timezone import get_current_timezone, localtime
 from rebac import SubjectRef, system_context
 from rebac.resources import model_for_resource_type, model_resource_type, stores_rows
 
@@ -24,6 +26,8 @@ if TYPE_CHECKING:
 _MAX_VIEW_IDS = 5
 _MAX_VIEW_ID_LENGTH = 128
 _VIEW_KINDS = ("record", "list", "view")
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+"""English weekday names by ``date.weekday()``, like the rest of the instruction, whatever ``LC_TIME`` says."""
 
 
 class AgentViewAccessStatus(Enum):
@@ -221,3 +225,24 @@ def render_view_context(agent: Agent | None, view: Mapping[str, Any], *, session
         lines.append(f"Selected record IDs: {', '.join(identifiers)}.")
     lines.extend(("Use authorized tools to read records.", "</system_context>"))
     return "\n".join(lines)
+
+
+def render_current_date(zone: tzinfo | None = None) -> str:
+    """State today's date in ``zone`` so a model can resolve relative dates.
+
+    The text names the weekday in English, the ISO date, the zone and its UTC offset.
+    ``zone`` defaults to Django's current time zone: the project ``TIME_ZONE`` unless a
+    caller activated one. Resolve it on the thread that holds the caller's Django
+    context: a worker thread, where pydantic-ai runs synchronous instruction functions,
+    does not see an activated zone. The text changes only with the date, the zone name
+    or its offset, so it can follow a cached instruction prefix; it is an instruction
+    and never belongs in a stored prompt.
+    """
+
+    if zone is None:
+        zone = get_current_timezone()
+    today = localtime(None, zone)
+    return (
+        f"Current date: {_WEEKDAYS[today.weekday()]}, {today:%Y-%m-%d}, {zone} (UTC{today:%:z}). "
+        "Resolve relative dates such as today, this month or overdue from it."
+    )
