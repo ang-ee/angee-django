@@ -361,7 +361,9 @@ def actor_scoped_to_one(field_name: str) -> Any:
 
     The native prefetch carries the selected target's optimized queryset;
     REBAC scopes and actor-stamps it. Readable parents hit the cache;
-    unreadable parents become identity-only display rows.
+    unreadable parents become identity-only display rows (``redacted_reference``),
+    without the display fields their model declares, which only a row REBAC joins
+    shows until django-zed-rebac delivers display rows per prefetch level.
     Unprefetched roots fall back to one actor-scoped lookup per row. The parent
     may be actor-scoped or sudo-loaded; cached targets are reused only for the
     current actor, and ``only`` keeps the parent projection to the FK id. The
