@@ -117,9 +117,11 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
 
    A new runtime is its own addon contributing `"ANGEE_AGENT_RUNTIME_CLASSES.<key>"` in `autoconfig.py` and a `SessionRunner`
    implementing `run_turn` (`runners.py`). The runner states the current date on every model request with
-   `render_current_date` (`context.py`), with the zone resolved on the task thread. The Pydantic AI runner sends it as
-   the named dynamic instruction `current_date`, appended on change: stored history keeps it in trusted instruction
-   baseline and delta parts, never in a user prompt part or the agent's instructions.
+   `render_current_date` (`context.py`) in Django's current time zone, resolved on the task thread: the project's
+   `TIME_ZONE` unless a caller activated one. The Pydantic AI runner sends it as the named dynamic instruction
+   `current_date`, appended on change: stored history keeps it in trusted instruction baseline and delta parts, never
+   in a user prompt part or the agent's instructions. A runner that trims the history a request is sent does it in
+   `before_model_request`, which Pydantic AI settles the instruction prefix against, never in `prepare_model_request`.
    **Owner rule:** the registry field selects behaviour over one persisted shape
    ([Rules](../../../../../docs/backend/guidelines.md#rules), "Choosing how a row selects per-variant behaviour").
 

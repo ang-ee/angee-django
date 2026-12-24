@@ -317,6 +317,7 @@ class InferenceOutputError(ValueError):
 
 def inference_request_parameters(
     output_schema: InferenceOutputSchema | None,
+    *,
     instructions: Sequence[InstructionPart] = (),
 ) -> ModelRequestParameters:
     """Build the one native request-parameter envelope used by direct inference.
@@ -1351,7 +1352,7 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
             response = self.chat(
                 request_messages,
                 model_settings=settings,
-                model_request_parameters=inference_request_parameters(output_schema, instructions),
+                model_request_parameters=inference_request_parameters(output_schema, instructions=instructions),
                 credential=credential,
             )
         except self.request_error_types() as error:

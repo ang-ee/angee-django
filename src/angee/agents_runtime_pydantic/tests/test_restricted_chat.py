@@ -17,6 +17,7 @@ from mcp.types import ToolAnnotations
 from pydantic_ai.messages import (
     InstructionBaselinePart,
     InstructionDeltaPart,
+    InstructionPart,
     ModelMessage,
     ModelMessagesTypeAdapter,
     ModelResponse,
@@ -337,27 +338,38 @@ def test_restricted_approval_requires_a_known_effective_sdk_endpoint(settings: A
         agent.require_inference_deployment()
 
 
-def test_a_bounded_run_states_a_new_date_in_its_prefix(
+def test_a_request_trimmed_across_a_date_change_states_today(
     settings: Any, monkeypatch: pytest.MonkeyPatch, capture_tasks: list[Any],
 ) -> None:
-    """Request trimming may drop an appended date change, so a bounded run rewrites the date instead."""
+    """A request trim that drops the turns holding the date's baseline and its change still states today.
+
+    The trim runs before Pydantic AI settles the instruction prefix, so the request opens a
+    new window from today's date; the stored history keeps every turn.
+    """
     del capture_tasks
     settings.TIME_ZONE = "Europe/Brussels"
     owner = create_user("restricted-date-owner")
     agent, _model = _chat(settings, owner=owner)
-    prefixes: list[str | None] = []
+    received: list[tuple[str, list[Any]]] = []
 
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        prefixes.append(info.instructions)
+        received.append((info.instructions or "", [part for message in messages for part in message.parts]))
         return ModelResponse(parts=[TextPart("The answer.")])
 
     monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(respond))
     monkeypatch.setattr(runner_module, "toolsets_for_session", lambda selected, execution, viewed=None: [])
+    # Room for one turn's request beside the instructions, never two.
+    monkeypatch.setattr(runner_module, "MAX_RESTRICTED_REQUEST_BYTES", 4_000)
+    question = " ".join(["Which tasks are due today?"] * 80)
     session = AgentSession.objects.start(agent, actor=owner, user=owner, context={})
     turns = []
-    for instant in (datetime(2027, 1, 1, 9, tzinfo=UTC), datetime(2027, 1, 4, 9, tzinfo=UTC)):
+    for instant in (
+        datetime(2027, 1, 1, 9, tzinfo=UTC),
+        datetime(2027, 1, 4, 9, tzinfo=UTC),
+        datetime(2027, 1, 4, 15, tzinfo=UTC),
+    ):
         freeze_current_date(instant, monkeypatch)
-        turns.append(session.post("What is due today?", actor=owner))
+        turns.append(session.post(question, actor=owner))
         run_session.run(session.pk)
     with system_context(reason="test restricted current date"):
         for turn in turns:
@@ -366,14 +378,26 @@ def test_a_bounded_run_states_a_new_date_in_its_prefix(
         state = ModelMessagesTypeAdapter.validate_python(session.replay_state)
 
     relative = "Resolve relative dates such as today, this month or overdue from it."
-    assert [turn.status for turn in turns] == [TurnStatus.COMPLETED] * 2
-    assert prefixes == [
-        f"Current date: Friday, 2027-01-01, Europe/Brussels (UTC+01:00). {relative}",
-        f"Current date: Monday, 2027-01-04, Europe/Brussels (UTC+01:00). {relative}",
+    friday = f"Current date: Friday, 2027-01-01, Europe/Brussels (UTC+01:00). {relative}"
+    monday = f"Current date: Monday, 2027-01-04, Europe/Brussels (UTC+01:00). {relative}"
+    assert [turn.status for turn in turns] == [TurnStatus.COMPLETED] * 3
+    # The model is told today's date, never the day the conversation began, on both Monday requests.
+    assert [(friday in prefix, monday in prefix) for prefix, _parts in received] == [
+        (True, False), (False, True), (False, True),
     ]
-    parts = [part for message in state for part in message.parts]
-    assert not any(isinstance(part, InstructionBaselinePart | InstructionDeltaPart) for part in parts)
-    assert [part.content for part in parts if isinstance(part, UserPromptPart)] == ["What is due today?"] * 2
+    assert not any(friday in str(parts) for _prefix, parts in received[1:])
+    # Each request was trimmed to its own turn, which carries no date change.
+    assert [
+        [part.content for part in parts if isinstance(part, UserPromptPart)] for _prefix, parts in received
+    ] == [[question]] * 3
+    stored = [part for message in state for part in message.parts]
+    assert [part.content for part in stored if isinstance(part, UserPromptPart)] == [question] * 3
+    assert [
+        [block.content for block in part.instructions if isinstance(block, InstructionPart)]
+        for part in stored
+        if isinstance(part, InstructionBaselinePart)
+    ] == [[friday], [monday], [monday]]
+    assert not any(isinstance(part, InstructionDeltaPart) for part in stored)
 
 
 def test_restricted_history_retains_native_dialogue_and_paired_tool_ids(
@@ -434,8 +458,8 @@ def test_restricted_history_retains_native_dialogue_and_paired_tool_ids(
             assert turn.status == TurnStatus.COMPLETED, turn.error
             assert turn.text == expected
             state = ModelMessagesTypeAdapter.validate_python(session.replay_state)
-        assert len(ModelMessagesTypeAdapter.dump_json(state)) <= runner_module.MAX_RESTRICTED_HISTORY_BYTES
-    sent_bytes = len(ModelMessagesTypeAdapter.dump_json(requests[1]))
+        assert runner_module._replay_bytes(state) <= runner_module.MAX_RESTRICTED_HISTORY_BYTES
+    sent_bytes = runner_module._replay_bytes(requests[1])
     assert runner_module.MAX_RESTRICTED_HISTORY_BYTES < sent_bytes <= runner_module.MAX_RESTRICTED_REQUEST_BYTES
     replay = [part for message in requests[2][:-1] for part in message.parts]
     assert [part.content for part in replay if isinstance(part, UserPromptPart)] == ["Find details"]

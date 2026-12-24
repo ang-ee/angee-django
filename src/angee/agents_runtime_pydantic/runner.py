@@ -27,7 +27,6 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior, UsageLimitExceeded
 from pydantic_ai.messages import (
     BinaryContent,
-    InstructionChangePolicy,
     InstructionPart,
     ModelMessage,
     ModelMessagesTypeAdapter,
@@ -214,13 +213,10 @@ class _PreparedTurn:
         """Today's date as a named dynamic instruction, recomputed for every request.
 
         A change is appended to history as an instruction delta, so the cached prefix
-        survives a new day. A bounded run rewrites it instead: its deployment check trims
-        the history a request is sent, and may drop the latest delta while the prefix
-        still states the date its window began with.
+        survives a new day.
         """
 
-        on_change: InstructionChangePolicy = "rewrite" if self.bounded else "append"
-        return InstructionPart(render_current_date(self.zone), name="current_date", on_change=on_change)
+        return InstructionPart(render_current_date(self.zone), name="current_date", on_change="append")
 
     async def run(self, model: Model, emit: SessionUpdateSink, *, runner: PydanticAISessionRunner) -> TurnOutcome:
         updates = TrackedToolUpdates(emit)
@@ -348,7 +344,7 @@ async def _failed_outcome(updates: TrackedToolUpdates, message: str) -> TurnOutc
 
 @dataclasses.dataclass
 class _DeploymentCheck(AbstractCapability[None]):
-    """Validate the bound destination and any request budget before native inference."""
+    """Fit a bounded request to its budget, then validate the bound destination before each attempt."""
 
     session: Any
     runtime_class: str
@@ -367,20 +363,38 @@ class _DeploymentCheck(AbstractCapability[None]):
             if fresh.require_inference_deployment() != self.deployment:
                 raise PermissionDenied("The inference deployment changed during this turn.")
 
+    async def before_model_request(
+        self,
+        ctx: RunContext[None],
+        request_context: ModelRequestContext,
+    ) -> ModelRequestContext:
+        """Keep the newest whole turns that fit the request budget beside the instructions.
+
+        Pydantic AI settles the instruction prefix against the history this hook returns,
+        so a dropped baseline or date change opens a window from the current instructions.
+        The trim shapes this request only, never the stored history.
+        """
+
+        if not self.bounded:
+            return request_context
+        instructions = InstructionPart.join(request_context.model_request_parameters.instruction_parts or []) or ""
+        budget = MAX_RESTRICTED_REQUEST_BYTES - len(instructions.encode())
+        messages = request_context.messages
+        if _replay_bytes(messages) <= budget:
+            return request_context
+        bounded = _bounded_history(messages, budget=budget)
+        if not bounded:
+            raise _RestrictedRequestTooLarge(
+                "The current turn exceeds the model request budget. Try a narrower question."
+            )
+        return dataclasses.replace(request_context, messages=bounded)
+
     async def prepare_model_request(
         self,
         ctx: RunContext[None],
         request_context: ModelRequestContext,
     ) -> ModelRequestContext:
         await sync_to_async(self._check, thread_sensitive=True)()
-        messages = request_context.messages
-        if self.bounded and _replay_bytes(messages) > MAX_RESTRICTED_REQUEST_BYTES:
-            bounded = _bounded_history(messages, budget=MAX_RESTRICTED_REQUEST_BYTES)
-            if not bounded:
-                raise _RestrictedRequestTooLarge(
-                    "The current turn exceeds the model request budget. Try a narrower question."
-                )
-            return dataclasses.replace(request_context, messages=bounded)
         return request_context
 
 
@@ -421,7 +435,8 @@ def _replay_bytes(messages: Sequence[ModelMessage]) -> int:
     """Measure history as a request replays it, without the instructions each request recorded.
 
     Pydantic AI sends a run's own instructions; it reads a stored request's only to
-    continue a provider-suspended response, which this runner never starts.
+    continue a provider-suspended response, which this runner never stores: a run that
+    does not settle saves no replay state.
     """
 
     return len(
