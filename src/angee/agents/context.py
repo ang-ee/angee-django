@@ -1,15 +1,17 @@
-"""Retain view identities for prompts and evaluate current access for chat."""
+"""Retain view identities and state the current time for prompts; evaluate current access for chat."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import tzinfo
 from enum import Enum
 from itertools import islice
 from typing import TYPE_CHECKING, Any, TypeGuard
 
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 from rebac import SubjectRef, system_context
 from rebac.resources import model_for_resource_type, model_resource_type, stores_rows
 
@@ -221,3 +223,21 @@ def render_view_context(agent: Agent | None, view: Mapping[str, Any], *, session
         lines.append(f"Selected record IDs: {', '.join(identifiers)}.")
     lines.extend(("Use authorized tools to read records.", "</system_context>"))
     return "\n".join(lines)
+
+
+def render_current_time(zone: tzinfo | None = None) -> str:
+    """State the moment a model is asked, in ``zone``, so it can resolve relative dates.
+
+    ``zone`` defaults to Django's current time zone: one the caller activated, else the
+    project ``TIME_ZONE``. Resolve it on the thread that holds the caller's Django
+    context: a worker thread, where pydantic-ai runs synchronous instruction functions,
+    does not see an activated zone. Render it for every request; the text is an
+    instruction and never belongs in a stored prompt.
+    """
+
+    zone = zone or timezone.get_current_timezone()
+    moment = timezone.localtime(timezone=zone)
+    return (
+        f"Current date and time: {moment:%A}, {moment:%Y-%m-%d %H:%M} {zone} (UTC{moment:%:z}). "
+        "Resolve relative dates such as today, this month or overdue from it."
+    )

@@ -8,7 +8,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 from threading import Event, Thread, current_thread
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -23,6 +23,7 @@ from django.db import DatabaseError, InterfaceError, OperationalError, connectio
 from django.db.backends.signals import connection_created
 from django.db.models import Value
 from django.db.models.functions import Now
+from django.utils import timezone
 from fastmcp import FastMCP
 from fastmcp.tools import Tool, ToolResult
 from rebac import actor_context, current_actor, system_context
@@ -413,6 +414,21 @@ def database_clock(start: datetime, monkeypatch: pytest.MonkeyPatch) -> dict[str
 
     monkeypatch.setattr(Now, f"as_{connection.vendor}", now)
     return ticks
+
+
+def freeze_current_time(instant: datetime, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read ``instant`` as the local now that ``render_current_time`` states.
+
+    Only Django's ``localtime()`` without a value answers ``instant``; ``timezone.now()``
+    and the database clock keep running, so turn claims and leases are unaffected.
+    Call again to move the instant.
+    """
+    localtime = timezone.localtime
+
+    def local_now(value: datetime | None = None, timezone: tzinfo | None = None) -> datetime:
+        return localtime(instant if value is None else value, timezone)
+
+    monkeypatch.setattr(timezone, "localtime", local_now)
 
 
 def wait_until(check: Callable[[], bool], timeout: float = 5) -> None:

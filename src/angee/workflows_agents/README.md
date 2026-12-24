@@ -178,8 +178,10 @@ returns `ctx.fail(reason)` or an exception such as a template error escapes.
 
 The step asks through `Agent.infer`, one `InferenceModel.infer` request made as
 the agent's principal with the agent's own model and credential, its
-instructions, its runtime's request settings (`AgentRuntime.model_settings`)
-and a timeout. The restricted runtime turns thinking off and caps output.
+instructions followed by the current date and time in Django's current time
+zone, the project's `TIME_ZONE` unless one is active (`render_current_time` in
+[`agents/context.py`](../agents/context.py)),
+its runtime's request settings (`AgentRuntime.model_settings`) and a timeout. The restricted runtime turns thinking off and caps output.
 The deployment is checked again just before the request.
 
 `infer` records usage through [`normalize_inference_usage`](../agents/models.py)

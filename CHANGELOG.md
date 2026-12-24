@@ -10,6 +10,18 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Agents know the current date and time.** An in-process agent answered relative-date
+  questions ("due this month", "overdue") against a guessed year: every request sent only
+  the agent's stored instructions. `render_current_time` (`angee.agents.context`) now
+  states the weekday, ISO date, time, zone name and UTC offset in Django's current time
+  zone, the project's `TIME_ZONE` unless one is active. `PydanticAISessionRunner` resolves
+  the zone on the task thread and sends the time as a dynamic Pydantic AI instruction, so
+  each model request recomputes it, no stored prompt carries it and a later run sends its own;
+  `Agent.infer` (the `agent_call` workflow step) appends it to the agent's instructions.
+  Angee stores no person's time zone, so a turn reads in the project's zone. Operator-rendered
+  runtimes (`claude_code`, `opencode`) receive their instructions once at provisioning and
+  have no per-run seam here. `angee.agents.testing.drivers.freeze_current_time` fixes the
+  stated time in tests. No migration.
 - **A REBAC-joined unreadable row shows the display fields its model declares.** A
   related row the reader may not read, which REBAC joins (`rebac_select_related`) and
   delivers as a display row with its model's display fields (`display.declare` or

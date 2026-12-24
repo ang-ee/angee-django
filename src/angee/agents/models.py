@@ -73,6 +73,7 @@ from pydantic_ai.embeddings import EmbedInputType
 from pydantic_ai.exceptions import UnexpectedModelBehavior, UserError
 from pydantic_ai.messages import (
     BinaryContent,
+    InstructionPart,
     ModelMessage,
     ModelRequest,
     ModelResponse,
@@ -91,7 +92,7 @@ from rebac.mixins import RebacModelBase
 from angee.agents.backends import InferenceBackend, TransientInferenceError
 from angee.agents.constants import BUILTIN_MCP_ANGEE as BUILTIN_MCP_ANGEE
 from angee.agents.constants import HOME_AGENT_XREF, RUN_SESSION_TASK, InferenceDeploymentApproval
-from angee.agents.context import admitted_view_context
+from angee.agents.context import admitted_view_context, render_current_time
 from angee.agents.grants import session_tool_catalogue, sync_resource_reader_grants
 from angee.agents.protocol import (
     PUBLIC_SOURCES_META,
@@ -3119,7 +3120,8 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
     def infer(self, prompt: str, *, output_schema: Mapping[str, Any], timeout: float) -> InferenceResult:
         """Ask this agent's own model once for an object under ``output_schema``, with no session or tools.
 
-        The request carries the agent's instructions, its runtime's request
+        The request carries the agent's instructions followed by the current
+        time (:func:`~angee.agents.context.render_current_time`), its runtime's request
         settings and ``timeout`` in seconds, and its deployment is checked just
         before it is sent. ``PermissionDenied`` or ``InferenceModelUnavailable``
         says the agent cannot use its model (none selected, a deployment that is
@@ -3132,7 +3134,8 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
             raise InferenceModelUnavailable("Select an inference model for this agent.")
         self.require_inference_deployment(model)
         settings = cast(ModelSettings, {**(self.runtime_backend.model_settings(model) or {}), "timeout": timeout})
-        request = ModelRequest.user_text_prompt(prompt, instructions=self.instructions.strip() or None)
+        parts = [InstructionPart(self.instructions.strip()), InstructionPart(render_current_time())]
+        request = ModelRequest.user_text_prompt(prompt, instructions=InstructionPart.join(parts))
         try:
             return model.infer(
                 [request], output_schema=output_schema, settings=settings,

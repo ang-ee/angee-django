@@ -6,11 +6,13 @@ import dataclasses
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from datetime import tzinfo
 from functools import partial
 from typing import Any, TypedDict, cast
 
 from asgiref.sync import async_to_sync, sync_to_async
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.utils import timezone
 from pydantic_ai import (
     Agent,
     AgentRunResult,
@@ -40,7 +42,7 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 from rebac import system_context
 
 from angee.agents.backends import InferenceBackend
-from angee.agents.context import readable_viewed_record, render_view_context
+from angee.agents.context import readable_viewed_record, render_current_time, render_view_context
 from angee.agents.models import InferenceModel, normalize_inference_usage
 from angee.agents.runners import SessionRunner, SessionUpdateSink, TurnOutcome
 from angee.agents_runtime_pydantic.acp import (
@@ -155,6 +157,7 @@ class PydanticAISessionRunner(SessionRunner):
             history=history,
             deferred=deferred,
             instructions=agent.instructions.strip(),
+            zone=timezone.get_current_timezone(),
             inference_model=inference_model,
             catalogue_model=model,
             toolsets=toolsets,
@@ -195,6 +198,8 @@ class _PreparedTurn:
     output_schema: dict[str, Any] | None = None
     deferred: DeferredToolResults | None
     instructions: str
+    zone: tzinfo
+    """The zone each request states its current time in."""
     inference_model: AbstractAsyncContextManager[Model]
     toolsets: list[Any]
     limits: UsageLimits
@@ -218,7 +223,8 @@ class _PreparedTurn:
         agent: Agent[None, SessionOutput] = Agent(
             model=model,
             model_settings=self.model_settings,
-            instructions=self.instructions,
+            # A dynamic instruction: evaluated for each request, never stored as a prompt.
+            instructions=[self.instructions, partial(render_current_time, self.zone)],
             toolsets=[
                 tools if type(tools) in (AngeeToolset, ToolGrantToolset) else DispatchedToolset(tools, emit)
                 for tools in self.toolsets
