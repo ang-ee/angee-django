@@ -13,7 +13,6 @@ from django.dispatch import Signal
 from rebac import system_context
 from rebac.resources import model_resource_type
 
-from angee.base.signals import connect_for_models
 from angee.decisions.signals import decision_answered
 from angee.workflows.scheduling import MissingWorkflowScheduler, get_scheduler
 
@@ -58,13 +57,9 @@ def connect() -> None:
     """Connect each lifecycle receiver only to the models it concerns."""
 
     decision_answered.connect(wake_decision, dispatch_uid="workflows.decision_answered")
-    connect_for_models(
-        pre_delete,
-        stop_deleted_record_runs,
-        applies=lambda model: model._meta.app_label not in {"workflows", "decisions"}
-        and bool(model_resource_type(model)),
-        dispatch_uid="workflows.deleted_record",
-    )
+    for model in apps.get_models():
+        if model._meta.app_label not in {"workflows", "decisions"} and model_resource_type(model):
+            pre_delete.connect(stop_deleted_record_runs, sender=model, dispatch_uid="workflows.deleted_record")
     post_delete.connect(
         deactivate_workflow_principal, sender=apps.get_model("workflows", "Workflow"),
         dispatch_uid="workflows.service_user.deactivate",

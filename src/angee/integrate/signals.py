@@ -5,12 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from django.apps import apps
-from django.db.models import Model
 from django.db.models.signals import post_delete, pre_delete
 from django.dispatch import Signal
 from rebac import system_context
-
-from angee.base.signals import connect_for_models
 
 discovery_finished = Signal()
 """Discovery applied successfully: ``sender=type(instance)``, ``instance=integration``."""
@@ -19,22 +16,14 @@ discovery_finished = Signal()
 def connect() -> None:
     """Remove the credential an integration holds as derived with the integration, on every delete path."""
 
-    from angee.integrate.models import Integration
-
-    def holds_the_integration_row(model: type[Model]) -> bool:
-        # The integration row itself, and its proxies: deleting an MTI child deletes that row too.
-        return issubclass(model, Integration) and not (model._meta.concrete_model or model)._meta.parents
-
-    connect_for_models(
-        pre_delete,
-        lock_integration_for_delete,
-        applies=holds_the_integration_row,
+    # Deleting an MTI child (a bridge) deletes this row too, so the child needs no receiver of its own.
+    integration_model = apps.get_model("integrate", "Integration")
+    pre_delete.connect(
+        lock_integration_for_delete, sender=integration_model,
         dispatch_uid="angee.integrate.lock_integration_for_delete",
     )
-    connect_for_models(
-        post_delete,
-        release_derived_credential,
-        applies=holds_the_integration_row,
+    post_delete.connect(
+        release_derived_credential, sender=integration_model,
         dispatch_uid="angee.integrate.release_derived_credential",
     )
 

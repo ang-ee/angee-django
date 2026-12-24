@@ -13,13 +13,17 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 from angee.base.fields.text import ModelLabelField
 from angee.base.grants import write_grants
 from angee.base.rebac_schema import effective_rebac_definition
-from angee.base.signals import connect_for_models
 from angee.iam.identity import group_subject_type, user_display_label, user_label
 from django.apps import apps
 from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
 from django.core import checks
-from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, PermissionDenied, ValidationError
+from django.core.exceptions import (
+    FieldDoesNotExist,
+    ImproperlyConfigured,
+    PermissionDenied,
+    ValidationError,
+)
 from django.db import DatabaseError, transaction
 from django.db.models import F, Model, Q
 from django.db.models.functions import Now
@@ -50,7 +54,12 @@ from angee.base.implementations import ImplBase, resolve_all_impl_classes
 from angee.base.managers import AngeeManager
 from angee.base.models.base import record_display_label
 from angee.base.models.identity import public_id_of
-from angee.base.querysets import AngeeQuerySet, by_key, ensure_evaluator_scope, row_lock_paths
+from angee.base.querysets import (
+    AngeeQuerySet,
+    by_key,
+    ensure_evaluator_scope,
+    row_lock_paths,
+)
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 
 if TYPE_CHECKING:
@@ -431,13 +440,10 @@ class RecordChanged(TriggerSource):
     @classmethod
     def connect(cls) -> None:
         """Connect opted-in senders independently of live broadcasting policy."""
-        connect_for_models(
-            post_save,
-            cls.changed,
-            applies=lambda model: issubclass(model, RecordChangedOptIn),
-            prepare=cls.validate_model,
-            dispatch_uid="workflows.record_changed",
-        )
+        for model in apps.get_models():
+            if issubclass(model, RecordChangedOptIn):
+                cls.validate_model(model)
+                post_save.connect(cls.changed, sender=model, dispatch_uid="workflows.record_changed")
 
     @classmethod
     def changed(

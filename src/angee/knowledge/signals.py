@@ -15,7 +15,6 @@ from django.db.models import Model
 from django.db.models.signals import post_save
 
 from angee.base.changes import bulk_updated
-from angee.base.signals import connect_for_models
 
 _MARKDOWN_LABEL = "knowledge.markdownpage"
 
@@ -40,15 +39,10 @@ def send_created_batch(
 def connect() -> None:
     """Wire knowledge-owned receivers after app population."""
 
-    def is_page(model: type[Any]) -> bool:
-        return model._meta.label_lower in {_MARKDOWN_LABEL, "knowledge.page"}
-
-    connect_for_models(
-        post_save, rebuild_backlinks, applies=is_page, dispatch_uid="angee.knowledge.backlinks",
-    )
-    connect_for_models(
-        bulk_updated, refresh_bulk_targets, applies=is_page, dispatch_uid="angee.knowledge.backlinks.bulk",
-    )
+    # Django sends a save only for the class saved, so the MTI child MarkdownPage needs its own receivers.
+    for page_model in (apps.get_model("knowledge", "Page"), apps.get_model(_MARKDOWN_LABEL)):
+        post_save.connect(rebuild_backlinks, sender=page_model, dispatch_uid="angee.knowledge.backlinks")
+        bulk_updated.connect(refresh_bulk_targets, sender=page_model, dispatch_uid="angee.knowledge.backlinks.bulk")
 
 
 def rebuild_backlinks(

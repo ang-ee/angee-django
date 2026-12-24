@@ -682,6 +682,18 @@ Use these owners instead of maintaining another contract in an addon:
   saves/deletes, cascades, and queryset deletes. Idempotent repair passes own the
   `bulk_create` and queryset `update` paths, where neither runs
   ([`repair_keys`](../../src/angee/parties/managers.py) for parties' keys).
+- **Connect a model signal to the concrete model, in `ready()`.** An addon's
+  model is abstract: the addon's `signals.connect()`, called from
+  `AppConfig.ready()`, gets the concrete class with `apps.get_model()`, or loops
+  over `apps.get_models()` for a trait. A signal names the class that wrote, so
+  connect each proxy or MTI child you mean. Never
+  connect a model signal without `sender`: a sender-less delete receiver makes
+  the collector load every row of every table. A Django signal receiver keeps
+  data correct inside the write's transaction, and its error stops the write. It
+  never decides whether a write may happen; that rule belongs to the model.
+  Notifications connect to [`change_published`](../../src/angee/base/changes.py),
+  which logs receiver errors and obeys muting; `connect_observers(model)` opts a
+  model's own writes into it.
 - **Never a database trigger or function.** Business rules, immutability and
   ownership guards belong to Django owners: cover instance, queryset, bulk,
   cascade and relation writes in the owning models/managers/querysets, with
