@@ -8,7 +8,7 @@ import type { CrudFilter } from "@refinedev/core";
 import type { ListQueryFieldArgument } from "@angee/refine";
 
 import { FieldDescription, FieldError, FieldItem, FieldLabel, FieldRoot } from "../../ui/field";
-import { useResolvedWidget } from "../../widgets";
+import { useResolvedWidget, type WidgetDefinition } from "../../widgets";
 import { relationValueId, type WidgetFocusTarget } from "../../widgets/types";
 import { relationSelectedOption } from "../relation/relation-options";
 import { FieldDescriptorControl } from "./field-descriptor-control";
@@ -89,7 +89,7 @@ export interface DescriptorField extends FieldDescriptor {
    */
   control?: (props: DescriptorFieldControlProps) => React.ReactElement;
   /** How the control receives its authored field label; it overrides the widget's (`fieldLabelNamesGroup`). */
-  controlLabelMode?: "input" | "group";
+  controlLabelMode?: WidgetDefinition["controlLabelMode"];
 }
 
 /** What {@link DescriptorField.control} receives to render one descriptor field. */
@@ -261,6 +261,8 @@ export function LabeledDescriptorField({
 }): React.ReactElement | null {
   const generatedId = React.useId();
   const widget = useResolvedWidget(fieldWidgetId(field));
+  // Every hook runs before a hidden field returns, so the hook order never changes with it.
+  const explanation = useUnregisteredImplementationExplanation(field.name);
   if (field.hidden) return null;
   const onChange = (next: unknown) => {
     if (!readOnly && !disabled) changeValue(next);
@@ -282,7 +284,6 @@ export function LabeledDescriptorField({
   const errorId = invalid
     ? `${controlId}-error`
     : undefined;
-  const explanation = useUnregisteredImplementationExplanation(field.name);
   const describedBy =
     [descriptionId, explanation && explainsBeside(explanation, displayedMessages) ? explanation.id : null, errorId]
       .filter(Boolean).join(" ") || undefined;
@@ -290,7 +291,7 @@ export function LabeledDescriptorField({
   const label = showLabel ? (
     <div className="flex items-center gap-1"><FieldLabel
       id={groupLabel ? labelId : undefined}
-      htmlFor={isCompositeField || groupLabel ? undefined : controlId}
+      htmlFor={groupLabel ? undefined : controlId}
       required={field.required && !readOnly}
     >
       {field.label ?? field.name}

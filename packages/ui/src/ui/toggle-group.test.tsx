@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import * as React from "react";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 
 import { SegmentedControl } from "./toggle-group";
@@ -28,25 +28,52 @@ test("the control ref lands on the pressed item, else the first enabled one", ()
   expect(first.current).toBe(within(screen.getByRole("group", { name: "None" })).getByRole("button", { name: "B" }));
 });
 
-test("a reason describes every item and refuses every choice, by click, Space or Enter, over disabled", () => {
+test("a reason locks the group over disabled, describes every item and refuses every choice", () => {
   const change = vi.fn();
   render(<SegmentedControl aria-label="Company" options={OPTIONS} value="inherit" onValueChange={change} disabled
     disabledReason="Always on: other checks depend on it." />);
   const group = screen.getByRole("group", { name: "Company" });
+  expect(group.getAttribute("aria-disabled")).toBe("true");
   expect(description(group)).toBe("Always on: other checks depend on it.");
   for (const item of within(group).getAllByRole("button")) {
     // Reachable and explained, though nothing can be chosen.
-    expect([item.getAttribute("aria-disabled"), item.hasAttribute("disabled")]).toEqual(["true", false]);
+    expect([item.getAttribute("aria-disabled") === "true", item.hasAttribute("disabled")]).toEqual([false, false]);
     expect(description(item)).toBe("Always on: other checks depend on it.");
   }
-  const off = within(group).getByRole("button", { name: "Off" });
-  off.focus();
-  fireEvent.keyDown(off, { key: " " });
-  fireEvent.keyUp(off, { key: " " });
-  fireEvent.keyDown(off, { key: "Enter" });
-  fireEvent.click(off);
+  // A browser activates a button on Space or Enter by clicking it; happy-dom synthesizes no click from a
+  // key, so the click stands in for both. Unlocked, the same click chooses (the next test), so this one
+  // refuses for the reason alone.
+  fireEvent.click(within(group).getByRole("button", { name: "Off" }));
   expect(change).not.toHaveBeenCalled();
   expect(within(group).getByRole("button", { name: "Company's", pressed: true })).toBeTruthy();
+});
+
+test("the arrow keys move between a locked control's items", async () => {
+  render(<SegmentedControl aria-label="Company" options={OPTIONS} value="inherit" disabledReason="Locked." />);
+  const [first, second] = screen.getAllByRole("button");
+  act(() => first!.focus());
+  fireEvent.focus(first!);
+  fireEvent.keyDown(first!, { key: "ArrowRight" });
+  await waitFor(() => expect(document.activeElement).toBe(second));
+});
+
+test("a controlled control with no value has none pressed, and a choice reaches the caller only", () => {
+  const change = vi.fn();
+  const { rerender } = render(<SegmentedControl aria-label="Bills" options={OPTIONS} value="on" onValueChange={change} />);
+  expect(screen.getByRole("button", { name: "On", pressed: true })).toBeTruthy();
+  for (const none of [null, undefined]) {
+    rerender(<SegmentedControl aria-label="Bills" options={OPTIONS} value={none} onValueChange={change} />);
+    expect(screen.queryAllByRole("button", { pressed: true })).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Off" }));
+    // The caller decides: until it passes the choice back, none is pressed.
+    expect(screen.queryAllByRole("button", { pressed: true })).toEqual([]);
+  }
+  expect(change).toHaveBeenCalledWith("off", expect.anything());
+});
+
+test("an empty option can be chosen", () => {
+  render(<SegmentedControl aria-label="Kind" options={[{ value: "", label: "Any" }, { value: "a", label: "A" }]} value="" />);
+  expect(screen.getByRole("button", { name: "Any", pressed: true })).toBeTruthy();
 });
 
 test("a focused item keeps its element and focus as the reason comes and goes", () => {
@@ -56,11 +83,11 @@ test("a focused item keeps its element and focus as the reason comes and goes", 
   rerender(<SegmentedControl aria-label="Tax" options={OPTIONS} value="on" disabledReason="Locked for now." />);
   expect(screen.getByRole("button", { name: "On" })).toBe(on);
   expect(document.activeElement).toBe(on);
-  expect(on.getAttribute("aria-disabled")).toBe("true");
+  expect(screen.getByRole("group", { name: "Tax" }).getAttribute("aria-disabled")).toBe("true");
   rerender(<SegmentedControl aria-label="Tax" options={OPTIONS} value="on" disabledReason="" />);
   expect(screen.getByRole("button", { name: "On" })).toBe(on);
   expect(document.activeElement).toBe(on);
-  expect(on.hasAttribute("aria-disabled")).toBe(false);
+  expect(screen.getByRole("group", { name: "Tax" }).hasAttribute("aria-disabled")).toBe(false);
 });
 
 test("without a value the control keeps its own choice from its default, and a choice reaches the caller", () => {

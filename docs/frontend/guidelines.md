@@ -787,9 +787,10 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   collapsed group; `Switch`/`SwitchRow` and `SegmentedControl`: a setting that is
   locked), all through the one `useDisabledReason` owner, which reads the
   control's own props and gives a span control its focusable-disabled props. A
-  segmented control's reason wins over `disabled`: its items stay reachable,
-  `aria-disabled`, each described by the reason. A `SwitchRow` names its switch
-  by its label unless the caller names it. An empty reason is no reason, in pane
+  segmented control's reason wins over `disabled`: the group is `aria-disabled`,
+  its items are neither disabled nor `aria-disabled`, so Tab and the arrow keys
+  reach them, each described by the reason, and a choice is refused. A
+  `SwitchRow` names its switch by its label unless the caller names it. An empty reason is no reason, in pane
   rows too. Owner stories:
   [record action bar](../../packages/storybook/src/stories/RecordActionBar.stories.tsx) (story id `views-recordactionbar--default`) and
   [tooltip](../../packages/storybook/src/stories/Tooltip.stories.tsx) (story id `primitives-tooltip--default`).

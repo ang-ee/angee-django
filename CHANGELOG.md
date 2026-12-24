@@ -16,14 +16,21 @@ live in code docstrings.
   `useDisabledReason` owner that `Button` and `Checkbox` now share; a `SwitchRow`'s
   `description` describes its switch, which its label names. `SegmentedControl.controlRef`
   lands on the pressed (or first enabled) item, for a widget's `controlRef`; its reason
-  wins over `disabled`, keeping its items reachable; without `value` it keeps its own
-  choice from `defaultValue`; its unused `allowEmpty` is removed. A widget whose
+  wins over `disabled`, locking the group (`aria-disabled`) while Tab and the arrow keys
+  still reach its items; a given `value` controls the choice (`null` for none), a left-out
+  one leaves it to `defaultValue`; an empty option can be chosen; its unused
+  `allowEmpty` is removed. A widget whose
   control is a group declares `WidgetDefinition.controlLabelMode: "group"` (a
   `DescriptorField`'s own mode overrides it), and both form paths name it by the
   field's label (`aria-labelledby`) through `fieldLabelNamesGroup`. `Group` `hint`
   and `Field` `description` accept a message key, resolved as labels are; a declared
   `GroupDescriptor` resolves to a `ResolvedGroupDescriptor`. The switch widget's words
-  are ui messages (`widget.toggle`, `widget.on`, `widget.off`).
+  are ui messages (`widget.toggle`, `widget.on`, `widget.off`). Named debt:
+  `fieldDescriptor` still casts its declared props to `FieldDescriptor`, which this
+  change widened to `description`; the fix mirrors the group split, `fieldDescriptor`
+  and `parsePageFields` returning a declared type and `resolveFieldLabels` a
+  `ResolvedFieldDescriptor`, at the cost of about 40 `field.label` readers in
+  `packages/ui` and 12 addon references.
 - **A REBAC-joined unreadable row shows the display fields its model declares.** A
   related row the reader may not read, which REBAC joins (`rebac_select_related`) and
   delivers as a display row with its model's display fields (`display.declare` or

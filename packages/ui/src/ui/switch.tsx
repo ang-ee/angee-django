@@ -167,9 +167,9 @@ export const SwitchRow = React.forwardRef<HTMLElement, SwitchRowProps>(
         <Switch
           ref={ref}
           className={switchClassName}
-          aria-labelledby={named ? undefined : labelId}
-          aria-describedby={[describedBy, description ? descriptionId : null].filter(Boolean).join(" ") || undefined}
           {...props}
+          aria-labelledby={named ? props["aria-labelledby"] : labelId}
+          aria-describedby={[describedBy, description ? descriptionId : null].filter(Boolean).join(" ") || undefined}
         />
       </label>
     );
