@@ -173,6 +173,8 @@ def _explained_on_exit(
 
     with connection.execute_wrapper(capture):
         yield documents
+    if not statements:
+        return
     with transaction.atomic(using=connection.alias), connection.cursor() as cursor:
         cursor.execute("SET LOCAL transaction_read_only = on")
         for sql, params in statements:
@@ -217,9 +219,12 @@ def capture_executed_plans(match: Callable[[str], bool]) -> Iterator[list[dict[s
     runs. The replay runs in a read-only savepoint that is rolled back:
     PostgreSQL refuses a write inside a read (a data-modifying CTE,
     ``FOR UPDATE``, ``nextval``), and the rollback undoes the rest (a
-    ``SELECT INTO`` table, a ``set_config``). A session advisory lock survives
-    that rollback: the match must exclude ``pg_advisory_lock``. Callers assert
-    the expected statement count and returned rows.
+    ``SELECT INTO`` table, a ``set_config``). Session-level advisory lock
+    functions act outside that rollback (``pg_advisory_lock``,
+    ``pg_try_advisory_lock``, ``pg_advisory_unlock`` and their shared and
+    ``unlock_all`` variants, as the lock backend in ``angee.base.locks`` issues):
+    the match must exclude them. Callers assert the expected statement count
+    and returned rows.
     """
 
     if connection.vendor != "postgresql":

@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 
 import pytest
-from django.db import InternalError, NotSupportedError, connection
+from django.db import InternalError, NotSupportedError, connection, transaction
 from django.db.models import Exists
 from django.test.utils import CaptureQueriesContext
 from rebac.models.generation import SchemaGeneration
@@ -237,6 +237,21 @@ def test_executed_plans_refuse_a_matched_executemany():
         connection.cursor() as cursor,
     ):
         cursor.executemany('UPDATE "rebac_schemageneration" SET "revision" = %s WHERE "id" = %s', [["many", 2]])
+
+
+@pytest.mark.django_db
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="PostgreSQL EXPLAIN ANALYZE")
+def test_executed_plans_with_nothing_matched_issue_no_statement():
+    """An empty capture opens no savepoint, so it also passes inside a transaction marked for rollback."""
+
+    with CaptureQueriesContext(connection) as queries, capture_executed_plans(lambda sql: False) as plans:
+        list(SchemaGeneration.objects.values_list("pk", flat=True))
+    assert (plans, len(queries)) == ([], 1)
+    with transaction.atomic():
+        transaction.set_rollback(True)
+        with capture_executed_plans(lambda sql: False) as plans:
+            pass
+    assert plans == []
 
 
 @pytest.mark.skipif(connection.vendor == "postgresql", reason="The refusal off PostgreSQL")

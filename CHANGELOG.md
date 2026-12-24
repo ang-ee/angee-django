@@ -13,12 +13,10 @@ live in code docstrings.
 - **[Executed-plan assertions have one test owner](src/angee/base/testing/queries.py).**
   `capture_executed_plans(match)` replays each matched read a verb issued under
   `EXPLAIN (ANALYZE, FORMAT JSON)`, with its parameters, on exit and in a
-  read-only savepoint it rolls back: a matched non-`SELECT` statement or
-  `executemany` raises before it runs, PostgreSQL refuses a write inside a
-  read (a data-modifying CTE, `FOR UPDATE`, `nextval`), and the rollback undoes
-  a `SELECT INTO` table or a `set_config`. The replay sees the rows as they
-  stand on exit, and a session advisory lock survives its rollback, so the
-  match keeps such locks out. `plan_nodes(plan)` walks a plan's nodes.
+  read-only savepoint it rolls back; a matched non-`SELECT` statement or
+  `executemany` raises before it runs. Its docstring names what PostgreSQL
+  refuses there, what the rollback undoes, and what the match must leave out
+  (session-level advisory locks). `plan_nodes(plan)` walks a plan's nodes.
   `capture_planner_memory` shares the capture and its read-only explain. The
   inbox exclusion and checklist page checks use them in place of their private
   walkers, and their PostgreSQL plan contracts now run in the PostgreSQL lane.

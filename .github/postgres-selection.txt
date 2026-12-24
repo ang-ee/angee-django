@@ -28,6 +28,7 @@ tests/test_queries.py::test_executed_plans_replay_after_earlier_writes_and_leave
 tests/test_queries.py::test_executed_plans_refuse_a_matched_write_before_it_runs
 tests/test_queries.py::test_executed_plans_let_postgresql_refuse_a_write_inside_a_read
 tests/test_queries.py::test_executed_plans_refuse_a_matched_executemany
+tests/test_queries.py::test_executed_plans_with_nothing_matched_issue_no_statement
 src/angee/workflows/tests/test_workflows_io.py
 src/angee/workflows/tests/test_attempt_result_upgrade.py
 src/angee/workflows/tests/test_workflows_contract.py
