@@ -45,6 +45,19 @@ class ChecklistSweepManager[SweepT: ChecklistSweep](AngeeManager[SweepT]):
 
         return bool(self.model._base_manager.filter(model_label=model._meta.label, due=True).update(due=False))
 
+    def unreachable(self, model: type[models.Model]) -> dict[str, str]:
+        """The records of ``model`` a sweep found outside its check workflow's reach, each with the token it found."""
+
+        rows = self.model._base_manager.filter(model_label=model._meta.label)
+        return dict(rows.values_list("unreachable", flat=True).first() or {})
+
+    def remember_unreachable(self, model: type[models.Model], records: dict[str, str]) -> None:
+        """Keep ``records``, by primary key, as ``model``'s records outside the reach, each at the token found."""
+
+        rows = self.model._base_manager.filter(model_label=model._meta.label)
+        if not rows.update(unreachable=records):
+            rows.get_or_create(model_label=model._meta.label, defaults={"unreachable": records})
+
 
 class ChecklistSweep(AngeeModel, concrete=True):
     """Whether one subject model is due a full pass of its sweep: ``due``.
@@ -53,10 +66,14 @@ class ChecklistSweep(AngeeModel, concrete=True):
     type. It makes a burst of requests one sweep: the first request sets the
     model due and sends the task, the rest find it due, and the sweep clears
     the flag before it reads, so every request made until then is covered.
+    ``unreachable`` keeps, by primary key, the records a sweep found outside the
+    check workflow's reach, each with the token it found: the drain leaves them
+    until that token moves, and the full pass takes them again.
     """
 
     model_label = ModelLabelField(max_length=200, unique=True)
     due = models.BooleanField(default=False)
+    unreachable = models.JSONField(default=dict, db_default={})
 
     objects = ChecklistSweepManager()
 

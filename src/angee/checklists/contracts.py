@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from enum import StrEnum
 from functools import cached_property
 from hashlib import sha256
 from json import dumps
@@ -33,11 +34,15 @@ ATTENTION_STATUSES: tuple[ChecklistStatus, ...] = (
 PASSING_STATUSES: tuple[ChecklistStatus, ...] = (ChecklistStatus.PASSED, ChecklistStatus.NOT_APPLICABLE)
 """The statuses a content change turns unresolved, and the ones a blocking item needs."""
 
-CHECKLIST_RULE_VERSION = 1
-"""The status rule's version (``angee.checklists.managers.ChecklistStatuses``), part of every :attr:`Checklist.digest`.
+CHECKLIST_RULE_VERSION = 2
+"""The version of the stored answer's rule, part of every :attr:`Checklist.digest`.
 
-Raise it with any change of what the rule answers for the same results, so
-every stored checklist state is assessed again under the new rule.
+The answer a stored checklist state keeps for a record's results
+(``angee.checklists.managers._state_fields``): the status rule's statuses
+(``angee.checklists.managers.ChecklistStatuses``), ``complete``, and what the
+selection leaves ``unapplied`` (:class:`Unapplied`). Raise it with any change of
+what that answer is for the same results, so every stored checklist state is
+assessed again, at the next provision (``manage.py checklist_states``).
 """
 
 SWITCHED_OFF = "switched_off"
@@ -46,7 +51,7 @@ SWITCHED_ON = "switched_on"
 """The first code of the mark of an item switched on again before its check could run at the token."""
 MARK_CODES: Mapping[str, str] = {
     SWITCHED_OFF: "Switched off: the check did not run.",
-    SWITCHED_ON: "Switched on: its check will run shortly.",
+    SWITCHED_ON: "Switched on: checked once the current check run ends.",
 }
 """The codes only a selection's marks carry, first, with what each means.
 
@@ -54,6 +59,21 @@ MARK_CODES: Mapping[str, str] = {
 donor that declares one again is a declaration problem (:meth:`Checklist.problems`),
 and a finding carrying one is refused.
 """
+
+
+
+class Unapplied(StrEnum):
+    """What an item whose latest result does not follow its record's selection needs (``ChecklistState.unapplied``)."""
+
+    OFF = "off"
+    """Switched off, without its mark at the token: the selection marks it, whatever runs are open."""
+    ON = "on"
+    """Switched on, its latest result still its ``switched_off`` mark: the selection restores its result at the
+    token or marks it ``switched_on``, whatever runs are open."""
+    CHECK = "check"
+    """Switched on, its ``switched_on`` mark standing: only its check settles it, in the run started once none is
+    open at the token."""
+
 
 RESERVED_CATEGORY_KEYS = frozenset({"status", "next_blocking"})
 """Category keys the record's own ``checklist_status`` and ``checklist_next_blocking`` filters claim."""

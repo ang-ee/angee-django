@@ -72,6 +72,7 @@ from angee.checklists.contracts import (
     Checklist,
     ChecklistFinding,
     ChecklistStatus,
+    Unapplied,
 )
 from angee.checklists.signals import checklist_completed
 from angee.provenance.evidence import EvidenceReference, readable_evidence_records, readable_records
@@ -1021,9 +1022,9 @@ def _unapplied(
         result = latest.get(key)
         if key in marks:
             if result is None or (result.revision, list(result.codes)) != (token, marks[key]):
-                unapplied[key] = "off"
+                unapplied[key] = Unapplied.OFF
         elif result is not None and result.is_mark:
-            unapplied[key] = "check" if result.codes[0] == SWITCHED_ON else "on"
+            unapplied[key] = Unapplied.CHECK if result.codes[0] == SWITCHED_ON else Unapplied.ON
     return unapplied
 
 
@@ -1196,7 +1197,7 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         checklist = self._checklist(record)
         marks = self._inputs(record, token=False).marks
         unapplied = _unapplied(checklist, marks, self.latest_results(record), revision, selects=_selects(type(record)))
-        return marks, {key: side for key, side in unapplied.items() if side != "check"}
+        return marks, {key: side for key, side in unapplied.items() if side != Unapplied.CHECK}
 
     def select(self, record: ChecklistMixin, *, revision: str) -> dict[str, list[str]]:
         """Bring ``record``'s results at ``revision`` to its selection; return the marks it calls for.
@@ -1251,10 +1252,10 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         appended = False
         with system_context(reason=SELECTION_REASON):
             for key, side in _unapplied(checklist, marks, latest, token, selects=_selects(type(record))).items():
-                if side == "check":
+                if side == Unapplied.CHECK:
                     # Its switched_on mark stands: only its check settles it.
                     continue
-                if side == "off":
+                if side == Unapplied.OFF:
                     detail = next(
                         (meaning for code in marks[key][1:] if (meaning := checklist.code_meaning(key, code))),
                         checklist.code_meaning(key, SWITCHED_OFF),
@@ -1772,8 +1773,9 @@ class ChecklistRefresh:
     ``revision`` is the record's current content token. ``complete`` says that
     every declared item has a result at it, as :func:`checklist_completion` reads
     it, and that nothing is ``unapplied``: the items whose results do not follow
-    the record's selection yet, ``"off"``, ``"on"`` or ``"check"``
-    (:class:`~angee.checklists.models.ChecklistState`). A state the refresh left
+    the record's selection yet, each with what it needs
+    (:class:`~angee.checklists.contracts.Unapplied`,
+    :class:`~angee.checklists.models.ChecklistState`). A state the refresh left
     to its writer, or did not reach before its time ran out, reads incomplete,
     and ``reselected`` says its selection moved too: what it does not apply is
     known only once its record is refreshed under its lock. ``values`` holds the
@@ -1785,6 +1787,20 @@ class ChecklistRefresh:
     unapplied: Mapping[str, str]
     values: Mapping[str, Any]
     reselected: bool = False
+
+    @property
+    def applies_selection(self) -> bool:
+        """Whether a refresh has a selection to apply, which starts no run and waits for none.
+
+        An item switched off without its mark (:attr:`Unapplied.OFF`), or one
+        switched on whose latest result is still its mark (:attr:`Unapplied.ON`);
+        a selection that moved where the state was left to its writer too
+        (``reselected``), as what it needs is read under the record's lock. An
+        item whose ``switched_on`` mark stands (:attr:`Unapplied.CHECK`) needs a
+        run instead.
+        """
+
+        return self.reselected or not {Unapplied.OFF, Unapplied.ON}.isdisjoint(self.unapplied.values())
 
 
 STATE_FIELDS = (

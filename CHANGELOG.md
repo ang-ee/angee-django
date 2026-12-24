@@ -29,9 +29,10 @@ live in code docstrings.
   switched off raises `SwitchedOffChecklistItem`; `record_batch` marks the items
   switched off and raises `StaleChecklistSelection` for a batch of other items.
   `ChecklistState` keeps the marks it was assessed at (`marks`) and the
-  items not applied yet (`unapplied`: `off` to mark, `on` to restore or mark
-  `switched_on`, both applied whatever runs are open, and `check` while a
-  `switched_on` mark waits for the run started once none is open at the token),
+  items not applied yet (`unapplied`, `Unapplied`: `off` to mark, `on` to restore
+  or mark `switched_on`, both applied whatever runs are open, and `check` while a
+  `switched_on` mark waits for the run started once none is open at the token,
+  which the open run's end asks for; `ChecklistRefresh.applies_selection`),
   and a refresh compares the marks, so a change of the rule reaches the records as
   a change of its value does.
   **Breaking:** `ChecklistMixin.checklist()` declares the mark codes
@@ -55,6 +56,9 @@ live in code docstrings.
   The minute's scheduled sweep drains what the stored states say is due
   (`ChecklistStateManager.stored`). A refresh that starts no run takes no place
   from `ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY`. **Breaking:**
+  A record outside the check workflow's reach is kept with its token
+  (`ChecklistSweep.unreachable`): the drain leaves it until the token moves, the
+  full pass takes it again, and a sweep says once how many it newly left out.
   `request_sweep` loses `recover_within`, `request_drain` sends a sweep that
   leaves the model as due as it is, and `records_to_refresh` returns each taken
   record's answer by key. **Consumers:** a change no request names now waits up
@@ -66,9 +70,11 @@ live in code docstrings.
   publication of its records names `checklists.ChecklistState`. An observer that
   refreshes a record's checklist when the record changes skips those, so its
   refreshes no longer chain sweeps.
-  **Upgrade:** `makemigrations` adds `ChecklistState.marks` and
-  `ChecklistState.unapplied` and `ChecklistResult.restored_from`; migrate before
-  the workers restart. `restored_from` is a foreign key, so its migration also
+  **Upgrade:** `makemigrations` adds `ChecklistState.marks`,
+  `ChecklistState.unapplied`, `ChecklistResult.restored_from` and
+  `ChecklistSweep.unreachable`; migrate before the workers restart.
+  `CHECKLIST_RULE_VERSION` is 2, so every stored checklist state is assessed
+  again at the next provision. `restored_from` is a foreign key, so its migration also
   builds an index on the results table. On a large PostgreSQL host, build it
   concurrently and keep the migration state as declared: wrap the generated
   `AddField` in `SeparateDatabaseAndState`, with that `AddField` as its

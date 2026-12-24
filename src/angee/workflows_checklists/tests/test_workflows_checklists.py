@@ -36,6 +36,7 @@ from rebac.types import RelationshipFilter
 
 from angee.base.locks import LockKey, record_lock_key, task_lock
 from angee.base.signals import change_published, publish_change
+from angee.checklists import contracts as checklist_contracts
 from angee.checklists import managers as checklist_managers
 from angee.checklists.managers import checklist_status
 from angee.checklists.models import ChecklistMixin
@@ -1446,7 +1447,7 @@ def test_a_switched_off_item_is_marked_again_at_new_content_and_one_switched_on_
     _revise(survey, skipped={})
     _refresh(world, survey)
     # Switched on at content it was never checked at: its switched_on mark says so, and it runs, alone.
-    assert _results(survey, "owner")[-1] == ("not_applicable", "Switched on: its check will run shortly.")
+    assert _results(survey, "owner")[-1] == ("not_applicable", "Switched on: checked once the current check run ends.")
     assert len(_runs(survey)) == 3 and [item["key"] for item in _runs(survey)[-1].input["items"]] == ["owner"]
     assert survey.checklist_in_flight() == "running"
     _execute(world, survey)
@@ -1474,32 +1475,94 @@ def test_an_item_switched_on_while_a_run_waits_on_a_question_is_applied_at_once(
     assert _open_question(survey).is_open
 
 
-def test_an_item_switched_on_without_a_result_is_marked_at_once_and_checked_once_the_open_run_ends(
-    world: Any,
-) -> None:
-    # Switched off from the start: the run carries the owner alone, and waits on its question.
+def _switched_on_while_its_question_waits(world: Any) -> tuple[Any, Any]:
+    """A survey whose title was switched off from the start and is switched on while the owner question waits."""
     survey = world.survey(skipped={"title": []})
     _refresh(world, survey)
     _execute(world, survey)
     (run,) = _runs(survey)
     assert run.status == RunStatus.WAITING and [item["key"] for item in run.input["items"]] == ["owner"]
-    # Switched on: its switched_on mark is recorded at once, and no second run starts while this one is open.
     _revise(survey, skipped={})
     _refresh(world, survey)
-    assert _results(survey, "title")[-1] == ("not_applicable", "Switched on: its check will run shortly.")
+    return survey, run
+
+
+def test_an_item_switched_on_without_a_result_is_marked_at_once_and_checked_once_the_open_run_ends(
+    world: Any,
+) -> None:
+    survey, run = _switched_on_while_its_question_waits(world)
+    # Its switched_on mark is recorded at once, and no second run starts while this one is open.
+    assert _results(survey, "title")[-1] == ("not_applicable", "Switched on: checked once the current check run ends.")
     assert len(_runs(survey)) == 1
-    # Its mark stands, so the record waits for the open run, and a sweep does not take it meanwhile.
-    assert list(records_to_refresh(Survey._base_manager.filter(pk=survey.pk))) == []
-    # The question is answered and the run ends: the record is due, and its refresh checks the item (with the
-    # owner, whose answer moved the token).
-    _answer(world, survey, "harbour")
+    token = _token(survey)
+    # The question is answered without changing the survey, and the run ends at the same token: its end asks
+    # for the survey's refresh at once.
+    ChecklistSweep.objects.take(Survey)
+    world.sent.clear()
+    _answer(world, survey, "unknown")
     run.refresh_from_db()
-    assert run.is_terminal
-    assert list(records_to_refresh(Survey._base_manager.filter(pk=survey.pk))) == [survey.pk]
-    _refresh(world, survey)
-    assert "title" in [item["key"] for item in _runs(survey)[-1].input["items"]]
+    assert run.is_terminal and _token(survey) == token
+    assert [envelope["kwargs"] for name, envelope in world.sent if name == REFRESH_TASK] == [
+        {"model_label": Survey._meta.label, "object_id": survey.pk},
+    ]
+    # The minute's drain, reading the stored state alone, takes it too, and starts the title's check alone.
+    ChecklistSweep.objects.take(Survey)
+    _sweep(world)
+    assert [item["key"] for item in _runs(survey)[-1].input["items"]] == ["title"]
     _execute(world, survey)
     assert _results(survey, "title")[-1] == ("passed", "Title present.")
+
+
+def test_a_state_kept_under_the_earlier_rule_says_check_once_refreshed_and_waits_for_the_open_run(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    survey, _run = _switched_on_while_its_question_waits(world)
+    # As the earlier rule kept it: its standing switched_on mark read "on", under that rule's digest.
+    monkeypatch.setattr(checklist_contracts, "CHECKLIST_RULE_VERSION", 1)
+    earlier = Survey.checklist().digest
+    monkeypatch.undo()
+    with system_context(reason="tests.workflows_checklists.earlier_rule"):
+        ChecklistState._base_manager.filter(parent_object_id=survey.pk).update(
+            digest=earlier, unapplied={"title": "on"},
+        )
+    (answer,) = ChecklistState.objects.refresh(
+        Survey._base_manager.filter(pk=survey.pk), opened_runs=refresh_module._open_runs(Survey),
+    ).values()
+    # Its digest is the earlier rule's, so it is assessed again: the mark stands, which the open run waits on.
+    assert dict(answer.unapplied) == {"title": "check"} and not answer.applies_selection
+    assert ChecklistState._base_manager.get(parent_object_id=survey.pk).unapplied == {"title": "check"}
+    assert not refresh_module._acts(answer)
+    assert list(records_to_refresh(Survey._base_manager.filter(pk=survey.pk))) == []
+
+
+def test_a_saturated_sweep_applies_a_switch_on_and_leaves_a_standing_mark_to_wait(
+    world: Any, settings: Any,
+) -> None:
+    settings.ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY = 1
+    # Checked, switched off and marked: switched on again, its result needs restoring.
+    restored = world.survey(owner_name="Harbour Board", title="Restored")
+    _refresh(world, restored)
+    _execute(world, restored)
+    _revise(restored, skipped={"title": []})
+    _refresh(world, restored)
+    # Switched on with no run open: its switched_on mark stands, and its check needs a run.
+    waiting = world.survey(owner_name="Harbour Board", title="Waiting", skipped={"title": []})
+    _refresh(world, waiting)
+    _execute(world, waiting)
+    _revise(waiting, skipped={})
+    ChecklistResult.objects.select(waiting, revision=_token(waiting))
+    assert _results(waiting, "title")[-1][1] == "Switched on: checked once the current check run ends."
+    # The one place is taken by another survey's running check.
+    busy = world.survey(owner_name="Harbour Board", title="Busy")
+    _refresh(world, busy)
+    assert _runs(busy)[0].status == RunStatus.RUNNING
+    _revise(restored, skipped={})
+    _ask_for_sweep(world)
+    _sweep(world)
+    # The switch-on is applied without a place: the title's result restored, no run started. The standing mark
+    # waits for a place.
+    assert _results(restored, "title")[-1] == ("passed", "Title present.")
+    assert (len(_runs(restored)), len(_runs(waiting))) == (1, 1)
 
 
 def test_an_item_switched_off_while_its_run_is_open_ends_stale_and_is_marked(world: Any) -> None:
@@ -1538,7 +1601,7 @@ def test_switching_off_an_item_whose_question_is_open_withdraws_it_and_its_run_e
     # Switched on again at the same token: its unresolved finding is not restored; it runs, alone, and asks again.
     _revise(survey, skipped={})
     _refresh(world, survey)
-    assert _results(survey, "owner")[-1] == ("not_applicable", "Switched on: its check will run shortly.")
+    assert _results(survey, "owner")[-1] == ("not_applicable", "Switched on: checked once the current check run ends.")
     assert [item["key"] for item in _runs(survey)[-1].input["items"]] == ["owner"]
     _execute(world, survey)
     assert _open_question(survey).pk != decision.pk
@@ -1855,21 +1918,29 @@ def test_a_record_its_workflows_user_may_not_record_on_gets_no_run_and_no_result
     assert _history(survey) == [{"title": ItemOutcome.DONE, "owner": ItemOutcome.DONE}]
 
 
-def test_a_sweep_says_in_one_line_how_many_records_are_outside_reach(
-    world: Any, caplog: pytest.LogCaptureFixture,
+def test_a_sweep_says_once_how_many_records_are_outside_reach_and_the_drain_leaves_them(
+    world: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     checked = world.survey(owner_name="Harbour Board")
     outside = [_outside(world, reads=True), _outside(world, reads=False)]
+    said = f"{Survey._meta.label} record(s) are outside the reach of workflow {Survey.checklist_workflow_key}'s user"
     with caplog.at_level(logging.WARNING, logger="angee.workflows_checklists"):
-        for _ in range(2):
-            _ask_for_sweep(world)
-            _sweep(world)
+        _ask_for_sweep(world)
+        _sweep(world)
+        assert _said(caplog) == [f"2 {said} and were not checked."]
+        # Kept with the token each was found at: the full pass takes them again and says nothing new, and the
+        # minute's drain leaves them.
+        caplog.clear()
+        _ask_for_sweep(world)
+        _sweep(world)
+        refreshed = _refreshed(monkeypatch)
+        _sweep(world)
+        assert (_said(caplog), refreshed) == ([], [])
+        # One's token moves: the drain takes it again, and says so once.
+        _revise(outside[0], title="Harbour survey, second edition")
+        _sweep(world)
+        assert (_said(caplog), refreshed) == ([f"1 {said} and were not checked."], [outside[0].pk])
     assert len(_runs(checked)) == 1 and all(_runs(survey) == [] for survey in outside)
-    # They stay selected, so every sweep says it again: a forgotten grant does not show as nothing.
-    assert _said(caplog) == [
-        f"2 {Survey._meta.label} record(s) are outside the reach of workflow {Survey.checklist_workflow_key}'s user"
-        " and were not checked.",
-    ] * 2
 
 
 def test_a_changed_record_that_left_its_users_reach_has_its_open_run_ended(world: Any) -> None:

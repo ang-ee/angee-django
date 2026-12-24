@@ -110,9 +110,12 @@ It then starts through `WorkflowRun.objects.start`, allowing the subject's
 write rolls back the run, grants, steps and dispatch callbacks. Every actual
 result write still checks create permission. Nothing remains started or
 recorded for a refused record, its items stay not checked, and a run still open
-on it is ended. The refresh task says so in one warning line for its record; a
-sweep says in one line how many records it left out, each time it runs, so a
-forgotten grant does not show as nothing.
+on it is ended. The refresh task says so in one warning line for its record. A
+sweep keeps each such record with the token it found
+(`ChecklistSweep.unreachable`) and says in one line how many it newly left out:
+the minute's drain leaves them until their token moves, and the full pass, hourly
+or requested, takes them again, so a grant given later reaches them within the
+hour.
 
 An answer is applied as the person who gave it, so that person needs write on
 what the answer changes. An answer that changes a record or a gated field its
@@ -340,7 +343,10 @@ In a check run that is inside a step: the run is still open then, and an
 action its workflow's `blocks` names is still blocked. So when a record's
 check run ends, however it ends, the bridge asks the owner to announce again,
 after the run's last write has committed. The owner's test decides; a run
-that ended with the checklist incomplete announces nothing.
+that ended with the checklist incomplete announces nothing. The bridge also
+asks for the record's refresh then (`refresh_after_check_run`): an item switched
+on while the run was open keeps its `switched_on` mark until a run checks it,
+and that run starts at once instead of at the next drain.
 
 A receiver therefore hears a token its run completed once while the run is
 open and again after it has ended. One whose work waits for the run returns

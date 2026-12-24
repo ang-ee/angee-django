@@ -79,26 +79,18 @@ def _acts(record: Any) -> bool:
     """Whether a refresh has a run to end or start, or a selection to apply, by the record's answer.
 
     A run open at another token is ended, and a selection to apply is applied
-    (:func:`_selects`), whatever else is open. An item without a result at the
-    token, or whose ``switched_on`` mark stands (``"check"``), waits for a run at
-    the token to end: only its check settles it.
+    (``ChecklistRefresh.applies_selection``), whatever else is open. An item
+    without a result at the token, or whose ``switched_on`` mark stands
+    (``Unapplied.CHECK``), waits for a run at the token to end: only its check
+    settles it, and the run's end asks for the refresh that starts it.
     """
     token = record.revision
     if not token:
         return False
     opened = [run["revision"] for run in record.values["opened_runs"]]
-    return any(other != token for other in opened) or _selects(record) or (token not in opened and not record.complete)
-
-
-def _selects(record: Any) -> bool:
-    """Whether the record's answer has a selection to apply, which starts no run and waits for none.
-
-    An item switched off without its mark (``"off"``), or switched on whose
-    latest result is still its mark (``"on"``: its result restored, or its
-    ``switched_on`` mark). A selection that moved where the state was left to
-    its writer is taken too: what it needs is read under the record's lock.
-    """
-    return record.reselected or not {"off", "on"}.isdisjoint(record.unapplied.values())
+    return any(other != token for other in opened) or record.applies_selection or (
+        token not in opened and not record.complete
+    )
 
 
 def _running(model: type[Any]) -> int:
@@ -121,8 +113,11 @@ def sweep_records(model: type[Any], *, until: float) -> bool:
     newest first: sent as one task each, a record still waiting for its worker
     would be sent again by every sweep that follows. One record's failure is
     logged and the others go on, and a record whose earlier run is still at
-    work is taken again by the next sweep. The records outside the reach of the
-    check workflow's user are counted and said in one line.
+    work is taken again by the next sweep. A record outside the reach of the
+    check workflow's user is kept with the token it was found at
+    (``ChecklistSweep.unreachable``): the drain leaves it until that token
+    moves, the full pass takes it again, and the records newly found so are
+    counted and said in one line.
 
     While ``ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY`` check runs of the
     model are running, those this sweep started included, it starts no more,
@@ -141,7 +136,9 @@ def sweep_records(model: type[Any], *, until: float) -> bool:
             return False
         offered = model.checklist_sweep_records()
         states = _states()
-        full_pass = apps.get_model("workflows_checklists", "ChecklistSweep").objects.take(model)
+        sweeps = apps.get_model("workflows_checklists", "ChecklistSweep").objects
+        full_pass = sweeps.take(model)
+        remembered = sweeps.unreachable(model)
         if full_pass:
             # A record that left the offered records (posted, say) is closed: its state is assessed once more, as
             # closed, and then no longer depends on its token.
@@ -152,7 +149,14 @@ def sweep_records(model: type[Any], *, until: float) -> bool:
             due = records_to_refresh(offered, until=until)
         else:
             stored = states.stored(offered, opened_runs=_open_runs(model))
-            due = {pk: answer for pk, answer in stored.items() if _acts(answer)}
+            # A record found outside the reach waits for its token to move, or for the full pass.
+            due = {
+                pk: answer for pk, answer in stored.items()
+                if _acts(answer) and remembered.get(str(pk)) != answer.revision
+            }
+        # The full pass keeps only the records it takes again; the drain keeps every one it left.
+        taken = {str(key) for key in due}
+        unreachable = {pk: token for pk, token in remembered.items() if not full_pass or pk in taken}
         finished = monotonic() < until
         outside = waiting = 0
         saturated = False
@@ -161,7 +165,7 @@ def sweep_records(model: type[Any], *, until: float) -> bool:
             if monotonic() >= until:
                 break
             saturated = saturated or _running(model) >= limit
-            if saturated and not _selects(due[pk]):
+            if saturated and not due[pk].applies_selection:
                 waiting += 1
                 continue
             record = model._base_manager.filter(pk=pk).first()
@@ -175,7 +179,11 @@ def sweep_records(model: type[Any], *, until: float) -> bool:
             except Exception:
                 logger.exception("Could not refresh the checklist of %s %s.", model._meta.label, pk)
                 continue
-            outside += not within
+            if within:
+                unreachable.pop(str(pk), None)
+            elif due[pk].revision is not None:
+                outside += remembered.get(str(pk)) != due[pk].revision
+                unreachable[str(pk)] = due[pk].revision
         if waiting:
             logger.info(
                 "%d %s record(s) wait for the running checks of workflow %s; the next sweep takes them.",
@@ -186,6 +194,8 @@ def sweep_records(model: type[Any], *, until: float) -> bool:
                 "%d %s record(s) are outside the reach of workflow %s's user and were not checked.",
                 outside, model._meta.label, model.checklist_workflow_key,
             )
+        if unreachable != remembered:
+            sweeps.remember_unreachable(model, unreachable)
         if monotonic() >= until:
             # Out of time: the next sweep takes what this one left, with a full pass again if this one's did not end.
             if full_pass and not finished:
