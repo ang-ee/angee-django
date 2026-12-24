@@ -13,29 +13,52 @@ live in code docstrings.
 - **[Which checklist items run is a selection outside the content token](src/angee/checklists/README.md#switch-items-off).**
   A model declares `ChecklistMixin.checklist_selection_expression()`, the SQL
   value of what decides it, and `checklist_switched_off(selection)`, the rule that
-  turns it into the items switched off with the codes that say why.
-  `ChecklistResultManager.select` marks each item switched off (`not_applicable`,
-  first code `switched_off`, recorded by the checklist owner as
-  `checklists.select`) and gives an item switched on again its earlier result at
-  the unchanged token, so a check switched off or on records that item alone and
-  moves no token. A finding for an item switched off raises
-  `SwitchedOffChecklistItem`; a finding carrying `switched_off` is refused;
-  `record_batch` marks the items switched off. Gates read what is recorded. The
-  checklist bridge's refresh applies the selection before it starts a run, and a
-  run's item switched off meanwhile ends `stale`. `ChecklistState` keeps the
-  `selection` it was assessed at and the items it has not `unapplied` yet, and a
-  refresh compares the selection as it compares the token.
-  **[The checklist sweep drains between requests](src/angee/workflows_checklists/README.md#sweep-a-models-records).**
-  Only a sweep a request asked for reads every token; the minute's scheduled
-  sweep drains what the stored states say is due (`ChecklistStateManager.stored`),
-  and an hourly entry (`workflows_checklists.read_all`) reads every token again
-  as the recovery of an unnamed change. A sweep at its concurrency limit still
-  applies marks, which start no run. A refresh request made while the checklist
-  owner publishes its own state is dropped (`publishing_state`), so a product
-  observer of its records no longer chains sweeps. `request_sweep` loses
-  `recover_within`; `request_drain` sends a sweep that sets no mark.
+  turns it into the items switched off; `checklist_marks(selection)` validates
+  the rule's answer and orders its codes as the checklist declares them.
+  `ChecklistResultManager.select(record, revision=)` records the selection's
+  marks itself, as `checklists.select`: `switched_off` for an item switched off,
+  and for one switched on again its latest settled result at the token restored
+  (`ChecklistResult.restored_from`), or the mark `switched_on` while its check
+  waits. A check switched off or on records that item alone and moves no token.
+  Gates read what is recorded; `checklist_completed` and the stored state's
+  `complete` wait until every item follows the selection. A finding for an item
+  switched off raises `SwitchedOffChecklistItem`; `record_batch` marks the items
+  switched off and raises `StaleChecklistSelection` for a batch of other items.
+  `ChecklistState` keeps the marks it was assessed at (`selection`) and the
+  items not applied yet (`unapplied`), and a refresh compares the marks, so a
+  change of the rule reaches the records as a change of its value does.
+  **Breaking:** `ChecklistMixin.checklist()` declares the mark codes
+  `switched_off` and `switched_on` for every item of every model, and a donor
+  that declares either is an `E004` problem; a finding carrying one is refused.
+  A selecting model whose checklist does not extend that declaration is `E006`.
+  `ChecklistStatuses` takes `output=` where it took `select=`.
+- **[A checklist's run applies its selection and withdraws questions it no longer asks](src/angee/workflows_checklists/README.md#refresh-a-records-checklist).**
+  The bridge's refresh withdraws the open question of an item switched off, so
+  its run can end, and applies the selection before starting a run, only where
+  the check workflow's user may record (`can_record`). An answer about an item
+  switched off is refused when given (`checklist_question_stands`) and never
+  applied by its step.
+- **[The checklist sweep drains between full passes](src/angee/workflows_checklists/README.md#sweep-a-models-records).**
+  A sweep makes the full pass, reading every offered record's token and
+  selection, only when its model is due (`ChecklistSweep.due`): set by
+  `refresh_checklists()` and every hour by `workflows_checklists.full_pass`.
+  The minute's scheduled sweep drains what the stored states say is due
+  (`ChecklistStateManager.stored`). A refresh that starts no run takes no place
+  from `ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY`. **Breaking:**
+  `request_sweep` loses `recover_within`, `request_drain` sends a sweep that
+  leaves the model as due as it is, and `records_to_refresh` returns each taken
+  record's answer by key. **Consumers:** a change no request names now waits up
+  to an hour for the full pass, where the scheduled sweep found it within a
+  minute: call `refresh_checklists()` for what a token or selection reads.
+- **[A change coalesced from a batch names its model](src/angee/base/signals.py).**
+  `publish_bulk_update` sets `ModelChange.coalesced_from` on the rows it observes
+  for an `AngeeModel.change_batch_targets` batch: the stored checklist state's
+  publication of its records names `checklists.ChecklistState`. An observer that
+  refreshes a record's checklist when the record changes skips those, so its
+  refreshes no longer chain sweeps.
   **Upgrade:** `makemigrations` adds `ChecklistState.selection` and
-  `ChecklistState.unapplied`; migrate before the workers restart.
+  `ChecklistState.unapplied` and `ChecklistResult.restored_from`; migrate before
+  the workers restart.
 - **[A checklist says what its items and codes mean](src/angee/checklists/README.md).**
   `ChecklistItem` takes an optional `description`, and `Checklist.extend(codes=...)`
   accepts a mapping of each code to what it means, read by
