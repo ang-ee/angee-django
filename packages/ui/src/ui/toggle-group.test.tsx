@@ -13,13 +13,13 @@ const OPTIONS = [
   { value: "off", label: "Off" },
 ] as const;
 
-test("the item ref lands on the pressed item, else the first enabled one", () => {
+test("the focus ref lands on the pressed item, else the first enabled one", () => {
   const pressed = React.createRef<HTMLButtonElement>();
   const first = React.createRef<HTMLButtonElement>();
   render(<>
-    <SegmentedControl aria-label="Pressed" options={OPTIONS} value="off" itemRef={pressed} />
+    <SegmentedControl aria-label="Pressed" options={OPTIONS} value="off" focusRef={pressed} />
     <SegmentedControl aria-label="None" options={[{ value: "a", label: "A", disabled: true }, { value: "b", label: "B" }]}
-      itemRef={first} />
+      focusRef={first} />
   </>);
   expect(pressed.current).toBe(within(screen.getByRole("group", { name: "Pressed" })).getByRole("button", { name: "Off" }));
   expect(first.current).toBe(within(screen.getByRole("group", { name: "None" })).getByRole("button", { name: "B" }));

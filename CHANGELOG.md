@@ -14,7 +14,7 @@ live in code docstrings.
   `Switch`/`SwitchRow` and `SegmentedControl` take `disabledReason` (the tooltip and
   accessible description, the control staying focusable), through the one
   `useDisabledReason` owner that `Button` and `Checkbox` now share; a `SwitchRow`'s
-  `description` describes its switch. `SegmentedControl.itemRef` lands on the pressed
+  `description` describes its switch. `SegmentedControl.focusRef` lands on the pressed
   (or first enabled) item, for a widget's `controlRef`. A widget whose control is a
   group declares `WidgetDefinition.rendersGroup`, and the form names it by the
   field's label (`aria-labelledby`) as it does a composite field. `Group` `hint`

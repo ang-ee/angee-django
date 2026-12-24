@@ -174,7 +174,7 @@ export type SegmentedControlProps<Value extends string = string> = Omit<
    * The item a caller focuses (a form's `controlRef`): the pressed item, else the
    * first item that is not disabled.
    */
-  itemRef?: React.Ref<HTMLButtonElement>;
+  focusRef?: React.Ref<HTMLButtonElement>;
   /**
    * Why no option can be chosen; a reason disables the control (null, false and ""
    * are no reason), as `Checkbox.disabledReason` does a box. The reason is the
@@ -196,7 +196,7 @@ export function SegmentedControl<Value extends string = string>(props: Segmented
     defaultValue,
     allowEmpty = false,
     onValueChange,
-    itemRef,
+    focusRef,
     disabledReason,
     "aria-describedby": describedBy,
     ...rest
@@ -228,7 +228,7 @@ export function SegmentedControl<Value extends string = string>(props: Segmented
       {options.map((option, index) => (
         <ToggleGroupItem
           key={option.value}
-          ref={index === focused ? itemRef : undefined}
+          ref={index === focused ? focusRef : undefined}
           value={option.value}
           disabled={option.disabled}
           aria-disabled={locked || undefined}
