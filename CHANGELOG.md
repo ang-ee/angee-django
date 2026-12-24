@@ -53,7 +53,12 @@ live in code docstrings.
   trashable model's `is_trashed`). `angee.E066` now refuses one that does not at
   startup, instead of every such reference failing at runtime. On a prefetch level
   that column shows nothing more; a joined reference, which does not apply the
-  default manager, shows whether an unreadable target is trashed. The guideline
+  default manager, shows whether an unreadable target is trashed. `angee.E066`
+  also refuses a declaring model that omits a state field `StateTransitions`
+  guards. REBAC hides a display row's other columns by assigning them `None`,
+  which the guard refuses on a loaded row (`TransitionNotAllowed`), joined or
+  prefetched. Declare the state or no display fields; no framework model does
+  either today. The guideline
   rule now reads "Unreadable references retain identity; declared display fields
   appear on every to-one reference". No migration or schema change.
 

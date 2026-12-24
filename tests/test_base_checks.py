@@ -35,6 +35,7 @@ from angee.base.models.base import AngeeModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
 from angee.base.models.identity import SqidMixin
 from angee.base.models.ownership import OwnerMixin
+from angee.base.models.transitions import StateTransitions
 from angee.base.models.trash import TrashMixin, TrashQuerySet
 from angee.base.origins import PublicOriginUnavailable, configured_public_origin
 from angee.base.querysets import AngeeQuerySet
@@ -401,6 +402,58 @@ def test_display_fields_name_what_the_default_manager_filters() -> None:
         ),
     ]
     assert {Declared, Unfiltered, Undeclared}.isdisjoint(error.obj for error in errors)
+
+
+class _Stage(models.TextChoices):
+    DRAFT = "draft", "Draft"
+    DONE = "done", "Done"
+
+
+def test_display_fields_name_a_transition_guarded_state() -> None:
+    """E066: display fields name a state ``StateTransitions`` guards, which REBAC would hide by assignment."""
+
+    with isolate_apps("django.contrib.contenttypes") as isolated:
+        class Staged(AngeeModel):
+            stage = StateField(choices_enum=_Stage, default=_Stage.DRAFT)
+            stage_transitions = StateTransitions(stage, {_Stage.DRAFT: [_Stage.DONE]})
+
+            class Meta:
+                app_label = "contenttypes"
+
+        class StagedChild(Staged):
+            class Meta:
+                app_label = "contenttypes"
+
+        class Shown(AngeeModel):
+            stage = StateField(choices_enum=_Stage, default=_Stage.DRAFT)
+            stage_transitions = StateTransitions(stage, {_Stage.DRAFT: [_Stage.DONE]})
+
+            class Meta:
+                app_label = "contenttypes"
+
+        class Undeclared(AngeeModel):
+            stage = StateField(choices_enum=_Stage, default=_Stage.DRAFT)
+            stage_transitions = StateTransitions(stage, {_Stage.DRAFT: [_Stage.DONE]})
+
+            class Meta:
+                app_label = "contenttypes"
+
+        # The declarations a REBAC model's Meta carries; a model declaring none is never a display row.
+        Staged._meta.rebac_display_fields = ("id",)
+        StagedChild._meta.rebac_display_fields = ("id",)
+        Shown._meta.rebac_display_fields = ("id", "stage")
+        errors = check_display_fields(list(isolated.get_app_configs()))
+    assert [(error.id, error.obj, error.msg) for error in errors] == [
+        (
+            "angee.E066", Staged,
+            "contenttypes.Staged declares display fields without 'stage', which StateTransitions guards.",
+        ),
+        (
+            "angee.E066", StagedChild,
+            "contenttypes.StagedChild declares display fields without 'stage', which StateTransitions guards.",
+        ),
+    ]
+    assert {Shown, Undeclared}.isdisjoint(error.obj for error in errors)
 
 
 @pytest.mark.parametrize("aliases", [(), ("other",), ("default", "other")])

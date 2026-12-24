@@ -37,6 +37,7 @@ from angee.base.models.merge import MERGE_REASON, MergeableMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
+from angee.base.models.transitions import StateTransitions
 from angee.base.origins import public_origin
 from angee.base.permissions import (
     composed_rebac_schema,
@@ -553,7 +554,7 @@ def check_display_fields(
     **kwargs: object,
 ) -> list[checks.CheckMessage]:
     """E066: a model's ``Meta.rebac_display_fields`` name its own columns, never a relation,
-    and every column its default manager filters.
+    every column its default manager filters, and every transition-guarded state.
 
     A row REBAC delivers as a display row, joined or on a to-one prefetch level, shows
     its declared display fields and never a related row through them
@@ -568,6 +569,11 @@ def check_display_fields(
     level delivers only rows the filter keeps; a joined reference
     (``rebac_select_related``) does not apply the default manager, so it shows the
     column of a row the reader may not read: whether that row is trashed.
+
+    REBAC hides a display row's other columns by assigning them ``None``, which a
+    field ``StateTransitions`` guards refuses on a loaded row
+    (``TransitionNotAllowed``), joined or prefetched; such a model declares the
+    guarded state a display field, or declares none.
     """
 
     del kwargs
@@ -600,6 +606,19 @@ def check_display_fields(
                     f"Add {missing} to rebac_display_fields: REBAC refuses a to-one prefetch level that filters a "
                     "column its display rows hide. A joined reference to a row the reader may not read then shows "
                     "it, such as whether that row is trashed."
+                ),
+                obj=model,
+                id="angee.E066",
+            ))
+        guarded = StateTransitions.get_field_names(model) if declared else frozenset()
+        unshown = ", ".join(repr(name) for name in sorted(guarded - set(declared)))
+        if unshown:
+            errors.append(checks.Error(
+                f"{model._meta.label} declares display fields without {unshown}, which StateTransitions guards.",
+                hint=(
+                    f"Declare {unshown} a display field, or declare no display fields: REBAC hides a display row's "
+                    "other columns by assigning None, which the transition guard refuses on a loaded row "
+                    "(TransitionNotAllowed)."
                 ),
                 obj=model,
                 id="angee.E066",

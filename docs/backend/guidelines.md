@@ -1229,7 +1229,11 @@ data through REBAC, never a queryset bypass.
   `angee.E066` refuses it at startup otherwise). On a prefetch level that column
   shows nothing more, since the level delivers only rows the filter keeps; a
   joined reference does not apply the default manager, so it shows the column of
-  a target the reader may not read, such as whether that target is trashed. Keep
+  a target the reader may not read, such as whether that target is trashed. A
+  declaring model also declares every state field `StateTransitions` guards, or
+  declares no display fields: REBAC hides a display row's other columns by
+  assigning them `None`, which the transition guard refuses on a loaded row,
+  joined or prefetched (`angee.E066`). Keep
   `select_related` for unguarded rows or selections already restricted to
   readable targets, or a target whose model declares display fields, which REBAC
   delivers as a display row instead of refusing the read; never elevate a

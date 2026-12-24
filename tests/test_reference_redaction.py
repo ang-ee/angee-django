@@ -348,8 +348,8 @@ def page_and_single_row(model, node, pk, selection):
 def test_a_forward_and_a_reverse_one_to_one_reference_show_their_display_fields(settings, monkeypatch):
     # Agent.user and its reverse, User.agent, are one-to-one levels: the agent's owner may not read its service
     # user, nor the service user its agent, and each sees the other's declared display fields, on a page and for a
-    # single row alike. Agent declares its lifecycle too: REBAC hides a column by assigning it, which the state's
-    # transition guard refuses on a loaded row.
+    # single row alike. Agent declares its lifecycle too, as angee.E066 requires of a transition-guarded state:
+    # REBAC hides a column by assigning it, which the state's transition guard refuses on a loaded row.
     settings.REBAC_DISPLAY_FIELDS = "fallback"
     user_model = get_user_model()
     monkeypatch.setattr(user_model._meta, "rebac_display_fields", ("id", "first_name"), raising=False)
