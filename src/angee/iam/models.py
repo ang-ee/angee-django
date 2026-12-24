@@ -39,7 +39,6 @@ from rebac import (
     ObjectRef,
     PermissionDenied,
     RebacPermissionsMixin,
-    RebacQuerySet,
     RelationshipTuple,
     SubjectRef,
     app_settings,
@@ -53,6 +52,7 @@ from rebac import (
     to_subject_ref,
     user_subject_type,
 )
+from rebac.managers import RebacQuerySet
 from rebac.models import active_relationship_model
 from rebac.resources import model_resource_type
 from rebac.roles import ROLE_RELATION

@@ -15,7 +15,6 @@ from django_compose.models import Composable
 from rebac import (
     NoActorResolvedError,
     PermissionDenied,
-    RebacManager,
     RebacMixin,
     RelationshipTuple,
     SubjectRef,
@@ -28,6 +27,7 @@ from rebac import (
 )
 from rebac.display import is_display_row
 from rebac.field_visibility import redacted_fields
+from rebac.managers import RebacManager
 from rebac.models import active_relationship_model
 from rebac.resources import model_resource_type
 from rebac.schema import Schema

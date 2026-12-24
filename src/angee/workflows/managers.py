@@ -31,13 +31,13 @@ from rebac import (
     GenericTarget,
     MissingActorError,
     NoActorResolvedError,
-    RebacQuerySet,
     actor_context,
     generic_target,
     is_sudo,
     system_context,
     to_subject_ref,
 )
+from rebac.managers import RebacQuerySet
 from rebac.relation_loading import relation_actor
 
 from angee.base.fields.text import ModelLabelField

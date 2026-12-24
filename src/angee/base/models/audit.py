@@ -7,7 +7,8 @@ from typing import Any, ClassVar, TypeVar
 
 from django.conf import settings
 from django.db import models
-from rebac import TrackedQuerySet, system_context
+from rebac import system_context
+from rebac.managers import TrackedQuerySet
 
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.permissions import actor_user_id, instance_actor

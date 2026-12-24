@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TypeVar
 
 from django.db import models
-from rebac import RebacManager
+from rebac.managers import RebacManager
 
 from angee.base.managers import AngeeManager
 from angee.graphql.ids import PublicID, instance_for_id

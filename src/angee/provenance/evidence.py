@@ -11,7 +11,8 @@ from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models
 from pydantic import BaseModel, ConfigDict, JsonValue
-from rebac import RebacQuerySet, SubjectRef, to_subject_ref
+from rebac import SubjectRef, to_subject_ref
+from rebac.managers import RebacQuerySet
 from rebac.resources import model_resource_type
 
 from angee.base.models.base import AngeeModel

@@ -10,12 +10,8 @@ from django.core import checks
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import DatabaseError, models, router, transaction
 from django.db.models import F
-from rebac import (
-    RebacMixin,
-    RebacQuerySet,
-    is_sudo,
-    system_context,
-)
+from rebac import RebacMixin, is_sudo, system_context
+from rebac.managers import RebacQuerySet
 
 from angee.base.exceptions import DomainError
 from angee.base.models.persistence import PersistenceMixin

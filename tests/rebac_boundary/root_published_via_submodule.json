@@ -1,3 +1,27 @@
 {
-  "sites": []
+  "sites": [
+    "src/angee/base/managers.py rebac.managers.RebacManager",
+    "src/angee/base/models/append_only.py rebac.managers.RebacQuerySet",
+    "src/angee/base/models/append_only.py rebac.managers.TrackedQuerySet",
+    "src/angee/base/models/audit.py rebac.managers.TrackedQuerySet",
+    "src/angee/base/models/base.py rebac.managers.RebacManager",
+    "src/angee/base/models/hierarchy.py rebac.managers.RebacQuerySet",
+    "src/angee/base/models/locks.py rebac.managers.RebacQuerySet",
+    "src/angee/base/models/ownership.py rebac.managers.RebacQuerySet",
+    "src/angee/base/models/persistence.py rebac.managers.RebacQuerySet",
+    "src/angee/base/models/rules.py rebac.managers.RebacQuerySet",
+    "src/angee/base/permissions.py rebac.managers.RebacQuerySet",
+    "src/angee/base/querysets.py rebac.managers.RebacQuerySet",
+    "src/angee/base/querysets.py rebac.managers.TrackedQuerySet",
+    "src/angee/checklists/managers.py rebac.managers.RebacQuerySet",
+    "src/angee/graphql/actions.py rebac.managers.RebacQuerySet",
+    "src/angee/graphql/data/hasura.py rebac.managers.RebacQuerySet",
+    "src/angee/graphql/relations.py rebac.managers.RebacQuerySet",
+    "src/angee/graphql/writes.py rebac.managers.RebacManager",
+    "src/angee/iam/models.py rebac.managers.RebacQuerySet",
+    "src/angee/messaging/models.py rebac.managers.RebacManager",
+    "src/angee/provenance/contrib/angee/history.py rebac.managers.RebacManager",
+    "src/angee/provenance/evidence.py rebac.managers.RebacQuerySet",
+    "src/angee/workflows/managers.py rebac.managers.RebacQuerySet"
+  ]
 }

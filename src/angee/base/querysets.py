@@ -14,18 +14,11 @@ from django.db import connections, models
 from django.db.models.expressions import BaseExpression
 from django.db.models.functions import Coalesce, RowNumber
 from django.db.models.query import ModelIterable
-from rebac import (
-    KEY_CHUNK,
-    PermissionDenied,
-    RebacQuerySet,
-    TrackedQuerySet,
-    current_actor,
-    generic_target,
-    schema_operation,
-)
+from rebac import KEY_CHUNK, PermissionDenied, current_actor, generic_target, schema_operation
 from rebac import by_key as native_by_key
 from rebac.field_backing import canonical_model
 from rebac.field_visibility import apply_field_visibility
+from rebac.managers import RebacQuerySet, TrackedQuerySet
 from rebac.relation_loading import guard_selected_related_instances, selected_related_paths
 from rebac.resources import model_resource_type
 

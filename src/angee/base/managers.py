@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from django.db import models
-from rebac import RebacManager
+from rebac.managers import RebacManager
 
 from angee.base.models.trash import TrashQuerySet
 from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, MergeableUnscopedQuerySet

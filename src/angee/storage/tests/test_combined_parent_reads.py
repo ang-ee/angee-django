@@ -61,6 +61,10 @@ def test_delivery_keeps_admitted_permission(files, bounded, boolean):
     left = rows.for_parent(files.drive, permission="write") if bounded else rows.through_parent(permission="write")
     combined = (left | rows) if boolean else left.union(rows)
     assert list(combined.order_by("pk")) == files.rows[:2]
+    # The owner reads all five files; a bounded delivery keeps its parent's two.
+    assert rows.count() == len(files.rows)
+    if bounded and not boolean:
+        assert list(left.union(rows.order_by().none()).order_by("pk")) == files.rows[:2]
     if boolean:
         empty = rows.none().through_parent(permission="write")
         assert list((empty | rows).order_by("pk")) == files.rows[:2]
@@ -95,10 +99,11 @@ def test_cross_model_union_scopes_each_projection(files):
     strict=True, raises=TypeError,
     reason="A sliced Boolean combination filtered by a compiled predicate raises; owner: django-zed-rebac #158",
 )
+@pytest.mark.parametrize("delivery", [False, True])
 @pytest.mark.parametrize("combine", [or_, xor])
-def test_sliced_boolean_operands(files, combine):
+def test_sliced_boolean_operands(files, combine, delivery):
     rows = File.objects.with_actor(files.viewer).order_by("pk")
-    left = rows.through_parent()
+    left = rows.through_parent() if delivery else rows
     assert list(combine(left[:1], rows[1:4]).order_by("pk")) == files.rows[:2]
 
 

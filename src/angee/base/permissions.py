@@ -16,7 +16,6 @@ from django.db import models
 from django.db.models.query import EmptyQuerySet
 from rebac import (
     PermissionDenied,
-    RebacQuerySet,
     SubjectRef,
     WildcardSubject,
     backend,
@@ -28,6 +27,7 @@ from rebac import (
     to_subject_ref,
 )
 from rebac import user_subject_type as _user_subject_type
+from rebac.managers import RebacQuerySet
 from rebac.relation_loading import relation_actor
 from rebac.resources import model_resource_type
 from rebac.schema import Definition, Schema, resolve_schema_path
