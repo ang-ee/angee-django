@@ -2,7 +2,7 @@ use typechecking
 
 // @rebac_package: agents
 // @rebac_package_version: 0.1.0
-// @rebac_schema_revision: 25
+// @rebac_schema_revision: 26
 
 definition agents/agent {
     relation admin: angee/role // rebac:const=admin
@@ -60,6 +60,21 @@ definition agents/inference_provider {
     permission write__owner = manage
 }
 
+definition agents/session_recorder {
+    relation admin: angee/role // rebac:const=admin
+    relation parent: integrate/integration // rebac:field=integration_ptr
+
+    permission comment = parent->comment
+    permission create = admin->member
+    permission delete = parent->delete
+    permission manage = parent->manage
+    permission read = parent->read
+    permission write = parent->write
+    // The owner reads the drive with their own access, so only an administrator points a recorder at one.
+    permission write__drive = admin->member
+    permission write__owner = manage
+}
+
 definition agents/mcp_server {
     // Configuration changes are server writes; this edge lends no server access.
     relation configured_agent: agents/agent // rebac:field=agents
@@ -79,11 +94,13 @@ definition agents/session {
     relation commenter: auth/group#member | auth/user
     relation parent: agents/agent // rebac:field=agent
     relation owner: auth/user // rebac:field=user
+    // Set only on an imported conversation, which has no agent to authorize its deletion.
+    relation recorder: agents/session_recorder // rebac:field=recorder
     relation viewer: auth/group#member | auth/user
 
     permission comment = (commenter + write)
     permission create = (owner & parent->comment)
-    permission delete = parent->delete
+    permission delete = (parent->delete + recorder->manage)
     permission manage = (owner + admin->member)
     permission read = (viewer + comment)
     permission read__context = write

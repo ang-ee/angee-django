@@ -631,7 +631,7 @@ def test_graphql_delete_receivers_refuse_after_preview_race(
     )
     preview = _data(result)["agents_delete"]
     assert preview["has_blockers"] is True
-    assert preview["refusals"] == [ACTIVE_TURN_DELETE_MESSAGE]
+    assert preview["refusals"] == ["Stop all active turns before deleting this agent."]
     assert preview["blocked"] == []
     with system_context(reason="test.agents.preview_race.verify"):
         assert User.objects.filter(pk=owner.pk).exists()
@@ -904,7 +904,7 @@ def test_agent_delete_refuses_active_turns_in_unreadable_sessions(db: None, stat
         assert target.delete_blocker() == "Stop all active turns before deleting this agent."
         with pytest.raises(ValidationError) as refusal:
             target.delete()
-        assert ACTIVE_TURN_DELETE_MESSAGE in refusal.value.messages
+        assert refusal.value.messages == ["Stop all active turns before deleting this agent."]
         assert not target.is_sudo()
     console = _schema()
     query = "{ agents { can_delete } agent_sessions { id title } agent_turns { id prompt } }"
@@ -1047,7 +1047,7 @@ def test_agent_queryset_delete_refuses_private_active_turns(
     )
     with pytest.raises(ValidationError) as refused:
         targets.filter(pk__in=[agent.pk, idle.pk]).delete()
-    assert refused.value.messages == [ACTIVE_TURN_DELETE_MESSAGE]
+    assert refused.value.messages == ["Stop all active turns before deleting this agent."]
     assert f"agents/turn:{turn.pk}" not in str(refused.value)
     assert str(turn.sqid) not in str(refused.value)
     with system_context(reason="test.agents.bulk_active.verify"):

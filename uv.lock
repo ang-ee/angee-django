@@ -13,6 +13,8 @@ members = [
     "angee",
     "angee-agents",
     "angee-agents-integrate-anthropic",
+    "angee-agents-integrate-claude-code",
+    "angee-agents-integrate-codex",
     "angee-agents-integrate-ollama",
     "angee-agents-integrate-openai",
     "angee-agents-runtime-pydantic",
@@ -157,6 +159,8 @@ source = { editable = "." }
 dependencies = [
     { name = "angee-agents" },
     { name = "angee-agents-integrate-anthropic" },
+    { name = "angee-agents-integrate-claude-code" },
+    { name = "angee-agents-integrate-codex" },
     { name = "angee-agents-integrate-ollama" },
     { name = "angee-agents-integrate-openai" },
     { name = "angee-agents-runtime-pydantic" },
@@ -303,6 +307,8 @@ dev = [
 requires-dist = [
     { name = "angee-agents", editable = "src/angee/agents" },
     { name = "angee-agents-integrate-anthropic", editable = "src/angee/agents_integrate_anthropic" },
+    { name = "angee-agents-integrate-claude-code", editable = "src/angee/agents_integrate_claude_code" },
+    { name = "angee-agents-integrate-codex", editable = "src/angee/agents_integrate_codex" },
     { name = "angee-agents-integrate-ollama", editable = "src/angee/agents_integrate_ollama" },
     { name = "angee-agents-integrate-openai", editable = "src/angee/agents_integrate_openai" },
     { name = "angee-agents-runtime-pydantic", editable = "src/angee/agents_runtime_pydantic" },
@@ -459,6 +465,7 @@ dependencies = [
     { name = "angee-operator" },
     { name = "angee-provenance" },
     { name = "angee-resources" },
+    { name = "angee-storage" },
     { name = "angee-web" },
     { name = "anyio" },
     { name = "django-compose" },
@@ -481,6 +488,7 @@ requires-dist = [
     { name = "angee-operator", editable = "src/angee/operator" },
     { name = "angee-provenance", editable = "src/angee/provenance" },
     { name = "angee-resources", editable = "src/angee/resources" },
+    { name = "angee-storage", editable = "src/angee/storage" },
     { name = "angee-web", editable = "src/angee/web" },
     { name = "anyio", specifier = ">=4" },
     { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
@@ -506,6 +514,36 @@ requires-dist = [
     { name = "angee-integrate", editable = "src/angee/integrate" },
     { name = "anthropic", specifier = ">=0.109.2" },
     { name = "pydantic-ai-slim", extras = ["anthropic"], specifier = ">=2.60" },
+]
+
+[[package]]
+name = "angee-agents-integrate-claude-code"
+version = "3.0.0"
+source = { editable = "src/angee/agents_integrate_claude_code" }
+dependencies = [
+    { name = "angee-agents" },
+    { name = "angee-integrate" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-agents", editable = "src/angee/agents" },
+    { name = "angee-integrate", editable = "src/angee/integrate" },
+]
+
+[[package]]
+name = "angee-agents-integrate-codex"
+version = "3.0.0"
+source = { editable = "src/angee/agents_integrate_codex" }
+dependencies = [
+    { name = "angee-agents" },
+    { name = "angee-integrate" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-agents", editable = "src/angee/agents" },
+    { name = "angee-integrate", editable = "src/angee/integrate" },
 ]
 
 [[package]]

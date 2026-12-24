@@ -8,11 +8,11 @@ import { AGENT_SESSION_MODEL } from "../documents";
 import agents from "../index";
 import { AgentSessionRecordRedirect } from "./AgentSessionRecordRedirect";
 
-const result = vi.hoisted(() => ({ available: true, fetching: false }));
+const result = vi.hoisted(() => ({ available: true, fetching: false, agentId: "agt-1" as string | null }));
 vi.mock("@angee/refine", async (original) => ({
   ...await original<typeof import("@angee/refine")>(),
   useAuthoredQuery: () => ({
-    data: { agent_sessions_by_pk: result.available ? { id: "ase-1", agent_id: "agt-1" } : null },
+    data: { agent_sessions_by_pk: result.available ? { id: "ase-1", agent_id: result.agentId } : null },
     isFetching: result.fetching,
     error: null,
   }),
@@ -21,6 +21,7 @@ afterEach(() => {
   cleanup();
   result.available = true;
   result.fetching = false;
+  result.agentId = "agt-1";
 });
 
 const routes = agents.routes ?? [];
@@ -43,12 +44,22 @@ function mount() {
       route(record.name, AgentSessionRecordRedirect),
       route("agents.sessions", () => <div>Sessions</div>),
       route("agents.session", () => <div>Conversation</div>),
+      route("agents.recorded-session", () => <div>Recording</div>),
     ]),
     history: createMemoryHistory({ initialEntries: ["/start"] }),
   });
   render(<AppRuntimeProvider runtime={{ routeHref }}><RouterProvider router={router} /></AppRuntimeProvider>);
   return router;
 }
+
+test("a recorded session opens in its read-only page", async () => {
+  result.agentId = null;
+  const router = mount();
+  await router.navigate({ href: routeHref("agents.session-records.record", { id: "ase-1" }) });
+  await screen.findByText("Recording");
+  expect(router.state.location.pathname).toBe("/agents/recorded-sessions/ase-1");
+  expect(router.state.location.search).toEqual({});
+});
 
 test("a session record opens the host agent and selects the cited conversation", async () => {
   const router = mount();

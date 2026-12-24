@@ -54,6 +54,7 @@ from django.core.exceptions import ImproperlyConfigured, PermissionDenied, Valid
 from django.db import (
     DatabaseError,
     DataError,
+    IntegrityError,
     InterfaceError,
     OperationalError,
     connection,
@@ -111,6 +112,8 @@ from angee.agents.protocol import (
     turn_recovery_message,
 )
 from angee.agents.reader_role import sync_resource_reader_role
+from angee.agents.recorders import RecorderBackend
+from angee.agents.recordings import RecordedSession, RecordedTurn, TurnKind, recorded_text
 from angee.agents.resources import AgentResource
 from angee.agents.runners import TurnOutcome, TurnStopped
 from angee.agents.runtimes import AgentRuntime, operator_secret_ref
@@ -123,7 +126,7 @@ from angee.base.locks import LockKey, record_lock_key
 from angee.base.managers import AngeeUnscopedManager
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel
-from angee.base.models.identity import instance_from_public_id, public_id_for
+from angee.base.models.identity import instance_from_public_id, instances_from_public_ids, public_id_for
 from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.merge_references import MergePolicy
@@ -153,7 +156,9 @@ from angee.iam.models import ServiceUserMixin
 from angee.iam.permissions import is_authenticated
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.errors import IntegrationError
-from angee.integrate.models import IntegrationCreateMode
+from angee.integrate.models import Bridge, IntegrationCreateMode, IntegrationLifecycle, IntegrationManager
+from angee.integrate.streams import SemanticError
+from angee.integrate.sync import SyncDispatch
 from angee.integrate_vcs.registry import VcsOutput, VcsOutputManager
 from angee.jobs import drain
 from angee.jobs.enqueue import enqueue_task
@@ -505,6 +510,8 @@ TURN_SWEEP_STATEMENT_TIMEOUT = timedelta(seconds=2)
 
 PERMANENT_DATA_ERRORS = (DataError, ValueError, TypeError, RecursionError)
 """Payload failures that retrying the same content cannot fix."""
+
+RECORDED_SESSION_MESSAGE = "This conversation was imported, so it cannot be continued here."
 
 logger = logging.getLogger(__name__)
 journal_logger = logging.getLogger("angee.agents.journal")
@@ -3170,6 +3177,132 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
         return model.credential if model is not None else None
 
 
+class SessionRecorderManager[RecorderT: SessionRecorder](IntegrationManager[RecorderT]):
+    """Provision each person's own recorder."""
+
+    def ensure_own(self, user: Any, backend_class: str) -> RecorderT:
+        """Return ``user``'s recorder over their private upload drive, creating both at first use.
+
+        Creating integrations and choosing a storage backend are administrator
+        rights. This narrow verb lends them for one private drive and one
+        recorder that reads only that drive. The drive's slug names the pair, so
+        the database keeps repeated and concurrent calls to one of each.
+        """
+
+        if not user.is_person:
+            raise PermissionDenied("Importing conversations requires a person's account.")
+        selector = cast("ImplClassField[Any]", self.model._meta.get_field("backend_class"))
+        if not selector.has_key(backend_class) or not selector.resolve_class(backend_class).suffixes:
+            raise ValidationError({"backend_class": "Choose an available session recorder."})
+        slug = f"sessions-{backend_class.replace('_', '-')}-{public_id_for(type(user), user.pk)}"
+        drives = apps.get_model("storage", "Drive")
+        with system_context(reason="agents.recorder.ensure"):
+            existing = self.filter(drive__slug=slug, owner_id=user.pk, backend_class=backend_class).first()
+            if existing is not None:
+                return existing
+            default = drives.objects.configured_default()
+            if default is None:
+                raise ValidationError({"drive": "Configure a default storage drive before importing conversations."})
+            source = self.build(backend_class=backend_class)
+            label = f"{source.get_backend_class_impl().display_label()} sessions"
+            try:
+                with transaction.atomic():
+                    drive = drives.objects.create(
+                        backend_id=default.backend_id, slug=slug, name=label, prefix=f"drives/{slug}",
+                        owner_id=user.pk, created_by_id=user.pk,
+                    )
+                    recorder = self.create(
+                        vendor_id=source.vendor_id, owner_id=user.pk, created_by_id=user.pk, display_name=label,
+                        backend_class=backend_class, drive_id=drive.pk, lifecycle=IntegrationLifecycle.DISCONNECTED,
+                    )
+                    recorder.connect()
+            except IntegrityError:
+                existing = self.filter(drive__slug=slug, owner_id=user.pk, backend_class=backend_class).first()
+                if existing is None:
+                    raise ValidationError({"drive": "The upload drive's name is already in use."}) from None
+                return existing
+            return recorder
+
+
+class SessionRecorder(Bridge, inherits="integrate.Integration"):
+    """Imports the conversations another tool recorded, from the files of one storage drive.
+
+    The drive is filled by storage's own means: an upload, a Mount or a move.
+    Every conversation belongs to the recorder's owner, who must be able to read
+    the drive.
+    """
+
+    integration_create_mode: ClassVar[IntegrationCreateMode | None] = IntegrationCreateMode.FORM
+
+    backend_class = ImplClassField(RecorderBackend, create_only=True)
+    drive = models.ForeignKey("storage.Drive", on_delete=models.PROTECT, related_name="session_recorders")
+    forgotten_sessions = models.JSONField(default=list, blank=True, editable=False)
+    """External ids of conversations a person deleted. Their source files must not bring them back."""
+
+    objects = SessionRecorderManager()
+
+    class Meta:
+        """Compose a native integration child with inherited access and lifecycle."""
+
+        abstract = True
+        verbose_name = "session recorder"
+        rebac_resource_type = "agents/session_recorder"
+
+    def sync_owner(self) -> Any:
+        """Return the live owner whose storage access reads the drive and who keeps the conversations."""
+
+        owner = self.owner
+        if owner is None or not owner.is_active:
+            raise PermissionDenied("Importing conversations requires an active recorder owner.")
+        return owner
+
+    def test_connection(self) -> str:
+        """Check that the owner can read the drive."""
+
+        with system_context(reason="agents.recorder.test"):
+            drive, owner = self.drive, self.sync_owner()
+        if not drive.with_actor(owner).has_access("read"):
+            raise ValidationError({"drive": "The recorder's owner cannot read this drive."})
+        return f"Reading {drive}."
+
+    def sync(self) -> int | SyncDispatch:
+        """Refuse a cycle without an owner before any file is opened."""
+
+        self.sync_owner()
+        return super().sync()
+
+    def reimport(self) -> bool:
+        """Read every file again and rebuild what it holds; return whether an import was queued now.
+
+        A running import finishes first, and the next one starts the new pass.
+        """
+
+        streams = apps.get_model("integrate", "SyncStream").objects
+        for stream in streams.current_for_bridge(self):
+            streams.request_resync(stream)
+        return self.request_sync()
+
+    def refused_files(self) -> list[tuple[str, str]]:
+        """Name the files the last import refused, each with its reason; a file the reader cannot see has no name."""
+
+        refusals = [
+            (str(failure.details.get("external_key", "")).partition("/")[0], str(failure.details.get("message", "")))
+            for stream in self._open_sync_epochs
+            for failure in stream.sync_failures(open_only=True)
+        ]
+        files = instances_from_public_ids(apps.get_model("storage", "File"), {key for key, _ in refusals})
+        return [(files[key].filename if key in files else "", message) for key, message in refusals]
+
+    def forget_session(self, external_id: str) -> None:
+        """Keep a deleted conversation from returning with the next read of its file."""
+
+        with system_context(reason="agents.recorder.forget"), transaction.atomic():
+            row = type(self)._base_manager.select_for_update(of=("self",)).filter(pk=self.pk).first()
+            if row is not None and external_id not in row.forgotten_sessions:
+                row.forgotten_sessions = [*row.forgotten_sessions, external_id]
+                row.save(update_fields=["forgotten_sessions", "updated_at"])
+
+
 class _TranscriptBaseQuerySet[RowT: models.Model](ClosedUpdateQuerySet[RowT], AngeeUnscopedQuerySet[RowT]):
     """Keep Django relation and collector paths with generic transcript edits closed."""
 
@@ -3192,6 +3325,11 @@ class AgentSessionQuerySet[SessionT: AgentSession](ClosedUpdateQuerySet[SessionT
 
 
 _AgentSessionManagerBase = AngeeHistoryManager.from_queryset(AgentSessionQuerySet)
+
+
+INGEST_REASON = "agents.session.ingest"
+HISTORY_MATCH_WINDOW = timedelta(seconds=2)
+"""How far apart a prompt history and a transcript may date the same prompt."""
 
 
 sweep_logger = logging.getLogger("angee.agents.sweep")
@@ -3461,6 +3599,102 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
         with system_context(reason="agents.session.deprovision"):
             self.release(close=self.model.system_queryset().filter(agent=agent).values_list("pk", flat=True))
 
+    def ingest(self, recorder: SessionRecorder, sessions: Iterable[RecordedSession], *, generation: int = 0) -> int:
+        """Store recorded conversations; return how many changed.
+
+        Conversations match by the recorder's external ids and turns by theirs.
+        A turn whose journal grew takes the new updates. Within one pass over the
+        files (``generation``) nothing stored is removed or rewritten: a truncated
+        or rewritten source only adds what is new. A later pass rebuilds each
+        conversation once from its files. One a person deleted stays deleted.
+        """
+
+        with system_context(reason=INGEST_REASON), transaction.atomic():
+            return sum(
+                self._ingest_one(recorder, recorded, generation)
+                for recorded in self._news(recorder, sessions, generation)
+            )
+
+    def _news(
+        self, recorder: SessionRecorder, sessions: Iterable[RecordedSession], generation: int,
+    ) -> Iterator[RecordedSession]:
+        """Drop the conversations of a prompt history whose last prompt is no later than the last turn stored.
+
+        A session can hold a subagent's place with no turn yet, so turns are compared, not its activity.
+        A history names every session ever held and gains a line with each prompt,
+        so its unchanged majority is settled by one read per batch.
+        """
+
+        remaining = iter(sessions)
+        while batch := list(islice(remaining, 500)):
+            known = {
+                external_id: latest
+                for external_id, latest, oldest_pass in self.filter(
+                    recorder_id=recorder.pk, external_id__in=[item.external_id for item in batch if item.prompts_only],
+                ).values_list(
+                    "external_id", models.Max("turns__started_at"), models.Min("turns__source_generation"),
+                )
+                if oldest_pass is not None and oldest_pass >= generation
+            }
+            for item in batch:
+                stored = known.get(item.external_id)
+                if stored is None or item.last_activity_at is None or stored < item.last_activity_at:
+                    yield item
+
+    def _recorded(self, recorder: SessionRecorder, external_id: str) -> SessionT | None:
+        """Lock one stored conversation; refuse one kept for a previous owner of the recorder."""
+
+        rows = self.filter(recorder_id=recorder.pk, external_id=external_id)
+        session = rows.lock_if_supported().first()
+        if session is not None and session.user_id != recorder.owner_id:
+            raise SemanticError(
+                "session_owner_changed",
+                details={"message": "This conversation belongs to the recorder's former owner."},
+            )
+        return session
+
+    def _record(self, recorder: SessionRecorder, external_id: str, **fields: Any) -> SessionT | None:
+        """Create a conversation unless a person deleted it.
+
+        Read the deletions after the row lookup: a deletion that lookup waited for has committed.
+        """
+
+        forgotten = (
+            type(recorder)._base_manager.filter(pk=recorder.pk).values_list("forgotten_sessions", flat=True).get()
+        )
+        if external_id in forgotten:
+            return None
+        session = self.model(
+            recorder_id=recorder.pk, user_id=recorder.owner_id, external_id=external_id,
+            status=SessionStatus.CLOSED, **fields,
+        )
+        session.save(force_insert=True)
+        return session
+
+    def _ingest_one(self, recorder: SessionRecorder, recorded: RecordedSession, generation: int) -> bool:
+        session = self._recorded(recorder, recorded.external_id)
+        created = session is None
+        if session is None:
+            if not recorded.turns:
+                return False
+            parent = None
+            if recorded.parent_external_id:
+                # A subagent's file can be read before its parent's: hold the parent's place.
+                parent = self._recorded(recorder, recorded.parent_external_id) or self._record(
+                    recorder, recorded.parent_external_id,
+                    workspace_path=recorded_text(recorded.workspace_path)[:1024],
+                    started_at=recorded.started_at, last_activity_at=recorded.last_activity_at,
+                )
+                if parent is None:
+                    return False
+            session = self._record(recorder, recorded.external_id, parent=parent)
+            if session is None:
+                return False
+        elif recorded.prompts_only and session.turns.exclude(kind=TurnKind.PROMPT).exists():
+            return False
+        turns_changed = session._ingest_turns(recorded.turns, generation)
+        return session._describe_recording(recorded, usage=turns_changed) or turns_changed or created
+
 
 class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
     """Runtime-neutral conversation with one execution slot and an ordered queue.
@@ -3474,12 +3708,31 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
     sqid_prefix = "ase_"
     # The user is the session's owner: an account merge moves it to the account kept (merge_contract).
     immutable_write_reasons = {"user_id": ("delete.retain", "merge")}
-    immutable_fields = ("agent_id", "user_id")
+    immutable_fields = ("agent_id", "user_id", "recorder_id", "external_id", "parent_id")
     merge_contract_references = frozenset({"user"})
     # Who started and last wrote the session are its audit receipts.
     merge_policies: ClassVar[Mapping[str, MergePolicy]] = dict.fromkeys(("created_by", "updated_by"), MergePolicy.KEEP)
     rebac_grantable = {'viewer': 'share', 'commenter': 'share'}
-    agent = models.ForeignKey("agents.Agent", on_delete=models.CASCADE, related_name="sessions")
+    agent: models.ForeignKey[Any, Any] = models.ForeignKey(
+        "agents.Agent", on_delete=models.CASCADE, null=True, blank=True, related_name="sessions",
+    )
+    """The agent that answers. ``None`` for a conversation a recorder imported, which only its files extend."""
+    recorder = models.ForeignKey(
+        "agents.SessionRecorder", on_delete=models.CASCADE, null=True, blank=True, editable=False,
+        related_name="sessions",
+    )
+    external_id = models.CharField(max_length=255, blank=True, default="", db_default="", editable=False)
+    """The conversation's identity in the tool that recorded it."""
+    parent = models.ForeignKey(
+        "self", on_delete=models.CASCADE, null=True, blank=True, editable=False, related_name="subsessions",
+    )
+    """The recorded conversation that started this one as a subagent."""
+    started_at = models.DateTimeField(null=True, blank=True, editable=False)
+    """When the recorded conversation began. ``created_at`` is when it was imported."""
+    last_activity_at = models.DateTimeField(null=True, blank=True, editable=False)
+    workspace_path = models.CharField(max_length=1024, blank=True, default="", db_default="", editable=False)
+    """The directory the recorded tool worked in."""
+    vcs_ref = models.CharField(max_length=255, blank=True, default="", db_default="", editable=False)
     # Creator attribution outlives participation and does not transfer.
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, editable=False, on_delete=retained_set_null, related_name="+",
@@ -3551,11 +3804,135 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         abstract = True
         ordering = ("-updated_at", "sqid")
         rebac_resource_type = "agents/session"
+        constraints = (
+            models.CheckConstraint(
+                condition=models.Q(agent__isnull=False, recorder__isnull=True, external_id="")
+                | (models.Q(agent__isnull=True, recorder__isnull=False) & ~models.Q(external_id="")),
+                name="agents_session_one_origin",
+            ),
+            # No verb that posts, claims, configures, shares or sweeps accepts a closed conversation.
+            models.CheckConstraint(
+                condition=models.Q(recorder__isnull=True) | models.Q(status=SessionStatus.CLOSED),
+                name="agents_session_recorded_closed",
+            ),
+            models.UniqueConstraint(
+                fields=("recorder", "external_id"), condition=models.Q(recorder__isnull=False),
+                name="uniq_agents_session_recorder_external_id",
+            ),
+        )
+        indexes = (
+            models.Index(
+                fields=("recorder", "-last_activity_at"), condition=models.Q(recorder__isnull=False),
+                name="agents_session_recorded",
+            ),
+        )
 
     def __str__(self) -> str:
         """Return the session title or its agent name."""
 
-        return self.title or str(self.agent)
+        return self.title or (self.external_id if self.recorded else str(self.agent))
+
+    @property
+    def recorded(self) -> bool:
+        """Whether a recorder imported this conversation, so no agent here can continue it."""
+
+        return self.agent_id is None
+
+    def _describe_recording(self, recorded: RecordedSession, *, usage: bool) -> bool:
+        """Take the source's facts: its latest names, and the widest span of time seen."""
+
+        values: dict[str, Any] = {
+            "title": recorded.title or self.title or next((turn.prompt for turn in recorded.turns if turn.prompt), ""),
+            "workspace_path": recorded.workspace_path or self.workspace_path,
+            "vcs_ref": recorded.vcs_ref or self.vcs_ref,
+        }
+        for name, value in values.items():
+            limit = cast("models.CharField[Any, Any]", self._meta.get_field(name)).max_length
+            text = recorded_text(value)
+            values[name] = (" ".join(text.split()) if name == "title" else text)[:limit]
+        starts = [at for at in (self.started_at, recorded.started_at) if at is not None]
+        ends = [at for at in (self.last_activity_at, recorded.last_activity_at) if at is not None]
+        values |= {"started_at": min(starts, default=None), "last_activity_at": max(ends, default=None)}
+        if usage:
+            total: dict[str, int] = {}
+            for counted in self.turns.values_list("usage", flat=True):
+                for key, count in counted.items():
+                    total[key] = total.get(key, 0) + count
+            values["usage"] = total
+        changed = [name for name, value in values.items() if getattr(self, name) != value]
+        for name in changed:
+            setattr(self, name, values[name])
+        if changed:
+            self.save(update_fields=[*changed, "updated_at"])
+        return bool(changed)
+
+    def _ingest_turns(self, turns: Sequence[RecordedTurn], generation: int) -> bool:
+        """Extend stored turns and append new ones, under the session lock. Return whether anything changed.
+
+        A turn an earlier pass wrote is replaced. One the source no longer tells,
+        though it covers that time, was a misreading and goes; one from before or
+        after what the source still holds stays.
+        """
+
+        incoming = {turn.external_id: turn for turn in turns}
+        times = [turn.started_at for turn in turns if turn.started_at is not None]
+        prompts: list[AgentTurn] = []
+        misread: list[int] = []
+        changed = rebuilding = False
+        last = 0
+        for stored in self.turns.order_by("index").iterator(chunk_size=50):
+            last = stored.index
+            turn = incoming.pop(stored.external_id, None)
+            outdated = stored.source_generation < generation
+            rebuilding = rebuilding or outdated
+            if turn is not None:
+                write = stored._replace_recording if outdated else stored._extend_recording
+                changed = write(turn, generation) or changed
+            elif stored.kind == TurnKind.PROMPT:
+                prompts.append(stored)
+            elif outdated and stored.started_at is not None and times and min(times) <= stored.started_at <= max(times):
+                misread.append(stored.pk)
+        if misread:
+            self.turns.filter(pk__in=misread).delete()
+            changed = True
+        if not incoming:
+            return changed
+        # A prompt can be repeated word for word, so each turn replaces only the nearest entry it matches.
+        unmatched = {stored.pk: stored for stored in prompts}
+        for turn in incoming.values():
+            matches = [stored for stored in unmatched.values() if stored._is_prompt_of(turn)]
+            if matches:
+                del unmatched[min(matches, key=lambda stored: stored._distance_to(turn)).pk]
+        replaced = [stored.pk for stored in prompts if stored.pk not in unmatched]
+        if replaced:
+            self.turns.filter(pk__in=replaced).delete()
+        model = self.turn_model()
+        self.turns.bulk_create([
+            model(
+                session=self, index=index, external_id=turn.external_id, kind=turn.kind, prompt=turn.prompt,
+                status=TurnStatus.COMPLETED, started_at=turn.started_at, updates=turn.updates, text=turn.text,
+                usage=turn.usage, model_name=turn.model_name[:255], source_generation=generation,
+            )
+            for index, turn in enumerate(incoming.values(), last + 1)
+        ], batch_size=20)
+        if prompts or rebuilding:
+            self._order_by_time()
+        return True
+
+    def _order_by_time(self) -> None:
+        """Place new turns among those already stored: a history's prompts, or an earlier pass's turns.
+
+        New indexes start after every stored one, so no intermediate state repeats an index.
+        """
+
+        rows = list(self.turns.order_by("index").only("pk", "index", "started_at"))
+        earliest = datetime.min.replace(tzinfo=UTC)
+        ordered = sorted(rows, key=lambda turn: (turn.started_at or earliest, turn.index))
+        if ordered == rows:
+            return
+        for index, turn in enumerate(ordered, rows[-1].index + 1):
+            turn.index = index
+            turn.save(update_fields=["index", "updated_at"])
 
     def validate_record_access_subject(self, relation: str, subject: models.Model | SubjectRef) -> None:
         """Check the open state again under the native record-access lock."""
@@ -3574,11 +3951,15 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
     def effective_model(self) -> InferenceModel | None:
         """Return the conversation selection, inheriting the agent default when unset."""
 
-        return self.model_override if self.model_override_id is not None else self.agent.model
+        if self.model_override_id is not None or self.recorded:
+            return self.model_override
+        return self.agent.model
 
     def require_inference_deployment(self) -> InferenceDeploymentIdentity | None:
         """Check and identify the deployment to which this conversation sends inference."""
 
+        if self.recorded:
+            raise ValidationError(RECORDED_SESSION_MESSAGE)
         model = self.effective_model
         deployment = self.agent.require_inference_deployment(model)
         return deployment or (model.deployment_identity() if model is not None else None)
@@ -3586,12 +3967,14 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
     def chat_blocker(self) -> str | None:
         """Check availability of the agent runtime and this conversation's deployment."""
 
-        return self.agent.chat_blocker(self.effective_model)
+        return RECORDED_SESSION_MESSAGE if self.recorded else self.agent.chat_blocker(self.effective_model)
 
     def may_configure(self, actor: Any) -> bool:
         """Whether this actor may configure an open conversation."""
 
-        return self.status != SessionStatus.CLOSED and self.with_actor(actor).has_access('write')
+        return (
+            not self.recorded and self.status != SessionStatus.CLOSED and self.with_actor(actor).has_access('write')
+        )
 
     def may_select_model(self, actor: Any) -> bool:
         """Whether the actor may redirect model inference within this conversation."""
@@ -3601,6 +3984,8 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
     def readable_model(self, actor: Any, *, inherited: bool = False) -> InferenceModel | None:
         """Read the selected model through the caller's catalogue scope."""
 
+        if self.recorded:
+            return None
         model_id = self.agent.model_id if inherited or self.model_override_id is None else self.model_override_id
         if model_id is None:
             return None
@@ -4180,22 +4565,41 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         "agents.session.cancel_turn",
         "agents.session.execute",
         "agents.session.deprovision",
+        INGEST_REASON,
     )
-    system_fields = ("index", "context", "status", "updates", "text", "output", "usage", "error")
+    system_fields = (
+        "index", "context", "status", "updates", "text", "output", "usage", "error", "kind", "external_id",
+        "model_name", "source_generation",
+    )
 
     sqid_prefix = "atn_"
-    immutable_fields = ("session_id", "index", "created_by_id", "prompt", "context", "output_schema", *ADMISSION_FIELDS)
+    immutable_fields = (
+        "session_id", "index", "created_by_id", "prompt", "context", "output_schema", "kind", "external_id",
+        *ADMISSION_FIELDS,
+    )
+    immutable_write_reasons = dict.fromkeys(("index", "prompt", "kind"), (INGEST_REASON,))
     # Who asked and who last wrote are the turn's receipts: an account merge leaves them on the merged account.
     merge_policies: ClassVar[Mapping[str, MergePolicy]] = dict.fromkeys(("created_by", "updated_by"), MergePolicy.KEEP)
     session = models.ForeignKey("agents.AgentSession", on_delete=models.CASCADE, related_name="turns")
     index = models.PositiveIntegerField()
+    kind = StateField(
+        choices_enum=TurnKind, default=TurnKind.EXCHANGE, db_default=TurnKind.EXCHANGE, editable=False,
+    )
+    external_id = models.CharField(max_length=255, blank=True, default="", db_default="", editable=False)
+    """A recorded turn's identity in its source."""
+    model_name = models.CharField(max_length=255, blank=True, default="", db_default="", editable=False)
+    """The model a recorded turn's source names; it need not be in this catalogue."""
+    source_generation = models.PositiveIntegerField(default=0, db_default=0, editable=False)
+    """The pass over a recorder's files (its stream's generation) that last wrote this recorded turn."""
     prompt = models.TextField()
+    """What was asked, or the summary a compaction continued from."""
     context = models.JSONField(default=dict, blank=True, editable=False)
     """Server-retained view context supplied when this message was posted."""
     status = StateField(choices_enum=TurnStatus, default=TurnStatus.PENDING)
     attempt = models.PositiveIntegerField(default=0, db_default=0)
     claim_token = models.UUIDField(null=True, blank=True, editable=False)
     started_at = models.DateTimeField(null=True, blank=True, editable=False)
+    """When the claim started, or when a recorded turn was prompted."""
     deadline_at = models.DateTimeField(null=True, blank=True, editable=False)
     dispatched_at = models.DateTimeField(null=True, blank=True, editable=False)
     """Last delivery reservation as a pending head. Retained after claim."""
@@ -4253,6 +4657,10 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         constraints = (
             models.UniqueConstraint(fields=("session", "index"), name="uniq_agents_turn_session_index"),
             models.UniqueConstraint(
+                fields=("session", "external_id"), condition=~models.Q(external_id=""),
+                name="uniq_agents_turn_session_external_id",
+            ),
+            models.UniqueConstraint(
                 fields=("session",),
                 condition=models.Q(status__in=ACTIVE_TURN_STATUSES),
                 name="uniq_agents_turn_active_session",
@@ -4287,6 +4695,49 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         if sessions.filter(pk=self.session_id).first() is None:
             return None
         return super().lock_for_delete(queryset=queryset)
+
+    def _is_prompt_of(self, turn: RecordedTurn) -> bool:
+        """Whether a transcript's turn is the one this history entry names, by its words or its time."""
+
+        if turn.kind != TurnKind.EXCHANGE:
+            return False
+        return self.prompt.strip() == turn.prompt.strip() or self._distance_to(turn) <= HISTORY_MATCH_WINDOW
+
+    def _distance_to(self, turn: RecordedTurn) -> timedelta:
+        """How far apart this turn and a source turn were prompted; the maximum when either time is unknown."""
+
+        if self.started_at is None or turn.started_at is None:
+            return timedelta.max
+        return abs(self.started_at - turn.started_at)
+
+    def _extend_recording(self, turn: RecordedTurn, generation: int) -> bool:
+        """Take a source turn that continues this one; keep the stored turn when it does not."""
+
+        stored = self.updates or []
+        if len(turn.updates) < len(stored) or not json_equal(stored, turn.updates[:len(stored)]):
+            return False
+        return self._write_recording(turn, generation)
+
+    def _replace_recording(self, turn: RecordedTurn, generation: int) -> bool:
+        """Take a source turn as a later pass reads it, whatever an earlier one stored."""
+
+        return self._write_recording(turn, generation, prompt=turn.prompt, kind=turn.kind, started_at=turn.started_at)
+
+    def _write_recording(self, turn: RecordedTurn, generation: int, **facts: Any) -> bool:
+        """Store what differs and the pass that read it. Return whether the recording itself changed."""
+
+        journal = {
+            "updates": turn.updates, "text": turn.text, "usage": turn.usage, "model_name": turn.model_name[:255],
+        }
+        values = facts | journal
+        changed = [name for name in facts if getattr(self, name) != facts[name]]
+        changed += [name for name in journal if not json_equal(getattr(self, name), journal[name])]
+        for name in changed:
+            setattr(self, name, values[name])
+        if changed or self.source_generation != generation:
+            self.source_generation = generation
+            self.save(update_fields=[*changed, "source_generation", "updated_at"])
+        return bool(changed)
 
     @staticmethod
     def live_q(now: models.Expression = Now()) -> models.Q:

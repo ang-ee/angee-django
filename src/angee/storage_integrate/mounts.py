@@ -84,6 +84,8 @@ class MountBackend(BridgeImpl):
     label = "Mount"
     requires_credential: ClassVar[bool] = False
     """Whether the source is read with the connecting user's credential, which provisioning attaches."""
+    supports_include: ClassVar[bool] = False
+    """Whether a Mount may name the only entries at the top of its source to read (``config["include"]``)."""
     oauth_scopes: ClassVar[tuple[str, ...]] = ()
     """OAuth scopes a credential backend reads with; only accounts that granted all of them are offered."""
 
@@ -216,6 +218,7 @@ class LocalFolderMountBackend(MountBackend):
     label = "Local folder"
     defaults: ClassVar[dict[str, Any]] = {"vendor": "local"}
     requires_credential = False
+    supports_include = True
 
     @classmethod
     def browse(
@@ -293,10 +296,12 @@ class LocalFolderMountBackend(MountBackend):
         :meth:`iter_directories`, so the symlink and ordering safety cannot
         drift between the file and folder passes. Symlinked subdirectories are
         removed from the walk in place, so it never descends into or yields a
-        link target.
+        link target. A Mount that includes only some top entries never opens the
+        others.
         """
 
         root = self.root
+        include = frozenset(self.bridge.config.get("include") or ())
         def fail_inventory(error: OSError) -> None:
             self.scan_errors += 1
             raise error
@@ -306,6 +311,9 @@ class LocalFolderMountBackend(MountBackend):
             directory_names[:] = sorted(
                 name for name in directory_names if not (directory_path / name).is_symlink()
             )
+            if include and directory_path == root:
+                directory_names[:] = [name for name in directory_names if name in include]
+                file_names = [name for name in file_names if name in include]
             yield directory_path, sorted(file_names)
 
     def iter_entries(self) -> Iterator[MountEntry]:

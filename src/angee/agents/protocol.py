@@ -20,6 +20,10 @@ TURN_REVOKED_MESSAGE = "The workflow that started this turn has ended."
 TURN_EFFECT_UNKNOWN_NOTE = (
     "Some tool calls may have taken effect without a confirmed result; check them before repeating this request."
 )
+TURN_JOURNAL_MAX_BYTES = 4 * 1024 * 1024
+"""PostgreSQL text bytes for stored updates, pending updates and reserved results."""
+TURN_PAYLOAD_MAX_BYTES = 3 * 1024 * 1024
+"""Keep optional payloads up to this journal size, leaving the last MiB for evidence."""
 TOOL_OUTCOME_META = "angee/outcome"
 TOOL_OUTCOME_UNKNOWN = "unknown"
 TOOL_PAYLOAD_OMITTED = "Omitted: larger than an agent turn's journal keeps."

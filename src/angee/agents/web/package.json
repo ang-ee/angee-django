@@ -21,6 +21,7 @@
     "@angee/operator": "workspace:*",
     "@angee/refine": "workspace:*",
     "@angee/metadata": "workspace:*",
+    "@angee/storage": "workspace:*",
     "@angee/ui": "workspace:*",
     "@assistant-ui/react": "0.14.26",
     "@refinedev/core": "^5.0.12",

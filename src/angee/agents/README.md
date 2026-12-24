@@ -70,6 +70,48 @@ A provider backend declares in-process chat support through
 See the [agent composition guide](skills/agent-composition/SKILL.md) for runtimes,
 models, tool selection, permissions and resource declarations.
 
+## Recorded sessions
+
+A session holds a conversation with an agent, or one another tool recorded. A
+recorded session has a `recorder` instead of an `agent`. It is always closed: nothing
+can be posted, configured, shared or claimed, and it never appears in ACP lists.
+Its owner and administrators can read and delete it.
+
+A `SessionRecorder` is an integration that reads one storage drive with the
+`RecorderBackend` its `backend_class` selects. Storage owns how files arrive:
+
+- An upload from **Recorded sessions**. `ensure_session_upload_target` gives each
+  person one recorder and one private drive for each tool. The page uploads with
+  storage's own flow, then calls `import_recorded_sessions`.
+- A storage `Mount`. An administrator creates a recorder on the mount's drive, and
+  names an owner who can read that drive. Files are read with the owner's access.
+
+A drive may hold transcripts, folders and zip files. Each file, and each transcript in
+a zip, is one record of the integrate stream. A file whose content was read is not
+read again. One that cannot be read is an open failure of that record, and the
+others continue.
+
+`AgentSession.objects.ingest` stores what a backend yields:
+
+- Turns keep the ACP `session/update` journal that live turns use, within the same
+  bounds. A tool result keeps its first and last 8 KiB and names what was cut.
+- Well-known credential formats are replaced before a row is written. The files in
+  storage are not changed.
+- A longer transcript extends its last turn and adds the following ones. A shorter or
+  rewritten one removes and rewrites nothing.
+- `SessionRecorder.reimport`, or a backend's raised `mapping_version`, starts a new pass that
+  reads every file again and rebuilds its turns. Turns from before or after what the files
+  still hold stay.
+- A session known only from a prompt history holds `prompt` turns until its
+  transcript arrives.
+- A deleted recorded session is remembered on its recorder and not imported again.
+
+To read another tool, register a `RecorderBackend` under
+`ANGEE_SESSION_RECORDER_BACKEND_CLASSES`, declare the paths it `admits` and `parse`
+one file into `RecordedSession` values. `angee.agents_integrate_claude_code` and
+`angee.agents_integrate_codex` are the examples; [transcript_json.py](transcript_json.py)
+reads JSON-lines formats.
+
 ## Turn execution and recovery
 
 Each session runs one turn at a time. [Claim and settlement](models.py) check

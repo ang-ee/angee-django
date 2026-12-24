@@ -272,6 +272,10 @@ defaults for creating independently owned agent instances. An agent session
 has its own reader, contributor and inspector grants. Each turn retains the
 requester's attribution.
 
+**Recorded session** — a conversation another AI tool held, imported into an
+agent session for reading only. It has a recorder instead of an agent
+(`SessionRecorder`), and nothing can continue it.
+
 **Agent call** — one request to an agent's own model for a JSON object, with
 no session, history or tools: the `agent_call` workflow step, through
 `Agent.infer`. Not a turn, which belongs to a session.

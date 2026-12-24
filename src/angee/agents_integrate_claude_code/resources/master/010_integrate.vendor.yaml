@@ -1,0 +1,5 @@
+- xref: claude_code
+  slug: claude-code
+  display_name: Claude Code
+  website_url: https://claude.com/product/claude-code
+  icon: agent

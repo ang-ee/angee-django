@@ -125,6 +125,7 @@ export function agentChatViewInput(view: AgentChatView): JsonObject {
 /** Changes to these records can alter whether a caller can open a chat. */
 export const CHAT_AVAILABILITY_MODELS = ["agents.Agent", "agents.InferenceModel", "agents.InferenceProvider"] as const;
 export const AGENT_SESSION_MODEL = "agents.AgentSession";
+export const SESSION_RECORDER_MODEL = "agents.SessionRecorder";
 
 /** Fresh authorization evidence for the active, exact native session. */
 export const AgentSessionAccessDocument = graphql(`
@@ -148,6 +149,32 @@ export type AgentSessionAccess = NonNullable<DocumentType<typeof AgentSessionAcc
 export const AgentSessionRecordDocument = graphql(`
   query AgentSessionRecord($id: String!) {
     agent_sessions_by_pk(id: $id) { id agent_id }
+  }
+`);
+
+/** One page of a recorded conversation, whose turns can each hold megabytes. */
+export const RecordedTurnsDocument = graphql(`
+  query RecordedTurns($sessionId: String!, $limit: Int!, $offset: Int!) {
+    agent_turns(where: { session: { _eq: $sessionId } }, order_by: [{ index: asc }], limit: $limit, offset: $offset) {
+      id
+      kind
+      prompt
+      updates
+    }
+    agent_turns_aggregate(where: { session: { _eq: $sessionId } }) { aggregate { count } }
+  }
+`);
+
+/** The files the reader's imports refused. */
+export const RefusedSessionFilesDocument = graphql(`
+  query RefusedSessionFiles {
+    session_recorders { id refused_files { name message } }
+  }
+`);
+
+export const EnsureSessionUploadTarget = graphql(`
+  mutation EnsureSessionUploadTarget($backend_class: String!) {
+    ensure_session_upload_target(backend_class: $backend_class) { recorder_id drive_id }
   }
 `);
 
