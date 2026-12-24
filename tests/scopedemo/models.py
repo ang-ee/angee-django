@@ -178,11 +178,15 @@ class ScopeScopedMixin(models.Model):
 
 
 class ScopedDoc(ScopeScopedMixin, AngeeDataModel):
-    """A locally scoped document whose ``create`` rides ``scope->member``."""
+    """A locally scoped document whose ``create`` rides ``scope->member``.
+
+    ``caption`` is a nullable text column a test policy may gate with ``read__caption``.
+    """
 
     sqid_prefix = "scd_"
 
     title = models.CharField(max_length=200, blank=True, default="")
+    caption = models.CharField(max_length=200, null=True, blank=True)
 
     class Meta(AngeeDataModel.Meta):
         """Concrete locally scoped, create-gated document for the gate tests."""

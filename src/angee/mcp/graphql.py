@@ -74,12 +74,17 @@ from strawberry.utils.str_converters import to_camel_case, to_snake_case
 from strawberry_django.fields.field import StrawberryDjangoField
 
 from angee.base.permissions import actor_user_id, declared_rebac_definition
-from angee.graphql.access import assert_no_gated_read_fields
+from angee.graphql.access import is_gated_read_axis
 from angee.graphql.actions import ActionResult
 from angee.graphql.data.contracts import DataResourceMetadata, DataResourceQuery
 from angee.graphql.introspection import django_model
 from angee.graphql.schema import GraphQLSchemas
-from angee.mcp.protocol import PUBLIC_SOURCES_META, VIEW_DEFAULTS_META, WRITTEN_RECORDS_META
+from angee.mcp.protocol import (
+    PUBLIC_SOURCES_META,
+    SOURCE_LABEL_MAX_CHARS,
+    VIEW_DEFAULTS_META,
+    WRITTEN_RECORDS_META,
+)
 from mcp.types import ToolAnnotations
 
 _SCALAR_JSON = {
@@ -98,7 +103,14 @@ DEFAULT_QUERY_LIMIT = 25
 """Rows returned by a collection tool when its caller omits the limit."""
 
 MAX_QUERY_LIMIT = 50
-"""Maximum rows a caller may request from a collection tool."""
+"""Maximum rows a caller may request from a collection tool, and record links one answer publishes."""
+
+RECORD_REPRESENTATION = "<record representation>"
+"""``GraphQLTool.source_label`` value naming the operation's data resource ``record_representation``.
+
+No GraphQL field can carry this name. It labels each link with that field when the tool projects it
+and the label rule admits it; otherwise the label is empty and the viewer's display reads the name.
+"""
 
 FILTER_OPERATORS = ("exact", "inList", "gt", "gte", "lt", "lte", "isNull")
 """Canonical filter operators a list tool offers: equality, membership, ranges and presence.
@@ -382,11 +394,9 @@ class GraphQLTool:
     readable by every record reader and requires projected ``sqid``. The model
     comes from the schema's Django type. References travel in result metadata
     alongside the regular structured content, at most :data:`MAX_QUERY_LIMIT`
-    per answer; a row without a label is labelled by its public id.
-    ``link_rows`` publishes the same references for a query on a model data
-    resource's list or detail root, labelled by the resource's
-    ``record_representation`` when the tool projects it and it passes the
-    ``source_label`` rule, otherwise by each row's public id.
+    per answer, each label cut to ``SOURCE_LABEL_MAX_CHARS``; a row without a
+    label publishes an empty one. :data:`RECORD_REPRESENTATION` names the
+    resource representation of a data resource's list or detail root instead.
     """
 
     operation: str
@@ -405,7 +415,6 @@ class GraphQLTool:
     tags: frozenset[str] = frozenset()
     result_metadata: dict[str, tuple[str, ...]] = field(default_factory=dict)
     source_label: str | None = None
-    link_rows: bool = False
     writes: Literal["created", "changed", "created_or_changed"] | None = None
     """On a mutation with ``source_label``: the record it returns was created or changed, published under
     :data:`WRITTEN_RECORDS_META` so a caller (a workflow step) can record what the call wrote.
@@ -509,10 +518,10 @@ def project_row(projections: tuple[_Projection, ...], row: dict[str, Any]) -> di
     return {projection.key: projection.value(row) for projection in projections}
 
 
-def _link_label(label: Any, sqid: str) -> str:
-    """Label a record link with the row's own label, or with its public id when it has none."""
+def _link_label(label: Any) -> str:
+    """Return a row's own label for its record link, cut to ``SOURCE_LABEL_MAX_CHARS``; empty when it has none."""
 
-    return label if isinstance(label, str) and label.strip() else sqid
+    return label[:SOURCE_LABEL_MAX_CHARS] if isinstance(label, str) and label.strip() else ""
 
 
 class _CompiledTool(Tool):
@@ -542,7 +551,8 @@ class _CompiledTool(Tool):
     filter_query: DataResourceQuery | None = None
     """The resource query narrowed to the offered fields and operators; it translates ``filter``."""
     result_metadata: dict[str, tuple[str, ...]] = {}
-    record_source: tuple[str, str] | None = None
+    record_source: tuple[str, str | None] | None = None
+    """The returned rows' model label and the projected field labelling each link, if any field does."""
     writes: str | None = None
 
     def _written(self, row: dict[str, Any]) -> str:
@@ -586,7 +596,7 @@ class _CompiledTool(Tool):
         if self.record_source is not None:
             model, label_field = self.record_source
             written = [
-                ({"model": model, "id": sqid, "label": _link_label(row[label_field], sqid)}, row)
+                ({"model": model, "id": sqid, "label": _link_label(row[label_field] if label_field else None)}, row)
                 for row in projected
                 if isinstance(sqid := row["sqid"], str) and sqid
             ]
@@ -715,48 +725,41 @@ def _compile(spec: GraphQLTool) -> _CompiledTool:
 
 def _record_source(
     spec: GraphQLTool, schemas: GraphQLSchemas, node: Any, leaves: tuple[_Projection, ...], op_type: str,
-) -> tuple[str, str] | None:
+) -> tuple[str, str | None] | None:
     """Resolve declared record links to their Django model label and the projected field labelling each.
 
-    ``source_label`` names that field and must pass :func:`_require_text_label`. ``link_rows`` takes the
-    operation's resource representation when the tool projects it and the same rule admits it, else
-    ``sqid``, so each link is labelled by its public id.
+    A named ``source_label`` must pass :func:`_is_text_label`. :data:`RECORD_REPRESENTATION` takes the
+    operation's resource representation when the tool projects it and the same rule admits it, else no
+    field: each link then carries an empty label for the viewer's display to read.
     """
 
     label = spec.source_label
-    if label is None and not spec.link_rows:
+    if label is None:
         return None
-    if spec.link_rows and label is not None:
-        raise ImproperlyConfigured(f"MCP tool {spec.name!r}: link_rows and source_label exclude each other.")
     if (op_type == "query") == (spec.writes is not None) or PUBLIC_SOURCES_META in spec.result_metadata:
         raise ImproperlyConfigured(
-            f"MCP tool {spec.name!r}: {'link_rows' if spec.link_rows else 'source_label'} requires a query "
-            "without explicit source metadata, or a mutation that declares what it writes."
+            f"MCP tool {spec.name!r}: source_label requires a query without explicit source metadata, "
+            "or a mutation that declares what it writes."
         )
     fields = {leaf.key: node.fields[leaf.wire] for leaf in leaves if not leaf.children and leaf.wire in node.fields}
     if spec.writes == "created_or_changed" and "write_operation" not in fields:
         raise ImproperlyConfigured(f"MCP tool {spec.name!r}: created_or_changed reads the projected write_operation.")
     sqid_field = fields.get("sqid")
-    has_sqid = sqid_field is not None and get_nullable_type(sqid_field.type) is GraphQLID
-    if label is None:
+    if sqid_field is None or get_nullable_type(sqid_field.type) is not GraphQLID:
+        raise ImproperlyConfigured(f"MCP tool {spec.name!r}: source_label requires projected sqid.")
+    named = label != RECORD_REPRESENTATION
+    if not named:
         resource = _operation_resource(spec, schemas)
-        if resource is None or resource.model is None or not has_sqid:
+        if resource is None:
             raise ImproperlyConfigured(
-                f"MCP tool {spec.name!r}: link_rows requires projected sqid from a model data resource's "
-                "list or detail root."
+                f"MCP tool {spec.name!r}: RECORD_REPRESENTATION labels a data resource's list or detail root, "
+                f"which {spec.operation!r} is not."
             )
         label = next(
             (leaf.key for leaf in leaves if not leaf.children and leaf.wire == resource.record_representation), None,
         )
-        if label is not None:
-            try:
-                _require_text_label(spec, resource.model, label, fields[label])
-            except ImproperlyConfigured:
-                label = None
-        return resource.model._meta.label, label or "sqid"
-    label_field = fields.get(label)
-    if not has_sqid or label_field is None or get_nullable_type(label_field.type) is not GraphQLString:
-        raise ImproperlyConfigured(f"MCP tool {spec.name!r}: source_label requires projected sqid and a string label.")
+    elif (label_field := fields.get(label)) is None or get_nullable_type(label_field.type) is not GraphQLString:
+        raise ImproperlyConfigured(f"MCP tool {spec.name!r}: source_label {label!r} is not a string label it projects.")
     definition = schemas.build(spec.schema).get_type_by_name(node.name)
     try:
         if not isinstance(definition, StrawberryObjectDefinition):
@@ -766,28 +769,35 @@ def _record_source(
         raise ImproperlyConfigured(
             f"MCP tool {spec.name!r}: source_label requires a Django-backed query result."
         ) from exc
-    _require_text_label(spec, model, label, label_field)
+    if label is not None and not _is_text_label(model, fields[label]):
+        if named:
+            raise ImproperlyConfigured(
+                f"MCP tool {spec.name!r}: source_label {label!r} must directly read a Django text field "
+                "every record reader may read."
+            )
+        label = None
     return model._meta.label, label
 
 
-def _require_text_label(spec: GraphQLTool, model: type[models.Model], label: str, field: Any) -> None:
-    """Refuse a link label other than a field directly reading a concrete Django text field
-    that every record reader may read under the model's declared policy."""
+def _is_text_label(model: type[models.Model], field: Any) -> bool:
+    """Whether a GraphQL field may label a record link: it directly reads a concrete Django text field
+    that no ``read__`` permission gates in the model's declared policy.
+
+    A link's label is shown to everyone who reads the record, so a resolver, a field extension or a gated
+    column disqualifies it even when the calling actor reads the value.
+    """
 
     source = field.extensions.get(GraphQLCoreConverter.DEFINITION_BACKREF)
-    error = f"MCP tool {spec.name!r}: source_label {label!r} must directly read a Django text field."
     if not isinstance(source, StrawberryDjangoField) or source.base_resolver is not None or source.extensions:
-        raise ImproperlyConfigured(error)
+        return False
     try:
         model_field = model._meta.get_field(source.django_name or source.python_name)
-    except FieldDoesNotExist as exc:
-        raise ImproperlyConfigured(error) from exc
-    if not isinstance(model_field, models.CharField | models.TextField) or not model_field.concrete:
-        raise ImproperlyConfigured(error)
-    assert_no_gated_read_fields(
-        model, (model_field.name,), f"MCP tool {spec.name!r} source_label",
-        "source labels must be readable by every record reader",
-        definition_for=declared_rebac_definition,
+    except FieldDoesNotExist:
+        return False
+    return (
+        isinstance(model_field, models.CharField | models.TextField)
+        and model_field.concrete
+        and not is_gated_read_axis(model, model_field.name, definition_for=declared_rebac_definition)
     )
 
 

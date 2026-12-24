@@ -20,6 +20,7 @@ from angee.agents.testing.drivers import runner as runner  # noqa: F401 - shared
 from angee.iam.testing import create_user
 from angee.jobs.testing import capture_task_sends
 from angee.mcp.graphql import mutation_boundary
+from angee.mcp.protocol import SOURCE_LABEL_MAX_CHARS
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
 
 AgentSession = apps.get_model("agents", "AgentSession")
@@ -155,6 +156,10 @@ def test_message_and_read_exact_turn_under_the_right_principals(
         {"model": "agents.Agent", "id": str(record.sqid), "label": record.name}
         for record in (*visible, hidden)
     ]
+    # A link published without a label reaches the agent named by its id; a long label is cut.
+    source_links[1]["label"] = ""
+    source_links[2]["label"] = "x" * (SOURCE_LABEL_MAX_CHARS + 1)
+    answered = [{**link, "label": (link["label"] or link["id"])[:SOURCE_LABEL_MAX_CHARS]} for link in source_links]
     answer = "é" * (AGENT_RESULT_TEXT_CHARS + 2)
     runner.outcome = TurnOutcome(kind="completed", text=answer, replay_state=[{"secret": "Private replay"}])
 
@@ -183,7 +188,7 @@ def test_message_and_read_exact_turn_under_the_right_principals(
     assert first["next_offset"] == AGENT_RESULT_TEXT_CHARS
     assert first["text_total_chars"] == len(answer)
     session_link = {"model": "agents.AgentSession", "id": handle["session_id"], "label": "Specialist conversation"}
-    first_links = [session_link, *source_links[:AGENT_RESULT_REFERENCE_LIMIT]]
+    first_links = [session_link, *answered[:AGENT_RESULT_REFERENCE_LIMIT]]
     assert first["references"] == first_links
     assert first["next_reference_offset"] == AGENT_RESULT_REFERENCE_LIMIT
     assert first_result.meta == {PUBLIC_SOURCES_META: {"references": first_links}}
@@ -194,11 +199,11 @@ def test_message_and_read_exact_turn_under_the_right_principals(
     ))
     assert first["text"] + rest["text"] == answer
     assert rest["next_offset"] is None
-    assert rest["references"] == [session_link, source_links[AGENT_RESULT_REFERENCE_LIMIT]]
+    assert rest["references"] == [session_link, answered[AGENT_RESULT_REFERENCE_LIMIT]]
     assert rest["next_reference_offset"] is None
     visible[0].with_actor(owner).revoke_record_access("viewer", caller)
     refreshed = payload(call(tools, caller, "read_agent_result", **handle))
-    assert refreshed["references"] == [session_link, *source_links[1:-1]]
+    assert refreshed["references"] == [session_link, *answered[1:-1]]
     assert refreshed["next_reference_offset"] is None
 
     continuation = payload(call(tools, caller, "message_agent", agent_id=str(target.sqid), text="Follow-up",

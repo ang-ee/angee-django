@@ -1,5 +1,7 @@
 """Synthetic GraphQL data-resource contracts for MCP tool tests."""
 
+import strawberry
+import strawberry_django
 from django.db import models
 from graphql import (
     GraphQLArgument,
@@ -66,16 +68,38 @@ PROBE_DECLARATION = parse_zed(
 """The probe's declared policy: both secrets are owner-gated reads."""
 
 
+@strawberry_django.type(ResourceToolProbe, name="ResourceToolProbe")
+class ResourceToolProbeNode:
+    """The probe node's Django type, which the compiler reads to name the model behind returned rows."""
+
+    title: str
+
+
+@strawberry.type
+class _ProbeQuery:
+    probe: ResourceToolProbeNode | None = None
+
+
 class ResourceToolSchemas:
     """Small GraphQLSchemas duck type for registration-time generation."""
 
     def __init__(self, resources: tuple[DataResourceMetadata, ...]) -> None:
         self._resources = resources
         self._schema = _probe_schema(resources)
+        self._types = strawberry.Schema(query=_ProbeQuery)
 
     def graphql_schema(self, name: str) -> GraphQLSchema:
         assert name == "console"
         return self._schema
+
+    def build(self, name: str) -> strawberry.Schema:
+        """Return the Strawberry schema naming the probe node's Django type.
+
+        The introspected schema above carries no Strawberry field definitions, so no probe field labels a link.
+        """
+
+        assert name == "console"
+        return self._types
 
     def resources(self, name: str) -> tuple[DataResourceMetadata, ...]:
         assert name == "console"

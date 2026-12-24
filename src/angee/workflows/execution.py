@@ -366,7 +366,10 @@ class WorkflowExecutor:
         actor: Any,
         reference: bool = False,
     ) -> Any:
-        """Stage an actor-readable canonical reference while the attempt is live."""
+        """Stage an actor-readable canonical reference while the attempt is live.
+
+        The label keeps the first characters its column holds; an empty label lets readers show the record's name.
+        """
         (fresh,) = readable_records(
             (EvidenceReference.of(record),),
             (actor,),
@@ -378,12 +381,13 @@ class WorkflowExecutor:
         if operation not in RecordOperation.values:
             raise ValidationError("Unknown step record operation.")
         with self._fenced(ctx) as current:
-            return current.records.model(
+            model = current.records.model
+            return model(
                 run=current.run,
                 step_run=current,
                 content_type=target.content_type,
                 object_id=target.object_id,
-                label=label,
+                label=label[: model._meta.get_field("label").max_length],
                 operation=operation,
             )
 

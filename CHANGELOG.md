@@ -14,14 +14,20 @@ live in code docstrings.
   `read_*` reader of a model identified by a public `ID` publishes a record
   link per returned row under `PUBLIC_SOURCES_META`, as `search_pages` and
   `read_page` do, so the chat lists the rows as links to their records' pages.
-  `GraphQLTool.link_rows` declares it on a data resource's list or detail root:
-  the resource's `record_representation` labels each link when the row
-  projects it as a directly read text field every record reader may read (the
-  `source_label` rule), otherwise the record's public id does. Links come only
-  from the rows the actor-scoped call returned, at most `MAX_QUERY_LIMIT` (50)
-  per answer for every record-linking tool, and a row with a blank label is now
-  linked, and recorded as written, by its public id instead of being left out.
-  No migration, schema or web change.
+  It declares `source_label=RECORD_REPRESENTATION`: the resource's
+  `record_representation` labels each link when the row projects it as a
+  directly read text field every record reader may read (the `source_label`
+  rule); otherwise the label is empty, and the chat's `RecordReference` reads
+  the record's name as the viewer in one batched read per model, so people,
+  organizations and parties show their names. Only `read_agent_result`, whose
+  answer is text for an agent, names an unlabelled record by its public id.
+  Links come only from the rows the actor-scoped call returned, at most
+  `MAX_QUERY_LIMIT` (50) per answer, each label cut to
+  `SOURCE_LABEL_MAX_CHARS` (200). A row with a blank label is now linked with
+  an empty label instead of being left out, and a written record with one is
+  recorded as written, its run record label left empty. A run record's label
+  now keeps what its column holds instead of overflowing it. No migration or
+  schema change.
 - **Agents list records by summary and filter them, and know the open vault.**
   A generated `query_*` reader returns a resource's declared `summary_fields`
   (`hasura_model_resource`), else its `record_representation` and status or

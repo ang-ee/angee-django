@@ -34,6 +34,7 @@ from angee.mcp.graphql import (
     ACTOR_EXECUTION_META,
     DEFAULT_QUERY_LIMIT,
     MAX_QUERY_LIMIT,
+    RECORD_REPRESENTATION,
     GraphQLTool,
     _CompiledTool,
     register_graphql_tools,
@@ -76,7 +77,7 @@ def test_generated_resource_names_projections_and_order(monkeypatch: pytest.Monk
     assert specs[1].filter_fields == ()
     assert all("secret" not in spec.fields for spec in specs)
     assert all(spec.tags == frozenset({RESOURCE_READER_TOOL_TAG}) for spec in specs)
-    assert all(spec.link_rows for spec in specs)
+    assert all(spec.source_label == RECORD_REPRESENTATION for spec in specs)
 
 
 def test_readers_link_rows_only_of_a_model_identified_by_a_public_id() -> None:
@@ -85,45 +86,40 @@ def test_readers_link_rows_only_of_a_model_identified_by_a_public_id() -> None:
     resource = _resource("probes")
     integer_id = tuple(replace(field, scalar="Int") if field.name == "id" else field for field in resource.fields)
 
-    for candidate, links in (
-        (resource, True),
-        (replace(resource, fields=integer_id), False),
-        (replace(resource, model=None), False),
+    for candidate, label in (
+        (resource, RECORD_REPRESENTATION),
+        (replace(resource, fields=integer_id), None),
+        (replace(resource, model=None), None),
     ):
         specs, _catalogue = resource_tool_specs(_FakeSchemas((candidate,)))  # type: ignore[arg-type]
-        assert [spec.link_rows for spec in specs] == [links, links]
+        assert [spec.source_label for spec in specs] == [label, label]
 
 
-def test_link_rows_declaration_is_validated(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Links need a query on a model resource root projecting sqid, and replace an explicit source_label."""
+def test_record_representation_labels_only_a_projected_admissible_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The representation labels links only when the label rule admits it; links themselves need sqid."""
 
     schemas = _FakeSchemas((_resource("probes"),))
     monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(lambda cls: schemas))
-    server = FastMCP(name="link-rows-refusals")
+    server = FastMCP(name="record-representation")
     listing = GraphQLTool(
         operation="probes", name="list_probes", fields=("sqid", "title"), limit_arg="limit", description="List.",
-        schema="console", link_rows=True,
+        schema="console", source_label=RECORD_REPRESENTATION,
     )
 
     register_graphql_tools(server, [listing])
-    # The fake schema's title is no Django-backed field, so links fall back to the public id.
-    assert _tool_map(server)["list_probes"].record_source == ("agents.ResourceToolProbe", "sqid")
-    with pytest.raises(ImproperlyConfigured, match="link_rows and source_label exclude each other"):
-        register_graphql_tools(server, [replace(listing, name="labelled", source_label="title")])
-    with pytest.raises(ImproperlyConfigured, match="link_rows requires projected sqid"):
+    # The introspected probe title has no Strawberry definition, so no field labels the links.
+    assert _tool_map(server)["list_probes"].record_source == ("agents.ResourceToolProbe", None)
+    with pytest.raises(ImproperlyConfigured, match="source_label requires projected sqid"):
         register_graphql_tools(server, [replace(listing, name="unlinked", fields=("title",))])
-    computed = _FakeSchemas((replace(_resource("probes"), model=None),))
-    monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(lambda cls: computed))
-    with pytest.raises(ImproperlyConfigured, match="model data resource's list or detail root"):
-        register_graphql_tools(server, [replace(listing, name="computed")])
 
 
 @strawberry_django.type(ScopedDoc)
 class LinkedDocType(AngeeNode):
-    """A scoped document read three ways: its title, an alias of it, and a computed heading."""
+    """A scoped document read four ways: its title, an alias of it, a computed heading and its caption."""
 
     title: str
     label: str = strawberry_django.field(field_name="title")
+    caption: str | None
 
     @strawberry.field
     def heading(self) -> str | None:
@@ -141,10 +137,10 @@ class UnboundedDocsQuery:
         return cast(list[LinkedDocType], list(ScopedDoc.objects.order_by("pk")))
 
 
-def _doc_policy(*, gated_title: bool) -> str:
-    """Documents a reader reads; a gated title is readable only by a secret reader."""
+def _doc_policy(*, gated: str) -> str:
+    """Documents a reader reads; a ``gated`` field is readable only by a secret reader."""
 
-    gate = "permission read__title = secret_reader" if gated_title else ""
+    gate = f"permission read__{gated} = secret_reader" if gated else ""
     return f"""
         definition auth/user {{}}
         definition scopedemo/scope {{
@@ -173,11 +169,11 @@ def strict_rebac(settings: Any) -> Any:
 
 
 def _doc_readers(
-    monkeypatch: pytest.MonkeyPatch, *, representation: str = "title", gated_title: bool = False,
+    monkeypatch: pytest.MonkeyPatch, *, representation: str = "title", gated: str = "",
 ) -> dict[str, Any]:
     """Install the document policy and register the generated readers of a console document resource."""
 
-    policy = parse_zed(_doc_policy(gated_title=gated_title))
+    policy = parse_zed(_doc_policy(gated=gated))
     install_schema(policy)
     declaration = policy.get_definition("scopedemo/doc")
     for module in ("angee.mcp.graphql", "angee.mcp.resource_tools"):
@@ -198,18 +194,22 @@ def _doc_readers(
     return _tool_map(server)
 
 
-def _docs(reader: Any, *titles: str) -> list[ScopedDoc]:
-    """Create documents in one scope that only ``reader`` reads."""
+def _docs(reader: Any, *titles: str, relation: str = "reader", caption: str | None = None) -> list[ScopedDoc]:
+    """Create documents in one scope that only ``reader`` reads, through ``relation``."""
 
     with system_context(reason="test.mcp.linked_docs"):
         scope = Scope.objects.create(name="Linked documents")
-        docs = [ScopedDoc.objects.create(scope=scope, title=title) for title in titles]
-        write_relationships([RelationshipTuple(to_object_ref(doc), "reader", to_subject_ref(reader)) for doc in docs])
+        docs = [ScopedDoc.objects.create(scope=scope, title=title, caption=caption) for title in titles]
+        write_relationships([RelationshipTuple(to_object_ref(doc), relation, to_subject_ref(reader)) for doc in docs])
     return docs
 
 
-def _links(result: Any, label: Callable[[dict[str, Any]], str]) -> dict[str, Any]:
-    """The document links a result should publish: one per returned row, in row order, labelled by ``label``."""
+def _links(result: Any, label: Callable[[dict[str, Any]], str] = lambda row: "") -> dict[str, Any]:
+    """The document links a result should publish: one per returned row, in row order, labelled by ``label``.
+
+    The default is the empty label a link carries when no admissible field labels it: the viewer's display
+    reads the record's name.
+    """
 
     rows = result.structured_content.get("result", [result.structured_content])
     return {PUBLIC_SOURCES_META: {"references": [
@@ -259,17 +259,17 @@ def test_link_title_comes_from_the_declared_representation(
 
 @pytest.mark.usefixtures("strict_rebac")
 @pytest.mark.parametrize(
-    ("representation", "gated_title"),
-    [("heading", False), ("title", True)],
+    ("representation", "gated"),
+    [("heading", ""), ("title", "title")],
     ids=["computed-representation", "gated-title"],
 )
-def test_links_without_a_plain_title_fall_back_to_the_record_identity(
-    transactional_db: None, monkeypatch: pytest.MonkeyPatch, representation: str, gated_title: bool,
+def test_links_without_an_admissible_title_leave_the_label_to_the_viewer(
+    transactional_db: None, monkeypatch: pytest.MonkeyPatch, representation: str, gated: str,
 ) -> None:
-    """A computed or field-gated representation never labels a link; the public id does instead."""
+    """A computed or field-gated representation never labels a link: its label stays empty."""
 
     viewer = create_user("mcp-link-identity")
-    tools = _doc_readers(monkeypatch, representation=representation, gated_title=gated_title)
+    tools = _doc_readers(monkeypatch, representation=representation, gated=gated)
     docs = _docs(viewer, "Unshown", "Also unshown")
 
     with actor_context(viewer):
@@ -277,27 +277,49 @@ def test_links_without_a_plain_title_fall_back_to_the_record_identity(
         read = async_to_sync(tools["read_linked_docs"].run)({"sqid": docs[0].sqid})
 
     assert {row["sqid"] for row in listed.structured_content["result"]} == {doc.sqid for doc in docs}
-    assert listed.meta == _links(listed, _by_sqid)
-    assert read.meta == _links(read, _by_sqid)
+    assert listed.meta == _links(listed)
     assert read.structured_content["sqid"] == docs[0].sqid
+    assert read.meta == _links(read)
 
 
 @pytest.mark.usefixtures("strict_rebac")
-def test_a_row_with_a_blank_title_links_by_its_record_identity(
+def test_a_gated_representation_the_agent_reads_never_labels_a_link(
     transactional_db: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The representation labels each row that has one; a blank row falls back to its public id."""
+    """A nullable gated representation is projected for an agent who reads it, yet its link stays unlabelled.
+
+    Everyone who reads the record sees a link's label, so the viewer's display resolves the name instead.
+    """
+
+    agent = create_user("mcp-link-secret-reader")
+    tools = _doc_readers(monkeypatch, representation="caption", gated="caption")
+    [doc] = _docs(agent, "Titled", relation="secret_reader", caption="Gated caption")
+
+    with actor_context(agent):
+        listed = async_to_sync(tools["query_linked_docs"].run)({})
+        read = async_to_sync(tools["read_linked_docs"].run)({"sqid": doc.sqid})
+
+    assert listed.structured_content == {"result": [{"sqid": doc.sqid, "caption": "Gated caption"}]}
+    assert listed.meta == _links(listed)
+    assert read.structured_content["caption"] == "Gated caption"
+    assert read.meta == _links(read)
+
+
+@pytest.mark.usefixtures("strict_rebac")
+def test_a_row_with_a_blank_title_publishes_an_empty_label(
+    transactional_db: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The representation labels each row that has one; a blank row's link carries an empty label."""
 
     viewer = create_user("mcp-link-blank")
     tools = _doc_readers(monkeypatch)
     titled, blank = _docs(viewer, "Titled", "")
-    labels = {titled.sqid: "Titled", blank.sqid: blank.sqid}
 
     with actor_context(viewer):
         result = async_to_sync(tools["query_linked_docs"].run)({})
 
-    assert {row["sqid"] for row in result.structured_content["result"]} == set(labels)
-    assert result.meta == _links(result, lambda row: labels[row["sqid"]])
+    assert {row["sqid"] for row in result.structured_content["result"]} == {titled.sqid, blank.sqid}
+    assert result.meta == _links(result, lambda row: row["title"])
 
 
 @pytest.mark.usefixtures("strict_rebac")
