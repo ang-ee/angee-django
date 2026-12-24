@@ -8,11 +8,11 @@ from rebac import (
     RelationshipTuple,
     SubjectRef,
     actor_context,
+    backend,
     system_context,
     to_object_ref,
+    write_relationships,
 )
-from rebac.backends import backend
-from rebac.relationships import write_relationships
 
 from angee.base.identity import public_subject_ref
 from angee.iam.roles import principal_access

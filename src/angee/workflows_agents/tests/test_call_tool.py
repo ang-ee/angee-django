@@ -19,8 +19,7 @@ from fastmcp.tools import Tool
 from fastmcp.tools.tool import ToolResult
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel
-from rebac import current_actor, system_context
-from rebac.actors import to_subject_ref
+from rebac import current_actor, system_context, to_subject_ref
 
 from angee.agents import models as agent_models
 from angee.graphql.node import AngeeNode

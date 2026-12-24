@@ -9,8 +9,14 @@ from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models
 from django.db.models.functions import Cast, Concat
-from rebac import RelationshipTuple, current_actor, to_object_ref, to_subject_ref, write_relationships
-from rebac.relationships import delete_relationships
+from rebac import (
+    RelationshipTuple,
+    current_actor,
+    delete_relationships,
+    to_object_ref,
+    to_subject_ref,
+    write_relationships,
+)
 from rebac.types import RelationshipFilter
 
 from angee.base.expressions import TextSHA256

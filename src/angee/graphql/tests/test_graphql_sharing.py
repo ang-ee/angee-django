@@ -14,9 +14,9 @@ from rebac import (
     system_context,
     to_object_ref,
     to_subject_ref,
+    write_relationships,
 )
 from rebac.models import active_relationship_model
-from rebac.relationships import write_relationships
 
 from angee.graphql.sharing import RecordAccessMutation, _grant_subject
 from angee.iam.testing import create_user

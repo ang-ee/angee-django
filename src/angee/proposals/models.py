@@ -25,20 +25,21 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date
 from django_compose.models import Composable
 from rebac import (
+    MissingActorError,
     PermissionDenied,
+    SubjectRef,
     actor_context,
+    backend,
     current_actor,
     generic_target,
     system_context,
     to_object_ref,
+    to_subject_ref,
     user_subject_type,
 )
-from rebac.actors import to_subject_ref
-from rebac.backends import backend
-from rebac.errors import MissingActorError
 from rebac.models import active_relationship_model
 from rebac.resources import model_resource_type
-from rebac.types import RelationshipFilter, SubjectRef
+from rebac.types import RelationshipFilter
 
 from angee.base.exceptions import RecordAccessSubjectRefused
 from angee.base.fields.ordering import FractionalRankField

@@ -7,8 +7,16 @@ from typing import Any
 import pytest
 import strawberry_django
 from django.db import models
-from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
-from rebac.backends import LocalBackend, backend, reset_backend
+from rebac import (
+    LocalBackend,
+    RelationshipTuple,
+    backend,
+    system_context,
+    to_object_ref,
+    to_subject_ref,
+    write_relationships,
+)
+from rebac.backends import reset_backend
 from rebac.schema import parse_zed
 from rebac.testing import install_schema
 from strawberry import auto

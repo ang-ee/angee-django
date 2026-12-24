@@ -13,8 +13,7 @@ from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import IntegrityError, connection, models
 from django.test.utils import CaptureQueriesContext
 from import_export.results import Result, RowResult
-from rebac import system_context, to_subject_ref
-from rebac.errors import MissingActorError
+from rebac import MissingActorError, system_context, to_subject_ref
 from rebac.testing import install_schema
 
 from angee.base.models.base import AngeeModel

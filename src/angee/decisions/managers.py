@@ -13,15 +13,15 @@ from django.db import transaction
 from django.db.models import BooleanField, Exists, ExpressionWrapper, OuterRef, Q, Value
 from django.db.models.functions import Now
 from rebac import (
+    backend,
     check_permission,
     generic_target,
+    is_sudo,
     system_context,
     to_object_ref,
     to_subject_ref,
     user_subject_type,
 )
-from rebac.actors import is_sudo
-from rebac.backends import backend
 
 from angee.base.managers import AngeeManager
 from angee.base.models.append_only import AppendOnlyQuerySet

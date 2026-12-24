@@ -12,13 +12,13 @@ from django.db import connection
 from django.test import RequestFactory
 from django.test.utils import CaptureQueriesContext
 from rebac import (
+    NoActorResolvedError,
+    PermissionDenied,
     actor_context,
     system_context,
     to_subject_ref,
 )
-from rebac.actors import NoActorResolvedError
 from rebac.display import is_display_row
-from rebac.errors import PermissionDenied
 from rebac.models import active_relationship_model
 from tests.mtidemo.models import MtiChild, MtiChildProxy, MtiParent
 

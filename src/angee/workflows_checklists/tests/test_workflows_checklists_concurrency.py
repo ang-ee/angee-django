@@ -17,8 +17,15 @@ import pytest
 from django.apps import apps
 from django.db import connection, transaction
 from django.db.models import ExpressionWrapper, JSONField, Subquery
-from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref
-from rebac.relationships import delete_relationship, delete_relationships
+from rebac import (
+    RelationshipTuple,
+    actor_context,
+    delete_relationship,
+    delete_relationships,
+    system_context,
+    to_object_ref,
+    to_subject_ref,
+)
 from rebac.types import RelationshipFilter
 
 from angee.base.models.locks import StaleRevisionError

@@ -90,7 +90,7 @@ def test_boundary_uses_the_storage_owned_ambient_attribution(monkeypatch) -> Non
 
 
 def test_storage_required_context_error_preserves_both_public_catch_contracts() -> None:
-    from rebac.errors import MissingActorError
+    from rebac import MissingActorError
 
     from angee.provenance.context import ChangesetRequired
 

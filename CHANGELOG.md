@@ -57,6 +57,15 @@ live in code docstrings.
   rule now reads "Unreadable references retain identity; declared display fields
   appear on every to-one reference". No migration or schema change.
 
+- **[Combined reads keep the parent reader and permission](src/angee/base/querysets.py).**
+  A parent check admits only its own selection. Set operations scope each
+  operand on its model, and Boolean combinations apply the reader's permission
+  to the resulting selection.
+- **[Hierarchy moves use one `update()` call](src/angee/base/models/hierarchy.py).**
+  REBAC may split the write into key batches and validates the whole move
+  before commit. Each moved row gets one history version. Forest creation
+  validates every path before the first parent or path update.
+
 - **[Which checklist items run is a selection outside the content token](src/angee/checklists/README.md#switch-items-off).**
   A model declares `ChecklistMixin.checklist_selection_expression()`, the SQL
   value of what decides it, and `checklist_switched_off(selection)`, the rule that

@@ -24,7 +24,7 @@ from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, Vali
 from django.db import models, router, transaction
 from django.db.models.expressions import Combinable
 from django.utils import timezone
-from rebac.actors import is_sudo
+from rebac import is_sudo
 
 from angee.base.fields.ordering import FractionalRankField
 from angee.base.fields.state import ToneField

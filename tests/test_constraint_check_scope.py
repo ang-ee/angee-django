@@ -9,9 +9,8 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import models
-from rebac import actor_context, system_context
+from rebac import MissingActorError, PermissionDenied, actor_context, system_context
 from rebac.backends import reset_backend
-from rebac.errors import MissingActorError, PermissionDenied
 from rebac.models import PermissionAuditEvent
 from rebac.schema import parse_zed
 from rebac.testing import install_schema
