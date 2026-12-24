@@ -33,10 +33,9 @@ export function KnowledgePage() {
   const navigate = useNavigate();
   const router = useRouter();
   const href = useRouteHref();
-  // The vault route (`knowledge.vault`) names the open vault; the record route names a page.
+  const openId = useRouteRecordId() ?? null;
+  // The vault route (`knowledge.vault`) names the open vault; it is not a page's record route.
   const routeVaultId = useRouteParam("vault") ?? null;
-  const routeRecordId = useRouteRecordId() ?? null;
-  const openId = routeVaultId ? null : routeRecordId;
   const metadata = useModelMetadata(PAGE_MODEL);
   const vaultMetadata = useModelMetadata("knowledge.Vault");
   const search = useRouteSearch();

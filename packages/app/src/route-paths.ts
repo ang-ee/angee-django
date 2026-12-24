@@ -35,15 +35,17 @@ export function inheritedRouteFact<T>(
 
 /**
  * Whether `route` is `parent`'s record route: a parameterized child showing the
- * parent's own model. A child declaring another `recordModel` projects that model
- * inside the parent's page (a Knowledge vault inside its wiki), so collections,
- * mounts and menus never take it for their record route.
+ * parent's own (inherited) model. A child declaring another `recordModel` shows
+ * that model's record inside the parent's page (a Knowledge vault inside its
+ * wiki), so collections, mounts, menus, the chatter and the route tree's
+ * `staticData.recordRoute` never take it for the parent's record route.
  */
 export function isRecordRoute(
   route: BaseAddonRoute,
   parent: BaseAddonRoute,
+  routesByName: ReadonlyMap<string, BaseAddonRoute>,
 ): boolean {
-  const model = parent.recordModel ?? parent.resource;
+  const model = inheritedRouteFact(parent, routesByName, (item) => item.recordModel ?? item.resource);
   if (route.recordModel !== undefined && route.recordModel !== model) return false;
   return Boolean(trailingRouteParamName(routePathUnderParent(route, parent)));
 }

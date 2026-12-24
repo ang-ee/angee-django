@@ -130,6 +130,7 @@ export function resourceRouteIndex(
 ): Record<string, ResourceCollectionRoutes> {
   const byResource: Record<string, ResourceCollectionRoutes> = {};
   const childrenByParentName = childRoutesByParentName(routes);
+  const routesByName = new Map(routes.map((route) => [route.name, route]));
   for (const route of routes) {
     if (!route.resource) continue;
     if (route.path.includes("$")) {
@@ -147,7 +148,7 @@ export function resourceRouteIndex(
       );
     }
     const recordRoutes = (childrenByParentName.get(route.name) ?? [])
-      .filter((candidate) => isRecordRoute(candidate, route));
+      .filter((candidate) => isRecordRoute(candidate, route, routesByName));
     if (recordRoutes.length > 1) throw new Error(`Route "${route.name}" has multiple record routes.`);
     const recordRoute = recordRoutes[0];
     const recordParam = recordRoute
@@ -614,7 +615,7 @@ function menuRouteShowPath(
   if (!route) return undefined;
   const child = childrenByParentName
     .get(route.name)
-    ?.find((candidate) => isRecordRoute(candidate, route));
+    ?.find((candidate) => isRecordRoute(candidate, route, routesByName));
   return child ? fullRoutePath(child, route) : undefined;
 }
 

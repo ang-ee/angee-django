@@ -44,7 +44,7 @@ export function mountRoutes(
     if (source.path.includes("$")) {
       throw new Error(`Menu item "${mount.id}" mounts parameterized route "${mount.route}"; mount a collection or page route.`);
     }
-    const records = (childrenByParentName.get(source.name) ?? []).filter((child) => isRecordRoute(child, source));
+    const records = (childrenByParentName.get(source.name) ?? []).filter((child) => isRecordRoute(child, source, routesByName));
     if (records.length > 1) throw new Error(`Route "${source.name}" has multiple record routes, which a mount cannot choose between.`);
     const layout = inheritedRouteFact(source, routesByName, (route) => route.layout);
     const model = inheritedRouteFact(source, routesByName, (route) => route.recordModel ?? route.resource);

@@ -9,6 +9,7 @@ import {
   childRoutesByParentName,
   fullRoutePath,
   inheritedRouteFact,
+  isRecordRoute,
   trailingRouteParamName,
 } from "./route-paths";
 
@@ -76,7 +77,7 @@ function routeChatterViewType(
   if (!trailingRouteParamName(route.path)) {
     const recordChild = childrenByParentName
       .get(route.name)
-      ?.find((child) => trailingRouteParamName(child.path));
+      ?.find((child) => isRecordRoute(child, route, routesByName));
     if (recordChild) return routeNameViewType(recordChild.name);
   }
   return routeNameViewType(route.name);

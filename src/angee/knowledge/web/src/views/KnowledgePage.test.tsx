@@ -99,8 +99,7 @@ test("the existing New menu creates a subpage under the open page and keeps a fa
 });
 
 test("the vault route opens its vault without reading it as a page or moving the route", async () => {
-  route.vault = "vlt_1";
-  route.id = "vlt_1"; // the vault route's own trailing parameter
+  route.vault = "vlt_1"; // useRouteRecordId stays empty: the vault route is not a page's record route
   const f = fixture();
   await screen.findByText("Projects");
   expect(await screen.findByRole("searchbox", { name: "Search Knowledge" })).toBeTruthy();

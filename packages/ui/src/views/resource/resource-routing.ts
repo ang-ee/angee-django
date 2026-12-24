@@ -8,7 +8,15 @@ import {
   useSearch,
   type AnyRoute,
   type AnyRouteMatch,
+  type StaticDataRouteOption,
 } from "@tanstack/react-router";
+
+declare module "@tanstack/react-router" {
+  interface StaticDataRouteOption {
+    /** Whether this child route names its parent's record (`isRecordRoute` in `@angee/app`). */
+    recordRoute?: boolean;
+  }
+}
 import { rowPublicId, useModelMetadata, type Row } from "@angee/metadata";
 import { useBreadcrumbCollectionLink } from "../../chrome/Breadcrumb";
 import { useAppRuntime, routeParameterName } from "../../runtime";
@@ -40,7 +48,8 @@ export function RoutedRecordController<TRow extends Row = Row>({
   const navigationScope = React.useMemo(() => parseRecordNavigationScope(search, dataResource), [dataResource, search]);
   const fullPath = useMatches({ select: leafFullPath });
   const routeId = useMatches({ select: leafRouteId });
-  const activeParamName = trailingRouteParamName(fullPath);
+  const leafRecordRoute = useMatches({ select: leafIsRecordRoute });
+  const activeParamName = leafRecordRoute ? trailingRouteParamName(fullPath) : undefined;
   const router = useRouter();
   const recordRouteFullPath = React.useMemo(
     () =>
@@ -146,7 +155,8 @@ export function useRoutedRecordTab(): Pick<ResourceRecordController, "recordTab"
  */
 export function useRouteRecordId(): string | undefined {
   const fullPath = useMatches({ select: leafFullPath });
-  const activeParamName = trailingRouteParamName(fullPath);
+  const leafRecordRoute = useMatches({ select: leafIsRecordRoute });
+  const activeParamName = leafRecordRoute ? trailingRouteParamName(fullPath) : undefined;
   const selectRecordId = React.useCallback(
     (matches: readonly AnyRouteMatch[]): string | undefined =>
       activeParamName ? matches.at(-1)!.params[activeParamName] : undefined,
@@ -183,8 +193,22 @@ function leafRouteId(matches: readonly AnyRouteMatch[]): string {
 
 function childRecordRouteFullPath(route: AnyRoute): string | undefined {
   return route.children?.find((child: AnyRoute) =>
-    Boolean(trailingRouteParamName(child.fullPath)),
+    isRecordRouteNode(child.options.staticData, child.fullPath),
   )?.fullPath;
+}
+
+/** The leaf names its parent's record, as the app's route tree stamped it (`isRecordRoute`). */
+function leafIsRecordRoute(matches: readonly AnyRouteMatch[]): boolean {
+  const leaf = matches.at(-1)!;
+  return isRecordRouteNode(leaf.staticData, leaf.fullPath);
+}
+
+/**
+ * The app stamps `staticData.recordRoute` on every child route from `isRecordRoute`; a router
+ * built without it (a test or story tree) keeps the trailing-parameter reading.
+ */
+function isRecordRouteNode(staticData: StaticDataRouteOption | undefined, fullPath: string): boolean {
+  return staticData?.recordRoute ?? Boolean(trailingRouteParamName(fullPath));
 }
 
 function collectionBasePathFromRoute(fullPath: string): string {

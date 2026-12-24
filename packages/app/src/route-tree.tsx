@@ -24,7 +24,7 @@ import type {
   RefineLayoutConfig,
 } from "./define-base-addon";
 import { identityQueryOptions, isUnauthorizedError, readSharedIdentity } from "./providers/auth";
-import { routePathUnderParent } from "./route-paths";
+import { isRecordRoute, routePathUnderParent } from "./route-paths";
 
 interface RouteSchemaConfig {
   fieldMetadata: SchemaFieldMetadata;
@@ -113,6 +113,7 @@ export function createAddonRouteNodes({
       route,
       parentNode,
       parentManifestRoute,
+      routesByName,
       unavailable?.routes.has(route.name) ? unavailable.home : undefined,
     );
     routeNodes.set(route.name, node);
@@ -297,12 +298,17 @@ function createAddonRouteNode(
   route: BaseAddonRoute,
   parentNode: AnyRoute,
   parentManifestRoute: BaseAddonRoute | undefined,
+  routesByName: ReadonlyMap<string, BaseAddonRoute>,
   /** Home, for a route a menu removal made unavailable. */
   unavailableHome?: string,
 ): AnyRoute {
   return createRoute({
     getParentRoute: () => parentNode,
     path: routePathUnderParent(route, parentManifestRoute),
+    // The one record-route rule, stamped once for the router-side readers (`useRouteRecordId`).
+    ...(parentManifestRoute
+      ? { staticData: { recordRoute: isRecordRoute(route, parentManifestRoute, routesByName) } }
+      : {}),
     ...(unavailableHome !== undefined ? { beforeLoad: () => {
       throw redirect({ to: unavailableHome, replace: true });
     } } : {}),

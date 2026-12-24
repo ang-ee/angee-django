@@ -533,8 +533,9 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   A collection has one record route; a parameterized child declaring another
   `recordModel` shows that model's record inside the collection's page
   (Knowledge's `knowledge.vault`), so the chatter attaches it while collections,
-  mounts and menus never take it for the record route (`isRecordRoute` in
-  `packages/app/src/route-paths.ts`).
+  mounts, menus and `useRouteRecordId` never take it for the record route. The
+  rule is `isRecordRoute` in `packages/app/src/route-paths.ts`; the route tree
+  stamps it as `staticData.recordRoute` for the router-side readers.
 - In-app anchors compose the [in-app link owner](../../packages/ui/src/lib/in-app-link.tsx),
   mounted by `createApp`; plain clicks route automatically, hover, focus and touch
   preload the route under the router's `defaultPreload: "intent"`, and

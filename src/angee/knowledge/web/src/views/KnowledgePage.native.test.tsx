@@ -78,7 +78,8 @@ function fixture(initial = "/knowledge", pending: Record<string, ReturnType<type
   </ShellPageTestProviders> });
   const home = createRoute({ getParentRoute: () => root, path: "/knowledge", component: KnowledgePage });
   const detail = createRoute({ getParentRoute: () => home, path: "$id" });
-  const vault = createRoute({ getParentRoute: () => home, path: "vaults/$vault" });
+  // As the app's route tree stamps it: the vault child shows a vault, not a page's record.
+  const vault = createRoute({ getParentRoute: () => home, path: "vaults/$vault", staticData: { recordRoute: false } });
   const router = createRouter({ routeTree: root.addChildren([home.addChildren([detail, vault])]),
     history: createMemoryHistory({ initialEntries: [initial] }),
   });
