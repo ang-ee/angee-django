@@ -7,15 +7,14 @@ from typing import Any
 
 import pytest
 from django.apps import apps
-from rebac import PermissionDenied, actor_context, system_context, to_object_ref, to_subject_ref
-from rebac.backends import backend
+from rebac import PermissionDenied, actor_context, system_context
 
 from angee.base.testing.permissions import grant_test_relation
 from angee.graphql import records
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_user
-from angee.knowledge.testing import vault_for
+from angee.knowledge.testing import assert_page_trash_gates, vault_for
 from angee.projects.testing.fixtures import activity_catalog as activity_catalog
 from angee.storage.testing import PNG_BYTES, proxy_upload
 from angee.storage.testing import drive as drive
@@ -178,7 +177,7 @@ def test_editor_can_trash_a_live_page_but_cannot_restore_it(vault: Any) -> None:
 
 
 @pytest.mark.parametrize("grant_on", ["vault", "ancestor", "page"])
-@pytest.mark.parametrize("resource", ["page", "thread", "file", "activity"])
+@pytest.mark.parametrize("resource", ["page", "file", "activity"])
 def test_trash_and_restore_gate_page_and_parent_permissions(
     drive: Any,
     activity_catalog: None,
@@ -196,38 +195,14 @@ def test_trash_and_restore_gate_page_and_parent_permissions(
         target = {"vault": vault, "ancestor": ancestor, "page": page}[grant_on]
         for role, actor in seats.items():
             grant_test_relation(target, role, actor)
-        if resource == "thread":
-            row = apps.get_model("messaging", "Thread").objects.ensure_chatter(page)
-        elif resource == "file":
+        if resource == "file":
             row = proxy_upload(drive, PNG_BYTES).occurrence(page)
         elif resource == "activity":
             row = apps.get_model("projects", "Activity").objects.schedule(page, title="Review", assignee=drive.alice)
         else:
             row = page
 
-    for state in ("live", "trashed", "restored"):
-        if state == "trashed":
-            page.with_actor(seats["manager"]).trash(reason="Superseded")
-        elif state == "restored":
-            page.with_actor(seats["manager"]).restore()
-        for role, actor in seats.items():
-            for permission in ("read", "comment", "write"):
-                allowed = role == "manager" or (state != "trashed" and (permission != "write" or role == "editor"))
-                with subtests.test(state=state, role=role, permission=permission):
-                    native = backend().check_access(
-                        subject=to_subject_ref(actor),
-                        resource=to_object_ref(row),
-                        action=permission,
-                    )
-                    assert native.allowed is allowed
-                    assert row.with_actor(actor).has_access(permission) is allowed
-                    if allowed:
-                        row.require_access(permission, actor)
-                    else:
-                        with pytest.raises(PermissionDenied):
-                            row.require_access(permission, actor)
-                    rows = Page.objects.including_trashed() if resource == "page" else type(row).objects.all()
-                    assert rows.with_actor(actor).with_action(permission).filter(pk=row.pk).exists() is allowed
+    assert_page_trash_gates(page, row, seats, subtests)
 
 
 def test_restore_never_regrants_access_revoked_meanwhile(vault: Any) -> None:

@@ -28,6 +28,7 @@ from angee.knowledge.models import Page as AbstractPage
 from angee.knowledge.models import RecordBinding as AbstractRecordBinding
 from angee.knowledge.models import Vault as AbstractVault
 from angee.knowledge_integrate_notion.models import NotionConnection as AbstractNotionConnection
+from angee.knowledge_messaging.models import Page as PageComments
 from angee.messaging.testing import models as messaging_models  # noqa: F401 -- register concrete source-test models during Django population
 from angee.messaging.testing.models import Channel
 from angee.messaging_templates.testing import models as messaging_templates_models  # noqa: F401 -- register source-test models
@@ -145,8 +146,8 @@ class Vault(RecordChangedOptIn, VaultSpace, VaultProjects, AbstractVault):
 
 
 
-class Page(RecordChangedOptIn, AbstractPage):
-    """Concrete knowledge page used by source-addon tests."""
+class Page(RecordChangedOptIn, PageComments, AbstractPage):
+    """Concrete knowledge page carrying the comments donor, used by source-addon tests."""
 
     @classmethod
     def record_changed_grant_targets(cls, trigger):

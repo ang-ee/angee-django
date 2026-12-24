@@ -1250,6 +1250,8 @@ def test_project_template_addon_profiles_and_workspace_dirs() -> None:
         "angee.checklists",
         "angee.agents",
         "angee.knowledge",
+        "angee.knowledge_messaging",
+        "angee.parties_knowledge",
         "angee.knowledge_integrate_notion",
         "angee.workflows_celery",
         "angee.workflows_messaging",

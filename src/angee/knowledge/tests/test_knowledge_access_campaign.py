@@ -29,12 +29,8 @@ MarkdownPage = apps.get_model("knowledge", "MarkdownPage")
 Page = apps.get_model("knowledge", "Page")
 RecordBinding = apps.get_model("knowledge", "RecordBinding")
 Vault = apps.get_model("knowledge", "Vault")
-ThreadAttachment = apps.get_model("messaging", "ThreadAttachment")
-Project = apps.get_model("projects", "Project")
-Task = apps.get_model("projects", "Task")
 Tag = apps.get_model("tags", "Tag")
 TagAssignment = apps.get_model("tags", "TagAssignment")
-ChatterDoc = apps.get_model("chatterdemo", "ChatterDoc")
 
 CLONE = """
 mutation Clone($template: ID!, $name: String!, $owned: Boolean!, $key: String) {

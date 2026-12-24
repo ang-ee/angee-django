@@ -10,6 +10,40 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[Knowledge depends on neither messaging nor parties](src/angee/knowledge/README.md).**
+  Knowledge now requires base, iam, storage, tags, provenance, resources and web
+  only; storage was reached through messaging before and gives pages their Files
+  group. What tied it to the other two moves to two bridges, which an import
+  contract keeps apart ("Knowledge does not import messaging, parties or their
+  bridges"):
+  - **[`angee.knowledge_messaging`](src/angee/knowledge_messaging/README.md)** gives
+    `knowledge.Page` messaging's `ThreadedModelMixin` as an `extends` donor, with
+    the comment grants knowledge's `permissions.extends.zed` held before, and ships
+    `RecordNotesStream` and `recordNotesTab` as `@angee/knowledge-messaging`.
+    `@angee/knowledge` no longer depends on `@angee/messaging`; it exports the
+    notes queries and model names the stream reads.
+  - **[`angee.parties_knowledge`](src/angee/parties_knowledge/README.md)** provisions
+    the people vault and owns a person's folder page and sourced notes, as
+    methods of `parties.Party`.
+  **Breaking:** a host with knowledge and messaging enables
+  `angee.knowledge_messaging`, or its pages lose their comments pane and readers
+  lose the path to existing page comments (no data moves); a host that keeps the
+  people vault enables `angee.parties_knowledge`. The project template's `full`
+  profile enables both. `RecordBinding.objects.party_folder(party, vault=, title=)`
+  is `party.folder_page(vault=, title=)`;
+  `RecordBinding.objects.write_sourced_page(party, …)` is
+  `party.write_sourced_page(…)`; `Vault.PEOPLE`, `SourcedWrite`,
+  `SOURCED_TEXT_MARKER` and the `folder` role constant are
+  `PEOPLE_VAULT`, `SourcedWrite`, `SOURCED_TEXT_MARKER` and `FOLDER_ROLE` in
+  `angee.parties_knowledge.models`, and the vault's handle is
+  `parties_knowledge.vault_people`. `RecordNotesStream` and `recordNotesTab` are
+  imported from `@angee/knowledge-messaging`.
+- **Upgrade.** An existing deployment with the people vault copies
+  `parties_knowledge/compose_migrations/resources/rehome_people_vault.py` into
+  `runtime/resources/migrations/`, pins its placeholder dependency and migrates
+  before the next resources load: the vault's ledger row moves to
+  `parties_knowledge`, so no second people vault is made.
+
 - **[Which checklist items run is a selection outside the content token](src/angee/checklists/README.md#switch-items-off).**
   A model declares `ChecklistMixin.checklist_selection_expression()`, the SQL
   value of what decides it, and `checklist_switched_off(selection)`, the rule that

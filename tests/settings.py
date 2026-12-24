@@ -64,6 +64,8 @@ INSTALLED_APPS = [
     "angee.spaces",
     "angee.work",
     "angee.posts",
+    "angee.knowledge_messaging",
+    "angee.parties_knowledge",
     "angee.integrate_github",
     "angee.resources.testing",
     "angee.provenance.testing",

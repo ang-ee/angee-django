@@ -1,0 +1,90 @@
+// @rebac_package: knowledge_messaging
+// @rebac_schema_revision: 1
+use typechecking
+
+definition messaging/message {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->comment
+    permission delete = parent__knowledge_page->write
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
+}
+
+definition messaging/message_edge {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->manage
+    permission delete = parent__knowledge_page->manage
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
+}
+
+definition messaging/part {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->manage
+    permission delete = parent__knowledge_page->manage
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
+}
+
+definition messaging/reaction {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->comment
+    permission delete = parent__knowledge_page->write
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
+}
+
+definition messaging/recipient {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->manage
+    permission delete = parent__knowledge_page->manage
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
+}
+
+definition messaging/thread {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->comment
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
+}
+
+definition messaging/thread_attachment {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->write
+    permission delete = parent__knowledge_page->write
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
+}
+
+definition messaging/thread_follower {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->comment
+    permission delete = parent__knowledge_page->write
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
+}

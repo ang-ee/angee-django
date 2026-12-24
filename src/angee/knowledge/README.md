@@ -50,28 +50,15 @@ never blocks either side's deletion; the copy remains an ordinary page of its
 destination vault.
 
 Knowledge contributes a **Pages** group to the Related tab of record routes. It lists
-actor-readable page bindings as `PaneRow` links to each page's reader. Binding and
-unbinding use the existing role-keyed mutations, which require write access to
-both the page and target record. A record owner declares its type bindable from
-its `permissions.extends.zed` — one relation backed by the binding's `target`,
-unioned into `target_read` and `target_write`:
-
-```zed
-definition knowledge/record_binding {
-    relation record: example/record // rebac:field=target
-    permission target_read = record->read
-    permission target_write = record->write
-}
-```
-
-A record owner knowledge itself depends on cannot name knowledge, so knowledge
-declares its arm in its own `permissions.extends.zed`: a party (a person or an
-organization) is bindable, read through the party's `read` and written through
-its `write`. An undeclared type cannot be bound under an actor and its bindings stay
-unreadable; the binding grants no access by itself. The Pages group shows only on
-record views of declared types (their resource metadata lists
-`knowledge.RecordBinding` in `recordEdges`), and `record_knowledge_can_bind`
-offers binding only on a declared type the actor can write.
+actor-readable page bindings as `PaneRow` links to each page's reader. Any
+REBAC-typed record can carry a binding (`RecordBinding.accepts_any_record_target`);
+the edge is stored at the record's canonical type and grants access to neither side.
+Its reads and writes follow the knowledge end: binding needs write on the page or
+vault, and a record's reverse listing first admits the record, so a reader sees a
+record's pages only when they read both. The Pages group shows on the views of every
+typed record (their resource metadata lists `knowledge.RecordBinding` in
+`recordEdges`), and `record_knowledge_can_bind` offers binding where the actor
+also writes the record.
 
 The group is the `related#groups/knowledge.pages` child of the framework's
 Related tab. The rendered addon exports `recordPagesGroup({ label, role, sequence, when })`,
@@ -132,14 +119,9 @@ including target creation, rename and trash/restore; the UI renders its readable
 Markdown links using a page's `wikilink_url` share that index and navigation;
 literal links inside code are excluded.
 
-For dated, role-scoped notes, use `RecordNotesStream({ target, role, vault,
-heading, composer })` in a record section or `recordNotesTab({ label, role,
-vault, heading, composer, sequence, when })` as an aside child; the tab shows
-where the Pages group does. `vault` is the public vault id. The stream reads page content through the binding query and offers its inline
-composer only when the record can be bound and that vault projects `write`.
-`RecordBindingManager.create_note` creates the page, body and binding in one
-transaction. Its changeset receipt makes a transport retry idempotent.
-The Pages group continues to link to each page's reader.
+`RecordBindingManager.create_note` creates a note's page, body and binding in one
+transaction. Its changeset receipt makes a transport retry idempotent. The Pages
+group continues to link to each page's reader.
 
 Pages are trashable through the shared `trash_record` / `restore_record` verbs,
 authorized by page `delete`. Trashing a page trashes the untrashed pages below it
@@ -152,58 +134,10 @@ Page access follows the current schema. The former one-shot author-attribution
 transition and its management command were removed before any deployment used
 them; schema sync is the only policy transition for this addon.
 
-Pages compose the shared hierarchy for parent moves and subtree scopes, and their
-Comments pane reads through the page policy. Vault removal uses trash: its pages
+Pages compose the shared hierarchy for parent moves and subtree scopes. Vault removal uses trash: its pages
 are withheld while preserving their own removal flags, so restoring a vault does
 not restore separately removed pages. RecordBinding retargets retain history for
 merge reversal.
-
-## The people vault
-
-Knowledge's install tier provisions the unowned people vault
-(`knowledge.vault_people`). Platform administrators manage it. Its ordinary
-record grants are `viewer`, `commenter`, `editor` and `manager`, delegated through
-`share`. The interim policy has no global contact or vault roles, so install
-resources add no such role grants. Record bindings inherit their page or vault
-root; a party link by itself does not grant access.
-
-A person's pages sit in a folder page bound to their party under the `folder`
-role (`RecordBindingManager.party_folder`); people add pages below it with the
-page tree's own create-under. **Whoever can read the people vault reads every
-person's pages, including the pages of people they cannot read in parties**, and
-whoever can write it writes them; finer control between readers is a later
-version, by ruling. By default those readers are platform admins and the
-holders of parties' roles. A binding places a page on the person's record, in its Pages
-group under the page's own title, and grants nothing. The verb locks the party
-first, so two requests make one folder. A person makes it by the vault's
-permissions and the binding's (write on the page and on the party); an import,
-in a system context, makes it as system work (`PageManager.create_in` without an
-actor). After a merge the survivor holds both folders: the oldest is its folder,
-no third is made, and nothing is lost.
-
-An importer writes a source's text about a person with
-`RecordBindingManager.write_sourced_page(party, vault=, role=, folder_title=,
-title=, body=, written=)`. The note is the person's page bound under `role`,
-the consumer's name for that text (`remember`, say): a slug, stripped, and
-never knowledge's own `related` or `folder`. It is found by that binding, the
-oldest live one, so a person may rename or move it and it stays the source's;
-after a merge the survivor's oldest is it and none is made. Only a new note
-takes `title`, under the person's folder: a title is unique in its vault and a
-taken one refuses the note, saying so, so a consumer names it with the person's
-name, the text's subject and, to stay unique among namesakes, the person's
-public id (`Ada Example: remember (pty_…)`); staff may rename it afterwards. The
-importer passes the text it last wrote there (a directory mapping reads it from
-its link with `DirectoryMapping.applied`). The same text writes nothing. A
-changed text replaces a note that still holds what the source last wrote,
-compare-and-set on its body hash. A note a person has edited since is never
-written over: the newer text is appended below their text, quoted under the
-line "Newer text from the source, not written over this page's edits:", for them
-to take or leave, and the source's record history keeps it too. A note stays
-when the mapping or the link goes; unbinding it from the person in the Pages
-group detaches it, and the next changed text makes a new note. Integrate's
-record conflicts are not used for this: on a pull-only stream a conflict
-resolves only by keeping the source's side, whose re-application would find the
-edit again, and it would mark the person's whole contact failed.
 
 ## Import a Markdown directory
 
