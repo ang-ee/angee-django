@@ -21,7 +21,7 @@ This skill authors tests; running them, their roots and CI coverage belong to `d
 | Addon-local `pytest.ini` and `tests/conftest.py` | Test collection, companion apps and local fixtures | `src/angee/uom/pytest.ini`, [Isolated addon test hosts](../../../docs/checks.md#isolated-addon-test-hosts) |
 | `src/angee/base/testing/fixtures.py`, `permissions.py` | `django_db_setup`; `composed_permissions` (`permissions.py`) | module docstrings |
 | `tests/conftest.py` | Shared foundation and compiler fixtures | [Python and composition contracts](../../../docs/checks.md#python-and-composition-contracts) |
-| `src/angee/graphql/testing/documents.py` | document execution as an actor and statement ceilings: `execute_schema`, `result_data`, `measure_graphql_document` | [GraphQL document budgets](../../../docs/checks.md#graphql-document-budgets) |
+| `src/angee/graphql/testing/documents.py` | document execution as an actor and statement ceilings: `execute_schema`, `result_data`, `measure_graphql_document` | [Query budgets and plans](../../../docs/checks.md#query-budgets-and-plans) |
 | `<addon>/tests/test_*.py` | the test modules, one per concern; an addon-host module reads the composer's models with `apps.get_model` and runs with `python -m angee.base.testing.host angee.<addon>` | `src/angee/uom/tests/`, `examples/src/example/notes/tests/` |
 | `tests/composed_host.py` | `run_composed_tests`: one composed host per profile running its `TransactionTestCase` labels, each test reported as a pytest subtest | `test_composed_examples` in `tests/test_composed_examples.py` |
 | `packages/refine/src/testing-wire.ts` | `graphqlWireFetch`, the GraphQL wire fake: one handler per root field, loud on an unhandled field or a missing required variable | `src/angee/spaces/web/src/SpacesPage.native.test.tsx` |
@@ -40,7 +40,7 @@ This skill authors tests; running them, their roots and CI coverage belong to `d
   their test app when the check needs a structural probe with no product record.
 - Workflow and decision states: `angee.workflows.testing.drivers` (`load_workflow`, `start_run`, `run_until`, `decide`), never fabricated step runs ([source-addon test models](../../../docs/checks.md#source-addon-test-models)).
 - PostgreSQL lock races: `submit` and `wait_for_lock` (`angee.base.testing.locks`), never a private polling loop.
-- Query budgets: Django `CaptureQueriesContext` at 1 and 25 rows; a document's statement ceiling through `measure_graphql_document`; what PostgreSQL executed for a verb's read through `capture_executed_plans` and `plan_nodes` (`angee.base.testing.queries`), never a private EXPLAIN loop or plan walker.
+- Query budgets: Django `CaptureQueriesContext` at 1 and 25 rows; a document's statement ceiling through `measure_graphql_document`; what PostgreSQL executed for a verb's read through `capture_executed_plans` and `plan_nodes` (`angee.base.testing.queries`), never a private PostgreSQL EXPLAIN loop or plan walker; a queryset in hand uses `QuerySet.explain`.
 - Frontend: `@angee/app/testing`, `@angee/ui/testing`, `@angee/ui/testing/shell`, `@angee/refine/testing`, `@angee/refine/testing/wire`, `@angee/metadata/testing`, `@angee/storybook/testing`, Testing Library; a story imports only the entries free of a test runner (`@angee/app/testing`, `@angee/ui/testing/shell`, `@angee/refine/testing/wire`, `@angee/metadata/testing`, `@angee/storybook/testing`). Browser: `@angee/e2e` only, Page Objects under `pages/`.
 
 ## Steps

@@ -11,13 +11,21 @@ live in code docstrings.
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
 - **[Executed-plan assertions have one test owner](src/angee/base/testing/queries.py).**
-  `capture_executed_plans(match)` runs each matched read a verb issued again
-  under `EXPLAIN (ANALYZE, FORMAT JSON)`, with its parameters, and refuses a
-  matched write; `plan_nodes(plan)` walks a plan's nodes. The inbox exclusion
-  and checklist page checks use them in place of their private walkers.
+  `capture_executed_plans(match)` replays each matched read a verb issued under
+  `EXPLAIN (ANALYZE, FORMAT JSON)`, with its parameters, on exit and in a
+  read-only savepoint it rolls back: a matched non-`SELECT` statement or
+  `executemany` raises before it runs, PostgreSQL refuses a write inside a
+  read (a data-modifying CTE, `FOR UPDATE`, `nextval`), and the rollback undoes
+  a `SELECT INTO` table or a `set_config`. The replay sees the rows as they
+  stand on exit, and a session advisory lock survives its rollback, so the
+  match keeps such locks out. `plan_nodes(plan)` walks a plan's nodes.
+  `capture_planner_memory` shares the capture and its read-only explain. The
+  inbox exclusion and checklist page checks use them in place of their private
+  walkers, and their PostgreSQL plan contracts now run in the PostgreSQL lane.
   `PartQuerySet.attached_files` states its bound: its skip reason runs per
-  candidate part, so an uncorrelated `__in` or `Exists` selection is bounded by
-  value on an indexed Part column or correlated with `OuterRef`.
+  candidate part, so a membership subquery (`parts__in`) is bounded by value on
+  an indexed Part column, and an `Exists` is correlated with `OuterRef` on one.
+  The docs section is now *Query budgets and plans*.
 - **[Combined reads keep the parent reader and permission](src/angee/base/querysets.py).**
   A parent check admits only its own selection. Set operations scope each
   operand on its model, and Boolean combinations apply the reader's permission

@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from django.db import NotSupportedError, connection
+from django.db import NotSupportedError, connection, transaction
 from sqlparse import keywords
 from sqlparse.lexer import Lexer
 from sqlparse.tokens import DML, Comment, Punctuation, String, Whitespace
@@ -142,28 +142,43 @@ def supports_planner_memory() -> bool:
 
 
 @contextmanager
-def _explained_on_exit(match: Callable[[str], bool], options: str) -> Iterator[list[Any]]:
+def _explained_on_exit(
+    match: Callable[[str], bool], options: str, *, refuse: Callable[[str], str | None] = lambda sql: None,
+) -> Iterator[list[Any]]:
     """Capture matching statements with their parameters; EXPLAIN each with ``options`` on exit.
 
-    Django's execute wrapper keeps SQL and parameters together, so each statement
-    is explained as it ran. The yielded list holds PostgreSQL's JSON documents,
-    in execution order, once the context exits.
+    Django's execute wrapper keeps SQL and parameters together. A statement is
+    recorded once it has run, so one that failed is not explained; ``refuse``
+    names why a matched statement must not run at all, and it then raises
+    before the statement reaches the database. One EXPLAIN needs one set of
+    parameters, so a matched ``executemany`` raises too. The explained runs
+    happen in a read-only transaction or savepoint that is rolled back, and see
+    the database as it stands when the context exits. The yielded list holds
+    PostgreSQL's JSON documents, in execution order, once the context exits.
     """
 
     statements = []
     documents: list[Any] = []
 
     def capture(execute: Any, sql: str, params: Any, many: bool, context: Any) -> Any:
-        if match(sql):
-            statements.append((sql, params))
-        return execute(sql, params, many, context)
+        if not match(sql):
+            return execute(sql, params, many, context)
+        if many:
+            raise ValueError(f"Cannot explain a matched executemany statement: {sql[:200]}")
+        if reason := refuse(sql):
+            raise ValueError(f"{reason}: {sql[:200]}")
+        result = execute(sql, params, many, context)
+        statements.append((sql, params))
+        return result
 
     with connection.execute_wrapper(capture):
         yield documents
-    with connection.cursor() as cursor:
+    with transaction.atomic(using=connection.alias), connection.cursor() as cursor:
+        cursor.execute("SET LOCAL transaction_read_only = on")
         for sql, params in statements:
             cursor.execute(f"EXPLAIN ({options}, FORMAT JSON) {sql}", params)
             documents.append(cursor.fetchone()[0][0])
+        transaction.set_rollback(True, using=connection.alias)
 
 
 @contextmanager
@@ -191,26 +206,30 @@ def capture_executed_plans(match: Callable[[str], bool]) -> Iterator[list[dict[s
     """Run matching reads again under ``EXPLAIN (ANALYZE, FORMAT JSON)``; populate their root plans on exit.
 
     Use it to assert what PostgreSQL executed for a statement that a verb issues,
-    such as the loops of a per-row subplan; a queryset in hand has Django's own
+    such as the loops of a per-row subplan; a queryset in hand uses Django's own
     ``QuerySet.explain(analyze=True, format="json")``. Each plan is the document's
     ``Plan`` node; walk it with :func:`plan_nodes`. Planner settings the caller
-    sets for its transaction apply to the explained run as well. ANALYZE executes
-    the statement, so a matched write raises before it runs. Callers assert the
-    expected statement count and returned rows.
+    set for its transaction apply to the replay as well.
+
+    The replay is a second run, after the context: it sees the rows as they
+    stand on exit, so capture a verb that only reads, or match the verb's last
+    read. A matched statement whose outer verb is not ``SELECT`` raises before it
+    runs. The replay runs in a read-only savepoint that is rolled back:
+    PostgreSQL refuses a write inside a read (a data-modifying CTE,
+    ``FOR UPDATE``, ``nextval``), and the rollback undoes the rest (a
+    ``SELECT INTO`` table, a ``set_config``). A session advisory lock survives
+    that rollback: the match must exclude ``pg_advisory_lock``. Callers assert
+    the expected statement count and returned rows.
     """
 
     if connection.vendor != "postgresql":
         raise NotSupportedError("EXPLAIN (ANALYZE, FORMAT JSON) requires PostgreSQL")
 
-    def reads(sql: str) -> bool:
-        if not match(sql):
-            return False
-        if not statement_startswith(sql, "SELECT"):
-            raise ValueError(f"capture_executed_plans would run a matched write again: {sql[:200]}")
-        return True
+    def non_select(sql: str) -> str | None:
+        return None if statement_startswith(sql, "SELECT") else "capture_executed_plans matched a non-SELECT statement"
 
     plans: list[dict[str, Any]] = []
-    with _explained_on_exit(reads, "ANALYZE") as documents:
+    with _explained_on_exit(match, "ANALYZE", refuse=non_select) as documents:
         yield plans
     plans.extend(document["Plan"] for document in documents)
 

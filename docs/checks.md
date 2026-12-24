@@ -262,8 +262,10 @@ runs, whole, the authorization contracts that hold on every backend; the files i
 covers are those [the selection](../.github/postgres-selection.txt) lists.
 `test_connections.py`, `test_system_queryset.py`, `test_integrate_scheduler.py` and
 `test_transitions.py` contribute only their PostgreSQL test nodes because each also has
-SQLite-only tests, and `test_parties_directory_backend.py` its lock nodes because its strict
-expected failure would read as a skip;
+SQLite-only tests, `test_parties_directory_backend.py` its lock nodes because its strict
+expected failure would read as a skip, and `test_queries.py`,
+`test_thread_inbox_queries.py` and `test_messaging_attachments.py` their executed-plan
+contracts;
 the PostgreSQL branches in `test_extraction_models.py`, the
 [resource ledger's](../src/angee/resources/tests/test_resource_ledger.py)
 concurrent upsert, a form's submission, delivery and publication
@@ -458,7 +460,7 @@ through their native app lifecycle. Decisions-only suites use
 test modules `test_<concern>.py` and tests
 `test_<behavior>` so native discovery and focused file selection agree.
 
-### GraphQL Document Budgets
+### Query Budgets And Plans
 
 Classify captured SQL with [`angee.base.testing.queries`](../src/angee/base/testing/queries.py).
 Its `statement_startswith` and `is_rebac_revision_read` helpers inspect the outer
@@ -499,11 +501,15 @@ The examples profile runs the member planner gate on PostgreSQL and the console
 document statement budgets on SQLite.
 
 Executed-plan contracts on PostgreSQL use the same owner's
-`capture_executed_plans`, which runs each matched read a verb issued again under
+`capture_executed_plans`, which replays each matched read a verb issued under
 `EXPLAIN (ANALYZE, FORMAT JSON)` with its parameters, and `plan_nodes`, which
 walks a plan's nodes with their subplans and CTEs. A queryset in hand uses
-Django's `QuerySet.explain(analyze=True, format="json")`. Assert loops and rows
-the plan must stay within, such as a per-row subplan bounded by the page; the
+Django's `QuerySet.explain(analyze=True, format="json")`. The replay runs on exit,
+in a read-only savepoint it rolls back: it sees the rows as they stand then, so
+capture a read-only verb or match its last read, and keep session advisory locks
+out of the match. Assert loops and rows the plan must stay within, such as a
+per-row subplan bounded by the page; the
+[file-bounded attachment selection](../src/angee/messaging/tests/test_messaging_attachments.py),
 [inbox exclusion](../src/angee/messaging/tests/test_thread_inbox_queries.py) and
 [checklist page](../src/angee/checklists/tests/test_checklists.py) checks are
 the references.

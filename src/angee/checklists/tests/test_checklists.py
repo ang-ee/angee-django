@@ -2156,7 +2156,11 @@ def test_a_page_reads_each_records_results_in_time_linear_in_their_number(
         with system_context(reason="tests.checklists.linear"), capture_executed_plans(
             lambda sql: '"_latest"' in sql,
         ) as plans:
-            ChecklistResult.objects.assess_page(Inspection, [record.pk for record in records])
+            assessments = ChecklistResult.objects.assess_page(Inspection, [record.pk for record in records])
+        # One assessment per record, each reading a result for every declared item.
+        assert set(assessments) == {record.pk for record in records}
+        for assessment in assessments.values():
+            assert {item.key for item in assessment.items if item.result is not None} >= set(declared.keys)
         (plan,) = plans
         return sum(node["Actual Rows"] * node["Actual Loops"] for node in plan_nodes(plan))
 

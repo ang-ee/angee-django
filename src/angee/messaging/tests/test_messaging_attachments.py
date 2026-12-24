@@ -10,9 +10,11 @@ from typing import Any
 import pytest
 from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.db import connection, transaction
 from django.db.models import Prefetch
 from rebac import actor_context, system_context
 
+from angee.base.testing.queries import capture_executed_plans, plan_nodes
 from angee.messaging.backends import ParsedPart
 from angee.messaging.tests.test_messaging import _ingest, _parsed, _storage_drive
 from angee.messaging.tests.test_messaging import channel as channel
@@ -223,6 +225,39 @@ def test_attached_files_queryset_classifies_lazily(channel: Any, tmp_path: Path)
     assert set(selected.values_list("pk", flat=True)) == {original.pk, added.pk}
     assert set(scope.attached_files().values_list("pk", flat=True)) == {original.pk, added.pk}
     assert scope.attached_file_skip_counts() == {"signature": 1}
+
+
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="PostgreSQL EXPLAIN ANALYZE plan contract")
+def test_a_file_bounded_membership_selection_classifies_only_that_files_parts(channel: Any, tmp_path: Path) -> None:
+    """``parts__in`` over attached files bounded by ``file_id`` classifies at most that file's parts.
+
+    The corpus holds many more stored parts than the file has. Nested loops are off,
+    so the planner cannot reach the selection through the outer rows first.
+    """
+
+    with system_context(reason="test messaging bounded attachment storage"):
+        _storage_drive(tmp_path, owner=channel.owner)
+    mails = [replace(_parsed(f"attachment-corpus-{index}"), body=ParsedPart(type="multipart/mixed", children=(
+        ParsedPart(text=f"Body {index}"),
+        ParsedPart(type="text/plain", disposition="attachment", name=f"note-{index}.txt",
+                   content=f"Note {index}".encode()),
+    ))) for index in range(12)]
+    assert _ingest(mails, channel=channel) == 12
+    with system_context(reason="test messaging bounded attachment corpus"):
+        target = Part._base_manager.get(message__external_id="attachment-corpus-0", file__isnull=False)
+        file_parts = Part._base_manager.filter(file_id=target.file_id).count()
+        stored = Part._base_manager.count()
+    attached = Part.objects.with_actor(channel.owner).attached_files().filter(file_id=target.file_id)
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute("SET LOCAL enable_nestloop = off")
+        with capture_executed_plans(lambda sql: "WITH RECURSIVE readable" in sql) as plans:
+            mails_of_file = list(Message.objects.with_actor(channel.owner).filter(
+                parts__in=attached.values("pk"),
+            ).values_list("external_id", flat=True))
+    assert mails_of_file == ["attachment-corpus-0"]
+    (plan,) = plans
+    classified = sum(node["Actual Loops"] for node in plan_nodes(plan) if node.get("Subplan Name") == "CTE readable")
+    assert 0 < classified <= file_parts < stored
 
 
 def test_attachment_bytes_already_in_a_personal_file_still_ingest(channel: Any, tmp_path: Path) -> None:

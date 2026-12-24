@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 
 import pytest
-from django.db import NotSupportedError, connection
+from django.db import InternalError, NotSupportedError, connection
 from django.db.models import Exists
 from django.test.utils import CaptureQueriesContext
 from rebac.models.generation import SchemaGeneration
@@ -183,9 +183,60 @@ def test_executed_plans_run_each_matched_read_again_with_its_parameters():
 
 @pytest.mark.django_db
 @pytest.mark.skipif(connection.vendor != "postgresql", reason="PostgreSQL EXPLAIN ANALYZE")
+def test_executed_plans_replay_after_earlier_writes_and_leave_the_transaction_writable():
+    """The read-only replay starts after this transaction wrote, and the transaction writes again after it."""
+
+    generation = SchemaGeneration.objects.filter(pk=1)
+    generation.update(revision="before")
+    with capture_executed_plans(lambda sql: '"rebac_schemageneration"' in sql) as plans:
+        assert list(generation.values_list("revision", flat=True)) == ["before"]
+    generation.update(revision="after")
+    assert [plan["Actual Rows"] for plan in plans] == [1]
+    assert list(generation.values_list("revision", flat=True)) == ["after"]
+
+
+@pytest.mark.django_db
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="PostgreSQL EXPLAIN ANALYZE")
 def test_executed_plans_refuse_a_matched_write_before_it_runs():
-    with pytest.raises(ValueError, match="would run a matched write again"), capture_executed_plans(lambda sql: True):
-        SchemaGeneration.objects.filter(pk=2).update(revision="never")
+    stored = SchemaGeneration.objects.get(pk=1).revision
+    with (
+        pytest.raises(ValueError, match="matched a non-SELECT statement"),
+        capture_executed_plans(lambda sql: True),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute('UPDATE "rebac_schemageneration" SET "revision" = %s WHERE "id" = %s', ["never", 1])
+    assert SchemaGeneration.objects.get(pk=1).revision == stored
+
+
+@pytest.mark.django_db
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="PostgreSQL EXPLAIN ANALYZE")
+@pytest.mark.parametrize("sql", [
+    pytest.param(
+        'WITH moved AS (UPDATE "rebac_schemageneration" SET "revision" = %s WHERE "id" = 1 RETURNING "id") '
+        'SELECT "id" FROM moved', id="data-modifying-cte",
+    ),
+    pytest.param('SELECT "id" FROM "rebac_schemageneration" WHERE "revision" <> %s FOR UPDATE', id="for-update"),
+    pytest.param("SELECT nextval(pg_get_serial_sequence('django_content_type', 'id')), %s", id="nextval"),
+])
+def test_executed_plans_let_postgresql_refuse_a_write_inside_a_read(sql):
+    """A write inside a SELECT passes the verb check; the read-only replay refuses it, and the transaction goes on."""
+
+    with pytest.raises(InternalError, match="read-only transaction"):
+        with capture_executed_plans(lambda captured: captured == sql), connection.cursor() as cursor:
+            cursor.execute(sql, ["moved"])
+            assert len(cursor.fetchall()) == 1
+    assert SchemaGeneration.objects.filter(pk=1).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="PostgreSQL EXPLAIN ANALYZE")
+def test_executed_plans_refuse_a_matched_executemany():
+    with (
+        pytest.raises(ValueError, match="executemany"),
+        capture_executed_plans(lambda sql: True),
+        connection.cursor() as cursor,
+    ):
+        cursor.executemany('UPDATE "rebac_schemageneration" SET "revision" = %s WHERE "id" = %s', [["many", 2]])
 
 
 @pytest.mark.skipif(connection.vendor == "postgresql", reason="The refusal off PostgreSQL")
