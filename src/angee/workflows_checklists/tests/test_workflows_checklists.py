@@ -1551,6 +1551,22 @@ def test_a_refresh_that_starts_no_run_takes_no_place_from_one_that_does(
     assert _results(toggled, "owner")[-1][0] == "not_applicable"
 
 
+def test_a_selection_is_marked_where_the_principal_reads_the_token_without_a_standing_write(world: Any) -> None:
+    # The check workflow's user reads the survey, and writes only while a run it was admitted for is open.
+    survey = _outside(world, reads=True, grants_write_on_run=True, owner_name="Harbour Board")
+    _refresh(world, survey)
+    _execute(world, survey)
+    assert [status for status, _detail in _results(survey, "owner")] == ["passed"]
+    assert not survey.with_actor(world.workflow.user).has_access("write")
+
+    _revise(survey, skipped={"owner": []})
+    _refresh(world, survey)
+    # The mark is configuration the checklist owner records: no write of that user's, and no run.
+    assert _results(survey, "owner")[-1] == ("not_applicable", "Switched off: the check did not run.")
+    assert len(_runs(survey)) == 1
+    assert not survey.with_actor(world.workflow.user).has_access("write")
+
+
 def test_a_sweep_logs_a_selection_its_rule_refuses_and_goes_on_with_the_others(
     world: Any, caplog: pytest.LogCaptureFixture,
 ) -> None:

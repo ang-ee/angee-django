@@ -374,27 +374,18 @@ def _apply_selection(record: Any, token: str, principal: Any, history: Any) -> t
     (:func:`_withdraw_switched_off`), so its step ends stale and its run can
     end. While one is left, held by an answer being given, nothing is marked:
     the stored state keeps the item unapplied, and the refresh is tried again.
-    Then the checklist owner records the marks (``ChecklistResultManager.select``),
-    but only on a record its check workflow's user may record on, asked once
-    something is to be applied: the selection reaches no record beyond that
-    user's reach. Elsewhere the marks are only read, so the run still leaves the
-    switched-off items out, and the refresh says in one line that the selection
-    waits for that reach.
+    Then the checklist owner records the marks (``ChecklistResultManager.select``)
+    on the record, within the reach its caller checked: the check workflow's
+    user may read its token, and the record is offered. The marks derive from
+    configuration and evaluate nothing, so they need no write of that user's,
+    which a product may lend only to an admitted run, and no run.
     """
     results = apps.get_model("checklists", "ChecklistResult").objects
     marks, unapplied = results.unapplied(record, revision=token)
     left = _withdraw_switched_off(history, marks, principal)
     if not unapplied or left:
         return marks, left
-    with actor_context(principal):
-        recordable = results.can_record(record)
-    if recordable:
-        return results.select(record, revision=token), left
-    logger.warning(
-        "Workflow %s's user may not record on %s %s, so its checklist selection is not applied.",
-        record.checklist_workflow_key, record._meta.label, record.pk,
-    )
-    return marks, left
+    return results.select(record, revision=token), left
 
 
 def _withdraw_switched_off(history: Any, marks: Mapping[str, Any], principal: Any) -> list[int]:

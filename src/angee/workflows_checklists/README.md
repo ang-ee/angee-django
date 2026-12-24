@@ -166,9 +166,10 @@ Otherwise the task:
    withdraws the open question of each item switched off, whose step then ends
    `stale`, and, once none is held by an answer being given, has the checklist
    owner mark each item switched off and restore each item switched on
-   (`ChecklistResultManager.select`), neither run. It applies the selection only
-   where the workflow's user may record (`can_record`); elsewhere it says so in
-   one line, and the run still leaves the switched-off items out;
+   (`ChecklistResultManager.select`), neither run. The record is within the
+   principal's reach, which may read its token: the marks derive from
+   configuration and the checklist owner records them, so they need no write
+   that a product lends only to an admitted run;
 3. starts nothing while a run for the record's current token is open;
 4. otherwise starts one run carrying the items switched on whose latest result
    is not at the current token, or is still their mark, as the workflow's

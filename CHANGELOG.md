@@ -34,8 +34,10 @@ live in code docstrings.
   `ChecklistStatuses` takes `output=` where it took `select=`.
 - **[A checklist's run applies its selection and withdraws questions it no longer asks](src/angee/workflows_checklists/README.md#refresh-a-records-checklist).**
   The bridge's refresh withdraws the open question of an item switched off, so
-  its run can end, and applies the selection before starting a run, only where
-  the check workflow's user may record (`can_record`). An answer about an item
+  its run can end, and applies the selection before starting a run, on any
+  offered record whose token the check workflow's user may read: the checklist
+  owner records the marks, which need no write that a product lends only to an
+  admitted run, and no empty run. An answer about an item
   switched off is refused when given (`checklist_question_stands`) and never
   applied by its step.
 - **[The checklist sweep drains between full passes](src/angee/workflows_checklists/README.md#sweep-a-models-records).**

@@ -168,7 +168,10 @@ were recorded at. Content that moves leaves a mark stale, and the next `select`
 marks the item again at the new token without checking it; a new
 [logic version](#version-the-check-logic) does the same. Switching an item off
 or on records that item alone: the token, and every other item's result, stay
-as they are.
+as they are. A model that stops declaring a selection at all keeps its marks as
+the latest results of their items, and nothing reads them as switched on again:
+bump its check-logic version with that change, so its open records are checked
+again.
 
 Statuses and the gates that read them see what is recorded: an item switched
 off counts once its mark records, and one switched on counts as not applicable
