@@ -22,7 +22,7 @@ from rebac import current_actor, system_context
 
 from angee.agents.backends import InferenceDiagnostic, TransientInferenceError
 from angee.agents.models import AgentLifecycle, RuntimeStatus, normalize_inference_usage
-from angee.agents.testing.drivers import freeze_current_time
+from angee.agents.testing.drivers import freeze_current_date
 from angee.agents.testing.providers import make_provider
 from angee.agents_integrate_ollama.backend import OllamaInferenceBackend
 from angee.iam.testing import create_user
@@ -234,7 +234,7 @@ def test_done_carries_the_answer_from_one_request_as_the_agent(
     agent = make_agent(actor, runtime=runtime)
     settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [agent.model.deployment_identity()]}
     settings.TIME_ZONE = "Europe/Brussels"
-    freeze_current_time(datetime(2026, 12, 31, 23, 30, tzinfo=UTC), monkeypatch)
+    freeze_current_date(datetime(2026, 12, 31, 23, 30, tzinfo=UTC), monkeypatch)
     model.script.append(json.dumps(ANSWER))
 
     run, rows = run_call(agent, actor)
@@ -246,9 +246,11 @@ def test_done_carries_the_answer_from_one_request_as_the_agent(
     [(_messages, info, acting)] = model.requests
     assert acting == agent.principal_subject()
     assert model.prompt == f"Record {agent.sqid}: Invented text."
-    assert info.instructions is not None and info.instructions.startswith(
-        "Read the text and decide.\n\n"
-        "Current date and time: Friday, 2027-01-01 00:30 Europe/Brussels (UTC+01:00). "
+    # The agent's instructions lead the cacheable static parts; the date is the one dynamic part, last.
+    [*static, today] = info.model_request_parameters.instruction_parts or []
+    assert static[0].content == "Read the text and decide." and not any(part.dynamic for part in static)
+    assert today.dynamic and today.content == (
+        "Current date: Friday, 2027-01-01, Europe/Brussels (UTC+01:00). "
         "Resolve relative dates such as today, this month or overdue from it."
     )
     assert info.model_request_parameters.output_mode == "native"

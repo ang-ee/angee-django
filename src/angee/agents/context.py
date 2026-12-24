@@ -1,4 +1,4 @@
-"""Retain view identities and state the current time for prompts; evaluate current access for chat."""
+"""Retain view identities and state the current date for prompts; evaluate current access for chat."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, TypeGuard
 
 from django.conf import settings
 from django.db import models
-from django.utils import timezone
+from django.utils.timezone import get_current_timezone, localtime
 from rebac import SubjectRef, system_context
 from rebac.resources import model_for_resource_type, model_resource_type, stores_rows
 
@@ -225,19 +225,22 @@ def render_view_context(agent: Agent | None, view: Mapping[str, Any], *, session
     return "\n".join(lines)
 
 
-def render_current_time(zone: tzinfo | None = None) -> str:
-    """State the moment a model is asked, in ``zone``, so it can resolve relative dates.
+def render_current_date(zone: tzinfo | None = None) -> str:
+    """State today's date in ``zone`` so a model can resolve relative dates.
 
-    ``zone`` defaults to Django's current time zone: one the caller activated, else the
-    project ``TIME_ZONE``. Resolve it on the thread that holds the caller's Django
-    context: a worker thread, where pydantic-ai runs synchronous instruction functions,
-    does not see an activated zone. Render it for every request; the text is an
-    instruction and never belongs in a stored prompt.
+    The text names the weekday, the ISO date, the zone and its UTC offset. ``zone``
+    defaults to Django's current time zone: one the caller activated, else the project
+    ``TIME_ZONE``. Resolve it on the thread that holds the caller's Django context: a
+    worker thread, where pydantic-ai runs synchronous instruction functions, does not
+    see an activated zone. The text changes only with the date or the offset, so it can
+    follow a cached instruction prefix; it is an instruction and never belongs in a
+    stored prompt.
     """
 
-    zone = zone or timezone.get_current_timezone()
-    moment = timezone.localtime(timezone=zone)
+    if zone is None:
+        zone = get_current_timezone()
+    today = localtime(None, zone)
     return (
-        f"Current date and time: {moment:%A}, {moment:%Y-%m-%d %H:%M} {zone} (UTC{moment:%:z}). "
+        f"Current date: {today:%A}, {today:%Y-%m-%d}, {zone} (UTC{today:%:z}). "
         "Resolve relative dates such as today, this month or overdue from it."
     )

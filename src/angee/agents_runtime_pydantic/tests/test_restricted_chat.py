@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -14,6 +15,8 @@ from fastmcp import FastMCP
 from fastmcp.tools import Tool, ToolResult
 from mcp.types import ToolAnnotations
 from pydantic_ai.messages import (
+    InstructionBaselinePart,
+    InstructionDeltaPart,
     ModelMessage,
     ModelMessagesTypeAdapter,
     ModelResponse,
@@ -31,7 +34,7 @@ from angee.agents.context import ViewedRecord, admitted_view_context, render_vie
 from angee.agents.models import AgentLifecycle, RuntimeStatus, TurnStatus
 from angee.agents.protocol import PUBLIC_SOURCES_META
 from angee.agents.tasks import run_session
-from angee.agents.testing.drivers import compiled_writer
+from angee.agents.testing.drivers import compiled_writer, freeze_current_date
 from angee.agents.testing.providers import make_provider
 from angee.agents.testing.schemas import console_schema
 from angee.agents_integrate_ollama.backend import OllamaInferenceBackend
@@ -332,6 +335,45 @@ def test_restricted_approval_requires_a_known_effective_sdk_endpoint(settings: A
     settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [approved]}
     with pytest.raises(PermissionDenied, match="effective model endpoint"):
         agent.require_inference_deployment()
+
+
+def test_a_bounded_run_states_a_new_date_in_its_prefix(
+    settings: Any, monkeypatch: pytest.MonkeyPatch, capture_tasks: list[Any],
+) -> None:
+    """Request trimming may drop an appended date change, so a bounded run rewrites the date instead."""
+    del capture_tasks
+    settings.TIME_ZONE = "Europe/Brussels"
+    owner = create_user("restricted-date-owner")
+    agent, _model = _chat(settings, owner=owner)
+    prefixes: list[str | None] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        prefixes.append(info.instructions)
+        return ModelResponse(parts=[TextPart("The answer.")])
+
+    monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(respond))
+    monkeypatch.setattr(runner_module, "toolsets_for_session", lambda selected, execution, viewed=None: [])
+    session = AgentSession.objects.start(agent, actor=owner, user=owner, context={})
+    turns = []
+    for instant in (datetime(2027, 1, 1, 9, tzinfo=UTC), datetime(2027, 1, 4, 9, tzinfo=UTC)):
+        freeze_current_date(instant, monkeypatch)
+        turns.append(session.post("What is due today?", actor=owner))
+        run_session.run(session.pk)
+    with system_context(reason="test restricted current date"):
+        for turn in turns:
+            turn.refresh_from_db()
+        session.refresh_from_db()
+        state = ModelMessagesTypeAdapter.validate_python(session.replay_state)
+
+    relative = "Resolve relative dates such as today, this month or overdue from it."
+    assert [turn.status for turn in turns] == [TurnStatus.COMPLETED] * 2
+    assert prefixes == [
+        f"Current date: Friday, 2027-01-01, Europe/Brussels (UTC+01:00). {relative}",
+        f"Current date: Monday, 2027-01-04, Europe/Brussels (UTC+01:00). {relative}",
+    ]
+    parts = [part for message in state for part in message.parts]
+    assert not any(isinstance(part, InstructionBaselinePart | InstructionDeltaPart) for part in parts)
+    assert [part.content for part in parts if isinstance(part, UserPromptPart)] == ["What is due today?"] * 2
 
 
 def test_restricted_history_retains_native_dialogue_and_paired_tool_ids(

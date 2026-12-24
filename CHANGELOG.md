@@ -10,18 +10,24 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
-- **Agents know the current date and time.** An in-process agent answered relative-date
-  questions ("due this month", "overdue") against a guessed year: every request sent only
-  the agent's stored instructions. `render_current_time` (`angee.agents.context`) now
-  states the weekday, ISO date, time, zone name and UTC offset in Django's current time
-  zone, the project's `TIME_ZONE` unless one is active. `PydanticAISessionRunner` resolves
-  the zone on the task thread and sends the time as a dynamic Pydantic AI instruction, so
-  each model request recomputes it, no stored prompt carries it and a later run sends its own;
-  `Agent.infer` (the `agent_call` workflow step) appends it to the agent's instructions.
-  Angee stores no person's time zone, so a turn reads in the project's zone. Operator-rendered
-  runtimes (`claude_code`, `opencode`) receive their instructions once at provisioning and
-  have no per-run seam here. `angee.agents.testing.drivers.freeze_current_time` fixes the
-  stated time in tests. No migration.
+- **Agents know the current date.** An in-process agent answered relative-date questions
+  ("due this month", "overdue") against a guessed year: every request sent only the agent's
+  stored instructions. `render_current_date` (`angee.agents.context`) states the weekday,
+  ISO date, zone name and UTC offset in Django's current time zone, the project's
+  `TIME_ZONE` unless one is active. `PydanticAISessionRunner` resolves the zone on the task
+  thread and sends the date as the named dynamic instruction `current_date` with
+  `on_change='append'`: stored history keeps it in trusted instruction baseline and delta
+  parts, never in a user prompt part, and a new day keeps the cached instruction prefix. A
+  bounded run rewrites the date instead, since its per-request trimming could drop the
+  latest delta. `Agent.infer` (the `agent_call` workflow step) sends the agent's
+  instructions and the date as native instruction parts through the new `instructions`
+  argument of `InferenceModel.infer`, the date a dynamic part after the static text. The
+  bounded runner's history budgets now measure messages without each request's recorded
+  instructions, which a later run never sends again. Angee stores no person's time zone, so a
+  turn reads in the project's zone. Operator-rendered runtimes (`claude_code`, `opencode`)
+  receive their instructions once at provisioning and have no per-run seam here.
+  `angee.agents.testing.drivers.freeze_current_date` fixes the stated date in tests. No
+  migration.
 - **A REBAC-joined unreadable row shows the display fields its model declares.** A
   related row the reader may not read, which REBAC joins (`rebac_select_related`) and
   delivers as a display row with its model's display fields (`display.declare` or

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import dataclasses
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -29,6 +28,9 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
+    InstructionBaselinePart,
+    InstructionDeltaPart,
+    InstructionPart,
     ModelMessage,
     ModelMessagesTypeAdapter,
     ModelRequest,
@@ -54,12 +56,12 @@ from pydantic_ai.toolsets.function import FunctionToolset
 from rebac import actor_context, current_actor, system_context
 
 from angee.agents.backends import InferenceDiagnostic
-from angee.agents.context import render_current_time, render_view_context
+from angee.agents.context import render_current_date, render_view_context
 from angee.agents.models import AgentLifecycle, MCPPlacement, RuntimeStatus, SessionStatus, TurnStatus
 from angee.agents.protocol import TURN_INTERRUPTED_MESSAGE
 from angee.agents.runtimes import ANTHROPIC_OAUTH_CLIENT_HEADERS, ANTHROPIC_OAUTH_SYSTEM_PREAMBLE
 from angee.agents.tasks import run_session
-from angee.agents.testing.drivers import RecordingSink, freeze_current_time
+from angee.agents.testing.drivers import RecordingSink, freeze_current_date
 from angee.agents.testing.drivers import session as session  # noqa: F401
 from angee.agents.testing.providers import make_provider
 from angee.agents_integrate_anthropic.backend import AnthropicInferenceBackend
@@ -815,8 +817,8 @@ def test_view_context_persists_in_native_history_at_its_turn(
     monkeypatch.setattr(TestModel, "request_stream", inspect_request)
     monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: TestModel(custom_output_text="Reply"))
     monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution, viewed=None: [])
-    freeze_current_time(datetime(2026, 12, 24, 9, 30, tzinfo=UTC), monkeypatch)
-    instructions = f"{agent.instructions}\n\n{render_current_time()}"
+    freeze_current_date(datetime(2026, 12, 24, 9, 30, tzinfo=UTC), monkeypatch)
+    today = render_current_date()
     contexts = [
         {"kind": "record", "type": "agents/agent", "sqid": str(agent.sqid)},
         {},
@@ -848,7 +850,13 @@ def test_view_context_persists_in_native_history_at_its_turn(
             assert [
                 part.content for message in sent for part in message.parts if isinstance(part, UserPromptPart)
             ] == expected
-            assert all(message.instructions == instructions for message in sent)
+            assert all(
+                message.instructions is not None
+                and message.instructions.startswith(f"{agent.instructions}\n\n")
+                and today in message.instructions
+                and "<system_context>" not in message.instructions
+                for message in sent
+            )
             retained = ModelMessagesTypeAdapter.validate_python(session.replay_state)
             assert [
                 part.content
@@ -859,72 +867,82 @@ def test_view_context_persists_in_native_history_at_its_turn(
             ] == expected
 
 
-def test_each_run_states_its_current_time_as_an_instruction_only(
+def test_each_run_states_its_current_date_as_an_instruction_only(
     capture_tasks: list[Any],
     monkeypatch: pytest.MonkeyPatch,
     settings: Any,
 ) -> None:
-    """Every run states when it runs, in the active zone or the project's; no stored prompt keeps it."""
+    """Every run states today's date, in the active zone or the project's, without changing the prefix.
+
+    The first request records the date in an instruction baseline and a new date in an
+    instruction delta; no user prompt part holds it.
+    """
 
     del capture_tasks
     settings.TIME_ZONE = "Europe/Brussels"
-    owner = get_user_model().objects.create_user(username="current-time-owner")
-    with system_context(reason="test current time agent"):
+    owner = get_user_model().objects.create_user(username="current-date-owner")
+    with system_context(reason="test current date agent"):
         agent = Agent.objects.create(
-            name="Current time agent",
+            name="Current date agent",
             owner=owner,
             runtime_class="pydantic",
             instructions="Answer the user's question.",
             lifecycle=AgentLifecycle.READY,
             runtime_status=RuntimeStatus.RUNNING,
         )
-    sent: list[str | None] = []
+    sent: list[tuple[str | None, list[Any]]] = []
 
     async def respond(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        sent.append(info.instructions)
+        sent.append((info.instructions, list(messages[-1].parts)))
         yield "Reply"
 
     monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(stream_function=respond))
     monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution, viewed=None: [])
-    prompts = ["Which tasks are due this month?", "And which are overdue?"]
+    prompts = ["Which tasks are due this month?", "And which are overdue?", "What is due this week?"]
     with actor_context(owner):
         session = AgentSession.objects.start(agent, user=owner, context={})
         # New Year's Eve in UTC is already January in the project's zone.
-        freeze_current_time(datetime(2026, 12, 31, 23, 30, tzinfo=UTC), monkeypatch)
-        first = session.post(prompts[0])
+        freeze_current_date(datetime(2026, 12, 31, 23, 30, tzinfo=UTC), monkeypatch)
+        turns = [session.post(prompts[0])]
+        run_session.run(session.pk)
+        freeze_current_date(datetime(2027, 1, 1, 18, 0, tzinfo=UTC), monkeypatch)
+        turns.append(session.post(prompts[1]))
         run_session.run(session.pk)
         # A zone the caller activated wins over the project's.
-        freeze_current_time(datetime(2027, 1, 4, 8, 15, tzinfo=UTC), monkeypatch)
+        freeze_current_date(datetime(2027, 1, 4, 8, 15, tzinfo=UTC), monkeypatch)
         with timezone.override("America/New_York"):
-            second = session.post(prompts[1])
+            turns.append(session.post(prompts[2]))
             run_session.run(session.pk)
-        first.refresh_from_db()
-        second.refresh_from_db()
+        for turn in turns:
+            turn.refresh_from_db()
         session.refresh_from_db()
 
     relative = "Resolve relative dates such as today, this month or overdue from it."
-    assert sent == [
-        "Answer the user's question.\n\n"
-        f"Current date and time: Friday, 2027-01-01 00:30 Europe/Brussels (UTC+01:00). {relative}",
-        "Answer the user's question.\n\n"
-        f"Current date and time: Monday, 2027-01-04 03:15 America/New_York (UTC-05:00). {relative}",
-    ]
-    assert [first.status, second.status] == [TurnStatus.COMPLETED, TurnStatus.COMPLETED]
-    assert [first.prompt, second.prompt] == prompts
-    retained = ModelMessagesTypeAdapter.validate_python(session.replay_state)
-    assert [
-        part.content
-        for message in retained
+    friday = f"Current date: Friday, 2027-01-01, Europe/Brussels (UTC+01:00). {relative}"
+    monday = f"Current date: Monday, 2027-01-04, America/New_York (UTC-05:00). {relative}"
+    assert [turn.status for turn in turns] == [TurnStatus.COMPLETED] * 3
+    assert [turn.prompt for turn in turns] == prompts
+    # Every request is sent one prefix: the day the conversation began on.
+    prefixes = {instructions for instructions, _parts in sent}
+    assert len(sent) == 3 and len(prefixes) == 1
+    [prefix] = prefixes
+    assert prefix is not None and prefix.startswith("Answer the user's question.") and friday in prefix
+    # Only the request on the new day carries the new date, after its prompt.
+    assert [monday in str(parts) for _instructions, parts in sent] == [False, False, True]
+    retained = [
+        message for message in ModelMessagesTypeAdapter.validate_python(session.replay_state)
         if isinstance(message, ModelRequest)
-        for part in message.parts
-        if isinstance(part, UserPromptPart)
-    ] == prompts
-    # Each request records the instructions it was sent; no message part keeps the time.
-    parts = [
-        dataclasses.replace(message, instructions=None) if isinstance(message, ModelRequest) else message
-        for message in retained
     ]
-    assert "Current date and time" not in ModelMessagesTypeAdapter.dump_json(parts).decode()
+    parts = [part for message in retained for part in message.parts]
+    # The stored user prompts are exactly what was posted.
+    assert [part.content for part in parts if isinstance(part, UserPromptPart)] == prompts
+    baselines = [part for part in parts if isinstance(part, InstructionBaselinePart)]
+    assert [
+        [block.content for block in baseline.instructions if isinstance(block, InstructionPart)]
+        for baseline in baselines
+    ] == [[friday]]
+    deltas = [part for part in parts if isinstance(part, InstructionDeltaPart)]
+    assert [(str(delta.id), delta.content) for delta in deltas] == [("agent:current_date", monday)]
 
 
 @pytest.mark.parametrize(

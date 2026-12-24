@@ -116,9 +116,10 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    ```
 
    A new runtime is its own addon contributing `"ANGEE_AGENT_RUNTIME_CLASSES.<key>"` in `autoconfig.py` and a `SessionRunner`
-   implementing `run_turn` (`runners.py`). The runner states the current time on every model request with
-   `render_current_time` (`context.py`), with the zone resolved on the task thread, as the Pydantic AI runner does
-   through a dynamic instruction; it never writes the time into a prompt or the agent's instructions.
+   implementing `run_turn` (`runners.py`). The runner states the current date on every model request with
+   `render_current_date` (`context.py`), with the zone resolved on the task thread. The Pydantic AI runner sends it as
+   the named dynamic instruction `current_date`, appended on change: stored history keeps it in trusted instruction
+   baseline and delta parts, never in a user prompt part or the agent's instructions.
    **Owner rule:** the registry field selects behaviour over one persisted shape
    ([Rules](../../../../../docs/backend/guidelines.md#rules), "Choosing how a row selects per-variant behaviour").
 
@@ -201,8 +202,8 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    For manual execution in tests, retain the claim from `drivers.claim(session)`, pass it to
    `drivers.append` and `session.settle_turn`, and compare their result enums by identity.
    Use `RecordingSink` for direct runner tests. Use `drivers.make_claimed_row`
-   for fixtures that need a stamped running or stopping turn. `drivers.freeze_current_time` fixes the time a
-   request states without stopping `timezone.now()` or the database clock that turn leases read.
+   for fixtures that need a stamped running or stopping turn. `drivers.freeze_current_date` fixes the date a
+   request states without stopping Django's clock or the database clock that turn leases read.
    See `test_flush_and_final_batch_check_the_agent_principal` in [test_agent_sessions.py](../../tests/test_agent_sessions.py)
    and the [ACP socket tests](../../../agents_runtime_pydantic/tests/test_agents_acp.py).
    Follow the [source-addon test model rules](../../../../../docs/checks.md#source-addon-test-models).

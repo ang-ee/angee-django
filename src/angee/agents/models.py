@@ -92,7 +92,7 @@ from rebac.mixins import RebacModelBase
 from angee.agents.backends import InferenceBackend, TransientInferenceError
 from angee.agents.constants import BUILTIN_MCP_ANGEE as BUILTIN_MCP_ANGEE
 from angee.agents.constants import HOME_AGENT_XREF, RUN_SESSION_TASK, InferenceDeploymentApproval
-from angee.agents.context import admitted_view_context, render_current_time
+from angee.agents.context import admitted_view_context, render_current_date
 from angee.agents.grants import session_tool_catalogue, sync_resource_reader_grants
 from angee.agents.protocol import (
     PUBLIC_SOURCES_META,
@@ -317,6 +317,7 @@ class InferenceOutputError(ValueError):
 
 def inference_request_parameters(
     output_schema: InferenceOutputSchema | None,
+    instructions: Sequence[InstructionPart] = (),
 ) -> ModelRequestParameters:
     """Build the one native request-parameter envelope used by direct inference.
 
@@ -324,10 +325,14 @@ def inference_request_parameters(
     profile can select JSON-schema or output-tool mode. A sequence retains
     pydantic-ai's native :class:`ToolDefinition` values as callable function tools;
     direct inference returns those calls without executing a tool loop.
+    ``instructions`` are native instruction parts: a static part stays in the
+    cacheable prefix ahead of a ``dynamic`` one. Without them the request's own
+    ``instructions`` apply.
     """
 
+    parts = list(instructions) or None
     if output_schema is None:
-        return ModelRequestParameters()
+        return ModelRequestParameters(instruction_parts=parts)
     if isinstance(output_schema, Mapping):
         output = OutputObjectDefinition(
             json_schema=dict(output_schema),
@@ -345,11 +350,12 @@ def inference_request_parameters(
                     kind="output",
                 )
             ],
+            instruction_parts=parts,
         )
     function_tools = list(output_schema)
     if not all(isinstance(tool, ToolDefinition) for tool in function_tools):
         raise TypeError("Inference function tools must be native pydantic-ai ToolDefinition values.")
-    return ModelRequestParameters(function_tools=function_tools)
+    return ModelRequestParameters(function_tools=function_tools, instruction_parts=parts)
 
 
 def decode_inference_output(response: ModelResponse) -> dict[str, Any]:
@@ -1321,6 +1327,7 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
         messages: Sequence[ModelMessage],
         *,
         output_schema: InferenceOutputSchema | None = None,
+        instructions: Sequence[InstructionPart] = (),
         images: Sequence[BinaryContent] = (),
         settings: ModelSettings | None = None,
         credential: Any | None = None,
@@ -1331,6 +1338,7 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
         as one user message so provider adapters retain ownership of their wire
         representation. A sequence passed as ``output_schema`` is interpreted as
         native function tools; no tool is executed by this one-shot call.
+        ``instructions`` are native instruction parts (:func:`inference_request_parameters`).
         """
 
         request_messages = list(messages)
@@ -1343,7 +1351,7 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
             response = self.chat(
                 request_messages,
                 model_settings=settings,
-                model_request_parameters=inference_request_parameters(output_schema),
+                model_request_parameters=inference_request_parameters(output_schema, instructions),
                 credential=credential,
             )
         except self.request_error_types() as error:
@@ -3120,13 +3128,13 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
     def infer(self, prompt: str, *, output_schema: Mapping[str, Any], timeout: float) -> InferenceResult:
         """Ask this agent's own model once for an object under ``output_schema``, with no session or tools.
 
-        The request carries the agent's instructions followed by the current
-        time (:func:`~angee.agents.context.render_current_time`), its runtime's request
-        settings and ``timeout`` in seconds, and its deployment is checked just
-        before it is sent. ``PermissionDenied`` or ``InferenceModelUnavailable``
-        says the agent cannot use its model (none selected, a deployment that is
-        not approved, an unusable credential or an unsupported request);
-        otherwise this raises what :meth:`InferenceModel.infer` raises.
+        The request carries the agent's instructions as a static instruction part
+        and the current date (:func:`~angee.agents.context.render_current_date`) as a
+        dynamic one, its runtime's request settings and ``timeout`` in seconds, and
+        its deployment is checked just before it is sent. ``PermissionDenied`` or
+        ``InferenceModelUnavailable`` says the agent cannot use its model (none
+        selected, a deployment that is not approved, an unusable credential or an
+        unsupported request); otherwise this raises what :meth:`InferenceModel.infer` raises.
         """
 
         model = self.model
@@ -3134,12 +3142,13 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
             raise InferenceModelUnavailable("Select an inference model for this agent.")
         self.require_inference_deployment(model)
         settings = cast(ModelSettings, {**(self.runtime_backend.model_settings(model) or {}), "timeout": timeout})
-        parts = [InstructionPart(self.instructions.strip()), InstructionPart(render_current_time())]
-        request = ModelRequest.user_text_prompt(prompt, instructions=InstructionPart.join(parts))
+        static = self.instructions.strip()
+        instructions = [InstructionPart(static)] if static else []
+        instructions.append(InstructionPart(render_current_date(), dynamic=True))
         try:
             return model.infer(
-                [request], output_schema=output_schema, settings=settings,
-                credential=self.inference_credential_for_runtime(model),
+                [ModelRequest.user_text_prompt(prompt)], output_schema=output_schema, instructions=instructions,
+                settings=settings, credential=self.inference_credential_for_runtime(model),
             )
         except IntegrationError as error:
             raise InferenceModelUnavailable("The agent's inference credential cannot be used.") from error

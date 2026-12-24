@@ -1,14 +1,21 @@
 # Pydantic AI session runner
 
-Each run sends the agent's instructions followed by the current date and time,
-with its weekday, ISO date, time zone name and UTC offset
-(`render_current_time` in [`agents/context.py`](../agents/context.py)). The zone
-is Django's current time zone on the task thread: the project's `TIME_ZONE`
-unless the caller activated one. Angee stores no person's time zone, so a turn
-reads in the project's. The time is a dynamic Pydantic AI instruction, so every
-model request recomputes it. Like the agent's own instructions, it is recorded
-only as the instructions a stored request was sent, never as prompt content, and
-a later run sends its own.
+Each run sends the agent's instructions followed by the current date, with its
+weekday, ISO date, time zone name and UTC offset (`render_current_date` in
+[`agents/context.py`](../agents/context.py)). The zone is Django's current time
+zone on the task thread: the project's `TIME_ZONE` unless the caller activated
+one. Angee stores no person's time zone, so a turn reads in the project's.
+
+The date is a named dynamic instruction, `current_date`, recomputed for every
+model request and appended on change (Pydantic AI's `on_change='append'`). The
+first request of a conversation records it in an instruction baseline part and
+a later date in an instruction delta part, so a new day keeps the instruction
+prefix a provider has cached. Both are trusted instruction parts in the stored
+history, never a user prompt part. A bounded run (`pydantic_restricted`)
+rewrites the date in the prefix instead: its deployment check trims the history
+each request is sent, which could drop the latest delta while the prefix still
+states the day the conversation began. History budgets measure messages without
+the instructions each request recorded, which a later run never sends again.
 
 Subclasses of [`PydanticAISessionRunner`](runner.py) can extend each run through
 two hooks. Extend the tuple from `super()` to keep the inherited behavior.

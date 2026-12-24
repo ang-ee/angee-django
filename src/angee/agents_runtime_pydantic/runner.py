@@ -27,6 +27,8 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior, UsageLimitExceeded
 from pydantic_ai.messages import (
     BinaryContent,
+    InstructionChangePolicy,
+    InstructionPart,
     ModelMessage,
     ModelMessagesTypeAdapter,
     ModelRequest,
@@ -42,7 +44,7 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 from rebac import system_context
 
 from angee.agents.backends import InferenceBackend
-from angee.agents.context import readable_viewed_record, render_current_time, render_view_context
+from angee.agents.context import readable_viewed_record, render_current_date, render_view_context
 from angee.agents.models import InferenceModel, normalize_inference_usage
 from angee.agents.runners import SessionRunner, SessionUpdateSink, TurnOutcome
 from angee.agents_runtime_pydantic.acp import (
@@ -199,7 +201,7 @@ class _PreparedTurn:
     deferred: DeferredToolResults | None
     instructions: str
     zone: tzinfo
-    """The zone each request states its current time in."""
+    """The zone each request states its current date in."""
     inference_model: AbstractAsyncContextManager[Model]
     toolsets: list[Any]
     limits: UsageLimits
@@ -207,6 +209,18 @@ class _PreparedTurn:
     catalogue_model: InferenceModel | None = None
     bounded: bool = False
     deployment_check: _DeploymentCheck | None = None
+
+    def current_date(self) -> InstructionPart:
+        """Today's date as a named dynamic instruction, recomputed for every request.
+
+        A change is appended to history as an instruction delta, so the cached prefix
+        survives a new day. A bounded run rewrites it instead: its deployment check trims
+        the history a request is sent, and may drop the latest delta while the prefix
+        still states the date its window began with.
+        """
+
+        on_change: InstructionChangePolicy = "rewrite" if self.bounded else "append"
+        return InstructionPart(render_current_date(self.zone), name="current_date", on_change=on_change)
 
     async def run(self, model: Model, emit: SessionUpdateSink, *, runner: PydanticAISessionRunner) -> TurnOutcome:
         updates = TrackedToolUpdates(emit)
@@ -223,8 +237,7 @@ class _PreparedTurn:
         agent: Agent[None, SessionOutput] = Agent(
             model=model,
             model_settings=self.model_settings,
-            # A dynamic instruction: evaluated for each request, never stored as a prompt.
-            instructions=[self.instructions, partial(render_current_time, self.zone)],
+            instructions=[self.instructions, self.current_date],
             toolsets=[
                 tools if type(tools) in (AngeeToolset, ToolGrantToolset) else DispatchedToolset(tools, emit)
                 for tools in self.toolsets
@@ -361,7 +374,7 @@ class _DeploymentCheck(AbstractCapability[None]):
     ) -> ModelRequestContext:
         await sync_to_async(self._check, thread_sensitive=True)()
         messages = request_context.messages
-        if self.bounded and len(ModelMessagesTypeAdapter.dump_json(messages)) > MAX_RESTRICTED_REQUEST_BYTES:
+        if self.bounded and _replay_bytes(messages) > MAX_RESTRICTED_REQUEST_BYTES:
             bounded = _bounded_history(messages, budget=MAX_RESTRICTED_REQUEST_BYTES)
             if not bounded:
                 raise _RestrictedRequestTooLarge(
@@ -404,15 +417,32 @@ class _RestrictedRequestTooLarge(UsageLimitExceeded):
     """The current turn alone exceeds the request budget."""
 
 
+def _replay_bytes(messages: Sequence[ModelMessage]) -> int:
+    """Measure history as a request replays it, without the instructions each request recorded.
+
+    Pydantic AI sends a run's own instructions; it reads a stored request's only to
+    continue a provider-suspended response, which this runner never starts.
+    """
+
+    return len(
+        ModelMessagesTypeAdapter.dump_json(
+            [
+                dataclasses.replace(message, instructions=None) if isinstance(message, ModelRequest) else message
+                for message in messages
+            ]
+        )
+    )
+
+
 def _bounded_history(
     messages: Sequence[ModelMessage],
     *,
     budget: int,
     compact_latest: bool = False,
 ) -> list[ModelMessage]:
-    """Keep the newest whole turns within the serialized byte budget."""
+    """Keep the newest whole turns within the byte budget, measured by :func:`_replay_bytes`."""
 
-    if len(ModelMessagesTypeAdapter.dump_json(list(messages))) <= budget:
+    if _replay_bytes(messages) <= budget:
         return list(messages)
     starts = [
         index
@@ -424,7 +454,7 @@ def _bounded_history(
     suffix: list[ModelMessage] = []
     for start in reversed(starts):
         candidate = list(messages[start:])
-        if len(ModelMessagesTypeAdapter.dump_json(candidate)) > budget:
+        if _replay_bytes(candidate) > budget:
             if not suffix and compact_latest:
                 return _compact_completed_turn(candidate, budget)
             break
@@ -449,7 +479,7 @@ def _compact_completed_turn(messages: list[ModelMessage], budget: int) -> list[M
         else message
         for message in messages
     ]
-    if len(ModelMessagesTypeAdapter.dump_json(compact)) <= budget:
+    if _replay_bytes(compact) <= budget:
         return compact
 
     # If the remaining turn is oversized, keep the dialogue in native message
@@ -462,9 +492,9 @@ def _compact_completed_turn(messages: list[ModelMessage], budget: int) -> list[M
         ]
     )
     dialogue: list[ModelMessage] = [prompt, answer]
-    if len(ModelMessagesTypeAdapter.dump_json(dialogue)) > budget:
+    if _replay_bytes(dialogue) > budget:
         dialogue[0] = ModelRequest.user_text_prompt(_QUESTION_OMITTED)
-    if len(ModelMessagesTypeAdapter.dump_json(dialogue)) > budget:
+    if _replay_bytes(dialogue) > budget:
         dialogue[1] = ModelResponse(parts=[TextPart(_ANSWER_OMITTED)])
     return dialogue
 
