@@ -11,9 +11,16 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.test import TransactionTestCase
 from fastmcp.exceptions import ToolError
-from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
-from rebac.backends import backend
-from rebac.evaluator import evaluator_scope
+from rebac import (
+    RelationshipTuple,
+    actor_context,
+    backend,
+    evaluator_scope,
+    system_context,
+    to_object_ref,
+    to_subject_ref,
+    write_relationships,
+)
 from rebac.roles import grant
 
 from angee.graphql.schema import GraphQLSchemas

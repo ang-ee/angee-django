@@ -18,8 +18,7 @@ from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import EmptyResultSet, ValidationError
 from django.db import connection, models
 from django.test.utils import CaptureQueriesContext
-from rebac import PermissionDenied, actor_context, generic_target, system_context, to_subject_ref
-from rebac.backends import backend
+from rebac import PermissionDenied, actor_context, backend, generic_target, system_context, to_subject_ref
 from rebac.resources import model_resource_type
 
 from angee.base.models.parent_access import ParentAccessMixin

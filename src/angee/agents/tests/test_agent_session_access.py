@@ -10,6 +10,7 @@ from django.contrib.auth import get_user_model
 from rebac import actor_context, system_context
 from rebac.memberships import grant as grant_membership
 
+from angee.agents.context import ViewedRecord, readable_viewed_record, view_default_arguments
 from angee.agents.testing.providers import make_provider
 from angee.agents.testing.schemas import console_schema
 from angee.base.identity import public_subject_ref
@@ -112,6 +113,40 @@ def test_view_read_changes_with_native_parent_grant_and_revocation(db: None, set
     with actor_context(owner):
         provider.integration_ptr.revoke_record_access("viewer", session.agent.principal_subject())
     assert _access(schema, session, owner, view)["current_view"] == "DENIED"
+
+
+def test_a_viewed_record_binds_tool_arguments_only_while_viewer_and_agent_read_it(
+    db: None, settings: Any,
+) -> None:
+    """The access panel's own evidence decides; only an absent argument takes the record."""
+
+    owner = User.objects.create_user(username="viewed-record-owner")
+    stranger = User.objects.create_user(username="viewed-record-stranger")
+    session = _make_session(owner, "Viewed record assistant")
+    with system_context(reason="fixtures.load"):
+        provider = make_provider("viewed-model-source", owner=owner)
+        model = InferenceModel.objects.create(provider=provider, name="Viewed model")
+    view = {"kind": "record", "type": "agents/inference_model", "sqid": str(model.sqid)}
+    # The agent cannot read it yet: nothing binds, so a search keeps its unbound scope.
+    assert readable_viewed_record(session, view, viewer=owner) is None
+
+    with actor_context(owner):
+        provider.integration_ptr.grant_record_access("viewer", session.agent.principal_subject())
+    viewed = readable_viewed_record(session, view, viewer=owner)
+    assert viewed == ViewedRecord(resource_type="agents/inference_model", public_id=str(model.sqid))
+    assert readable_viewed_record(session, view, viewer=stranger) is None
+    assert readable_viewed_record(session, view, viewer=None) is None
+    assert readable_viewed_record(session, {"kind": "list", "type": "agents/inference_model"}, viewer=owner) is None
+    settings.ANGEE_AGENT_PROTECTED_VIEW_RESOURCES = ["agents/inference_model"]
+    assert readable_viewed_record(session, view, viewer=owner) is None
+
+    bound = {"model": "agents/inference_model"}
+    assert view_default_arguments(bound, {"query": "q"}, viewed) == {"query": "q", "model": str(model.sqid)}
+    # An explicit null or value is the caller's choice and stays.
+    assert view_default_arguments(bound, {"model": None}, viewed) == {"model": None}
+    assert view_default_arguments(bound, {"model": ""}, viewed) == {"model": ""}
+    assert view_default_arguments({"vault": "knowledge/vault"}, {}, viewed) == {}
+    assert view_default_arguments(bound, {}, None) == {}
 
 
 def test_protected_view_uses_the_sessions_effective_model(db: None, settings: Any) -> None:

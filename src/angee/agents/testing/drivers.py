@@ -8,7 +8,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 from threading import Event, Thread, current_thread
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -27,6 +27,7 @@ from fastmcp import FastMCP
 from fastmcp.tools import Tool, ToolResult
 from rebac import actor_context, current_actor, system_context
 
+from angee.agents import context as agent_context
 from angee.agents import models, sessions, tasks
 from angee.agents.keeper import TurnKeeper
 from angee.agents.mcp_tools import register
@@ -413,6 +414,21 @@ def database_clock(start: datetime, monkeypatch: pytest.MonkeyPatch) -> dict[str
 
     monkeypatch.setattr(Now, f"as_{connection.vendor}", now)
     return ticks
+
+
+def freeze_current_date(instant: datetime, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make ``render_current_date`` state the date of ``instant`` in its zone.
+
+    Only the ``localtime`` that ``angee.agents.context`` imports reads ``instant``:
+    Django's ``timezone.localtime``, ``localdate``, ``now`` and the database clock
+    keep running, so turn claims and leases are unaffected. Call again to move the instant.
+    """
+    localtime = agent_context.localtime
+
+    def local_now(value: datetime | None = None, zone: tzinfo | None = None) -> datetime:
+        return localtime(instant if value is None else value, zone)
+
+    monkeypatch.setattr(agent_context, "localtime", local_now)
 
 
 def wait_until(check: Callable[[], bool], timeout: float = 5) -> None:

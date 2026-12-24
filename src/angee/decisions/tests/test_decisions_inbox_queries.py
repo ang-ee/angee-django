@@ -7,8 +7,7 @@ from unittest.mock import patch
 from django.apps import apps
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from rebac import RelationshipTuple, to_object_ref, to_subject_ref, write_relationships
-from rebac.backends import backend
+from rebac import RelationshipTuple, backend, to_object_ref, to_subject_ref, write_relationships
 
 from angee.decisions import schema as decision_schema
 from angee.decisions.contracts import DecisionProposal, DecisionRequest

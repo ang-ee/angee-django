@@ -42,6 +42,7 @@ from pydantic_core import SchemaValidator, core_schema
 from rebac import PermissionDenied, SubjectRef, actor_context
 
 from angee.agents.constants import BUILTIN_MCP_ANGEE
+from angee.agents.context import ViewedRecord, view_default_arguments
 from angee.agents.grants import accessible_tool_grant_ids, allowed_tools
 from angee.agents.models import SessionStatus
 from angee.agents.protocol import PUBLIC_SOURCES_META, TOOL_EFFECT_UNCONFIRMED, TOOL_OUTCOME_META, TOOL_OUTCOME_UNKNOWN
@@ -52,6 +53,7 @@ from angee.mcp.graphql import (
     MUTATION_UNCONFIRMED,
     MutationOutcome,
     mutation_boundary,
+    tool_view_defaults,
 )
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
 
@@ -65,9 +67,8 @@ TOOL_RESULT_TRUNCATED = "\n[Tool result truncated. Narrow your query and try aga
 
 _WRITE_TRUNCATED = "\n[Tool result truncated. The change was saved; do not repeat it.]"
 
-_TOOL_ARGS_VALIDATOR = SchemaValidator(
-    schema=core_schema.dict_schema(core_schema.str_schema(), core_schema.any_schema())
-)
+_TOOL_ARGS_SCHEMA = core_schema.dict_schema(core_schema.str_schema(), core_schema.any_schema())
+_TOOL_ARGS_VALIDATOR = SchemaValidator(schema=_TOOL_ARGS_SCHEMA)
 
 
 class ToolRefused(ModelRetry):
@@ -165,10 +166,16 @@ class ToolGrantAccess:
 
 @dataclass
 class AngeeToolset(AbstractToolset[Any]):
-    """Execute granted built-in FastMCP tools natively for one persisted session."""
+    """Execute granted built-in FastMCP tools natively for one persisted session.
+
+    ``viewed`` is the record the conversation last attached that its viewer and agent read now; a
+    tool's view-bound argument the call omits takes it as the arguments validate, before admission,
+    so the journal records the call as it ran.
+    """
 
     access: ToolGrantAccess
     server_sqid: str
+    viewed: ViewedRecord | None = None
 
     @property
     def id(self) -> str:
@@ -205,7 +212,7 @@ class AngeeToolset(AbstractToolset[Any]):
                     },
                 ),
                 max_retries=ctx.max_retries,
-                args_validator=_TOOL_ARGS_VALIDATOR,
+                args_validator=_args_validator(registered, self.viewed),
             )
         return tools
 
@@ -374,6 +381,16 @@ class _MCPCalls:
                 logger.info("MCP cancellation not confirmed sent for server %s%s.", self.server_sqid, cause)
 
 
+def _args_validator(tool: Any, viewed: ViewedRecord | None) -> SchemaValidator:
+    """Validate native arguments, filling the view-bound arguments the call omits with ``viewed``."""
+
+    defaults = tool_view_defaults(tool)
+    if not defaults or viewed is None:
+        return _TOOL_ARGS_VALIDATOR
+    fill = partial(view_default_arguments, defaults, viewed=viewed)
+    return SchemaValidator(schema=core_schema.no_info_after_validator_function(fill, _TOOL_ARGS_SCHEMA))
+
+
 @dataclass
 class ToolGrantToolset(WrapperToolset[Any]):
     """Apply the same REBAC grant gate to an external MCP toolset."""
@@ -442,15 +459,17 @@ class ToolGrantToolset(WrapperToolset[Any]):
             return unknown_result()
 
 
-def toolsets_for_session(session: Any, execution: SessionUpdateSink) -> list[Any]:
-    """Return native plus remote toolsets authorized for ``session``."""
+def toolsets_for_session(
+    session: Any, execution: SessionUpdateSink, *, viewed: ViewedRecord | None = None,
+) -> list[Any]:
+    """Return native plus remote toolsets authorized for ``session``, native tools defaulting to ``viewed``."""
 
     agent = session.agent
     restricted = agent.runtime_backend.native_read_tools_only
     access = ToolGrantAccess(agent.principal_subject(), execution=execution, selected_only=restricted, session=session)
     builtin = apps.get_model("agents", "MCPServer").objects.builtin()
     execution.require_live()
-    native = AngeeToolset(access, str(builtin.sqid))
+    native = AngeeToolset(access, str(builtin.sqid), viewed=viewed)
     if restricted:
         return [native]
 

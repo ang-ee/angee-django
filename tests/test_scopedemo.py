@@ -5,8 +5,7 @@ from __future__ import annotations
 from copy import copy
 
 import pytest
-from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
-from rebac.backends import backend
+from rebac import RelationshipTuple, backend, system_context, to_object_ref, to_subject_ref, write_relationships
 
 from angee.base.permissions import candidate_relationships
 from tests.conftest import create_user

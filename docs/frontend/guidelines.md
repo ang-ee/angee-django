@@ -530,6 +530,14 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   fails fast on invalid declarations. Keep query-string codecs addon-local.
   `resourcePageRoutes` names record children `${collectionName}.record` by
   default; use `detailName` only when preserving a deliberate established name.
+  A collection has one record route; a parameterized child declaring another
+  `recordModel` shows that model's record inside the collection's page
+  (Knowledge's `knowledge.vault`), so the chatter attaches it while collections,
+  mounts, menus and `useRouteRecordId` never take it for the record route. The
+  rule is `isRecordRoute` in `packages/app/src/route-paths.ts`; the route tree
+  stamps it on every route it builds, index routes included, as
+  `staticData.recordRoute` for the router-side readers. Route paths parse once,
+  in `packages/ui/src/runtime/route-href.ts`.
 - In-app anchors compose the [in-app link owner](../../packages/ui/src/lib/in-app-link.tsx),
   mounted by `createApp`; plain clicks route automatically, hover, focus and touch
   preload the route under the router's `defaultPreload: "intent"`, and
@@ -774,9 +782,16 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   through `SelectionBarAction` `disabledReason`; both compose `Button`
   `disabledReason`, the reason's tooltip and accessible description, which keeps
   the button's element (and focus) as the reason comes and goes and drops the
-  `href` of a link it renders. A checkbox that cannot change follows the same rule
-  through `Checkbox` `disabledReason` (a list's collapsed group). An empty reason is
-  no reason, in pane rows too. Owner stories:
+  `href` of a link it renders. A checkbox, switch or segmented control that cannot
+  change follows the same rule through its `disabledReason` (`Checkbox`: a list's
+  collapsed group; `Switch`/`SwitchRow` and `SegmentedControl`: a setting that is
+  locked), all through the one `useDisabledReason` owner, which reads the
+  control's own props and gives a span control its focusable-disabled props. A
+  segmented control's reason wins over `disabled`: the group is `aria-disabled`,
+  its items are neither disabled nor `aria-disabled`, so Tab and the arrow keys
+  reach them, each described by the reason, and a choice is refused. A
+  `SwitchRow` names its switch by its label unless the caller names it. An empty reason is no reason, in pane
+  rows too. Owner stories:
   [record action bar](../../packages/storybook/src/stories/RecordActionBar.stories.tsx) (story id `views-recordactionbar--default`) and
   [tooltip](../../packages/storybook/src/stories/Tooltip.stories.tsx) (story id `primitives-tooltip--default`).
 - **The pane row's verb is a control beside the row**, not text inside its button
@@ -1556,6 +1571,15 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   widget that cannot accept it; compose the shared `rows` widget for fixed-size
   tables. The exported `DecisionCard` renders concerned records, proposal
   alternatives, evidence, and the chosen verdict for any question.
+- A widget whose edit control is a group of controls (switches, segments,
+  radios) declares `controlLabelMode: "group"` in its widget definition; a
+  `DescriptorField` may override it with its own `controlLabelMode`. Both form
+  paths read the one predicate,
+  [fieldLabelNamesGroup](../../packages/ui/src/views/form/form-view-model.ts):
+  the field's label names the group by its id (`aria-labelledby` in
+  `controlProps`), as a composite field's does, instead of a `<label for>`
+  pointed at one input. `lazyWidget` carries the flag, so it holds before the
+  widget's code loads.
 - A widget that, on a saved record, commits its value through its own action
   (a verb, a mutation, a dialog), or not at all, declares `writesOwnValue: true`
   in its widget definition; the flag is read from the registered definition, so

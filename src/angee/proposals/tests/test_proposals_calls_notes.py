@@ -10,8 +10,7 @@ from django.core.exceptions import FieldDoesNotExist, ValidationError
 from django.core.management import call_command
 from django.test import TransactionTestCase
 from django.utils import timezone
-from rebac import PermissionDenied, actor_context, system_context, to_subject_ref
-from rebac.errors import MissingActorError
+from rebac import MissingActorError, PermissionDenied, actor_context, system_context, to_subject_ref
 
 from angee.iam.testing import stable_user_factory as stable_user_factory
 

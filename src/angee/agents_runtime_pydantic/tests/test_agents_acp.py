@@ -6,7 +6,7 @@ import asyncio
 import json
 import threading
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import UTC, datetime
 from importlib import import_module
 from typing import Any
 
@@ -38,7 +38,7 @@ from rebac.roles import grant as grant_role
 from angee.agents import acp_server
 from angee.agents.acp_server import SessionAgent
 from angee.agents.consumers import AgentACPConsumer, WebsocketTransport
-from angee.agents.context import render_view_context
+from angee.agents.context import render_current_date, render_view_context
 from angee.agents.models import AgentSessionManager, JournalBatch, JournalResult, TurnStatus
 from angee.agents.protocol import (
     ACP_PATH,
@@ -1051,7 +1051,9 @@ def test_prompt_context_reaches_each_turn_and_its_native_model_request(
         yield "Reply"
 
     monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(stream_function=respond))
-    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution: [])
+    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected, execution, viewed=None: [])
+    drivers.freeze_current_date(datetime(2026, 12, 24, 9, 30, tzinfo=UTC), monkeypatch)
+    today = render_current_date()
 
     async def scenario() -> None:
         peer = Peer(application, agent, cookie, version)
@@ -1096,7 +1098,9 @@ def test_prompt_context_reaches_each_turn_and_its_native_model_request(
         assert (await _row(session_id, principal)).context == {"kind": "list", "type": "agents/agent"}
         assert len(requests) == 3
         for index, (instructions, request) in enumerate(requests):
-            assert instructions == request.instructions == agent.instructions
+            # Every turn is sent one prefix: the agent's instructions and today's date.
+            assert instructions == request.instructions == requests[0][0]
+            assert instructions is not None and instructions.startswith(agent.instructions) and today in instructions
             expected = [blocks[index], prompts[index]] if blocks[index] else prompts[index]
             assert [part.content for part in request.parts if isinstance(part, UserPromptPart)] == [expected]
 

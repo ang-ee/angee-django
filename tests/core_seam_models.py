@@ -4,8 +4,8 @@ from dataclasses import replace
 
 import pytest
 from django.db import models
-from rebac import to_subject_ref
-from rebac.backends import backend, reset_backend
+from rebac import backend, to_subject_ref
+from rebac.backends import reset_backend
 from rebac.schema import parse_zed
 from rebac.testing import install_schema
 

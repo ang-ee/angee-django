@@ -6,6 +6,7 @@ import {
 import { ActiveDataProviderNameProvider } from "@angee/refine";
 import { Button, ErrorBanner } from "@angee/ui";
 import { useAppRuntime } from "@angee/ui/runtime";
+import { trailingRouteParamName } from "@angee/ui/runtime/route-href";
 import { useUiT } from "@angee/ui/i18n";
 import type { AuthProvider as RefineAuthProvider } from "@refinedev/core";
 import type { QueryClient } from "@tanstack/react-query";
@@ -24,7 +25,7 @@ import type {
   RefineLayoutConfig,
 } from "./define-base-addon";
 import { identityQueryOptions, isUnauthorizedError, readSharedIdentity } from "./providers/auth";
-import { routePathUnderParent } from "./route-paths";
+import { isRecordRoute, routePathUnderParent } from "./route-paths";
 
 interface RouteSchemaConfig {
   fieldMetadata: SchemaFieldMetadata;
@@ -109,10 +110,16 @@ export function createAddonRouteNodes({
     const parentNode = parentManifestRoute
       ? buildRoute(parentManifestRoute)
       : layoutRouteFor(route, layoutRoutes);
+    // The one record-route rule, stamped on the node and its index for the router-side readers
+    // (`useRouteRecordId`); a top-level route has no parent record, so its own path decides.
+    const recordRoute = parentManifestRoute
+      ? isRecordRoute(route, parentManifestRoute, routesByName)
+      : Boolean(trailingRouteParamName(route.path));
     const node = createAddonRouteNode(
       route,
       parentNode,
       parentManifestRoute,
+      recordRoute,
       unavailable?.routes.has(route.name) ? unavailable.home : undefined,
     );
     routeNodes.set(route.name, node);
@@ -122,6 +129,7 @@ export function createAddonRouteNodes({
         route: createRoute({
           getParentRoute: () => node,
           path: "/",
+          staticData: { recordRoute },
           component: route.indexComponent,
         }),
       }]);
@@ -297,12 +305,14 @@ function createAddonRouteNode(
   route: BaseAddonRoute,
   parentNode: AnyRoute,
   parentManifestRoute: BaseAddonRoute | undefined,
+  recordRoute: boolean,
   /** Home, for a route a menu removal made unavailable. */
   unavailableHome?: string,
 ): AnyRoute {
   return createRoute({
     getParentRoute: () => parentNode,
     path: routePathUnderParent(route, parentManifestRoute),
+    staticData: { recordRoute },
     ...(unavailableHome !== undefined ? { beforeLoad: () => {
       throw redirect({ to: unavailableHome, replace: true });
     } } : {}),

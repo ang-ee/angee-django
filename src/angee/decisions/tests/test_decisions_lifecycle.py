@@ -14,12 +14,12 @@ from rebac import (
     actor_context,
     current_actor,
     delete_relationship,
+    is_sudo,
     system_context,
     to_object_ref,
     to_subject_ref,
     write_relationships,
 )
-from rebac.actors import is_sudo
 
 import angee.decisions
 from angee.base.models.locks import StaleRevisionError

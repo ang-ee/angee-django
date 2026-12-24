@@ -14,8 +14,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connections, transaction
 from fastmcp import FastMCP
 from pydantic import BaseModel, ConfigDict, Field
-from rebac import actor_context, system_context
-from rebac.backends import backend
+from rebac import actor_context, backend, system_context
 from rebac.schema.parser import parse_zed
 from tests.referencepermissions.fixtures import POLICY, grant, install, revoke
 from tests.referencepermissions.fixtures import references as references

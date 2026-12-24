@@ -107,9 +107,9 @@ from rebac import (
     backend,
     current_actor,
     emit_audit_event,
+    is_sudo,
+    record_zookie,
 )
-from rebac.actors import is_sudo
-from rebac.consistency import record_zookie
 from rebac.models import PermissionAuditEvent, active_relationship_model
 from rebac.models.relationship import WIRE_VALUE_FIELDS
 from rebac.types import RelationshipFilter

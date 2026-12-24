@@ -18,11 +18,9 @@ import pytest
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
-from rebac import RelationshipTuple, system_context, to_subject_ref, write_relationships
-from rebac.backends import backend
+from rebac import ObjectRef, RelationshipTuple, backend, system_context, to_subject_ref, write_relationships
 from rebac.schema.ast import FieldBinding
 from rebac.schema.parser import parse_zed, validate_schema
-from rebac.types import ObjectRef
 
 from angee.base.build import (
     SchemaExtensionError,

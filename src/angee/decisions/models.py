@@ -21,8 +21,7 @@ from django.db.models.functions import Now
 from django.utils import timezone
 from django.utils.text import capfirst
 from pydantic import JsonValue, TypeAdapter
-from rebac import actor_context, current_actor, generic_target, system_context, to_subject_ref
-from rebac.actors import is_sudo
+from rebac import actor_context, current_actor, generic_target, is_sudo, system_context, to_subject_ref
 
 from angee.base.models.append_only import AppendOnlyModel, AppendOnlyQuerySet
 from angee.base.models.base import AngeeDataModel, AngeeModel

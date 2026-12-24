@@ -18,17 +18,17 @@ from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from graphql import parse, validate
 from rebac import (
+    LocalBackend,
     PermissionDenied,
     RelationshipTuple,
     actor_context,
+    backend,
+    evaluator_scope,
     system_context,
     to_object_ref,
     to_subject_ref,
     write_relationships,
 )
-from rebac.backends import backend
-from rebac.backends.local import LocalBackend
-from rebac.evaluator import evaluator_scope
 from rebac.resources import model_resource_type
 
 from angee.base.testing.queries import statement_startswith

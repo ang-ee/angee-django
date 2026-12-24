@@ -9,8 +9,7 @@ from typing import Any
 from django.apps import apps
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
 from django.db import models, router
-from rebac import ObjectRef, SubjectRef, current_actor, evaluator_scope
-from rebac.backends import backend
+from rebac import ObjectRef, SubjectRef, backend, current_actor, evaluator_scope
 from rebac.field_visibility import check_field_access, gated_read_fields, visible_id_sets
 from rebac.resources import model_for_resource_type, model_resource_type
 from rebac.schema import Definition

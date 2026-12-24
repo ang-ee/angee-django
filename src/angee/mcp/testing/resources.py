@@ -1,31 +1,35 @@
 """Synthetic GraphQL data-resource contracts for MCP tool tests."""
 
-from django.db import models
-from graphql import (
-    GraphQLArgument,
-    GraphQLField,
-    GraphQLID,
-    GraphQLInputField,
-    GraphQLInputObjectType,
-    GraphQLInt,
-    GraphQLList,
-    GraphQLNonNull,
-    GraphQLObjectType,
-    GraphQLSchema,
-    GraphQLString,
-)
-from rebac.schema import parse_zed
+from enum import Enum
+from typing import Any
 
+import strawberry
+import strawberry_django
+from django.db import models
+from graphql import GraphQLSchema
+from rebac.schema import parse_zed
+from strawberry.schema.config import StrawberryConfig
+
+from angee.base.fields.state import StateField
 from angee.graphql.data.contracts import (
     DataQueryField,
     DataQueryFilter,
     DataQueryIdentity,
+    DataQueryValueMap,
+    DataResourceEnumValueMetadata,
     DataResourceFieldMetadata,
     DataResourceMetadata,
     DataResourceQuery,
     DataResourceRoots,
     DataResourceTypeNames,
 )
+
+
+class ProbeStatus(models.TextChoices):
+    """A probe record's lifecycle; its GraphQL symbols differ from the stored values."""
+
+    OPEN = "open", "Open"
+    DONE = "done", "Done"
 
 
 class ResourceToolProbe(models.Model):
@@ -35,6 +39,7 @@ class ResourceToolProbe(models.Model):
     body = models.TextField()
     secret = models.CharField(max_length=100)
     optional_secret = models.CharField(max_length=100, null=True)
+    status = StateField(choices_enum=ProbeStatus, default=ProbeStatus.OPEN)
 
     class Meta:
         app_label = "agents"
@@ -60,9 +65,14 @@ class ResourceToolSchemas:
         self._resources = resources
         self._schema = _probe_schema(resources)
 
-    def graphql_schema(self, name: str) -> GraphQLSchema:
+    def build(self, name: str) -> strawberry.Schema:
         assert name == "console"
         return self._schema
+
+    def graphql_schema(self, name: str) -> GraphQLSchema:
+        """Return the introspectable schema of :meth:`build`, as ``GraphQLSchemas.graphql_schema`` does."""
+
+        return self.build(name)._schema
 
     def resources(self, name: str) -> tuple[DataResourceMetadata, ...]:
         assert name == "console"
@@ -70,17 +80,28 @@ class ResourceToolSchemas:
 
 
 def probe_resource(name: str) -> DataResourceMetadata:
-    """Return one resource declaration whose roots are named by ``name``."""
+    """Return one resource declaration whose roots are named by ``name``.
 
-    fields = tuple(
+    ``title`` represents a probe; ``status`` is its state field, filterable by
+    equality and membership through the value map its GraphQL symbols need.
+    """
+
+    status_values = tuple(DataResourceEnumValueMetadata(symbol) for symbol in ("OPEN", "DONE"))
+    fields = (
+        *(
+            DataResourceFieldMetadata(
+                name=column,
+                model_field_name=column,
+                kind="scalar",
+                scalar="ID" if column == "id" else "String",
+                readable=True,
+            )
+            for column in ("id", "title", "body", "secret", "optional_secret")
+        ),
         DataResourceFieldMetadata(
-            name=column,
-            model_field_name=column,
-            kind="scalar",
-            scalar="ID" if column == "id" else "String",
-            readable=True,
-        )
-        for column in ("id", "title", "body", "secret", "optional_secret")
+            name="status", model_field_name="status", kind="enum", scalar="ProbeStatus",
+            values=status_values, readable=True,
+        ),
     )
     return DataResourceMetadata(
         model=ResourceToolProbe,
@@ -91,57 +112,90 @@ def probe_resource(name: str) -> DataResourceMetadata:
         query=DataResourceQuery(
             identity=DataQueryIdentity("id"),
             fields={
-                name: DataQueryField(
-                    kind="scalar", scalar="String", filter=DataQueryFilter(name, ("iContains",), "String")
-                )
-                for name in ("title", "body")
+                **{
+                    column: DataQueryField(
+                        kind="scalar", scalar="String", filter=DataQueryFilter(column, ("iContains",), "String")
+                    )
+                    for column in ("title", "body")
+                },
+                "status": DataQueryField(
+                    kind="enum",
+                    scalar="ProbeStatus",
+                    values=status_values,
+                    filter=DataQueryFilter(
+                        "status",
+                        ("exact", "inList", "isNull"),
+                        "String",
+                        value_map=(DataQueryValueMap("OPEN", "open"), DataQueryValueMap("DONE", "done")),
+                    ),
+                ),
             },
         ),
         roots=DataResourceRoots(list_name=name, detail_name=f"{name}_by_pk"),
         type_names=DataResourceTypeNames(node="ResourceToolProbe"),
         capabilities=("list", "detail"),
         fields=fields,
+        record_representation="title",
     )
 
 
-def _probe_schema(resources: tuple[DataResourceMetadata, ...]) -> GraphQLSchema:
-    """Return an introspectable query schema matching the resource declarations."""
+@strawberry.enum(name="ProbeStatus")
+class ProbeStatusSymbol(Enum):
+    """The probe status's GraphQL symbols over its stored values."""
 
-    node = GraphQLObjectType(
-        "ResourceToolProbe",
-        {
-            "id": GraphQLField(GraphQLNonNull(GraphQLID)),
-            "title": GraphQLField(GraphQLNonNull(GraphQLString)),
-            "body": GraphQLField(GraphQLNonNull(GraphQLString)),
-            "secret": GraphQLField(GraphQLNonNull(GraphQLString)),
-            "optional_secret": GraphQLField(GraphQLString),
-        },
-    )
-    string_filter = GraphQLInputObjectType(
-        "ProbeStringFilter",
-        {"_ilike": GraphQLInputField(GraphQLString)},
-    )
-    where = GraphQLInputObjectType(
-        "ProbeWhere",
-        {
-            "title": GraphQLInputField(string_filter),
-            "body": GraphQLInputField(string_filter),
-        },
-    )
-    fields: dict[str, GraphQLField] = {}
-    for resource in resources:
+    OPEN = ProbeStatus.OPEN.value
+    DONE = ProbeStatus.DONE.value
+
+
+@strawberry_django.type(ResourceToolProbe, name="ResourceToolProbe")
+class ResourceToolProbeNode:
+    """The probe's Django-backed node; each field reads its model column, as a generated resource node does."""
+
+    id: strawberry.ID
+    title: str
+    body: str
+    secret: str
+    optional_secret: str | None
+    status: ProbeStatusSymbol
+
+
+@strawberry.input(name="ProbeStringFilter")
+class ProbeStringFilter:
+    ilike: str | None = strawberry.field(name="_ilike", default=None)
+
+
+@strawberry.input(name="ProbeStatusFilter")
+class ProbeStatusFilter:
+    eq: str | None = strawberry.field(name="_eq", default=None)
+    in_list: list[str] | None = strawberry.field(name="_in", default=None)
+    is_null: bool | None = strawberry.field(name="_is_null", default=None)
+
+
+@strawberry.input(name="ProbeWhere")
+class ProbeWhere:
+    title: ProbeStringFilter | None = None
+    body: ProbeStringFilter | None = None
+    status: ProbeStatusFilter | None = None
+
+
+def _probe_rows(
+    limit: int | None = None, offset: int | None = None, where: ProbeWhere | None = None,
+) -> list[ResourceToolProbeNode]:
+    return []
+
+
+def _probe_row(id: strawberry.ID) -> ResourceToolProbeNode | None:
+    return None
+
+
+def _probe_schema(resources: tuple[DataResourceMetadata, ...]) -> strawberry.Schema:
+    """Return the console bucket's Strawberry schema: each resource's list and detail roots over the probe node."""
+
+    roots: dict[str, Any] = {}
+    for index, resource in enumerate(resources):
         if resource.roots.list_name:
-            fields[resource.roots.list_name] = GraphQLField(
-                GraphQLNonNull(GraphQLList(GraphQLNonNull(node))),
-                args={
-                    "limit": GraphQLArgument(GraphQLInt),
-                    "offset": GraphQLArgument(GraphQLInt),
-                    "where": GraphQLArgument(where),
-                },
-            )
+            roots[f"list_{index}"] = strawberry.field(resolver=_probe_rows, name=resource.roots.list_name)
         if resource.roots.detail_name:
-            fields[resource.roots.detail_name] = GraphQLField(
-                node,
-                args={"id": GraphQLArgument(GraphQLNonNull(GraphQLID))},
-            )
-    return GraphQLSchema(query=GraphQLObjectType("Query", fields))
+            roots[f"detail_{index}"] = strawberry.field(resolver=_probe_row, name=resource.roots.detail_name)
+    query = strawberry.type(type("Query", (), roots))
+    return strawberry.Schema(query=query, config=StrawberryConfig(auto_camel_case=False))

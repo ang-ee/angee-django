@@ -4,8 +4,7 @@ import pytest
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
-from rebac.actors import is_sudo
+from rebac import RelationshipTuple, is_sudo, system_context, to_object_ref, to_subject_ref, write_relationships
 
 from angee.base.models.identity import public_id_of
 from angee.decisions import schema as decision_schema

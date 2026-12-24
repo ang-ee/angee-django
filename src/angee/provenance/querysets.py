@@ -80,7 +80,7 @@ class HistoryQuerySet(models.QuerySet[_ModelT]):
         timestamp stamps, changes no tracked state and records no version. A key
         with no history yet gets its baseline first (:meth:`ModelHistory.record_baselines`).
         Ordinary updates batch with snapshot reads. An owner-expanded save
-        UPDATE stays one statement and leaves only its saved row to post_save.
+        reaches the write owner in one update call and leaves only its saved row to post_save.
         """
 
         history_model = self.model._meta.concrete_model or self.model

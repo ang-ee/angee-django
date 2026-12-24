@@ -13,8 +13,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.core.management import call_command
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from rebac import ObjectRef, actor_context, backend, system_context, to_subject_ref
-from rebac.conf import app_settings
+from rebac import ObjectRef, actor_context, app_settings, backend, system_context, to_subject_ref
 from rebac.models import Relationship, RelationshipRegistry, SchemaDefinition
 from rebac.roles import grant
 

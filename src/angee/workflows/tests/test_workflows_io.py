@@ -10,8 +10,15 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import DataError, OperationalError, connection, transaction
 from django.db.models.functions import Now
 from django.utils import timezone
-from rebac import actor_context, current_actor, current_evaluator, evaluator_scope, system_context, to_subject_ref
-from rebac.actors import is_sudo
+from rebac import (
+    actor_context,
+    current_actor,
+    current_evaluator,
+    evaluator_scope,
+    is_sudo,
+    system_context,
+    to_subject_ref,
+)
 
 from angee.base.signals import change_observed, change_published
 from angee.iam.testing import create_user
@@ -529,6 +536,27 @@ def test_artifact_requires_record_read_access_and_retains_shared_reference(execu
         assert "Every participant requires the declared permission" in (
             StepAttempt.system_queryset().get(step_run__run=run).error
         )
+
+
+def test_an_evidence_label_longer_than_its_column_keeps_its_first_characters(execution, register_step):
+    """The run record bounds its own label column, so a long label settles instead of overflowing it."""
+    actor, _ = execution
+    record = vault_for(actor)
+    limit = StepRecord._meta.get_field("label").max_length
+
+    class LongLabelIO(Echo):
+        mode = StepMode.IO
+
+        def run(self, ctx):
+            ctx.record(record, "é" * (limit + 1))
+            return ctx.done(ctx.input)
+
+    register_step(LongLabelIO)
+    workflow = load_workflow(document("entry"), key="io_long_label", actor=actor)
+    run = WorkflowRun.objects.start(workflow, actor=actor)
+
+    assert runner.execute(step_row(run).pk)
+    assert StepRecord.system_queryset().get(step_run__run=run).label == "é" * limit
 
 
 def test_reprocess_retains_lineage_and_uses_the_current_publication(execution):

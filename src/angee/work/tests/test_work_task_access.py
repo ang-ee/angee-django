@@ -3,8 +3,7 @@
 
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from rebac import PermissionDenied, actor_context, system_context
-from rebac.backends import backend
+from rebac import PermissionDenied, actor_context, backend, system_context
 
 from angee.provenance.testing import relationship_snapshot
 from angee.work.testing.fixtures import WorkCase

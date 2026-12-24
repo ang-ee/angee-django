@@ -85,10 +85,22 @@ def test_bulk_publication_observes_the_batch_rows_unless_the_model_coalesces(
 
     monkeypatch.setattr(OwnedRow, "change_batch_targets", classmethod(coalesce))
     observed.clear()
-    signals.publish_bulk_update(OwnedRow, instances=(OwnedRow(pk=2), OwnedRow(pk=3)), update_fields=("title",))
+    origins: list[str | None] = []
+
+    def origin(sender: type[models.Model], payload: signals.ModelChange, **kwargs: object) -> None:
+        origins.append(payload.coalesced_from)
+
+    signals.change_published.connect(origin, sender=OwnedRow, dispatch_uid="tests.base_signals.coalesced_from")
+    try:
+        signals.publish_bulk_update(TrashRow, instances=(TrashRow(pk=1),), update_fields=("title",))
+        signals.publish_bulk_update(OwnedRow, instances=(OwnedRow(pk=2), OwnedRow(pk=3)), update_fields=("title",))
+    finally:
+        signals.change_published.disconnect(sender=OwnedRow, dispatch_uid="tests.base_signals.coalesced_from")
 
     assert calls == [((2, 3), ("title",))]
-    assert observed == [("9", None)]
+    assert observed == [("1", ("title",)), ("9", None)]
+    # The coalesced row was not written: its observation names the batch's model, for observers of its own writes.
+    assert origins == [OwnedRow._meta.label]
 
 
 def test_published_changes_copy_mutable_values_and_keep_immutable_ones() -> None:

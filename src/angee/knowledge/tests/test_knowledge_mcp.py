@@ -27,7 +27,7 @@ from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
-from angee.mcp.graphql import DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT
+from angee.mcp.graphql import DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT, tool_view_defaults
 from angee.mcp.protocol import PUBLIC_SOURCES_META, WRITTEN_RECORDS_META
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
 from angee.provenance.evidence import EvidenceReference, readable_evidence
@@ -141,6 +141,19 @@ def test_search_pages_passes_named_arguments() -> None:
     )
     # A list operation projects its rows under ``result``.
     assert set(tool.output_schema["properties"]) == {"result"}
+
+
+@pytest.mark.usefixtures("knowledge_discovery")
+def test_searches_bind_their_vault_to_the_viewed_vault() -> None:
+    """Both searches bind vault by model label, published as Vault's REBAC type; null searches readable vaults."""
+
+    tools = _registered_tools()
+    for name in ("search_pages", "search_passages"):
+        tool = tools[name]
+        assert tool_view_defaults(tool) == {"vault": "knowledge/vault"}
+        assert tool.parameters["properties"]["vault"]["type"] == ["string", "null"]
+        assert "conversation last attached" in tool.description
+    assert tool_view_defaults(tools["read_page"]) == {}
 
 
 @pytest.mark.usefixtures("knowledge_discovery")

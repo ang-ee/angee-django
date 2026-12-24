@@ -26,9 +26,9 @@ from rebac import (
     generic_target,
     system_context,
     to_object_ref,
+    to_subject_ref,
     write_relationships,
 )
-from rebac.actors import to_subject_ref
 from rebac.roles import grant as grant_role
 
 from angee.base.checks import check_merge_moves

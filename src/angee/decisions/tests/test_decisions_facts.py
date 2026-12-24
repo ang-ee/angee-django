@@ -3,8 +3,14 @@
 import pytest
 from django.apps import apps
 from pydantic import ValidationError
-from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
-from rebac.relationships import delete_relationships
+from rebac import (
+    RelationshipTuple,
+    delete_relationships,
+    system_context,
+    to_object_ref,
+    to_subject_ref,
+    write_relationships,
+)
 from rebac.types import RelationshipFilter
 
 from angee.decisions.contracts import (

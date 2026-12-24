@@ -26,9 +26,9 @@ from rebac import (
     resolve_subjects,
     system_context,
     to_object_ref,
+    to_subject_ref,
     write_relationships,
 )
-from rebac.actors import to_subject_ref
 from rebac.models import active_relationship_model
 from rebac.resources import model_for_resource_type
 from rebac.roles import ROLE_RELATION, grant, revoke

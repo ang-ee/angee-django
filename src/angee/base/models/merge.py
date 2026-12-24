@@ -59,8 +59,7 @@ from typing import Any, ClassVar, Self, cast
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models import ProtectedError, Q, RestrictedError
-from rebac import PermissionDenied, actor_context, system_context
-from rebac.actors import is_sudo
+from rebac import PermissionDenied, actor_context, is_sudo, system_context
 
 from angee.base.hooks import resolve_hooks
 from angee.base.managers import MergeableUnscopedManager

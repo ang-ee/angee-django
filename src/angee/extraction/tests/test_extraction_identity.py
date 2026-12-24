@@ -8,7 +8,7 @@ import pytest
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import DatabaseError, connection, connections, transaction
-from rebac.actors import is_sudo
+from rebac import is_sudo
 
 from angee.extraction.contracts import ExtractionPartKind
 from angee.extraction.managers import StaleExtraction

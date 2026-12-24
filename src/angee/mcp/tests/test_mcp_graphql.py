@@ -40,16 +40,18 @@ from graphql import (
     graphql_sync,
 )
 from rebac import (
+    LocalBackend,
     RelationshipTuple,
     SubjectRef,
     actor_context,
+    backend,
     current_actor,
     system_context,
     to_object_ref,
     to_subject_ref,
     write_relationships,
 )
-from rebac.backends import LocalBackend, backend, reset_backend
+from rebac.backends import reset_backend
 from rebac.models import PermissionAuditEvent
 from rebac.schema import parse_zed
 from rebac.testing import install_schema
@@ -69,6 +71,7 @@ from angee.mcp.checks import check_actor_tool_contracts
 from angee.mcp.graphql import (
     ACTION_RESULT,
     ACTOR_EXECUTION_META,
+    RECORD_REPRESENTATION,
     GraphQLTool,
     _compile,
     execute_under_actor,
@@ -354,6 +357,7 @@ def _read_page(fields: tuple[Any, ...] = _NESTED_FIELDS) -> GraphQLTool:
         (_NESTED_FIELDS, "backlinks", {}, "a string label"),
         (_NESTED_FIELDS, "title", {PUBLIC_SOURCES_META: ("title",)}, "without explicit source metadata"),
         (_NESTED_FIELDS, "title", {}, "Django-backed query result"),
+        (_NESTED_FIELDS, RECORD_REPRESENTATION, {}, "data resource's list or detail root"),
     ],
 )
 def test_record_source_declaration_validation(fields, label, metadata, message) -> None:
@@ -635,7 +639,7 @@ def test_mcp_reads_conceal_gated_fields_rows_totals_and_group_keys(
             limit_arg="limit", description="Read scoped documents.",
         )
         for label in ("title", "label"):
-            with pytest.raises(ImproperlyConfigured, match=r"source_label \['title'\] are field-gated reads"):
+            with pytest.raises(ImproperlyConfigured, match="text field every record reader may read"):
                 _compile(replace(spec, source_label=label))
         with pytest.raises(ImproperlyConfigured, match="must directly read a Django text field"):
             _compile(replace(spec, source_label="display_name"))

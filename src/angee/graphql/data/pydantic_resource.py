@@ -69,6 +69,7 @@ def hasura_pydantic_resource(
     frontend_row_model: Literal["client", "server"] = "client",
     record_search_fields: Sequence[str] = (),
     context_fields: Sequence[str] = (),
+    summary_fields: Sequence[str] = (),
 ) -> HasuraResource:
     """Build a read-only Hasura resource from a pydantic row model.
 
@@ -86,7 +87,9 @@ def hasura_pydantic_resource(
     The attached ``DataResourceMetadata`` carries ``roots.list`` so the frontend
     treats the resource as Hasura-backed and drives it through ``useList``.
     ``record_search_fields`` selects readable text filters for the same list
-    search and relation pickers as model resources.
+    search and relation pickers as model resources. ``context_fields`` and
+    ``summary_fields`` declare the header facts and the bounded list-read row
+    as on model resources (``hasura_model_resource``).
     """
 
     if source is None:
@@ -128,6 +131,7 @@ def hasura_pydantic_resource(
                 order_fields=tuple(sortable),
                 group_by_fields=tuple(groupable),
                 context_fields=tuple(context_fields),
+                summary_fields=tuple(summary_fields),
                 query_axes=(
                     hasura_query_axes(resource.row_model, tuple(groupable), tuple(filterable))
                     if resource.row_model is not None

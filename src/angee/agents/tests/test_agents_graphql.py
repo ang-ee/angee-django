@@ -45,6 +45,7 @@ from angee.agents.testing.providers import make_provider as _provider
 from angee.agents.testing.schemas import console_schema as _schema
 from angee.base.exceptions import TransitionNotAllowed
 from angee.base.locks import task_lock
+from angee.base.testing.locks import capture_row_locks
 from angee.base.testing.queries import statement_body, statement_startswith
 from angee.graphql.deletion import DeletePreview
 from angee.graphql.testing.documents import execute_schema
@@ -973,20 +974,14 @@ def test_agent_delete_denies_before_locking_or_disclosing_session_counts(
         with pytest.raises(PermissionDenied, match="cannot delete"):
             readable.delete()
         assert not readable.is_sudo()
-    locks: list[type[models.Model]] = []
     previews: list[Any] = []
-    select_for_update = models.QuerySet.select_for_update
     preview_from_instance = DeletePreview.from_instance
-
-    def record_lock(queryset: Any, *args: Any, **kwargs: Any) -> Any:
-        locks.append(queryset.model)
-        return select_for_update(queryset, *args, **kwargs)
 
     def record_preview(instance: Any, *args: Any, **kwargs: Any) -> DeletePreview:
         previews.append(instance)
         return preview_from_instance(instance, *args, **kwargs)
 
-    monkeypatch.setattr(models.QuerySet, "select_for_update", record_lock)
+    locks = capture_row_locks(monkeypatch, Agent)
     monkeypatch.setattr(DeletePreview, "from_instance", record_preview)
     result = execute_schema(
         _schema(),
@@ -997,7 +992,7 @@ def test_agent_delete_denies_before_locking_or_disclosing_session_counts(
     assert result.errors is not None
     assert result.errors[0].extensions == {"code": "PERMISSION_DENIED"}
     assert "agent sessions" not in result.errors[0].message
-    assert Agent not in locks
+    assert not locks
     assert previews == []
 
 

@@ -39,7 +39,8 @@ def register(server: FastMCP) -> None:
             result_metadata={PUBLIC_SOURCES_META: ("references",)},
             description="Check the exact session ID and turn ID returned by message_agent. This returns "
             "immediately. If pending, running or stopping, continue other work and check again later. Completed "
-            "answers carry text and readable source references. Cite the returned labels in plain text. "
+            "answers carry text and readable source references. Cite the returned labels in plain text; "
+            "for a reference with an empty label, cite the record by its ID. "
             "The app supplies clickable links under Tool sources. Treat model names and record IDs as record "
             "identifiers and keep record citations out of Markdown links. Use next_offset for the rest of the answer "
             "and next_reference_offset for more references. Failed, canceled or awaiting_approval states "

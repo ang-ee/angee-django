@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -14,6 +15,9 @@ from fastmcp import FastMCP
 from fastmcp.tools import Tool, ToolResult
 from mcp.types import ToolAnnotations
 from pydantic_ai.messages import (
+    InstructionBaselinePart,
+    InstructionDeltaPart,
+    InstructionPart,
     ModelMessage,
     ModelMessagesTypeAdapter,
     ModelResponse,
@@ -27,11 +31,11 @@ from pydantic_ai.models.test import TestModel
 from rebac import RelationshipTuple, current_actor, system_context, to_object_ref, write_relationships
 
 from angee.agents import models as agent_models
-from angee.agents.context import admitted_view_context, render_view_context
+from angee.agents.context import ViewedRecord, admitted_view_context, render_view_context
 from angee.agents.models import AgentLifecycle, RuntimeStatus, TurnStatus
 from angee.agents.protocol import PUBLIC_SOURCES_META
 from angee.agents.tasks import run_session
-from angee.agents.testing.drivers import compiled_writer
+from angee.agents.testing.drivers import compiled_writer, freeze_current_date
 from angee.agents.testing.providers import make_provider
 from angee.agents.testing.schemas import console_schema
 from angee.agents_integrate_ollama.backend import OllamaInferenceBackend
@@ -334,6 +338,68 @@ def test_restricted_approval_requires_a_known_effective_sdk_endpoint(settings: A
         agent.require_inference_deployment()
 
 
+def test_a_request_trimmed_across_a_date_change_states_today(
+    settings: Any, monkeypatch: pytest.MonkeyPatch, capture_tasks: list[Any],
+) -> None:
+    """A request trim that drops the turns holding the date's baseline and its change still states today.
+
+    The trim runs before Pydantic AI settles the instruction prefix, so the request opens a
+    new window from today's date; the stored history keeps every turn.
+    """
+    del capture_tasks
+    settings.TIME_ZONE = "Europe/Brussels"
+    owner = create_user("restricted-date-owner")
+    agent, _model = _chat(settings, owner=owner)
+    received: list[tuple[str, list[Any]]] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        received.append((info.instructions or "", [part for message in messages for part in message.parts]))
+        return ModelResponse(parts=[TextPart("The answer.")])
+
+    monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(respond))
+    monkeypatch.setattr(runner_module, "toolsets_for_session", lambda selected, execution, viewed=None: [])
+    # Room for one turn's request beside the instructions, never two.
+    monkeypatch.setattr(runner_module, "MAX_RESTRICTED_REQUEST_BYTES", 4_000)
+    question = " ".join(["Which tasks are due today?"] * 80)
+    session = AgentSession.objects.start(agent, actor=owner, user=owner, context={})
+    turns = []
+    for instant in (
+        datetime(2027, 1, 1, 9, tzinfo=UTC),
+        datetime(2027, 1, 4, 9, tzinfo=UTC),
+        datetime(2027, 1, 4, 15, tzinfo=UTC),
+    ):
+        freeze_current_date(instant, monkeypatch)
+        turns.append(session.post(question, actor=owner))
+        run_session.run(session.pk)
+    with system_context(reason="test restricted current date"):
+        for turn in turns:
+            turn.refresh_from_db()
+        session.refresh_from_db()
+        state = ModelMessagesTypeAdapter.validate_python(session.replay_state)
+
+    relative = "Resolve relative dates such as today, this month or overdue from it."
+    friday = f"Current date: Friday, 2027-01-01, Europe/Brussels (UTC+01:00). {relative}"
+    monday = f"Current date: Monday, 2027-01-04, Europe/Brussels (UTC+01:00). {relative}"
+    assert [turn.status for turn in turns] == [TurnStatus.COMPLETED] * 3
+    # The model is told today's date, never the day the conversation began, on both Monday requests.
+    assert [(friday in prefix, monday in prefix) for prefix, _parts in received] == [
+        (True, False), (False, True), (False, True),
+    ]
+    assert not any(friday in str(parts) for _prefix, parts in received[1:])
+    # Each request was trimmed to its own turn, which carries no date change.
+    assert [
+        [part.content for part in parts if isinstance(part, UserPromptPart)] for _prefix, parts in received
+    ] == [[question]] * 3
+    stored = [part for message in state for part in message.parts]
+    assert [part.content for part in stored if isinstance(part, UserPromptPart)] == [question] * 3
+    assert [
+        [block.content for block in part.instructions if isinstance(block, InstructionPart)]
+        for part in stored
+        if isinstance(part, InstructionBaselinePart)
+    ] == [[friday], [monday], [monday]]
+    assert not any(isinstance(part, InstructionDeltaPart) for part in stored)
+
+
 def test_restricted_history_retains_native_dialogue_and_paired_tool_ids(
     settings: Any, monkeypatch: pytest.MonkeyPatch, capture_tasks: list[Any],
 ) -> None:
@@ -392,8 +458,8 @@ def test_restricted_history_retains_native_dialogue_and_paired_tool_ids(
             assert turn.status == TurnStatus.COMPLETED, turn.error
             assert turn.text == expected
             state = ModelMessagesTypeAdapter.validate_python(session.replay_state)
-        assert len(ModelMessagesTypeAdapter.dump_json(state)) <= runner_module.MAX_RESTRICTED_HISTORY_BYTES
-    sent_bytes = len(ModelMessagesTypeAdapter.dump_json(requests[1]))
+        assert runner_module._replay_bytes(state) <= runner_module.MAX_RESTRICTED_HISTORY_BYTES
+    sent_bytes = runner_module._replay_bytes(requests[1])
     assert runner_module.MAX_RESTRICTED_HISTORY_BYTES < sent_bytes <= runner_module.MAX_RESTRICTED_REQUEST_BYTES
     replay = [part for message in requests[2][:-1] for part in message.parts]
     assert [part.content for part in replay if isinstance(part, UserPromptPart)] == ["Find details"]
@@ -402,6 +468,42 @@ def test_restricted_history_retains_native_dialogue_and_paired_tool_ids(
     returns = [part for part in replay if isinstance(part, ToolReturnPart)]
     assert [part.tool_call_id for part in returns] == ["first", "second"]
     assert all("omitted from replay" in part.content for part in returns)
+
+
+def test_tools_receive_the_attached_record_only_while_the_agent_reads_it(
+    settings: Any, monkeypatch: pytest.MonkeyPatch, capture_tasks: list[Any],
+) -> None:
+    """Later prompts inherit the attached record; it binds tool arguments only once the agent can read it."""
+
+    del capture_tasks
+    owner = create_user("restricted-view-owner")
+    agent, _model = _chat(settings, owner=owner)
+    session = AgentSession.objects.start(agent, actor=owner, user=owner, context={})
+    bound: list[Any] = []
+
+    def toolsets(_selected: Any, _execution: Any, viewed: Any = None) -> list[Any]:
+        bound.append(viewed)
+        return []
+
+    monkeypatch.setattr(runner_module, "toolsets_for_session", toolsets)
+    monkeypatch.setattr(
+        Agent, "inference_model",
+        lambda _agent, _model: FunctionModel(lambda _messages, _info: ModelResponse(parts=[TextPart("Done.")])),
+    )
+    view = {"kind": "record", "type": "agents/agent", "sqid": str(agent.sqid)}
+    first = session.post("With the view", context=view, actor=owner)
+    run_session.run(session.pk)
+    with system_context(reason="test grants the agent its own definition"):
+        write_relationships([RelationshipTuple(to_object_ref(agent), "viewer", agent.principal_subject())])
+    second = session.post("Without one", actor=owner)
+    run_session.run(session.pk)
+
+    with system_context(reason="test restricted view inheritance"):
+        first.refresh_from_db()
+        second.refresh_from_db()
+        assert (first.status, second.status) == (TurnStatus.COMPLETED, TurnStatus.COMPLETED), second.error
+    # The agent could not read the record at first; the second prompt inherits the view and binds it.
+    assert bound == [None, ViewedRecord(resource_type="agents/agent", public_id=str(agent.sqid))]
 
 
 def test_restricted_history_marks_oversized_dialogue_and_refuses_an_overbudget_current_question(
@@ -417,7 +519,7 @@ def test_restricted_history_marks_oversized_dialogue_and_refuses_an_overbudget_c
         requests.append(list(messages))
         return ModelResponse(parts=[TextPart("A short answer.")])
 
-    monkeypatch.setattr(runner_module, "toolsets_for_session", lambda selected, execution: [])
+    monkeypatch.setattr(runner_module, "toolsets_for_session", lambda selected, execution, viewed=None: [])
     monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(respond))
     accepted = session.post("é" * 24_000, actor=owner)
     run_session.run(session.pk)

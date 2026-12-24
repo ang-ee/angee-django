@@ -16,23 +16,35 @@ from typing import Any
 import pytest
 from django.apps import apps
 from django.db import connection, transaction
-from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref
-from rebac.relationships import delete_relationship, delete_relationships
+from django.db.models import ExpressionWrapper, JSONField, Subquery
+from rebac import (
+    RelationshipTuple,
+    actor_context,
+    delete_relationship,
+    delete_relationships,
+    system_context,
+    to_object_ref,
+    to_subject_ref,
+)
 from rebac.types import RelationshipFilter
 
 from angee.base.models.locks import StaleRevisionError
+from angee.checklists.managers import SwitchedOffChecklistItem
 from angee.decisions.signals import decision_answered
 from angee.workflows.states import RunStatus
 from angee.workflows.testing.concurrency import in_connection
 from angee.workflows.testing.drivers import decide, run_until
 from angee.workflows_celery.testing import deliver_decision_wakes
-from angee.workflows_checklists.refresh import ChecklistRunBusy
+from angee.workflows_checklists.refresh import ChecklistRunBusy, records_to_refresh
 from angee.workflows_checklists.steps import RunChecklistItem
 from angee.workflows_checklists.tasks import refresh
 from angee.workflows_checklists.testing.models import Survey
 
+ChecklistResult = apps.get_model("checklists", "ChecklistResult")
+ChecklistState = apps.get_model("checklists", "ChecklistState")
 ChecklistSweep = apps.get_model("workflows_checklists", "ChecklistSweep")
 Decision = apps.get_model("decisions", "Decision")
+StepRun = apps.get_model("workflows", "StepRun")
 WorkflowRun = apps.get_model("workflows", "WorkflowRun")
 
 pytestmark = [
@@ -288,7 +300,7 @@ def test_no_edit_lands_between_testing_an_answer_and_applying_it(world: Any, mon
     assert (survey.owner_name, survey.title) == ("Harbour Board", "Edited meanwhile")
 
 
-def test_requests_made_at_once_mark_a_sweep_due_once(db: None) -> None:
+def test_requests_made_at_once_set_a_model_due_once(db: None) -> None:
     del db
 
     def at_once(count: int) -> list[bool]:
@@ -296,8 +308,188 @@ def test_requests_made_at_once_mark_a_sweep_due_once(db: None) -> None:
             asked = [pool.submit(in_connection, ChecklistSweep.objects.request, Survey) for _ in range(count)]
             return [request.result(timeout=30) for request in asked]
 
-    # The first burst races to create the model's row, the second to set its mark.
+    # The first burst races to create the model's row, the second to set it due.
     assert at_once(6).count(True) == 1
     assert ChecklistSweep.objects.take(Survey) and not ChecklistSweep.objects.take(Survey)
     assert at_once(6).count(True) == 1
     assert ChecklistSweep._base_manager.filter(model_label=Survey._meta.label, due=True).count() == 1
+
+
+def _settled_then_switched_off(world: Any) -> tuple[Any, str]:
+    """A survey whose two checks passed, then whose owner check is switched off: configuration, same token."""
+    survey = world.survey(owner_name="Harbour Board")
+    refresh(Survey._meta.label, survey.pk)
+    (run,) = _runs(survey)
+    run_until(run)
+    with system_context(reason="tests.workflows_checklists.selection"):
+        Survey.objects.filter(pk=survey.pk).update(skipped={"owner": []})
+    token = Survey._base_manager.filter(pk=survey.pk).annotate(
+        token=Survey.checklist_revision_expression(),
+    ).values_list("token", flat=True).get()
+    return survey, token
+
+
+def _latest(survey: Any, key: str) -> Any:
+    return ChecklistResult._base_manager.filter(parent_object_id=survey.pk, key=key).order_by("-created_at", "-id")[0]
+
+
+def test_a_finding_recorded_while_the_selection_marks_its_item_is_refused(world: Any) -> None:
+    survey, token = _settled_then_switched_off(world)
+    marking, release = Event(), Event()
+    results_table = f'"{ChecklistResult._meta.db_table}"'
+
+    def select() -> None:
+        def pause(execute: Any, sql: str, params: Any, many: bool, context: Any) -> Any:
+            # Hold the selection's transaction, and the record's lock, as it appends the mark.
+            if sql.lstrip().upper().startswith("INSERT") and results_table in sql:
+                marking.set()
+                assert release.wait(20)
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(pause):
+            ChecklistResult.objects.select(survey, revision=token)
+
+    def record() -> None:
+        assert marking.wait(15)
+        with actor_context(world.workflow.user):
+            survey.checklist_record("owner", "passed", "Owner on file.", revision=token)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        selecting = pool.submit(in_connection, select)
+        recording = pool.submit(in_connection, record)
+        try:
+            assert marking.wait(15)
+            # The finding waits for the record's lock, and reads the selection under it.
+            with pytest.raises(TimeoutError):
+                recording.result(timeout=1)
+        finally:
+            release.set()
+        selecting.result(timeout=30)
+        with pytest.raises(SwitchedOffChecklistItem):
+            recording.result(timeout=30)
+    assert _latest(survey, "owner").codes == ["switched_off"]
+
+
+def test_a_selection_change_whose_state_another_writer_holds_is_taken_and_applied(world: Any) -> None:
+    survey, _token = _settled_then_switched_off(world)
+    held, release = Event(), Event()
+
+    def hold() -> None:
+        # A recording keeping the state holds its row until it commits.
+        with transaction.atomic():
+            ChecklistState._base_manager.filter(parent_object_id=survey.pk).select_for_update().get()
+            held.set()
+            assert release.wait(20)
+
+    def take() -> Any:
+        assert held.wait(15)
+        return records_to_refresh(Survey._base_manager.filter(pk=survey.pk))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        holding = pool.submit(in_connection, hold)
+        try:
+            answers = pool.submit(in_connection, take).result(timeout=30)
+            assert not holding.done()
+        finally:
+            release.set()
+        holding.result(timeout=20)
+    # The state was left to its writer, so what the moved selection needs is not known yet; the record is taken.
+    assert answers[survey.pk].reselected and answers[survey.pk].unapplied == {}
+    refresh(Survey._meta.label, survey.pk)
+    assert _latest(survey, "owner").codes == ["switched_off"]
+    assert len(_runs(survey)) == 1
+
+
+def test_a_question_being_answered_when_its_item_is_switched_off_is_withdrawn_by_a_later_refresh(world: Any) -> None:
+    survey = world.survey()
+    run, decision = _waiting_on_its_question(survey)
+    with system_context(reason="tests.workflows_checklists.selection"):
+        Survey.objects.filter(pk=survey.pk).update(skipped={"owner": []})
+    held, release = Event(), Event()
+
+    def hold() -> None:
+        # What an answer being given looks like to anyone else: the question's row is locked.
+        with transaction.atomic(), system_context(reason="tests.workflows_checklists.answering"):
+            Decision.objects.filter(pk=decision.pk).lock_if_supported().get()
+            held.set()
+            assert release.wait(20)
+
+    def start() -> None:
+        assert held.wait(15)
+        refresh(Survey._meta.label, survey.pk)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        holding = pool.submit(in_connection, hold)
+        try:
+            starting = pool.submit(in_connection, start)
+            with pytest.raises(ChecklistRunBusy):
+                starting.result(timeout=30)
+            assert not holding.done()
+        finally:
+            release.set()
+        holding.result(timeout=20)
+    decision.refresh_from_db()
+    # The question is left to the answer being given, and nothing is marked while it stands: the stored state
+    # keeps the item unapplied, so the refresh tried again takes the record.
+    assert decision.is_open and not _latest(survey, "owner").is_mark
+    assert ChecklistState._base_manager.get(parent_object_id=survey.pk).unapplied == {"owner": "off"}
+
+    refresh(Survey._meta.label, survey.pk)
+    decision.refresh_from_db()
+    assert not decision.is_open and decision.verdict == []
+    assert _latest(survey, "owner").codes == ["switched_off"]
+    assert [(row.pk, row.status) for row in _runs(survey)] == [(run.pk, RunStatus.WAITING)]
+
+
+def test_a_question_asked_as_its_item_is_switched_off_elsewhere_is_withdrawn_once_the_item_is_marked(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The selection reads a row the record's lock does not hold, as a company's settings are.
+    policy = world.survey(title="Survey policy")
+    monkeypatch.setattr(Survey, "checklist_selection_expression", classmethod(lambda cls: ExpressionWrapper(
+        Subquery(Survey._base_manager.filter(pk=policy.pk).values("skipped")[:1]), output_field=JSONField(),
+    )))
+    survey = world.survey()
+    refresh(Survey._meta.label, survey.pk)
+    (run,) = _runs(survey)
+    asking, release = Event(), Event()
+    decisions_table = f'"{Decision._meta.db_table}"'
+
+    def ask() -> None:
+        def pause(execute: Any, sql: str, params: Any, many: bool, context: Any) -> Any:
+            # Hold the owner item's step as it asks, after it read its item on, with the record's lock its
+            # recording took.
+            if sql.lstrip().upper().startswith("INSERT") and decisions_table in sql and not asking.is_set():
+                asking.set()
+                assert release.wait(20)
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(pause):
+            run_until(run)
+
+    def switch_off() -> None:
+        assert asking.wait(15)
+        with system_context(reason="tests.workflows_checklists.selection"):
+            Survey.objects.filter(pk=policy.pk).update(skipped={"owner": []})
+        refresh(Survey._meta.label, survey.pk)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        asked = pool.submit(in_connection, ask)
+        switching = pool.submit(in_connection, switch_off)
+        try:
+            assert asking.wait(15)
+            # The refresh found no question to withdraw, and its marks wait for the record's lock.
+            with pytest.raises(TimeoutError):
+                switching.result(timeout=2)
+        finally:
+            release.set()
+        asked.result(timeout=30)
+        switching.result(timeout=30)
+    (decision_id,) = StepRun.system_queryset().filter(run=run, decision__isnull=False).values_list(
+        "decision_id", flat=True,
+    )
+    with system_context(reason="tests.workflows_checklists.question"):
+        decision = Decision.objects.get(pk=decision_id)
+    # The same refresh withdrew the question once the item was marked: nothing else would have.
+    assert not decision.is_open and decision.verdict == []
+    assert _latest(survey, "owner").codes == ["switched_off"]

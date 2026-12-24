@@ -56,7 +56,14 @@ from angee.base.models.refs import RecordRefMixin
 from angee.base.permissions import declared_rebac_definition
 from angee.base.prefetch import ReaderBatch, ReaderMemo
 from angee.base.refs import RecordRef, record_view_refs
-from angee.checklists.contracts import Checklist, ChecklistFinding, ChecklistStatus, ChecklistWait
+from angee.checklists.contracts import (
+    MARK_CODES,
+    SWITCHED_OFF,
+    Checklist,
+    ChecklistFinding,
+    ChecklistStatus,
+    ChecklistWait,
+)
 from angee.checklists.managers import (
     ChecklistAssessment,
     ChecklistEvidenceManager,
@@ -126,9 +133,14 @@ class ChecklistMixin(models.Model):
 
     @classmethod
     def checklist(cls) -> Checklist:
-        """Return this model's checklist; donors extend it through ``super()``."""
+        """Return this model's checklist; donors extend it through ``super()``.
 
-        return Checklist()
+        It declares the codes of the selection's marks for every item
+        (:data:`~angee.checklists.contracts.MARK_CODES`); no donor declares them
+        again.
+        """
+
+        return Checklist().extend(codes={None: MARK_CODES})
 
     @classmethod
     def checklist_revision_expression(cls) -> models.Expression | None:
@@ -142,6 +154,75 @@ class ChecklistMixin(models.Model):
         """
 
         return None
+
+    @classmethod
+    def checklist_selection_expression(cls) -> models.Expression | None:
+        """Return what decides which of the record's items run, as one SQL JSON value per record, or ``None``.
+
+        The selection's inputs, such as the checks a company switched off and a
+        supplier's own settings, read from wherever they are kept. They stay out
+        of the content token: :meth:`checklist_switched_off` turns them into the
+        items switched off, which are marked instead of checked, so switching an
+        item off or on reaches that item alone. Use a JSON column, or a
+        ``JSONObject`` of scalars: SQLite nests a JSON column inside
+        ``JSONObject`` as text. ``None``, the default, switches nothing off.
+        """
+
+        return None
+
+    @classmethod
+    def checklist_switched_off(cls, selection: Any) -> Mapping[str, Iterable[str]]:
+        """Return the items ``selection`` switches off, by key, each with the codes that say why.
+
+        The model's rule over the value :meth:`checklist_selection_expression`
+        read: it reads nothing else, so the records of a page or a sweep are
+        assessed from one statement. Each key is a declared item and each code
+        one the checklist declares for it. Nothing is switched off by default.
+        Callers read it through :meth:`checklist_marks`.
+        """
+
+        del selection
+        return {}
+
+    @classmethod
+    def checklist_marks(cls, selection: Any) -> dict[str, list[str]]:
+        """Return the marks ``selection`` calls for: each switched-off item's mark codes, in declared order.
+
+        A mark's codes are ``switched_off`` and then the rule's
+        (:meth:`checklist_switched_off`), each once and in the order the
+        checklist declares them for the item, so one selection always calls for
+        the same codes. The stored checklist state keeps this answer, and a
+        refresh compares it, so a change of the value or of the rule reaches the
+        records it concerns. Raises ``ValueError`` for an item or a code the
+        checklist does not declare.
+        """
+
+        checklist = cls.checklist()
+        switched_off = {key: set(codes) for key, codes in cls.checklist_switched_off(selection).items()}
+        if undeclared := sorted(set(switched_off) - set(checklist.keys)):
+            raise ValueError(f"{cls._meta.label}.checklist_switched_off() names undeclared items {undeclared!r}.")
+        marks: dict[str, list[str]] = {}
+        for key in checklist.keys:
+            if key not in switched_off:
+                continue
+            declared = checklist.item_codes(key)
+            if unknown := sorted(switched_off[key] - set(declared)):
+                raise ValueError(
+                    f"{cls._meta.label}.checklist_switched_off() gives item {key!r} undeclared codes {unknown!r}.",
+                )
+            reasons = switched_off[key] - set(MARK_CODES)
+            marks[key] = [SWITCHED_OFF, *(code for code in declared if code in reasons)]
+        return marks
+
+    def checklist_switched_off_items(self) -> dict[str, list[str]]:
+        """Read which of this record's items its selection switches off now, each with its mark's codes.
+
+        Read as configuration, under a named system context; empty for a model
+        that declares no selection. :meth:`ChecklistResultManager.select`
+        records the marks.
+        """
+
+        return _result_model().objects.switched_off_items(self)
 
     @classmethod
     def checklist_closed_expression(cls) -> models.Expression | None:
@@ -271,7 +352,10 @@ class ChecklistResult(ParentAccessMixin, AppendOnlyModel, AuditMixin, RecordRefM
     target type's addon declares the relation authorizing this parent
     (``permissions.zed``). ``revision`` is the parent's content token when the
     result was recorded. ``codes`` are the finding's codes, each declared for the
-    item when it was recorded; no status reads them. Rows are append-only: the
+    item when it was recorded; no status reads them. A result whose first code is
+    a mark's was recorded by the record's selection (:attr:`is_mark`), and one
+    restored when its item was switched on again names its original in
+    ``restored_from``. Rows are append-only: the
     latest row per item is its result. Merging the parent keeps the rows on the
     merged parent; deleting the parent, or any parent a result has as evidence,
     deletes the results through
@@ -284,6 +368,7 @@ class ChecklistResult(ParentAccessMixin, AppendOnlyModel, AuditMixin, RecordRefM
     parent_bounded_only = True
     system_write_reasons = (
         "checklists.record",
+        "checklists.select",
         "checklists.delete",
     )
     binding_fields = ("parent_content_type", "parent_object_id")
@@ -300,6 +385,15 @@ class ChecklistResult(ParentAccessMixin, AppendOnlyModel, AuditMixin, RecordRefM
     detail = models.TextField(blank=True, default="")
     revision = models.CharField(max_length=255, blank=True, default="")
     codes = models.JSONField(default=list, db_default=[], blank=True)
+    restored_from = models.ForeignKey(
+        "self", null=True, blank=True, default=None, on_delete=models.DO_NOTHING, related_name="+", editable=False,
+    )
+    """The earlier result this one restores at its token, when its item was switched on again.
+
+    A restored result has its original's record and a copy of each of its
+    evidence links, so whatever deletes the original deletes it in the same
+    pass; the deletion collector reads nothing more for it.
+    """
 
     objects = ChecklistResultManager()
 
@@ -315,6 +409,17 @@ class ChecklistResult(ParentAccessMixin, AppendOnlyModel, AuditMixin, RecordRefM
         """Return a readable label for Django displays."""
 
         return f"{self.key}: {self.status}"
+
+    @property
+    def is_mark(self) -> bool:
+        """Whether the selection recorded this result, not a check: its first code is a mark code.
+
+        Only :meth:`ChecklistResultManager.select` writes ``switched_off`` or
+        ``switched_on`` (:data:`~angee.checklists.contracts.MARK_CODES`); a
+        finding carrying either is refused.
+        """
+
+        return bool(self.codes) and self.codes[0] in MARK_CODES
 
     def require_parent(self) -> models.Model:
         """Both the result and its evidence need a live canonical target."""
@@ -436,6 +541,18 @@ def _checklist_errors(model: type[ChecklistMixin]) -> list[checks.CheckMessage]:
                 id="checklists.E005",
             )
         )
+    if model.checklist_selection_expression() is not None and checklist.items and not set(MARK_CODES) <= set(
+        checklist.codes.get(None, ()),
+    ):
+        errors.append(
+            checks.Error(
+                f"{model._meta.label} declares a selection, but its checklist() does not declare the marks' codes "
+                f"{sorted(MARK_CODES)!r}.",
+                hint="Extend the checklist ChecklistMixin.checklist() returns, through super().",
+                obj=model,
+                id="checklists.E006",
+            )
+        )
     return errors
 
 
@@ -457,6 +574,7 @@ class ChecklistEvidence(DerivedFrom, concrete=True):
     system_written = ('create', 'update', 'delete')
     system_write_reasons = (
         "checklists.record_evidence",
+        "checklists.select",
         "checklists.delete",
     )
     binding_fields = ("result", "content_type", "object_id", "parent_content_type", "parent_object_id")
@@ -547,10 +665,21 @@ class ChecklistState(AngeeModel, concrete=True):
     :attr:`~angee.checklists.contracts.Checklist.digest`, which carries the
     rule's version too.
 
+    ``marks`` are the marks the record's selection called for when it was
+    assessed (:meth:`ChecklistMixin.checklist_marks`), as ``revision`` is the
+    token, and ``unapplied`` names the items whose latest result does not
+    follow them yet: ``"off"`` for an item switched off that lacks its mark at
+    the token, ``"on"`` for an item switched on whose latest result is still its
+    ``switched_off`` mark, and ``"check"`` for one whose ``switched_on`` mark
+    stands until its check records. No status reads either; ``complete`` holds
+    only when nothing is unapplied, so the refresh owner takes the record: it
+    applies ``"off"`` and ``"on"`` whatever runs are open, and starts the check
+    of a ``"check"`` item once no run is open at the token.
+
     A record has a state exactly when it has results. The state is derived from
     results: kept by the result writers (recording and deleting results update
     it in their own transaction) and by the refresh, through which a change of
-    the token reaches it (:meth:`ChecklistStateManager.refresh`), and rebuilt
+    the token or the selection reaches it (:meth:`ChecklistStateManager.refresh`), and rebuilt
     from results by ``manage.py checklist_states``. Lists, filters, counts, the
     node projection and in-flight read it, so they lag a change of the token
     until the refresh; gates read the record's own assessment.
@@ -572,6 +701,8 @@ class ChecklistState(AngeeModel, concrete=True):
     categories = models.JSONField(default=dict)
     items = models.JSONField(default=dict)
     stale = models.JSONField(default=dict)
+    marks = models.JSONField(default=dict, db_default={})
+    unapplied = models.JSONField(default=dict, db_default={})
 
     objects = ChecklistStateManager()
 

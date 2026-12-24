@@ -16,8 +16,7 @@ from django.db import close_old_connections, connection, connections
 from django.db.models.functions import Now
 from django.utils import timezone
 from pydantic import ValidationError
-from rebac import system_context
-from rebac.actors import to_subject_ref
+from rebac import system_context, to_subject_ref
 
 from angee.integrate.errors import IntegrationFailure
 from angee.integrate.impl import BridgeImpl

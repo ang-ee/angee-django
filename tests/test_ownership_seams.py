@@ -10,8 +10,7 @@ from django.core.exceptions import ValidationError
 from django.db import DatabaseError, close_old_connections, connection, transaction
 from django.db.models.signals import post_save, pre_save
 from django.test.utils import CaptureQueriesContext
-from rebac import SubjectRef, actor_context, system_context
-from rebac.errors import PermissionDenied
+from rebac import PermissionDenied, SubjectRef, actor_context, system_context
 from rebac.models import PermissionAuditEvent
 
 from angee.base.testing.queries import statement_startswith

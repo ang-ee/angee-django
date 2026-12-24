@@ -330,6 +330,21 @@ test("registry widgets receive live sibling values in record forms", async () =>
   expect(screen.getByLabelText("Sibling title").textContent).toBe("Changed");
 });
 
+test("a widget whose control is a group is named by its field label", async () => {
+  // A composite field's own mechanism: the label's id, not a <label for> pointed at one control.
+  const edit: WidgetDefinition["read"] = ({ field }) => (
+    <div role="group" {...field?.controlProps}><input aria-label="One" /><input aria-label="Two" /></div>
+  );
+  const f = await fixture({ publicView: true, widgets: { pair: { read: edit, edit, controlLabelMode: "group" } } });
+  f.rerender({ viewFields: [{ name: "title", label: "Title" }, { name: "deadline", label: "Deadline", widget: "pair" }] });
+  const group = await screen.findByRole("group", { name: "Deadline" });
+  const label = document.getElementById(group.getAttribute("aria-labelledby") ?? "");
+  // The label names the group by its id; it points no `for` at one control.
+  expect(label?.textContent).toContain("Deadline");
+  expect(label?.hasAttribute("for")).toBe(false);
+  expect(screen.getByRole("textbox", { name: "Title" })).toBeTruthy();
+});
+
 test("a form names its draft to the surfaces inside it: a create form of its resource embedded in it is a draft of its own", async () => {
   // As a list of the form's own resource, embedded in it, names its inline create form's draft.
   function Embedded(): React.ReactElement {

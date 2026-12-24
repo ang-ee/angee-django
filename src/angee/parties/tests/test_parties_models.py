@@ -16,8 +16,7 @@ from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
-from rebac import PermissionDenied, actor_context, system_context
-from rebac.actors import to_subject_ref
+from rebac import PermissionDenied, actor_context, system_context, to_subject_ref
 
 from angee.iam.testing import create_platform_admin
 from angee.integrate.states import StreamKind

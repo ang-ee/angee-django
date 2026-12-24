@@ -18,6 +18,7 @@ from rebac import (
     PermissionDenied,
     SubjectRef,
     WildcardSubject,
+    backend,
     check_new,
     current_actor,
     current_evaluator,
@@ -26,7 +27,6 @@ from rebac import (
     to_subject_ref,
 )
 from rebac import user_subject_type as _user_subject_type
-from rebac.backends import backend
 from rebac.managers import RebacQuerySet
 from rebac.relation_loading import relation_actor
 from rebac.resources import model_resource_type
@@ -158,8 +158,12 @@ def relation_read_queryset[M: models.Model](
 
     This is the one rule for an actorless relation read. The reader is REBAC's
     ``relation_actor(source)``: the source's pinned actor, else the ambient one.
-    With neither, REBAC's ambient scope answers, as it does for ``source``
-    itself: system context reads unscoped and an actorless read fails closed.
+    With neither, REBAC's ambient scope answers: an enclosing ``system_context``
+    block reads unscoped and an actorless read fails closed. System code builds
+    this read inside a block: a system scope pinned on ``source`` itself never
+    carries to its relations. :func:`scoped_relation_read`'s eager scope keeps the
+    block's admission after the block ends.
+
     An emptied ``source`` reads nothing, as it does itself. A read that names no
     reader on purpose (``require_rebac_queryset(..., actor=None)``) is policy
     only where its owner's docstring says so, as message pointers and permission

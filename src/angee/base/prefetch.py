@@ -7,8 +7,7 @@ from typing import Any, ClassVar
 
 from django.db import models
 from django.db.models.query import EmptyQuerySet
-from rebac import to_subject_ref
-from rebac.actors import is_sudo
+from rebac import is_sudo, to_subject_ref
 from rebac.relation_loading import relation_actor
 
 

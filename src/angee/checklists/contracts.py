@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from enum import StrEnum
 from functools import cached_property
 from hashlib import sha256
 from json import dumps
@@ -33,12 +34,46 @@ ATTENTION_STATUSES: tuple[ChecklistStatus, ...] = (
 PASSING_STATUSES: tuple[ChecklistStatus, ...] = (ChecklistStatus.PASSED, ChecklistStatus.NOT_APPLICABLE)
 """The statuses a content change turns unresolved, and the ones a blocking item needs."""
 
-CHECKLIST_RULE_VERSION = 1
-"""The status rule's version (``angee.checklists.managers.ChecklistStatuses``), part of every :attr:`Checklist.digest`.
+CHECKLIST_RULE_VERSION = 2
+"""The version of the stored answer's rule, part of every :attr:`Checklist.digest`.
 
-Raise it with any change of what the rule answers for the same results, so
-every stored checklist state is assessed again under the new rule.
+The answer a stored checklist state keeps for a record's results
+(``angee.checklists.managers._state_fields``): the status rule's statuses
+(``angee.checklists.managers.ChecklistStatuses``), ``complete``, and what the
+selection leaves ``unapplied`` (:class:`Unapplied`). Raise it with any change of
+what that answer is for the same results, so every stored checklist state is
+assessed again, at the next provision (``manage.py checklist_states``).
 """
+
+SWITCHED_OFF = "switched_off"
+"""The first code of the mark of an item its record's selection switches off."""
+SWITCHED_ON = "switched_on"
+"""The first code of the mark of an item switched on again before its check could run at the token."""
+MARK_CODES: Mapping[str, str] = {
+    SWITCHED_OFF: "Switched off: the check did not run.",
+    SWITCHED_ON: "Switched on: checked once the current check run ends.",
+}
+"""The codes only a selection's marks carry, first, with what each means.
+
+``ChecklistMixin.checklist`` declares them for every item of every model; a
+donor that declares one again is a declaration problem (:meth:`Checklist.problems`),
+and a finding carrying one is refused.
+"""
+
+
+
+class Unapplied(StrEnum):
+    """What an item whose latest result does not follow its record's selection needs (``ChecklistState.unapplied``)."""
+
+    OFF = "off"
+    """Switched off, without its mark at the token: the selection marks it, whatever runs are open."""
+    ON = "on"
+    """Switched on, its latest result still its ``switched_off`` mark: the selection restores its result at the
+    token or marks it ``switched_on``, whatever runs are open."""
+    CHECK = "check"
+    """Switched on, its ``switched_on`` mark standing: only its check settles it, in the run started once none is
+    open at the token."""
+
 
 RESERVED_CATEGORY_KEYS = frozenset({"status", "next_blocking"})
 """Category keys the record's own ``checklist_status`` and ``checklist_next_blocking`` filters claim."""
@@ -92,12 +127,16 @@ class ChecklistItem:
 
     ``blocking`` marks the items a consumer's gate reads (a decision's
     ``validate_verdict``, a verb's blocker); the checklist itself never refuses.
+    ``description`` says what the item checks and how, in plain words for a
+    person deciding whether to run it; it names, like the label, and no status
+    depends on it.
     """
 
     key: str
     label: str
     category: str | None = None
     blocking: bool = False
+    description: str = ""
 
 
 @dataclass(frozen=True)
@@ -107,6 +146,8 @@ class Checklist:
     ``codes`` is the vocabulary of finding codes, by item key: the codes a
     finding for that item may carry. Under ``None`` are the codes a finding for
     any item may carry, for a rule that answers every item the same way.
+    ``code_meanings`` says what each code means to a person, under the same
+    keys, for the codes declared with one (:meth:`extend`).
     ``logic_versions`` is the version of each contributor's check logic, by the
     contributing addon's app label; the record's content token covers their
     :attr:`logic_digest`.
@@ -116,6 +157,7 @@ class Checklist:
     items: tuple[ChecklistItem, ...] = ()
     supersessions: Mapping[str, tuple[str, ...]] = field(default_factory=dict, hash=False)
     codes: Mapping[str | None, tuple[str, ...]] = field(default_factory=dict, hash=False)
+    code_meanings: Mapping[str | None, Mapping[str, str]] = field(default_factory=dict, hash=False)
     logic_versions: Mapping[str, int] = field(default_factory=dict, hash=False)
     _index: dict[str, ChecklistItem] = field(init=False, repr=False, compare=False, hash=False)
 
@@ -130,7 +172,7 @@ class Checklist:
         categories: Iterable[ChecklistCategory] = (),
         items: Iterable[ChecklistItem] = (),
         supersessions: Mapping[str, tuple[str, ...]] | None = None,
-        codes: Mapping[str | None, Iterable[str]] | None = None,
+        codes: Mapping[str | None, Iterable[str] | Mapping[str, str]] | None = None,
         logic_versions: Mapping[str, int] | None = None,
     ) -> Checklist:
         """Append declarations and name the findings that replace retired attention.
@@ -138,19 +180,24 @@ class Checklist:
         Superseded attention remains visible until every replacement has a
         readable result on the current revision. ``codes`` appends to each
         named item's codes, whichever donor declared the item, and ``None``
-        appends to the codes of every item. ``logic_versions`` declares the
-        version of the donor's own check logic under its app label, once.
+        appends to the codes of every item; a mapping declares its codes with
+        what each means (``{"over_limit": "Above the approval limit."}``).
+        ``logic_versions`` declares the version of the donor's own check logic
+        under its app label, once.
         """
         if supersessions is not None and self.supersessions.keys() & supersessions.keys():
             raise ValueError("A retired checklist key has more than one supersession declaration.")
         if logic_versions is not None and self.logic_versions.keys() & logic_versions.keys():
             raise ValueError("A checklist contributor declares its logic version more than once.")
         merged = dict(self.codes)
+        meanings = {key: dict(declared) for key, declared in self.code_meanings.items()}
         for key, added in (codes or {}).items():
             merged[key] = (*merged.get(key, ()), *added)
+            if isinstance(added, Mapping):
+                meanings[key] = {**meanings.get(key, {}), **added}
         return Checklist(
             categories=(*self.categories, *categories), items=(*self.items, *items),
-            supersessions={**self.supersessions, **(supersessions or {})}, codes=merged,
+            supersessions={**self.supersessions, **(supersessions or {})}, codes=merged, code_meanings=meanings,
             logic_versions={**self.logic_versions, **(logic_versions or {})},
         )
 
@@ -210,6 +257,14 @@ class Checklist:
 
         return (*self.codes.get(None, ()), *self.codes.get(key, ()))
 
+    def code_meaning(self, key: str, code: str) -> str:
+        """Return what ``code`` means on a finding for item ``key``: the item's own meaning, else every item's.
+
+        Empty for a code declared without one.
+        """
+
+        return self.code_meanings.get(key, {}).get(code) or self.code_meanings.get(None, {}).get(code, "")
+
     def problems(self) -> list[str]:
         """Describe duplicate keys, unknown or reserved categories and misdeclared codes, for the system check."""
 
@@ -241,8 +296,14 @@ class Checklist:
                 if not (isinstance(code, str) and _CODE_FORMAT.fullmatch(code)):
                     problems.append(f"code {code!r} of {owner} is not a lowercase identifier")
             declared = codes if coded is None else (*every_item, *codes)
-            for code in dict.fromkeys(code for code in codes if declared.count(code) > 1):
+            for code in dict.fromkeys(code for code in codes if declared.count(code) > 1 and code not in MARK_CODES):
                 problems.append(f"code {code!r} is declared more than once for {owner}")
+            for code, meaning in self.code_meanings.get(coded, {}).items():
+                if not (isinstance(meaning, str) and meaning.strip()):
+                    problems.append(f"code {code!r} of {owner} has an empty meaning")
+        for code in MARK_CODES:
+            if every_item.count(code) > 1 or any(code in codes for coded, codes in self.codes.items() if coded):
+                problems.append(f"code {code!r} is reserved for the selection's marks, which ChecklistMixin declares")
         for name, version in sorted(self.logic_versions.items(), key=lambda declared: str(declared[0])):
             if not (isinstance(name, str) and _CODE_FORMAT.fullmatch(name)):
                 problems.append(f"logic version name {name!r} is not an app label")

@@ -12,13 +12,13 @@ from rebac import (
     RelationshipTuple,
     actor_context,
     check_permission,
+    current_sudo_reason,
     delete_relationship,
     system_context,
     to_object_ref,
     to_subject_ref,
     write_relationships,
 )
-from rebac.actors import current_sudo_reason
 
 from angee.base.testing.signals import observe
 from angee.decisions import schema as decision_schema
