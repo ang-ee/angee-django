@@ -40,7 +40,7 @@ This skill authors tests; running them, their roots and CI coverage belong to `d
   their test app when the check needs a structural probe with no product record.
 - Workflow and decision states: `angee.workflows.testing.drivers` (`load_workflow`, `start_run`, `run_until`, `decide`), never fabricated step runs ([source-addon test models](../../../docs/checks.md#source-addon-test-models)).
 - PostgreSQL lock races: `submit` and `wait_for_lock` (`angee.base.testing.locks`), never a private polling loop.
-- Query budgets: Django `CaptureQueriesContext` at 1 and 25 rows; a document's statement ceiling through `measure_graphql_document`.
+- Query budgets: Django `CaptureQueriesContext` at 1 and 25 rows; a document's statement ceiling through `measure_graphql_document`; what PostgreSQL executed for a verb's read through `capture_executed_plans` and `plan_nodes` (`angee.base.testing.queries`), never a private EXPLAIN loop or plan walker.
 - Frontend: `@angee/app/testing`, `@angee/ui/testing`, `@angee/ui/testing/shell`, `@angee/refine/testing`, `@angee/refine/testing/wire`, `@angee/metadata/testing`, `@angee/storybook/testing`, Testing Library; a story imports only the entries free of a test runner (`@angee/app/testing`, `@angee/ui/testing/shell`, `@angee/refine/testing/wire`, `@angee/metadata/testing`, `@angee/storybook/testing`). Browser: `@angee/e2e` only, Page Objects under `pages/`.
 
 ## Steps

@@ -498,6 +498,16 @@ not peak resident memory; their total statement ceilings also count audit writes
 The examples profile runs the member planner gate on PostgreSQL and the console
 document statement budgets on SQLite.
 
+Executed-plan contracts on PostgreSQL use the same owner's
+`capture_executed_plans`, which runs each matched read a verb issued again under
+`EXPLAIN (ANALYZE, FORMAT JSON)` with its parameters, and `plan_nodes`, which
+walks a plan's nodes with their subplans and CTEs. A queryset in hand uses
+Django's `QuerySet.explain(analyze=True, format="json")`. Assert loops and rows
+the plan must stay within, such as a per-row subplan bounded by the page; the
+[inbox exclusion](../src/angee/messaging/tests/test_thread_inbox_queries.py) and
+[checklist page](../src/angee/checklists/tests/test_checklists.py) checks are
+the references.
+
 ### Owner Search
 
 Before adding a backend abstraction, search for the native owner first. Run the

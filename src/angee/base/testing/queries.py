@@ -1,4 +1,4 @@
-"""Classify native Django query captures by their outer statement.
+"""Classify native Django query captures by their outer statement, and explain them on PostgreSQL.
 
 CTE definitions are part of one statement, not extra application reads. Use the
 sqlparse lexer rather than grouping the full syntax tree: permission plans can
@@ -6,7 +6,7 @@ exceed the parser's grouping limits. This module imports before Django setup.
 """
 
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -142,19 +142,16 @@ def supports_planner_memory() -> bool:
 
 
 @contextmanager
-def capture_planner_memory(match: Callable[[str], bool]) -> Iterator[list[PlannerMemory]]:
-    """EXPLAIN matching read statements after the read; populate measurements on context exit.
+def _explained_on_exit(match: Callable[[str], bool], options: str) -> Iterator[list[Any]]:
+    """Capture matching statements with their parameters; EXPLAIN each with ``options`` on exit.
 
-    Capture SQL and parameters together through Django's execute wrapper. EXPLAIN
-    never executes the read again (no ANALYZE). A document may plan multiple
-    statements: summing their allocations measures total planning work, not peak
-    resident memory. Callers assert the expected statement count and returned rows.
+    Django's execute wrapper keeps SQL and parameters together, so each statement
+    is explained as it ran. The yielded list holds PostgreSQL's JSON documents,
+    in execution order, once the context exits.
     """
 
-    if not supports_planner_memory():
-        raise NotSupportedError("EXPLAIN MEMORY requires PostgreSQL 17 or later")
     statements = []
-    plans: list[PlannerMemory] = []
+    documents: list[Any] = []
 
     def capture(execute: Any, sql: str, params: Any, many: bool, context: Any) -> Any:
         if match(sql):
@@ -162,9 +159,65 @@ def capture_planner_memory(match: Callable[[str], bool]) -> Iterator[list[Planne
         return execute(sql, params, many, context)
 
     with connection.execute_wrapper(capture):
-        yield plans
+        yield documents
     with connection.cursor() as cursor:
         for sql, params in statements:
-            cursor.execute("EXPLAIN (MEMORY, SUMMARY, FORMAT JSON) " + sql, params)
-            planning = cursor.fetchone()[0][0]["Planning"]
-            plans.append(PlannerMemory(planning["Memory Used"], planning["Memory Allocated"]))
+            cursor.execute(f"EXPLAIN ({options}, FORMAT JSON) {sql}", params)
+            documents.append(cursor.fetchone()[0][0])
+
+
+@contextmanager
+def capture_planner_memory(match: Callable[[str], bool]) -> Iterator[list[PlannerMemory]]:
+    """EXPLAIN matching read statements after the read; populate measurements on context exit.
+
+    EXPLAIN never executes the read again (no ANALYZE). A document may plan multiple
+    statements: summing their allocations measures total planning work, not peak
+    resident memory. Callers assert the expected statement count and returned rows.
+    """
+
+    if not supports_planner_memory():
+        raise NotSupportedError("EXPLAIN MEMORY requires PostgreSQL 17 or later")
+    plans: list[PlannerMemory] = []
+    with _explained_on_exit(match, "MEMORY, SUMMARY") as documents:
+        yield plans
+    plans.extend(
+        PlannerMemory(document["Planning"]["Memory Used"], document["Planning"]["Memory Allocated"])
+        for document in documents
+    )
+
+
+@contextmanager
+def capture_executed_plans(match: Callable[[str], bool]) -> Iterator[list[dict[str, Any]]]:
+    """Run matching reads again under ``EXPLAIN (ANALYZE, FORMAT JSON)``; populate their root plans on exit.
+
+    Use it to assert what PostgreSQL executed for a statement that a verb issues,
+    such as the loops of a per-row subplan; a queryset in hand has Django's own
+    ``QuerySet.explain(analyze=True, format="json")``. Each plan is the document's
+    ``Plan`` node; walk it with :func:`plan_nodes`. Planner settings the caller
+    sets for its transaction apply to the explained run as well. ANALYZE executes
+    the statement, so a matched write raises before it runs. Callers assert the
+    expected statement count and returned rows.
+    """
+
+    if connection.vendor != "postgresql":
+        raise NotSupportedError("EXPLAIN (ANALYZE, FORMAT JSON) requires PostgreSQL")
+
+    def reads(sql: str) -> bool:
+        if not match(sql):
+            return False
+        if not statement_startswith(sql, "SELECT"):
+            raise ValueError(f"capture_executed_plans would run a matched write again: {sql[:200]}")
+        return True
+
+    plans: list[dict[str, Any]] = []
+    with _explained_on_exit(reads, "ANALYZE") as documents:
+        yield plans
+    plans.extend(document["Plan"] for document in documents)
+
+
+def plan_nodes(plan: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
+    """Every node of a PostgreSQL JSON plan, depth first: init plans, subplans and CTEs are its children."""
+
+    yield plan
+    for child in plan.get("Plans", ()):
+        yield from plan_nodes(child)

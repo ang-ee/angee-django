@@ -10,6 +10,14 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[Executed-plan assertions have one test owner](src/angee/base/testing/queries.py).**
+  `capture_executed_plans(match)` runs each matched read a verb issued again
+  under `EXPLAIN (ANALYZE, FORMAT JSON)`, with its parameters, and refuses a
+  matched write; `plan_nodes(plan)` walks a plan's nodes. The inbox exclusion
+  and checklist page checks use them in place of their private walkers.
+  `PartQuerySet.attached_files` states its bound: its skip reason runs per
+  candidate part, so an uncorrelated `__in` or `Exists` selection is bounded by
+  value on an indexed Part column or correlated with `OuterRef`.
 - **[Combined reads keep the parent reader and permission](src/angee/base/querysets.py).**
   A parent check admits only its own selection. Set operations scope each
   operand on its model, and Boolean combinations apply the reader's permission

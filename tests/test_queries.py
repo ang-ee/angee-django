@@ -3,14 +3,16 @@
 from types import SimpleNamespace
 
 import pytest
-from django.db import connection
+from django.db import NotSupportedError, connection
 from django.db.models import Exists
 from django.test.utils import CaptureQueriesContext
 from rebac.models.generation import SchemaGeneration
 
 from angee.base.testing.queries import (
     assert_flat_list_queries,
+    capture_executed_plans,
     is_rebac_revision_read,
+    plan_nodes,
     statement_body,
     statement_startswith,
 )
@@ -152,3 +154,41 @@ def test_revision_classifier_keeps_permission_probes_and_fenced_row_reads_in_the
 
     assert len(queries) == 3
     assert [is_rebac_revision_read(query["sql"]) for query in queries] == [True, False, False]
+
+
+def test_plan_nodes_walk_every_node_depth_first():
+    plan = {"Node Type": "Nested Loop", "Plans": [
+        {"Node Type": "Index Scan", "Plans": [{"Node Type": "Result", "Subplan Name": "SubPlan 1"}]},
+        {"Node Type": "CTE Scan"},
+    ]}
+    assert [node["Node Type"] for node in plan_nodes(plan)] == ["Nested Loop", "Index Scan", "Result", "CTE Scan"]
+
+
+@pytest.mark.django_db
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="PostgreSQL EXPLAIN ANALYZE")
+def test_executed_plans_run_each_matched_read_again_with_its_parameters():
+    """Only matched reads are explained, after the context, each with the values it ran with.
+
+    The session baseline publishes the one generation row, so its key finds a row and another key none.
+    """
+
+    generation = SchemaGeneration.objects.all()
+    with capture_executed_plans(lambda sql: '"rebac_schemageneration"' in sql and " WHERE " in sql) as plans:
+        found = [list(generation.filter(pk=pk).values_list("pk", flat=True)) for pk in (1, 2)]
+        list(generation.values_list("pk", flat=True))
+        assert plans == []
+    assert found == [[1], []]
+    assert [(plan["Actual Loops"], plan["Actual Rows"]) for plan in plans] == [(1, 1), (1, 0)]
+
+
+@pytest.mark.django_db
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="PostgreSQL EXPLAIN ANALYZE")
+def test_executed_plans_refuse_a_matched_write_before_it_runs():
+    with pytest.raises(ValueError, match="would run a matched write again"), capture_executed_plans(lambda sql: True):
+        SchemaGeneration.objects.filter(pk=2).update(revision="never")
+
+
+@pytest.mark.skipif(connection.vendor == "postgresql", reason="The refusal off PostgreSQL")
+def test_executed_plans_need_postgresql():
+    with pytest.raises(NotSupportedError), capture_executed_plans(lambda sql: True):
+        pass
