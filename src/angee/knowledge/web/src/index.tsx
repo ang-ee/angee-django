@@ -12,7 +12,10 @@ export { KnowledgePageView, type KnowledgePageViewProps, type KnowledgePageConte
 export { PageChildren } from "./views/PageChildren";
 export { pageCollectionVariables } from "./data/page-source";
 export { recordPagesGroup, recordPagesTarget, type RecordPagesGroupOptions, type RecordPagesTarget } from "./RecordPagesPane";
-export { RecordNotesStream, recordNotesTab, type RecordNotesStreamProps, type RecordNotesTabOptions } from "./RecordNotesStream";
+export {
+  KnowledgeCreateRecordNote, KnowledgeRecordNotes, KnowledgeVault, KnowledgeVaultForResource,
+  PAGE_MODEL, PAGE_READ_MODELS, RECORD_BINDING_MODEL,
+} from "./data/documents";
 
 const KNOWLEDGE_ID = "knowledge";
 

@@ -11,6 +11,7 @@ from rebac import PermissionDenied, actor_context, system_context
 
 from angee.base.testing.permissions import grant_test_relation as _grant
 from angee.iam.testing import create_platform_admin, create_user
+from angee.parties_knowledge.models import FOLDER_ROLE, PEOPLE_VAULT
 
 MarkdownPage = apps.get_model("knowledge", "MarkdownPage")
 Page = apps.get_model("knowledge", "Page")
@@ -22,11 +23,11 @@ Vault = apps.get_model("knowledge", "Vault")
 
 
 def _people_vault() -> Any:
-    """Load knowledge's install tier, as provisioning does, and resolve the people vault by its handle."""
+    """Load this addon's install tier, as provisioning does, and resolve the people vault by its handle."""
 
-    Resource.objects.load_addons((apps.get_app_config("knowledge"),), tiers=[Resource.Tier.INSTALL])
-    with system_context(reason="tests.knowledge.people_vault"):
-        return Vault.objects.for_resource(Vault.PEOPLE)
+    Resource.objects.load_addons((apps.get_app_config("parties_knowledge"),), tiers=[Resource.Tier.INSTALL])
+    with system_context(reason="tests.parties_knowledge.people_vault"):
+        return Vault.objects.for_resource(PEOPLE_VAULT)
 
 
 def _person(owner: Any, name: str = "Ada Example") -> Any:
@@ -35,8 +36,8 @@ def _person(owner: Any, name: str = "Ada Example") -> Any:
 
 
 def _folders(person: Any) -> list[Any]:
-    with system_context(reason="tests.knowledge.folders"):
-        bindings = RecordBinding.objects.for_record(person, role=RecordBinding.objects.FOLDER_ROLE).order_by("page_id")
+    with system_context(reason="tests.parties_knowledge.folders"):
+        bindings = RecordBinding.objects.for_record(person, role=FOLDER_ROLE).order_by("page_id")
         return [binding.page_id for binding in bindings]
 
 
@@ -45,7 +46,7 @@ def test_the_people_vault_is_provisioned_once_unowned_and_administered_by_platfo
 
     vault = _people_vault()
     assert (vault.name, vault.owner_id) == ("People", None)
-    replay = Resource.objects.load_addons((apps.get_app_config("knowledge"),), tiers=[Resource.Tier.INSTALL])
+    replay = Resource.objects.load_addons((apps.get_app_config("parties_knowledge"),), tiers=[Resource.Tier.INSTALL])
     assert (replay.created, replay.updated) == (0, 0)
 
     admin, outsider = create_platform_admin("people-vault-admin"), create_user("people-vault-outsider")
@@ -64,8 +65,8 @@ def test_a_vault_viewer_reads_a_persons_folder_and_note_and_a_reader_of_the_pers
         create_user(f"people-pages-{name}") for name in ("owner", "viewer", "editor", "person-reader")
     )
     person = _person(owner)
-    with system_context(reason="tests.knowledge.import"):
-        folder = RecordBinding.objects.party_folder(person, vault=vault, title="Ada Example (folder)")
+    with system_context(reason="tests.parties_knowledge.import"):
+        folder = person.folder_page(vault=vault, title="Ada Example (folder)")
         subpage = Page.objects.create_in(vault, parent=folder, title="Ada Example: notes")
         party = Party.objects.get(pk=person.pk)
     _grant(vault, "viewer", viewer)
@@ -81,7 +82,7 @@ def test_a_vault_viewer_reads_a_persons_folder_and_note_and_a_reader_of_the_pers
         MarkdownPage.objects.write_body(subpage, "Prefers tea.")
     with actor_context(viewer), pytest.raises(PermissionDenied):
         MarkdownPage.objects.write_body(subpage, "Prefers coffee.")
-    with system_context(reason="tests.knowledge.people_pages.readback"):
+    with system_context(reason="tests.parties_knowledge.people_pages.readback"):
         assert MarkdownPage.objects.get(pk=subpage.pk).body == "Prefers tea."
 
 
@@ -95,17 +96,17 @@ def test_a_persons_folder_is_made_once_and_found_after_by_a_person_or_an_import(
 
     # A binding follows its vault, and does not lend access to the person.
     with actor_context(editor):
-        folder = RecordBinding.objects.party_folder(person, vault=vault, title="Ada Example (folder)")
+        folder = person.folder_page(vault=vault, title="Ada Example (folder)")
         assert not Party.objects.filter(pk=person.pk).exists()
     assert _folders(person) == [folder.pk]
 
     _grant(vault, "editor", owner)
     with actor_context(owner):
-        folder = RecordBinding.objects.party_folder(person, vault=vault, title="Ada Example (folder)")
-        assert RecordBinding.objects.party_folder(person, vault=vault, title="Ada Example (folder)").pk == folder.pk
+        folder = person.folder_page(vault=vault, title="Ada Example (folder)")
+        assert person.folder_page(vault=vault, title="Ada Example (folder)").pk == folder.pk
         assert folder.kind == Page.PageKind.FOLDER
-    with system_context(reason="tests.knowledge.import"):
-        assert RecordBinding.objects.party_folder(person, vault=vault, title="Ada Example (folder)").pk == folder.pk
+    with system_context(reason="tests.parties_knowledge.import"):
+        assert person.folder_page(vault=vault, title="Ada Example (folder)").pk == folder.pk
     assert _folders(person) == [folder.pk]
 
 
@@ -115,16 +116,16 @@ def test_after_a_merge_the_survivor_keeps_both_folders_and_its_folder_is_the_old
     vault = _people_vault()
     owner = create_user("people-merge-owner")
     survivor, merged = _person(owner, "Ada Example"), _person(owner, "Ada E.")
-    with system_context(reason="tests.knowledge.import"):
-        older = RecordBinding.objects.party_folder(merged, vault=vault, title="Ada E. (folder)")
-        newer = RecordBinding.objects.party_folder(survivor, vault=vault, title="Ada Example (folder)")
+    with system_context(reason="tests.parties_knowledge.import"):
+        older = merged.folder_page(vault=vault, title="Ada E. (folder)")
+        newer = survivor.folder_page(vault=vault, title="Ada Example (folder)")
         kept = Page.objects.create_in(vault, parent=older, title="Ada E.: notes")
     with actor_context(owner):
         Party.objects.get(pk=survivor.pk).merge(records=[merged.public_id])
 
     assert _folders(survivor) == [older.pk, newer.pk]
-    with system_context(reason="tests.knowledge.import"):
-        assert RecordBinding.objects.party_folder(survivor, vault=vault, title="Another title").pk == older.pk
+    with system_context(reason="tests.parties_knowledge.import"):
+        assert survivor.folder_page(vault=vault, title="Another title").pk == older.pk
         assert Page.objects.get(pk=kept.pk).parent_id == older.pk
     assert _folders(survivor) == [older.pk, newer.pk]
 
@@ -132,9 +133,9 @@ def test_after_a_merge_the_survivor_keeps_both_folders_and_its_folder_is_the_old
 def _write(person: Any, vault: Any, body: str, written: str | None, *, title: str = "Ada Example: remember") -> str:
     """Write the ``remember`` text as an import does."""
 
-    with system_context(reason="tests.knowledge.import"):
-        return RecordBinding.objects.write_sourced_page(
-            person, vault=vault, role="remember", folder_title=f"{person.display_name} (folder)", title=title,
+    with system_context(reason="tests.parties_knowledge.import"):
+        return person.write_sourced_page(
+            vault=vault, role="remember", folder_title=f"{person.display_name} (folder)", title=title,
             body=body, written=written,
         )
 
@@ -142,7 +143,7 @@ def _write(person: Any, vault: Any, body: str, written: str | None, *, title: st
 def _notes(person: Any) -> list[Any]:
     """The person's live pages bound under ``remember``, oldest first."""
 
-    with system_context(reason="tests.knowledge.sourced.notes"):
+    with system_context(reason="tests.parties_knowledge.sourced.notes"):
         bindings = RecordBinding.objects.for_record(person, role="remember").filter(page__is_trashed=False)
         return list(MarkdownPage.objects.filter(pk__in=bindings.values("page_id")).order_by("pk"))
 
@@ -233,7 +234,7 @@ def test_after_a_merge_the_oldest_note_under_a_role_is_the_sources_and_none_is_m
     assert [row.pk for row in _notes(survivor)] == [older.pk, newer.pk]
     assert _write(survivor, vault, "Met at the door, twice.", "Met at the door.") == "written"
     assert [row.pk for row in _notes(survivor)] == [older.pk, newer.pk]
-    with system_context(reason="tests.knowledge.sourced.readback"):
+    with system_context(reason="tests.parties_knowledge.sourced.readback"):
         assert MarkdownPage.objects.get(pk=older.pk).body == "Met at the door, twice."
         assert MarkdownPage.objects.get(pk=newer.pk).body == "Prefers tea."
 
@@ -244,11 +245,11 @@ def test_a_sourced_notes_role_is_a_slug_of_its_own_and_its_new_title_must_be_fre
     vault = _people_vault()
     owner = create_user("people-roles-owner")
     person = _person(owner)
-    with system_context(reason="tests.knowledge.import"):
+    with system_context(reason="tests.parties_knowledge.import"):
         for role in ("folder", " related ", "two words"):
             with pytest.raises(ValidationError):
-                RecordBinding.objects.write_sourced_page(
-                    person, vault=vault, role=role, folder_title="Ada Example (folder)", title="Ada Example: x",
+                person.write_sourced_page(
+                    vault=vault, role=role, folder_title="Ada Example (folder)", title="Ada Example: x",
                     body="Text", written=None,
                 )
         Page.objects.create_in(vault, title="Ada Example: remember")
@@ -269,16 +270,16 @@ def test_a_note_made_from_a_sources_text_carries_the_sources_time_and_a_later_wr
     noted = datetime(2022, 9, 14, 18, 0, tzinfo=UTC)
     vault = _people_vault()
     person = _person(create_user("people-sourced-time"))
-    with system_context(reason="tests.knowledge.import"):
+    with system_context(reason="tests.parties_knowledge.import"):
         page = Page.objects.create_in(vault, title="Ada Example: met at the reading", created_at=noted)
         assert page.created_at == noted
-        assert RecordBinding.objects.write_sourced_page(
-            person, vault=vault, role="remember", folder_title="Ada Example (folder)",
+        assert person.write_sourced_page(
+            vault=vault, role="remember", folder_title="Ada Example (folder)",
             title="Ada Example: remember", body="Prefers tea.", written=None, created_at=noted,
         ) == "written"
     note = _note(person)
     assert note.created_at == noted
-    with system_context(reason="tests.knowledge.folder.readback"):
+    with system_context(reason="tests.parties_knowledge.folder.readback"):
         assert Page.objects.get(pk=_folders(person)[0]).created_at > noted
 
     assert _write(person, vault, "Prefers green tea.", "Prefers tea.") == "written"

@@ -1,15 +1,14 @@
+import {
+  KnowledgeCreateRecordNote, KnowledgeRecordNotes, KnowledgeVault, KnowledgeVaultForResource,
+  PAGE_MODEL, PAGE_READ_MODELS, RECORD_BINDING_MODEL, recordPagesTarget, type RecordPagesTarget,
+} from "@angee/knowledge";
 import { holdsPermission } from "@angee/metadata";
 import { RecordThreadStream, type StreamChildItem, type StreamCreateAction } from "@angee/messaging";
 import { failedWriteOutcome, useAuthoredQuery } from "@angee/refine";
 import { useAuthoredResourceMutation, useIdempotencyDraftOwner, useIdempotencyKeys, ErrorBanner, Skeleton, SkeletonStatus, SkeletonText, errorMessage, type ChatterTabContent, type ContainerChild } from "@angee/ui";
 import { useMemo, type ReactElement } from "react";
 
-import { recordPagesTarget, type RecordPagesTarget } from "./RecordPagesPane";
-import {
-  KnowledgeCreateRecordNote, KnowledgeRecordNotes, KnowledgeVault, KnowledgeVaultForResource,
-  PAGE_MODEL, PAGE_READ_MODELS, RECORD_BINDING_MODEL,
-} from "./data/documents";
-import { useKnowledgeT } from "./i18n";
+import { useKnowledgeMessagingT } from "./i18n";
 
 const BINDING_MODELS = [RECORD_BINDING_MODEL, ...PAGE_READ_MODELS] as const;
 
@@ -38,7 +37,7 @@ function noteBody(body: string | null | undefined): string | null {
 
 /** Role-scoped pages shown as dated notes with the shared stream composer. */
 export function RecordNotesStream({ target, role, vault, heading, composer }: RecordNotesStreamProps): ReactElement {
-  const t = useKnowledgeT();
+  const t = useKnowledgeMessagingT();
   const variables = useMemo(() => ({ modelLabel: target.modelLabel, recordId: target.recordId, role }),
     [target.modelLabel, target.recordId, role]);
   const bindings = useAuthoredQuery(KnowledgeRecordNotes, variables, {

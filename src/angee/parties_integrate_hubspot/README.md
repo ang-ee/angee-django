@@ -284,7 +284,7 @@ deals with `crm.objects.deals.read`.
 A page a mapping makes from a record carries the record's own time as its
 creation time: pass the parsed time as `created_at` to the page's creating verb,
 `Page.objects.create_in(vault, ..., created_at=at)` or
-`RecordBinding.objects.write_sourced_page(..., created_at=at)`, where `at` is the
+`party.write_sourced_page(..., created_at=at)` (`angee.parties_knowledge`), where `at` is the
 note's `hs_timestamp` (or HubSpot's `hs_createdate`, when the mapping asks for it).
 A later write of the page keeps it.
 

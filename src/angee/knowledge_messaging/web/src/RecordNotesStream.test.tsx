@@ -43,7 +43,7 @@ vi.mock("@angee/messaging", () => ({
 
 import { boundedGraphQLTransportError } from "@angee/refine";
 import { RecordNotesStream, recordNotesTab } from "./RecordNotesStream";
-import { KnowledgeRecordNotes, KnowledgeVault, KnowledgeVaultForResource, RECORD_BINDING_MODEL } from "./data/documents";
+import { KnowledgeRecordNotes, KnowledgeVault, KnowledgeVaultForResource, RECORD_BINDING_MODEL } from "@angee/knowledge";
 
 const target = { modelLabel: "example.Record", recordId: "rec_1" };
 const context: ChatterViewContext = {

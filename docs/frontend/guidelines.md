@@ -43,10 +43,11 @@ depend on addons or a composed project's generated schema.
 | [`@angee/app`](../../packages/app/README.md) | Compose addon declarations, routes, providers, registries and the application shell |
 | Addon / composed project | Domain pages and schema-dependent generated documents |
 
-Knowledge's role-scoped notes compose messaging's `RecordThreadStream` through
-its child item and inline composer contracts. Knowledge owns page creation, body
-writes, binding, and vault permission reads; record hosts declare the role and
-public vault id. See the [knowledge addon](../../src/angee/knowledge/README.md).
+The knowledge and messaging bridge's role-scoped notes compose messaging's
+`RecordThreadStream` through its child item and inline composer contracts.
+Knowledge owns page creation, body writes, binding, and vault permission reads;
+record hosts declare the role and public vault id. See the
+[knowledge and messaging bridge](../../src/angee/knowledge_messaging/README.md#notes-on-a-record).
 
 ### Ownership boundaries
 

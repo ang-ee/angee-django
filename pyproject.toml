@@ -47,6 +47,7 @@ dependencies = [
     "angee-knowledge==3.0.0",
     "angee-knowledge-graph-pgvector==3.0.0",
     "angee-knowledge-integrate-notion==3.0.0",
+    "angee-knowledge-messaging==3.0.0",
     "angee-mcp==3.0.0",
     "angee-mcp-integrate-tavily==3.0.0",
     "angee-messaging==3.0.0",
@@ -59,6 +60,7 @@ dependencies = [
     "angee-parties==3.0.0",
     "angee-parties-integrate-carddav==3.0.0",
     "angee-parties-integrate-hubspot==3.0.0",
+    "angee-parties-knowledge==3.0.0",
     "angee-platform==3.0.0",
     "angee-platform-integrate-operator==3.0.0",
     "angee-platform-integrate-vcs==3.0.0",
@@ -193,6 +195,7 @@ angee-jobs = {workspace = true}
 angee-knowledge = {workspace = true}
 angee-knowledge-graph-pgvector = {workspace = true}
 angee-knowledge-integrate-notion = {workspace = true}
+angee-knowledge-messaging = {workspace = true}
 angee-mcp = {workspace = true}
 angee-mcp-integrate-tavily = {workspace = true}
 angee-messaging = {workspace = true}
@@ -205,6 +208,7 @@ angee-operator-jobs = {workspace = true}
 angee-parties = {workspace = true}
 angee-parties-integrate-carddav = {workspace = true}
 angee-parties-integrate-hubspot = {workspace = true}
+angee-parties-knowledge = {workspace = true}
 angee-platform = {workspace = true}
 angee-platform-integrate-operator = {workspace = true}
 angee-platform-integrate-vcs = {workspace = true}
@@ -405,6 +409,20 @@ name = "Web forms do not import messaging, intake or the bridge"
 type = "forbidden"
 source_modules = ["angee.webforms"]
 forbidden_modules = ["angee.messaging", "angee.intake", "angee.webforms_messaging"]
+
+[[tool.importlinter.contracts]]
+name = "Knowledge does not import messaging, parties or their bridges"
+type = "forbidden"
+source_modules = ["angee.knowledge"]
+forbidden_modules = ["angee.messaging", "angee.parties", "angee.knowledge_messaging", "angee.parties_knowledge"]
+
+[[tool.importlinter.contracts]]
+name = "Messaging and parties do not import knowledge or its bridges"
+type = "forbidden"
+source_modules = ["angee.messaging", "angee.parties"]
+forbidden_modules = ["angee.knowledge", "angee.knowledge_messaging", "angee.parties_knowledge"]
+# Messaging's tests use pages and vaults as ordinary records; no production module does.
+ignore_imports = ["angee.messaging.tests.** -> angee.knowledge.testing"]
 
 [[tool.importlinter.contracts]]
 name = "OAuth and its vendor presets do not import the login addon"

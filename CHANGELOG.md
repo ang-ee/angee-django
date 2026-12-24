@@ -10,6 +10,44 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[Knowledge depends on neither messaging nor parties](src/angee/knowledge/README.md).**
+  Knowledge now requires base, iam, storage, tags, provenance, resources and web
+  only; storage was reached through messaging before and gives pages their Files
+  group. What tied it to the other two moves to two bridges, which an import
+  contract keeps apart ("Knowledge does not import messaging, parties or their
+  bridges"):
+  - **[`angee.knowledge_messaging`](src/angee/knowledge_messaging/README.md)** gives
+    `knowledge.Page` messaging's `ThreadedModelMixin` as an `extends` donor, with
+    the comment grants knowledge's `permissions.extends.zed` held before, and ships
+    `RecordNotesStream` and `recordNotesTab` as `@angee/knowledge-messaging`.
+    `@angee/knowledge` no longer depends on `@angee/messaging`; it exports the
+    notes queries and model names the stream reads.
+  - **[`angee.parties_knowledge`](src/angee/parties_knowledge/README.md)** provisions
+    the people vault and owns a person's folder page and sourced notes, as
+    methods of `parties.Party`.
+  **Breaking:** a host with knowledge and messaging enables
+  `angee.knowledge_messaging`; no data moves. Without it pages lose their comments
+  pane, readers lose the path to existing page comments, creators stay followers
+  of threads nobody can read, and deleting a page no longer collects its source
+  links or tears its thread down. A host that keeps the people vault enables
+  `angee.parties_knowledge`. The project template's `full`
+  profile enables both. `RecordBinding.objects.party_folder(party, vault=, title=)`
+  is `party.folder_page(vault=, title=)`;
+  `RecordBinding.objects.write_sourced_page(party, …)` is
+  `party.write_sourced_page(…)`; `Vault.PEOPLE`, `SourcedWrite`,
+  `SOURCED_TEXT_MARKER` and the `folder` role constant are
+  `PEOPLE_VAULT`, `SourcedWrite`, `SOURCED_TEXT_MARKER` and `FOLDER_ROLE` in
+  `angee.parties_knowledge.models`, and the vault's handle is
+  `parties_knowledge.vault_people`. `RecordNotesStream` and `recordNotesTab` are
+  imported from `@angee/knowledge-messaging`, and their `notes.*` strings moved from
+  the `knowledge` i18n namespace to `knowledge_messaging`: a host that translates
+  them moves its overrides.
+- **Upgrade.** An existing deployment with the people vault copies
+  `parties_knowledge/compose_migrations/resources/rehome_people_vault.py` into
+  `runtime/resources/migrations/`, pins its placeholder dependency and migrates
+  before the next resources load: the vault's ledger row moves to
+  `parties_knowledge`, so no second people vault is made. Until it has, every
+  resource load refuses, naming the template.
 - **Prefork children get 30 s to start.** The jobs addon sets
   `CELERY_WORKER_PROC_ALIVE_TIMEOUT = 30` (Celery's default is 4 s). Since billiard
   4.3, macOS spawns prefork children, and each one sets up Django and every addon

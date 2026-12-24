@@ -48,6 +48,7 @@ members = [
     "angee-knowledge",
     "angee-knowledge-graph-pgvector",
     "angee-knowledge-integrate-notion",
+    "angee-knowledge-messaging",
     "angee-mcp",
     "angee-mcp-integrate-tavily",
     "angee-messaging",
@@ -60,6 +61,7 @@ members = [
     "angee-parties",
     "angee-parties-integrate-carddav",
     "angee-parties-integrate-hubspot",
+    "angee-parties-knowledge",
     "angee-platform",
     "angee-platform-integrate-operator",
     "angee-platform-integrate-vcs",
@@ -192,6 +194,7 @@ dependencies = [
     { name = "angee-knowledge" },
     { name = "angee-knowledge-graph-pgvector" },
     { name = "angee-knowledge-integrate-notion" },
+    { name = "angee-knowledge-messaging" },
     { name = "angee-mcp" },
     { name = "angee-mcp-integrate-tavily" },
     { name = "angee-messaging" },
@@ -204,6 +207,7 @@ dependencies = [
     { name = "angee-parties" },
     { name = "angee-parties-integrate-carddav" },
     { name = "angee-parties-integrate-hubspot" },
+    { name = "angee-parties-knowledge" },
     { name = "angee-platform" },
     { name = "angee-platform-integrate-operator" },
     { name = "angee-platform-integrate-vcs" },
@@ -338,6 +342,7 @@ requires-dist = [
     { name = "angee-knowledge", editable = "src/angee/knowledge" },
     { name = "angee-knowledge-graph-pgvector", editable = "src/angee/knowledge_graph_pgvector" },
     { name = "angee-knowledge-integrate-notion", editable = "src/angee/knowledge_integrate_notion" },
+    { name = "angee-knowledge-messaging", editable = "src/angee/knowledge_messaging" },
     { name = "angee-mcp", editable = "src/angee/mcp" },
     { name = "angee-mcp-integrate-tavily", editable = "src/angee/mcp_integrate_tavily" },
     { name = "angee-messaging", editable = "src/angee/messaging" },
@@ -350,6 +355,7 @@ requires-dist = [
     { name = "angee-parties", editable = "src/angee/parties" },
     { name = "angee-parties-integrate-carddav", editable = "src/angee/parties_integrate_carddav" },
     { name = "angee-parties-integrate-hubspot", editable = "src/angee/parties_integrate_hubspot" },
+    { name = "angee-parties-knowledge", editable = "src/angee/parties_knowledge" },
     { name = "angee-platform", editable = "src/angee/platform" },
     { name = "angee-platform-integrate-operator", editable = "src/angee/platform_integrate_operator" },
     { name = "angee-platform-integrate-vcs", editable = "src/angee/platform_integrate_vcs" },
@@ -1281,10 +1287,9 @@ source = { editable = "src/angee/knowledge" }
 dependencies = [
     { name = "angee-base" },
     { name = "angee-iam" },
-    { name = "angee-messaging" },
-    { name = "angee-parties" },
     { name = "angee-provenance" },
     { name = "angee-resources" },
+    { name = "angee-storage" },
     { name = "angee-tags" },
     { name = "angee-web" },
     { name = "django-compose" },
@@ -1295,10 +1300,9 @@ dependencies = [
 requires-dist = [
     { name = "angee-base", editable = "src/angee/base" },
     { name = "angee-iam", editable = "src/angee/iam" },
-    { name = "angee-messaging", editable = "src/angee/messaging" },
-    { name = "angee-parties", editable = "src/angee/parties" },
     { name = "angee-provenance", editable = "src/angee/provenance" },
     { name = "angee-resources", editable = "src/angee/resources" },
+    { name = "angee-storage", editable = "src/angee/storage" },
     { name = "angee-tags", editable = "src/angee/tags" },
     { name = "angee-web", editable = "src/angee/web" },
     { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
@@ -1315,6 +1319,8 @@ dependencies = [
     { name = "angee-jobs" },
     { name = "angee-knowledge" },
     { name = "angee-mcp" },
+    { name = "angee-messaging" },
+    { name = "angee-parties" },
     { name = "pgvector" },
     { name = "pyyaml" },
     { name = "semantic-text-splitter" },
@@ -1327,6 +1333,8 @@ requires-dist = [
     { name = "angee-jobs", editable = "src/angee/jobs" },
     { name = "angee-knowledge", editable = "src/angee/knowledge" },
     { name = "angee-mcp", editable = "src/angee/mcp" },
+    { name = "angee-messaging", editable = "src/angee/messaging" },
+    { name = "angee-parties", editable = "src/angee/parties" },
     { name = "pgvector", specifier = ">=0.5.1,<0.6" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "semantic-text-splitter", specifier = ">=0.33,<0.34" },
@@ -1351,6 +1359,27 @@ requires-dist = [
     { name = "angee-knowledge", editable = "src/angee/knowledge" },
     { name = "angee-web", editable = "src/angee/web" },
     { name = "markdown-it-py", specifier = ">=4.2" },
+]
+
+[[package]]
+name = "angee-knowledge-messaging"
+version = "3.0.0"
+source = { editable = "src/angee/knowledge_messaging" }
+dependencies = [
+    { name = "angee-base" },
+    { name = "angee-knowledge" },
+    { name = "angee-messaging" },
+    { name = "angee-web" },
+    { name = "django-compose" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-base", editable = "src/angee/base" },
+    { name = "angee-knowledge", editable = "src/angee/knowledge" },
+    { name = "angee-messaging", editable = "src/angee/messaging" },
+    { name = "angee-web", editable = "src/angee/web" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
 ]
 
 [[package]]
@@ -1671,6 +1700,27 @@ requires-dist = [
     { name = "angee-integrate", editable = "src/angee/integrate" },
     { name = "angee-parties", editable = "src/angee/parties" },
     { name = "angee-web", editable = "src/angee/web" },
+]
+
+[[package]]
+name = "angee-parties-knowledge"
+version = "3.0.0"
+source = { editable = "src/angee/parties_knowledge" }
+dependencies = [
+    { name = "angee-base" },
+    { name = "angee-knowledge" },
+    { name = "angee-parties" },
+    { name = "angee-resources" },
+    { name = "django-compose" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-base", editable = "src/angee/base" },
+    { name = "angee-knowledge", editable = "src/angee/knowledge" },
+    { name = "angee-parties", editable = "src/angee/parties" },
+    { name = "angee-resources", editable = "src/angee/resources" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-"""A party is a knowledge binding target: knowledge declares it, since parties cannot depend on knowledge."""
+"""A party is a knowledge binding target: its bindings follow the knowledge end and a merge, and show on its record."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def test_a_persons_page_bindings_follow_the_knowledge_end(db: None) -> None:
         person = Person.objects.create(display_name="Ada Example")
         page = Page.objects.create_in(vault, title="Ada Example")
         binding = RecordBinding.objects.upsert(page=page, target=person, role="related")
-    with system_context(reason="tests.knowledge.party_bindings.party"):
+    with system_context(reason="tests.parties_knowledge.bindings.party"):
         party = Party.objects.get(pk=person.pk)
     assert RecordBinding.declares_target(Person) and RecordBinding.declares_target(Party)
     assert binding.record_model_label == "parties.Party"
