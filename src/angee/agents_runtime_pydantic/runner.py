@@ -40,7 +40,7 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 from rebac import system_context
 
 from angee.agents.backends import InferenceBackend
-from angee.agents.context import render_view_context
+from angee.agents.context import readable_viewed_record, render_view_context
 from angee.agents.models import InferenceModel, normalize_inference_usage
 from angee.agents.runners import SessionRunner, SessionUpdateSink, TurnOutcome
 from angee.agents_runtime_pydantic.acp import (
@@ -132,7 +132,10 @@ class PydanticAISessionRunner(SessionRunner):
             if deferred_results and not history:
                 return TurnOutcome(kind="failed", error=_DEFERRED_REPLAY_ERROR)
         emit.require_live()
-        toolsets = toolsets_for_session(session, emit)
+        # Tools default view-bound arguments to the record this conversation last attached,
+        # when the person asking and the agent can both read it now.
+        viewed = readable_viewed_record(session, turn.view_in_effect(), viewer=turn.created_by)
+        toolsets = toolsets_for_session(session, emit, viewed=viewed)
         emit.require_live()
         with credential_liveness.set(emit.require_live):
             inference_model = agent.inference_model(model)
