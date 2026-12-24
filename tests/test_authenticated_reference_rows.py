@@ -3,8 +3,7 @@
 import pytest
 from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
-from rebac import SubjectRef, actor_context, system_context
-from rebac.evaluator import evaluator_scope
+from rebac import SubjectRef, actor_context, evaluator_scope, system_context
 from rebac.models import active_relationship_model
 from rebac.resources import model_resource_type
 

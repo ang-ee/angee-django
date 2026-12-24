@@ -4,8 +4,7 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.test import TransactionTestCase
-from rebac import actor_context, system_context
-from rebac.errors import PermissionDenied
+from rebac import PermissionDenied, actor_context, system_context
 from rebac.models import active_relationship_model
 
 

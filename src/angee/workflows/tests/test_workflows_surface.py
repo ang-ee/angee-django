@@ -40,8 +40,8 @@ EXPECTED_VERBS = {
     ),
     "StepWatch.manager": "record_changes register wait_kind",
     "Trigger.manager": (
-        "admit disable drain enable enable_preview lock_grants lock_stored reconcile_grants record_occurrences "
-        "revoke_grant"
+        "admit disable disable_unpublished drain enable enable_preview lock_grants lock_stored reconcile_grants "
+        "record_occurrences revoke_grant"
     ),
     "Trigger.queryset": "bulk_create update",
     "TriggerEvent.manager": (
@@ -50,7 +50,7 @@ EXPECTED_VERBS = {
     "TriggerEvent.queryset": "pending",
     "Workflow.manager": (
         "acquire_publication_hold authoring_outcomes install_definition publish published_step_config "
-        "release_publication_hold save_draft save_identity verify_publication_hold"
+        "release_publication_hold save_draft save_identity unpublish verify_publication_hold"
     ),
     "Workflow.queryset": "bulk_create update",
     "WorkflowRun.manager": "cancel cancel_abandoned discard_exact prune reprocess start",

@@ -50,12 +50,12 @@ from rebac import (
     SubjectRef,
     actor_context,
     current_actor,
+    current_sudo_reason,
     generic_target,
     system_context,
     to_object_ref,
     to_subject_ref,
 )
-from rebac.actors import current_sudo_reason
 from rebac.audit import audit_denials, naming_denial
 from rebac.managers import RebacManager
 

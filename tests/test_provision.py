@@ -183,7 +183,7 @@ def test_native_composed_test_runner_does_not_require_provenance(tmp_path: Path,
 def test_rebac_sync_invalidates_the_native_backend_cache() -> None:
     """The native sync command discards the process-cached REBAC backend."""
 
-    from rebac.backends import backend
+    from rebac import backend
 
     before = backend()
     call_command("rebac", "sync", "--yes", verbosity=0)

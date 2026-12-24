@@ -32,10 +32,10 @@ from rebac import (
     SubjectRef,
     actor_context,
     current_actor,
+    is_sudo,
     system_context,
     to_subject_ref,
 )
-from rebac.actors import is_sudo
 from rebac.resources import model_for_subject_type, model_resource_type
 from simple_history.manager import HistoryDescriptor
 from simple_history.models import HistoricalRecords

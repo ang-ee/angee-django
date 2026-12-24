@@ -26,12 +26,12 @@ from rebac import (
     actor_context,
     current_actor,
     current_evaluator,
+    delete_relationships,
     system_context,
     to_object_ref,
     to_subject_ref,
     write_relationships,
 )
-from rebac.relationships import delete_relationships
 from rebac.types import RelationshipFilter
 
 from angee.base.locks import LockKey, record_lock_key, task_lock

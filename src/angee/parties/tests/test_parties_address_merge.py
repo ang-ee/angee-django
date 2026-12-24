@@ -14,8 +14,7 @@ from typing import Any
 
 import pytest
 from django.apps import apps
-from rebac import actor_context, system_context
-from rebac.actors import to_subject_ref
+from rebac import actor_context, system_context, to_subject_ref
 
 from angee.iam.testing import create_platform_admin
 from angee.integrate.states import StreamKind

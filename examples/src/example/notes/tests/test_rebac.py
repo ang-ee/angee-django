@@ -11,8 +11,7 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.test import TransactionTestCase, override_settings
-from rebac import ObjectRef, system_context, to_object_ref, to_subject_ref
-from rebac.backends import backend
+from rebac import ObjectRef, backend, system_context, to_object_ref, to_subject_ref
 from rebac.models import active_relationship_model
 from rebac.resources import model_resource_type
 from rebac.schema.ast import ConstBinding

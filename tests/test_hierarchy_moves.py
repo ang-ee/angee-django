@@ -1,5 +1,6 @@
-"""Statement-atomic moves on the composed, lineage-backed hierarchy owners."""
+"""Atomic moves on the composed, lineage-backed hierarchy owners."""
 
+from collections import Counter
 from contextlib import nullcontext
 from io import StringIO
 from types import SimpleNamespace
@@ -8,11 +9,12 @@ import pytest
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
-from django.db import connection
+from django.db import connection, connections
 from django.db.models.signals import post_save, pre_save
 from django.test.utils import CaptureQueriesContext
 from rebac import PermissionDenied, actor_context, system_context
 
+from angee.base.querysets import query_batch_size
 from angee.base.testing.permissions import grant_test_relation
 from angee.base.testing.queries import statement_body
 from angee.iam.testing import create_user
@@ -84,6 +86,60 @@ def hierarchy_updates(queries, model):
     return updates
 
 
+def test_key_batches_use_the_querysets_database(monkeypatch):
+    alias = "limited"
+    connections[alias] = connection.copy(alias=alias)
+    try:
+        monkeypatch.setattr(
+            type(connection.features), "max_query_params",
+            property(lambda features: 13 if features.connection.alias == alias else 100),
+        )
+        rows = apps.get_model("storage", "Folder")._base_manager.using(alias).filter(pk=1)
+        assert query_batch_size(rows, width=3) == 4
+    finally:
+        connections[alias].close()
+        del connections[alias]
+
+
+def test_create_forest_rejects_excess_depth_before_any_path_update(tree):
+    label = "name" if tree.model._meta.model_name == "folder" else "title"
+    scope = tree.model.hierarchy_scope_fields[0]
+    limit = tree.model._meta.get_field("path").max_length
+    rows = []
+    parent = None
+    for index in range(limit // (tree.model.path_segment_width + 1) + 1):
+        parent = tree.model(**{label: f"Level {index}", scope: tree.scope}, parent=parent)
+        rows.append(parent)
+    with (
+        actor_context(tree.owner),
+        system_context(reason="fixtures.load"),
+        CaptureQueriesContext(connection) as queries,
+        pytest.raises(ValidationError, match="Hierarchy depth"),
+    ):
+        tree.model.objects.create_forest(rows)
+    assert not hierarchy_updates(queries, tree.model)
+
+
+def test_create_forest_update_count_is_independent_of_depth(tree):
+    label = "name" if tree.model._meta.model_name == "folder" else "title"
+    scope = tree.model.hierarchy_scope_fields[0]
+    counts = []
+    for depth in (2, 19):
+        rows = []
+        for index in range(30):
+            parent = rows[-1 if index < depth else 0] if rows else None
+            rows.append(tree.model(**{label: f"Tree {depth} row {index}", scope: tree.scope}, parent=parent))
+        with (
+            actor_context(tree.owner),
+            system_context(reason="fixtures.load"),
+            CaptureQueriesContext(connection) as queries,
+        ):
+            tree.model.objects.create_forest(rows)
+        counts.append(len(hierarchy_updates(queries, tree.model)))
+    assert counts == [1, 1]
+    assert_tree(tree.model)
+
+
 def test_create_forest_preserves_lineage_after_each_update(tree, monkeypatch):
     """Children supplied before parents remain valid across initialization batches."""
 
@@ -95,7 +151,7 @@ def test_create_forest_preserves_lineage_after_each_update(tree, monkeypatch):
             parent = tree.model(**{label: f"Created {len(rows)}", scope: tree.scope}, parent=parent)
             rows.append(parent)
     rows.reverse()
-    # Sixteen rows cross the twelve-row parent/path UPDATE batch boundary.
+    # Keep the parameter limit low enough to exercise bounded writes.
     monkeypatch.setattr(type(connection.features), "max_query_params", 64)
     table = connection.ops.quote_name(tree.model._meta.db_table)
 
@@ -323,20 +379,45 @@ def test_reparent_retains_its_audited_sudo_reason(tree, settings):
     assert audit.objects.filter(kind="sudo.bypass", reason="hierarchy.reparent").exists()
 
 
-def test_reparent_is_not_split_at_history_capture_batch_boundary(tree, monkeypatch):
+@pytest.fixture
+def large_branch(tree):
     with actor_context(tree.owner), system_context(reason="fixtures.load"):
         label = "name" if tree.model._meta.model_name == "folder" else "title"
         scope = tree.model.hierarchy_scope_fields[0]
-        tree.model.objects.create_forest([
+        descendants = tree.model.objects.create_forest([
             tree.model(**{label: f"Descendant {index}", scope: tree.scope}, parent=tree.branch)
             for index in range(70)
         ])
-    # Exercise capture batching without thousands of unrelated fixture writes.
-    monkeypatch.setattr(type(connection.features), "max_query_params", 64)
+    return [tree.branch, tree.child, tree.leaf, *descendants]
+
+
+def test_reparent_is_not_split_at_history_capture_batch_boundary(tree, large_branch, monkeypatch):
+    # Limit history capture alone. A database-wide parameter limit would
+    # also require REBAC to split the move itself into key-bounded UPDATEs.
+    monkeypatch.setattr("angee.base.querysets.KEY_CHUNK", 64)
     with actor_context(tree.owner), CaptureQueriesContext(connection) as queries:
         tree.branch.with_actor(tree.owner).reparent(tree.destination)
     updates = hierarchy_updates(queries, tree.model)
     assert len(updates) == 1, updates
+    history = connection.ops.quote_name(tree.model.history.model._meta.db_table)
+    # Two descendant batches and the moved node's own post_save version.
+    assert sum(statement_body(q["sql"]).startswith(f"INSERT INTO {history} ") for q in queries) == 3
+    assert_tree(tree.model)
+
+
+def test_reparent_versions_each_row_once_when_database_batches_the_move(tree, large_branch, monkeypatch):
+    def versions():
+        return Counter(tree.model.history.values_list(tree.model._meta.pk.attname, flat=True))
+
+    expected = versions()
+    expected.update(row.pk for row in large_branch)
+    monkeypatch.setattr(type(connection.features), "max_query_params", 64)
+    with actor_context(tree.owner), CaptureQueriesContext(connection) as queries:
+        tree.branch.with_actor(tree.owner).reparent(tree.destination)
+    assert len(hierarchy_updates(queries, tree.model)) > 1
+    tree.branch.refresh_from_db()
+    assert tree.branch.parent_id == tree.destination.pk
+    assert versions() == expected
     assert_tree(tree.model)
 
 

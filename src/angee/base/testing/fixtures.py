@@ -130,7 +130,7 @@ def relationship_storage(mode: str) -> Iterator[None]:
     is already active the block runs unchanged and copies nothing.
     """
 
-    from rebac.conf import app_settings
+    from rebac import app_settings
     from rebac.models import Relationship, RelationshipRegistry
 
     if mode == app_settings.REBAC_LOCAL_BACKEND_STORAGE:

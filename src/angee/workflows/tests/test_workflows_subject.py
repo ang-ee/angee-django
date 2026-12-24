@@ -8,10 +8,11 @@ from typing import Annotated
 import pytest
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import IntegrityError, connection, models, transaction
+from django.db import IntegrityError, connection, transaction
 from django.test.utils import CaptureQueriesContext
 from pydantic import BaseModel, Field
 from rebac import (
+    MissingActorError,
     RelationshipTuple,
     delete_relationship,
     system_context,
@@ -19,11 +20,11 @@ from rebac import (
     to_subject_ref,
     write_relationships,
 )
-from rebac.errors import MissingActorError
 from tests.mtidemo.models import MtiChild, MtiParent
 
 from angee.base.querysets import row_lock_paths
 from angee.base.refs import generic_pointer_target
+from angee.base.testing.locks import capture_row_locks
 from angee.base.testing.queries import is_rebac_revision_read
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.graphql.testing.documents import execute_schema, result_data
@@ -53,15 +54,7 @@ def test_context_preserves_concrete_mti_subject(execution, register_step, monkey
     """A child subject retains its fields through scoped reads and locked writes."""
 
     actor, _ = execution
-    lock = models.QuerySet.select_for_update
-    locked = []
-
-    def capture_lock(rows, **kwargs):
-        if rows.model is MtiChild:
-            locked.append(kwargs)
-        return lock(rows, **kwargs)
-
-    monkeypatch.setattr(models.QuerySet, "select_for_update", capture_lock)
+    locked = capture_row_locks(monkeypatch, MtiChild)
     with system_context(reason="test.workflow_mti_subject"):
         subject = MtiChild.objects.create(title="Parent identity", detail="Child state")
 
@@ -90,7 +83,7 @@ def test_context_preserves_concrete_mti_subject(execution, register_step, monkey
     step_run = StepRun.system_queryset().get(run=run)
 
     assert runner.execute(step_run.pk)
-    assert locked == [{"no_key": True, "of": row_lock_paths(MtiChild)}]
+    assert locked == [(False, False, row_lock_paths(MtiChild), True)]
 
     retained = WorkflowRun.system_queryset().get(pk=run.pk)
     assert retained.status == RunStatus.SUCCEEDED

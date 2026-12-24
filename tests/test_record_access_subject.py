@@ -4,8 +4,7 @@ import pytest
 from django.core.exceptions import ValidationError
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from rebac import SubjectRef, actor_context, system_context, to_subject_ref
-from rebac.errors import PermissionDenied
+from rebac import PermissionDenied, SubjectRef, actor_context, system_context, to_subject_ref
 from rebac.models import PermissionAuditEvent, active_relationship_model
 
 from angee.base.exceptions import DomainError, RecordAccessSubjectRefused

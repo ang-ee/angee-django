@@ -227,8 +227,7 @@ def test_grant_on_mti_child_lands_on_every_identity(tmp_path: Path) -> None:
     """
 
     from django.contrib.auth import get_user_model
-    from rebac import ObjectRef, to_object_ref, to_subject_ref
-    from rebac.backends import backend
+    from rebac import ObjectRef, backend, to_object_ref, to_subject_ref
     from rebac.models import active_relationship_model
     from rebac.resources import model_resource_type
     from tests.mtidemo.models import MtiChild, MtiParent

@@ -18,6 +18,7 @@ from rebac import (
     PermissionDenied,
     SubjectRef,
     WildcardSubject,
+    backend,
     check_new,
     current_actor,
     current_evaluator,
@@ -26,7 +27,6 @@ from rebac import (
     to_subject_ref,
 )
 from rebac import user_subject_type as _user_subject_type
-from rebac.backends import backend
 from rebac.managers import RebacQuerySet
 from rebac.relation_loading import relation_actor
 from rebac.resources import model_resource_type

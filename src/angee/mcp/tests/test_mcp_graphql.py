@@ -40,16 +40,18 @@ from graphql import (
     graphql_sync,
 )
 from rebac import (
+    LocalBackend,
     RelationshipTuple,
     SubjectRef,
     actor_context,
+    backend,
     current_actor,
     system_context,
     to_object_ref,
     to_subject_ref,
     write_relationships,
 )
-from rebac.backends import LocalBackend, backend, reset_backend
+from rebac.backends import reset_backend
 from rebac.models import PermissionAuditEvent
 from rebac.schema import parse_zed
 from rebac.testing import install_schema

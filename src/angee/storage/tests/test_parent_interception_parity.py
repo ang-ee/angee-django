@@ -93,13 +93,7 @@ def materialized(request, readers, model):
         yield rows, row, [row] if second == owner else []
 
 
-_STALE_DRIVE = pytest.mark.xfail(
-    strict=True, raises=AssertionError,
-    reason="Drive reuses rows materialized for a different reader; owner: library pass L7c",
-)
-
-
-@pytest.mark.parametrize("model", [File, pytest.param(Drive, marks=_STALE_DRIVE)])
+@pytest.mark.parametrize("model", [File, Drive])
 @pytest.mark.parametrize(
     "operation", ["list", "len", "bool", "in", "count", "exists", "async-for", "acount", "aexists"],
 )
@@ -130,11 +124,6 @@ def test_materialized_queryset_uses_current_reader(materialized, operation):
             assert async_to_sync(rows.aexists)() is bool(expected)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=(AssertionError, IndexError, pytest.fail.Exception),
-    reason="Indexing and slicing return the previous reader's cached result; owner: library pass L7c",
-)
 @pytest.mark.parametrize("model", [File, Drive])
 @pytest.mark.parametrize("operation", ["index", "slice", "first", "afirst"])
 def test_materialized_queryset_slices_use_current_reader(materialized, operation):
@@ -183,7 +172,7 @@ def test_materialized_queryset_keeps_pinned_reader(readers, model):
         assert list(rows) == [row]
 
 
-@pytest.mark.parametrize("model", [File, pytest.param(Drive, marks=_STALE_DRIVE)])
+@pytest.mark.parametrize("model", [File, Drive])
 def test_materialized_queryset_leaves_system_context(readers, model):
     _, outsider, records = readers
     row = records[model]
@@ -194,7 +183,7 @@ def test_materialized_queryset_leaves_system_context(readers, model):
         assert list(rows) == []
 
 
-@pytest.mark.parametrize("model", [File, pytest.param(Drive, marks=_STALE_DRIVE)])
+@pytest.mark.parametrize("model", [File, Drive])
 def test_delivered_row_carries_its_reader_and_field_denials(readers, model):
     owner, outsider, records = readers
     row = records[model]
@@ -214,10 +203,6 @@ def test_delivered_row_carries_its_reader_and_field_denials(readers, model):
     assert "created_at" in delivered[0].redacted_fields()
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError,
-    reason="Drive reuses the previous reader's prefetched files; owner: library pass L7c",
-)
 def test_prefetch_delivers_only_current_readers_drives_and_files(readers, image_drive):
     owner, outsider, records = readers
     drive, file = records[Drive], records[File]

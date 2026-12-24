@@ -30,19 +30,19 @@ from django.db.models.signals import post_save
 from django.utils import timezone
 from django_compose.models import Composable
 from rebac import (
+    MissingActorError,
     PermissionDenied,
     SubjectRef,
+    backend,
     check_new,
     current_actor,
     generic_target,
+    is_sudo,
     system_context,
     to_object_ref,
     to_subject_ref,
     user_subject_type,
 )
-from rebac.actors import is_sudo
-from rebac.backends import backend
-from rebac.errors import MissingActorError
 from rebac.mixins import RebacModelBase
 from rebac.resources import model_resource_type
 
@@ -802,9 +802,9 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         """Copy template pages within the authorized vault-cloning transaction.
 
         The clone owner supplies actor-readable source pages. Their unchanged
-        scalar values retain source validation. The hierarchy owner inserts the
-        tree level by level and derives each path (``create_forest``), recording
-        each page's creation once; lifecycle subscribers then hear of each page.
+        scalar values retain source validation. The hierarchy owner derives
+        paths and records each page's creation once through ``create_forest``.
+        Lifecycle subscribers then hear of each page.
         A cloned tree is a copy, not authored pages: nobody is made to follow them.
         """
 

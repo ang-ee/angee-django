@@ -7,8 +7,7 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from rebac import PermissionDenied, actor_context, current_actor, system_context, to_subject_ref
-from rebac.errors import MissingActorError
+from rebac import MissingActorError, PermissionDenied, actor_context, current_actor, system_context, to_subject_ref
 
 from angee.iam.events import person_created
 from angee.iam.models import AccountExists

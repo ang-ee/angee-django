@@ -16,19 +16,21 @@ from django.db import connection, models
 from django.db.models.functions import Coalesce, NullIf
 from django.test.utils import CaptureQueriesContext, override_settings
 from rebac import (
+    LocalBackend,
     MissingActorError,
     RelationshipTuple,
     SubjectRef,
     actor_context,
+    backend,
     system_context,
     to_object_ref,
     to_subject_ref,
     write_relationships,
 )
-from rebac.backends import LocalBackend, backend, reset_backend
+from rebac.backends import reset_backend
 from rebac.resources import model_resource_type
 from rebac.schema import parse_zed
-from rebac.testing import install_schema
+from rebac.testing import count_scopes, install_schema
 from strawberry import auto
 
 from angee.base.models.base import AngeeDataModel
@@ -993,17 +995,19 @@ def test_unused_relation_axes_do_not_compile_permission_scopes(relation_grouping
     """A scalar-only read must not build any declared relation's permission tree."""
 
     case = relation_grouping_case
-    active = backend()
     document = '{ group_parents(where: {kind: {_eq: "target"}}, limit: LIMIT) { id } }'.replace("LIMIT", str(limit))
-    _query(case, case.alice, document)
-    with (
-        patch.object(active, "queryset_filter", wraps=active.queryset_filter) as scope,
-        CaptureQueriesContext(connection) as queries,
-    ):
+    with count_scopes() as initial:
+        _query(case, case.alice, document)
+    with count_scopes() as scopes, CaptureQueriesContext(connection) as queries:
         data = _query(case, case.alice, document)
     assert len(data["group_parents"]) == limit
-    print(f"Unused aliases at {limit} rows: {len(queries)} statements")
-    assert {call.kwargs["model"] for call in scope.call_args_list} == {GroupParent}
+    assert initial.dispatched == scopes.dispatched == {
+        (model_resource_type(GroupParent), "read", "root", "compiled:mode"): 1,
+    }
+    assert not initial.rendered_not_sent and not scopes.rendered_not_sent
+    # A scope can use several statement templates. The repeat must reuse all of them.
+    assert scopes.statements["builds"] == 0
+    assert scopes.statements["hits"] == initial.statements["builds"] + initial.statements["hits"] > 0
     for model in (GroupLabel, GroupMiddle):
         assert all(f'JOIN "{model._meta.db_table}"' not in query["sql"] for query in queries)
 
@@ -1012,15 +1016,18 @@ def test_selected_alias_compiles_only_its_related_permission_scope(relation_grou
     """Native annotate hints project one requested alias and preserve target redaction."""
 
     case = relation_grouping_case
-    active = backend()
-    with patch.object(active, "queryset_filter", wraps=active.queryset_filter) as scope:
+    with count_scopes() as scopes:
         data = _query(case, case.alice, """{
           group_parents(where: {kind: {_eq: "target"}}, order_by: {id: asc}) { id label_name }
         }""")
     values = {row["id"]: row["label_name"] for row in data["group_parents"]}
     assert values[str(case.parents[0].sqid)] == case.alpha.display_name
     assert values[str(case.parents[2].sqid)] is None
-    assert {call.kwargs["model"] for call in scope.call_args_list} == {GroupParent, GroupLabel}
+    assert scopes.dispatched == {
+        (model_resource_type(GroupParent), "read", "root", "compiled:mode"): 1,
+        (model_resource_type(GroupLabel), "read", "embedded", "compiled:mode"): 1,
+    }
+    assert not scopes.rendered_not_sent
 
 
 @override_settings(REBAC_STRICT_MODE=True)

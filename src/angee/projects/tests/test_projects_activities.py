@@ -5,8 +5,15 @@ from typing import Any
 import pytest
 from django.apps import apps
 from django.core.exceptions import FieldDoesNotExist, ValidationError
-from rebac import PermissionDenied, actor_context, generic_target, system_context, to_object_ref, to_subject_ref
-from rebac.backends import backend
+from rebac import (
+    PermissionDenied,
+    actor_context,
+    backend,
+    generic_target,
+    system_context,
+    to_object_ref,
+    to_subject_ref,
+)
 
 from angee.base.testing.permissions import grant_test_relation
 from angee.iam.testing import stable_user_factory as stable_user_factory
