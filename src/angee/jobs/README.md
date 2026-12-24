@@ -203,12 +203,12 @@ recovery to the following owners.
 
 | Kind | Tasks and recovery |
 | --- | --- |
-| control | The next beat occurrence repeats tick, sweeps, message release and webform redelivery. Deferred cancellation is best effort and can be lost. |
+| control | The next beat occurrence repeats tick, sweeps, message release and webform redelivery. The checklist `sweep_all` drains every 60 s and makes the full pass every hour; a model it left due is taken by the next drain. Deferred cancellation is best effort and can be lost. |
 | workflow | Redispatch READY steps after 60 s and reap RUNNING claims at their deadlines. The tick recovers missed run, decision and record wakes. The same step rules apply to bulk overrides. |
 | agent | The [turn sweep](../agents/README.md#delivery-and-control) resends the PENDING head after 60 s. Expired RUNNING turns fail without replay. |
 | bulk | The [integration scheduler](../integrate/README.md) resends queued occurrences and recovers abandoned sync attempts after 300 s. A long adapter call can exceed stop grace. |
 | live | `ensure_bridge_sessions` reconciles desired sessions every 60 s. |
-| default | Delivery lease and release, webform redelivery every 300 s, embedding reconciliation over `index_retry_at`, checklist `sweep_all`, pending discoveries, hourly calendar purge and the next periodic occurrence. Lost asked or reminder decision mail is accepted loss. The daily digest covers open questions. |
+| default | Delivery lease and release, webform redelivery every 300 s, embedding reconciliation over `index_retry_at`, pending discoveries, hourly calendar purge and the next periodic occurrence. Lost asked or reminder decision mail is accepted loss. The daily digest covers open questions. |
 
 | Celery retry owner | Policy |
 | --- | --- |

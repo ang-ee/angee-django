@@ -41,13 +41,19 @@ every stored checklist state is assessed again under the new rule.
 """
 
 SWITCHED_OFF = "switched_off"
-"""The code of an item's mark, the result recorded for an item its record's selection switches off.
+"""The first code of the mark of an item its record's selection switches off."""
+SWITCHED_ON = "switched_on"
+"""The first code of the mark of an item switched on again before its check could run at the token."""
+MARK_CODES: Mapping[str, str] = {
+    SWITCHED_OFF: "Switched off: the check did not run.",
+    SWITCHED_ON: "Switched on: its check will run shortly.",
+}
+"""The codes only a selection's marks carry, first, with what each means.
 
-A model that declares a selection (``ChecklistMixin.checklist_selection_expression``)
-declares it for every item, and only the selection's recorder writes it, as a
-mark's first code: a finding carrying it is refused.
+``ChecklistMixin.checklist`` declares them for every item of every model; a
+donor that declares one again is a declaration problem (:meth:`Checklist.problems`),
+and a finding carrying one is refused.
 """
-SWITCHED_OFF_MEANING = "Switched off: the check did not run."
 
 RESERVED_CATEGORY_KEYS = frozenset({"status", "next_blocking"})
 """Category keys the record's own ``checklist_status`` and ``checklist_next_blocking`` filters claim."""
@@ -270,11 +276,14 @@ class Checklist:
                 if not (isinstance(code, str) and _CODE_FORMAT.fullmatch(code)):
                     problems.append(f"code {code!r} of {owner} is not a lowercase identifier")
             declared = codes if coded is None else (*every_item, *codes)
-            for code in dict.fromkeys(code for code in codes if declared.count(code) > 1):
+            for code in dict.fromkeys(code for code in codes if declared.count(code) > 1 and code not in MARK_CODES):
                 problems.append(f"code {code!r} is declared more than once for {owner}")
             for code, meaning in self.code_meanings.get(coded, {}).items():
                 if not (isinstance(meaning, str) and meaning.strip()):
                     problems.append(f"code {code!r} of {owner} has an empty meaning")
+        for code in MARK_CODES:
+            if every_item.count(code) > 1 or any(code in codes for coded, codes in self.codes.items() if coded):
+                problems.append(f"code {code!r} is reserved for the selection's marks, which ChecklistMixin declares")
         for name, version in sorted(self.logic_versions.items(), key=lambda declared: str(declared[0])):
             if not (isinstance(name, str) and _CODE_FORMAT.fullmatch(name)):
                 problems.append(f"logic version name {name!r} is not an app label")

@@ -59,7 +59,9 @@ definition checklists/result {
 - a type without a relation, or a relation without a type (`E002`, `E003`);
 - duplicate keys, unknown or reserved categories, misdeclared codes, or a
   logic version that is no positive integer under an app label (`E004`);
-- items without a content token (`E005`).
+- items without a content token (`E005`);
+- a selection whose checklist lost the marks' codes, by not extending
+  `ChecklistMixin.checklist()` through `super()` (`E006`).
 
 ## Version the check logic
 
@@ -106,48 +108,73 @@ Which of a record's items run is configuration, kept out of the content token:
 the checks a company runs, a supplier's own settings. A model declares its
 selection in two parts: the SQL value of what decides it, and the rule that
 turns that value into the items it switches off, each with the codes that say
-why:
+why. The codes are the checklist's own:
 
 ```python
 class Inspection(ChecklistMixin, AngeeDataModel, concrete=True):
     @classmethod
+    def checklist(cls) -> Checklist:
+        return super().checklist().extend(..., codes={None: {"site_policy": "The site does not run this check."}})
+
+    @classmethod
     def checklist_selection_expression(cls) -> models.Expression:
-        return JSONObject(off=Subquery(Site.objects.filter(pk=OuterRef("site_id")).values("skipped_checks")[:1]))
+        # A JSON column as it is: SQLite would nest it in a JSONObject as text.
+        skipped = Site.objects.filter(pk=OuterRef("site_id")).values("skipped_checks")[:1]
+        return Subquery(skipped, output_field=models.JSONField())
 
     @classmethod
     def checklist_switched_off(cls, selection) -> Mapping[str, Iterable[str]]:
-        return {key: ("site_policy",) for key in selection["off"] or ()}
+        return {key: ("site_policy",) for key in selection or ()}
 ```
 
 The rule reads nothing but that value, so the selections of a page, a sweep or
-a batch of stored states are read in one statement. Each key is a declared item
-and each code one the checklist declares for it; anything else raises
-`ValueError`. `record.checklist_selection()` reads which items are switched off
-now, each with its mark's codes.
+a batch of stored states are read in one statement.
+`ChecklistMixin.checklist_marks(value)` is the rule's answer as everything
+reads it: each switched-off item's mark codes, `switched_off` first and the
+rule's after it in the order the checklist declares them, so one selection
+always calls for the same codes. An item or a code the checklist does not
+declare raises `ValueError` from a single record's read
+(`record.checklist_switched_off_items()`, recording, `select`); a page, a
+refresh or a sweep logs that record with its identity, keeps its stored state
+and goes on with the others.
 
-An item switched off is not checked: `ChecklistResultManager.select(record)`
-records its mark, a `not_applicable` result whose codes are `switched_off` and
-then the rule's, and whose detail is the first of their meanings, else the
-mark's own. A model that declares a selection declares `switched_off` for every
-item, and only the selection writes it: a finding carrying it is refused, and a
-finding for an item switched off raises `SwitchedOffChecklistItem` (`record`
-and `record_batch`, which takes a finding for every item switched on and marks
-the others). The checklist owner records the mark itself, as the named system
-context `checklists.select`: the mark is configuration, not a check, and
-evaluates nothing.
+The checklist owner applies the selection, `ChecklistResultManager.select(record,
+revision=token)`, recording the selection's *marks*: results whose first code is
+a mark code (`MARK_CODES`, read by `ChecklistResult.is_mark`). They are
+configuration, not checks, so it records them itself, as the named system
+context `checklists.select`, and evaluates nothing:
+
+- an item switched off gets its mark: `not_applicable`, `switched_off` and the
+  rule's codes, and the first of their meanings as its detail;
+- an item switched on again whose latest result is a mark gets its latest
+  settled result at the token restored: a copy, with copies of its evidence
+  links, that names it in `restored_from`;
+- without one, it gets the mark `switched_on`, "Switched on: its check will run
+  shortly": still `not_applicable`, and it waits for its check. An unresolved
+  result is not restored, since what settles it ended when the item was
+  switched off: the item is checked again.
+
+`ChecklistMixin.checklist()` declares both mark codes for every item of every
+model; a donor that declares one again is an `E004` problem, a selecting model
+whose checklist does not extend that declaration is `E006`, and a finding
+carrying one is refused. A finding for an item switched off raises
+`SwitchedOffChecklistItem`, read with the token under the record's lock.
+`record_batch` takes a finding for every item switched on and marks the others;
+a batch of other items raises `StaleChecklistSelection`, a
+`StaleChecklistRevision`.
 
 Marks are results like any other, append-only and compared with the token they
 were recorded at. Content that moves leaves a mark stale, and the next `select`
 marks the item again at the new token without checking it; a new
-[logic version](#version-the-check-logic) does the same. An item switched on
-again takes up its latest other result at the unchanged token, appended again
-with its evidence; without one, its mark stays its latest result and the item
-waits for a check. Switching an item off or on therefore records that item
-alone: the token, and every other item's result, stay as they are.
+[logic version](#version-the-check-logic) does the same. Switching an item off
+or on records that item alone: the token, and every other item's result, stay
+as they are.
 
-Statuses, completion and the gates that read them see what is recorded: an item
-switched on counts once its check records, one switched off once its mark does.
-The [stored state](#stored-state) follows the selection as it follows the token.
+Statuses and the gates that read them see what is recorded: an item switched
+off counts once its mark records, and one switched on counts as not applicable
+while its `switched_on` mark waits for its check. `checklist_completed` waits
+for that check: the announcement, like the [stored state](#stored-state)'s
+`complete`, needs every item to follow the selection.
 
 ## Record results
 
@@ -428,23 +455,29 @@ their own transaction, under the state's own row lock: of two recordings that
 commit together, the later sees the earlier's result. A record whose results are
 all gone loses its state; a deleted record's state goes with its results.
 
-A model that declares a [selection](#switch-items-off) keeps the value it was
-assessed at in `selection`, as it keeps the token in `revision`, and names in
-`unapplied` the items whose latest result does not follow it yet: `"off"` for an
-item switched off that has no mark at the token, `"on"` for one switched on
-again whose latest result is still its mark. Neither enters a status or
-`complete`.
+A model that declares a [selection](#switch-items-off) keeps the marks it
+called for when the state was assessed in `selection`
+(`ChecklistMixin.checklist_marks`), as it keeps the token in `revision`, and names
+in `unapplied` the items whose latest result does not follow them yet: `"off"`
+for an item switched off that lacks its mark at the token, `"on"` for one
+switched on whose latest result is a mark. No status reads either, and
+`complete` needs nothing unapplied, so the record is taken by its refresh owner.
 
 A change of the token or the selection reaches the state through
 `ChecklistStateManager.refresh(rows, until=..., **annotations)`, which
 `ChecklistRunSubject`'s refresh and its sweep call. One statement reads each
 record's token and selection beside its stored state, with the caller's own
-annotations; the moved states are assessed in batches of `REBUILD_BATCH`, each in
-a transaction of its own, and with `until` the batches stop once it has passed,
-after the first. The records whose shown state changed are published as updates
-of the record (`ChecklistState.change_batch_targets`), under
-`publishing_state`: a request to refresh their checklists made while they are
-published is that publication's own echo, which the refresh owner drops.
+annotations, and the selection is compared as its marks, so a change of the
+rule moves the states as a change of its value does. The moved states are
+assessed in batches of `REBUILD_BATCH`, each in a transaction of its own, and
+with `until` the batches stop once it has passed, after the first. A state some
+writer holds is left to it; when its selection moved, its answer says so
+(`ChecklistRefresh.reselected`), since what it needs is read only under the
+record's lock. The records whose shown state changed are published as updates
+of the record (`ChecklistState.change_batch_targets`), each naming
+`checklists.ChecklistState` in `ModelChange.coalesced_from`: an observer that
+refreshes a record's checklist when the record changes skips those, or every
+refresh it causes asks for another.
 Between a change and that refresh a list, a filter, a count and the node show
 what was assessed before. `ChecklistStateManager.stored(rows, **annotations)`
 answers the same as the refresh last left each record, reading no token of a

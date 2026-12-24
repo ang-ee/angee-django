@@ -167,7 +167,7 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         record = self._record(ctx)
         if ctx.step_run.decision_id is not None:
             return self._answered(ctx, record)
-        if record.checklist_revision() != ctx.input.revision or ctx.input.key in record.checklist_selection():
+        if record.checklist_revision() != ctx.input.revision or ctx.input.key in record.checklist_switched_off_items():
             return ctx.done(outcome=ItemOutcome.STALE)
         request = record.checklist_resolve(ctx.input.key, actor=ctx.actor)
         # The resolution wrote through the record's own verbs; evaluate what it left.
@@ -201,7 +201,9 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         The test reads, so it is made before the record's lock is taken. Under
         the lock the record's content token is compared with the one the test
         read: unchanged, no edit landed between the test and the write; changed,
-        the question is tested again there.
+        the question is tested again there. That its item is still switched on
+        is tested again under the lock whatever the token, before anything is
+        applied: no answer writes for a check switched off.
         """
         decision = ctx.step_run.decision.with_actor(ctx.actor)
         withdrawn = not decision.is_open and decision.verdict == []
@@ -213,8 +215,10 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         if withdrawn or not record.checklist_question_stands(ctx.input.key, **question):
             return ctx.done(outcome=ItemOutcome.STALE)
         record = lock_subject_of(record)
-        if record.checklist_revision() != tested_at and not record.checklist_question_stands(
-            ctx.input.key, **question,
+        if ctx.input.key in record.checklist_switched_off_items() or (
+            record.checklist_revision() != tested_at and not record.checklist_question_stands(
+                ctx.input.key, **question,
+            )
         ):
             return ctx.done(outcome=ItemOutcome.STALE)
         self.apply(ctx, decision)

@@ -20,7 +20,6 @@ from django.db import models, transaction
 from rebac import actor_context
 
 from angee.checklists.contracts import ChecklistWait
-from angee.checklists.managers import publishing_state
 from angee.checklists.models import ChecklistMixin
 from angee.decisions.contracts import DecisionRequest
 from angee.jobs.enqueue import enqueue_task
@@ -89,10 +88,13 @@ class ChecklistRunSubject(_ChecklistHost):
     def checklist_question_stands(self, key: str, *, revision: str, basis: str | None, actor: Any) -> bool:
         """Whether a question asked at ``revision`` on ``basis`` may still be answered.
 
-        With a basis, the basis must be unchanged; without one, the record must
-        still be at the content token the question was asked at.
+        Its item must still be switched on. With a basis, the basis must be
+        unchanged; without one, the record must still be at the content token the
+        question was asked at.
         """
 
+        if key in cast(Any, self).checklist_switched_off_items():
+            return False
         if basis is not None:
             return self.checklist_question_basis(key, actor=actor) == basis
         with actor_context(actor):
@@ -217,13 +219,11 @@ class ChecklistRunSubject(_ChecklistHost):
         caller's transaction has committed, so it holds none of the caller's
         locks; this returns at once. Nothing starts while a run for the current
         token is open or every item already has a current result, so repeating
-        the call is harmless. A call made while the checklist owner publishes a
-        change of the stored checklist states is dropped: that change is the
-        state's, which no token reads (``angee.checklists.managers.publishing_state``).
+        the call is harmless. An observer of the record's changes skips those
+        coalesced from its stored checklist state (``ModelChange.coalesced_from``):
+        the state is no input of the token.
         """
 
-        if publishing_state.get():
-            return
         record = cast(Any, self)
         enqueue_task(REFRESH_TASK, kwargs={"model_label": record._meta.label, "object_id": record.pk}, robust=True)
 
@@ -234,17 +234,15 @@ class ChecklistRunSubject(_ChecklistHost):
         Call it when something a content token or a selection may cover
         changed and the caller cannot say for which records: a row another table
         keeps, that the token or the selection reads. Once the caller's
-        transaction has committed, one sweep reads every offered record's token
-        and selection, and refreshes only the records whose token moved or whose
-        selection is not applied. Calls made before that sweep begins share it,
-        so a burst of them costs one sweep and at most one more. The writer that
-        knows its record still calls :meth:`refresh_checklist`. Like it, a call
-        made while the checklist owner publishes a change of the stored
-        checklist states is dropped.
+        transaction has committed, one sweep makes the full pass: it reads every
+        offered record's token and selection, and refreshes only the records
+        whose token moved or whose selection is not applied. Calls made before
+        that sweep begins share it, so a burst of them costs one sweep and at
+        most one more. The writer that knows its record still calls
+        :meth:`refresh_checklist`; an observer skips the changes coalesced from
+        the stored checklist state, as for that method.
         """
 
-        if publishing_state.get():
-            return
         transaction.on_commit(partial(request_sweep, cast(Any, cls)), robust=True)
 
     @classmethod
@@ -284,12 +282,12 @@ def checklist_run_subjects() -> list[type[models.Model]]:
 
 
 def request_sweep(model: type[models.Model]) -> None:
-    """Mark ``model``'s records due a sweep that reads every token, and send its task if this call marked them.
+    """Set ``model`` due a full pass, and send its sweep's task if this call set it.
 
-    A mark already set means a task was sent that has not begun its sweep, and
-    that sweep will see what this caller committed. The task that stands
-    behind a mark never lapses; a mark whose task was lost is taken by the
-    next drain (:func:`request_drain`), the scheduled one within a minute.
+    A model already due means a task was sent that has not begun its sweep,
+    and that sweep will see what this caller committed. The task behind the
+    flag never lapses; one that was lost is made up by the next drain
+    (:func:`request_drain`), the scheduled one within a minute.
     """
 
     if apps.get_model("workflows_checklists", "ChecklistSweep").objects.request(model):
@@ -297,9 +295,9 @@ def request_sweep(model: type[models.Model]) -> None:
 
 
 def request_drain(model: type[models.Model], *, expires: float | None = None) -> None:
-    """Send a sweep of ``model`` that sets no mark: it refreshes what the stored states say is due.
+    """Send a sweep of ``model`` that leaves it as due as it is: it refreshes what the stored states say is due.
 
-    It reads every token only if a request's mark is set when it begins.
+    It makes the full pass only if the model is due when it begins.
     ``expires``, in seconds, lets a scheduled drain lapse with its tick.
     """
 

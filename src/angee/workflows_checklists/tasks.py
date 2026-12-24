@@ -66,19 +66,20 @@ def sweep(self: Task, model_label: str) -> None:
 
 
 @shared_task(name=SWEEP_ALL_TASK)
-def sweep_all(timestamp: int | None = None, *, read: bool = False) -> None:
+def sweep_all(timestamp: int | None = None, *, full_pass: bool = False) -> None:
     """Ask for a sweep of every model that runs its checklist as steps, whether or not one was asked for.
 
     Every minute it drains: each sweep refreshes what the stored checklist
-    states say is due, reading no token of a record that has one, and takes a
-    request's mark whose task was lost. Its task lapses with the tick, so a
-    saturated worker gathers no backlog. Every hour (``read``) it sets each
-    model's mark, so the next sweep reads every token and selection again: the
-    recovery of a change no request named, a refresh task that was lost say.
+    states say is due, reading no token of a record that has one, and makes
+    the full pass of a model left due by a lost task. Its task lapses with the
+    tick, so a saturated worker gathers no backlog. Every hour
+    (``full_pass``) it sets each model due, so its next sweep makes the full
+    pass: the recovery of a change no request named, a refresh task that was
+    lost say.
     """
     del timestamp
     for model in checklist_run_subjects():
-        if read:
+        if full_pass:
             request_sweep(model)
         else:
             request_drain(model, expires=SWEEP_ALL_SECONDS)

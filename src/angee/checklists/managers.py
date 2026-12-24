@@ -25,6 +25,7 @@ completion test and the single-record assessment always read the rule.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -63,8 +64,10 @@ from angee.base.querysets import AngeeQuerySet
 from angee.base.signals import send_bulk_update
 from angee.checklists.contracts import (
     ATTENTION_STATUSES,
+    MARK_CODES,
     PASSING_STATUSES,
     SWITCHED_OFF,
+    SWITCHED_ON,
     Checklist,
     ChecklistFinding,
     ChecklistStatus,
@@ -78,6 +81,7 @@ if TYPE_CHECKING:
 
     from angee.checklists.models import ChecklistEvidence, ChecklistMixin, ChecklistResult, ChecklistState
 
+logger = logging.getLogger(__name__)
 
 NO_RESULT_DETAIL = "No check result is available."
 RETIRED_LABEL = "Earlier check"
@@ -204,14 +208,6 @@ recording: ContextVar[bool] = ContextVar("checklists_recording", default=False)
 result reaches its record's stored state (:meth:`ChecklistStateManager.keep`).
 """
 
-publishing_state: ContextVar[bool] = ContextVar("checklists_publishing_state", default=False)
-"""Set while a refresh publishes the records whose stored state it changed.
-
-Their change is their checklist state's, which no content token or selection
-reads, so a request to refresh their checklists made while it is published is
-its own echo: the refresh owner drops it.
-"""
-
 _compiling: ContextVar[_ReadScope | None] = ContextVar("checklists_compiling", default=None)
 """The read scope of the assessment compiling now, shared by the read gates it nests."""
 
@@ -331,7 +327,7 @@ _ITEMS = "checklist_items"
 _REVISION = "_checklist_revision"
 _CLOSED = "_checklist_closed"
 
-type Selection = (
+type StatusOutput = (
     Literal["status", "vector", "projection", "next_blocking", "completion"] | tuple[Literal["category"], str]
 )
 
@@ -344,7 +340,7 @@ class ChecklistStatuses(models.Func):
     is the one reader's entry, which reads a model's stored answer where it
     keeps one. ``actor`` ``None`` reads through REBAC's ambient scope.
 
-    ``select`` names the output: ``"status"`` (the record's summary),
+    ``output`` names what it answers: ``"status"`` (the record's summary),
     ``("category", key)``, ``"next_blocking"`` (the first blocking item that has
     not passed, or ``NULL``), ``"vector"`` (summary and categories as JSON, for
     counts), ``"projection"`` (also each item's status and staleness, for the
@@ -354,19 +350,19 @@ class ChecklistStatuses(models.Func):
     """
 
     def __init__(
-        self, model: type[models.Model], *, actor: Any, select: Selection, record_ids: Sequence[Any] | None = None,
+        self, model: type[models.Model], *, actor: Any, output: StatusOutput, record_ids: Sequence[Any] | None = None,
         revisions: Mapping[Any, str | None] | None = None,
     ) -> None:
         if not issubclass(model, _mixin()):
             raise TypeError(f"{model._meta.label} does not compose ChecklistMixin.")
         self.checklist: Checklist = model.checklist()
-        self.select = select
+        self.output = output
         self.actor = actor
         self.model = model
         self.record_ids = None if record_ids is None else tuple(record_ids)
-        self.items = self.checklist.category_items(select[1]) if isinstance(select, tuple) else self.checklist.items
-        self.retired = select in ("status", "vector", "projection")
-        self.projection = select == "projection"
+        self.items = self.checklist.category_items(output[1]) if isinstance(output, tuple) else self.checklist.items
+        self.retired = output in ("status", "vector", "projection")
+        self.projection = output == "projection"
         revision = model.checklist_revision_expression() if revisions is None else models.Case(
             *(models.When(pk=pk, then=models.Value(value)) for pk, value in revisions.items()),
             default=models.Value(None), output_field=models.CharField(),
@@ -376,25 +372,25 @@ class ChecklistStatuses(models.Func):
         closed = model.checklist_closed_expression()
         if closed is None:
             closed = models.Value(False, output_field=models.BooleanField())
-        read = self._current if select == "completion" else self._item
+        read = self._current if output == "completion" else self._item
         sources: list[Any] = [revision, closed, *(read(item.key) for item in self.items)]
         if self.retired:
             sources.append(self._retired_status())
-        output: models.Field = (
+        field: models.Field = (
             models.JSONField()
-            if select in ("vector", "projection", "completion")
-            else models.CharField(null=select == "next_blocking")
+            if output in ("vector", "projection", "completion")
+            else models.CharField(null=output == "next_blocking")
         )
-        super().__init__(*sources, output_field=output)
+        super().__init__(*sources, output_field=field)
 
     @classmethod
     def for_rows(
-        cls, rows: models.QuerySet[Any], select: Selection, *, record_ids: Sequence[Any] | None = None,
+        cls, rows: models.QuerySet[Any], output: StatusOutput, *, record_ids: Sequence[Any] | None = None,
         page_revisions: bool = False,
     ) -> models.Expression:
         """Assess ``rows``' records for the reader the queryset carries: the one dispatch of every list read.
 
-        Where :func:`_reads_state` admits the rows, ``select`` reads the stored
+        Where :func:`_reads_state` admits the rows, ``output`` reads the stored
         state's answer, one indexed probe per row in the same vocabulary, which
         lags a change of the token until the model's refresh reaches it.
         Otherwise it reads the rule; with ``page_revisions`` the page's tokens
@@ -403,8 +399,8 @@ class ChecklistStatuses(models.Func):
         and the sweep decide on.
         """
 
-        if select != "completion" and _reads_state(rows):
-            return _stored_statuses(rows.model, select)
+        if output != "completion" and _reads_state(rows):
+            return _stored_statuses(rows.model, output)
         revisions = None
         if page_revisions:
             revision = rows.model.checklist_revision_expression()
@@ -412,7 +408,7 @@ class ChecklistStatuses(models.Func):
                 revision = models.Value("", output_field=models.CharField())
             page = rows.order_by().annotate(_checklist_page_revision=revision)
             revisions = dict(page.values_list("pk", "_checklist_page_revision"))
-        return cls(rows.model, actor=relation_actor(rows), select=select, record_ids=record_ids, revisions=revisions)
+        return cls(rows.model, actor=relation_actor(rows), output=output, record_ids=record_ids, revisions=revisions)
 
     def _results(self, record: str = "pk") -> Any:
         """The record's results, correlated by its content type's natural key so building reads no rows."""
@@ -577,12 +573,12 @@ class ChecklistStatuses(models.Func):
         return JSONObject(revision=_InputColumn(_ITEMS, _REVISION, models.CharField(null=True)), complete=complete)
 
     def _output(self) -> models.Expression:
-        if self.select == "completion":
+        if self.output == "completion":
             return self._completion()
         items, retired, stale = self._columns()
-        if isinstance(self.select, tuple):
+        if isinstance(self.output, tuple):
             return self._category(items)
-        if self.select == "next_blocking":
+        if self.output == "next_blocking":
             return models.Case(
                 *(
                     models.When(~models.Q(In(column, PASSING_STATUSES)), then=models.Value(item.key))
@@ -593,15 +589,15 @@ class ChecklistStatuses(models.Func):
                 output_field=models.CharField(null=True),
             )
         summary = self._summary(items, retired)
-        if self.select == "status":
+        if self.output == "status":
             return summary
         fields: dict[str, Any] = {"status": summary}
-        if self.select == "projection":
+        if self.output == "projection":
             fields["closed"] = _InputColumn(_ITEMS, _CLOSED, models.BooleanField())
             fields["revision"] = _InputColumn(_ITEMS, _REVISION, models.CharField(null=True))
         if categories := self._categories(items):
             fields["categories"] = JSONObject(**categories)
-        if self.select == "projection" and self.items:
+        if self.output == "projection" and self.items:
             fields["items"] = JSONObject(**{item.key: column for item, column in zip(self.items, items, strict=True)})
             fields["stale"] = JSONObject(**{item.key: column for item, column in zip(self.items, stale, strict=True)})
         return JSONObject(**fields)
@@ -637,10 +633,10 @@ class ChecklistStatuses(models.Func):
         # repeats the record's token and every item read per reference.
         keep = " OFFSET 0" if connection.vendor == "postgresql" else ""
         columns = ", ".join(f"{sql} AS {quote(name)}" for (sql, _params), name in zip(compiled, names, strict=True))
-        if self.select in ("completion", "projection"):
+        if self.output in ("completion", "projection"):
             # The caller compares the token it reads here, so it is never computed a second time.
             columns = ", ".join(filter(None, (columns, f"{quote(_INPUT)}.{quote(_REVISION)}")))
-        if self.select == "projection":
+        if self.output == "projection":
             columns = ", ".join(filter(None, (columns, f"{quote(_INPUT)}.{quote(_CLOSED)}")))
         sql = (
             f"(SELECT {output_sql} FROM (SELECT {columns or 'NULL AS ' + quote('_')} FROM "
@@ -890,41 +886,41 @@ class _JSONValue(models.Func):
         return super().as_sql(compiler, connection, template="json(%(expressions)s)", **extra_context)
 
 
-def _stored_statuses(model: type[models.Model], select: Selection) -> models.Expression:
-    """The stored state's answer for ``select``, in the rule's vocabulary: one indexed probe per record row.
+def _stored_statuses(model: type[models.Model], output: StatusOutput) -> models.Expression:
+    """The stored state's answer for ``output``, in the rule's vocabulary: one indexed probe per record row.
 
     A record with no state, which has no results, reads the rule's answer for no
     results (:func:`_unrecorded_state`).
     """
 
     unrecorded = _unrecorded_state(cast("type[ChecklistMixin]", model).checklist())
-    output: models.Field
+    field: models.Field
     value: Any
-    if isinstance(select, tuple):
-        value, default, output = KeyTextTransform(select[1], "categories"), unrecorded["categories"][select[1]], (
+    if isinstance(output, tuple):
+        value, default, field = KeyTextTransform(output[1], "categories"), unrecorded["categories"][output[1]], (
             models.CharField()
         )
-    elif select == "status":
-        value, default, output = models.F("status"), unrecorded["status"], models.CharField()
-    elif select == "next_blocking":
+    elif output == "status":
+        value, default, field = models.F("status"), unrecorded["status"], models.CharField()
+    elif output == "next_blocking":
         # One probe: an empty string is a state with nothing blocked, NULL a record with no state.
         probe = _states(model).annotate(_value=Coalesce("next_blocking", models.Value(""))).values("_value")[:1]
         return NullIf(
             Coalesce(models.Subquery(probe), models.Value(unrecorded["next_blocking"] or "")),
             models.Value(""), output_field=models.CharField(null=True),
         )
-    elif select in ("vector", "projection"):
-        names = ("status", "categories") if select == "vector" else STATE_PROJECTION
+    elif output in ("vector", "projection"):
+        names = ("status", "categories") if output == "vector" else STATE_PROJECTION
         value = JSONObject(**{
             name: _JSONValue(models.F(name)) if name in ("categories", "items", "stale") else models.F(name)
             for name in names
         })
-        default, output = {name: unrecorded[name] for name in names}, models.JSONField()
+        default, field = {name: unrecorded[name] for name in names}, models.JSONField()
     else:
-        raise ValueError(f"The stored state has no {select!r} answer: completion is read at the current token.")
+        raise ValueError(f"The stored state has no {output!r} answer: completion is read at the current token.")
     probe = _states(model).annotate(_value=value).values("_value")[:1]
     return Coalesce(
-        models.Subquery(probe, output_field=output), models.Value(default, output_field=output), output_field=output,
+        models.Subquery(probe, output_field=field), models.Value(default, output_field=field), output_field=field,
     )
 
 
@@ -957,15 +953,15 @@ def _unrecorded_state(checklist: Checklist) -> dict[str, Any]:
 
 
 def _state_fields(
-    checklist: Checklist, statuses: Mapping[str, Any], *, selection: Any = None,
+    checklist: Checklist, statuses: Mapping[str, Any], *, selection: Mapping[str, list[str]] | None = None,
     unapplied: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The stored columns of one record's projection by the rule, with completion and the first unmet block.
 
     Completion is :class:`ChecklistAssessment`'s own reading of a current
-    evaluation, ``complete and not stale``; the first unmet block is its
-    ``blocking_unmet``. ``selection`` and ``unapplied`` are the selection the
-    record was assessed at and the items whose results do not follow it yet.
+    evaluation, ``complete and not stale``, and needs nothing ``unapplied``;
+    the first unmet block is its ``blocking_unmet``. ``selection`` is the marks
+    the record's selection called for when it was assessed.
     """
 
     assessed = assessment(checklist, statuses, ())
@@ -976,60 +972,35 @@ def _state_fields(
         "closed": bool(statuses.get("closed")),
         "status": assessed.status,
         "next_blocking": unmet[0].key if unmet else None,
-        "complete": assessed.complete and not assessed.stale,
+        "complete": assessed.complete and not assessed.stale and not unapplied,
         "categories": dict(statuses.get("categories") or {}),
         "items": dict(statuses.get("items") or {}),
         "stale": {key: bool(value) for key, value in (statuses.get("stale") or {}).items()},
-        "selection": selection,
+        "selection": dict(selection or {}),
         "unapplied": dict(unapplied or {}),
     }
 
 
-def _switched_off(model: type[ChecklistMixin], selection: Any) -> dict[str, tuple[str, ...]]:
-    """The items ``model``'s rule switches off for ``selection``, in declared order, each with its mark's codes.
-
-    A mark's codes are ``switched_off`` and then the rule's, each once. An item
-    or a code the checklist does not declare is a declaration error.
-    """
-
-    checklist = model.checklist()
-    declared = {key: tuple(codes) for key, codes in model.checklist_switched_off(selection).items()}
-    if undeclared := sorted(set(declared) - set(checklist.keys)):
-        raise ValueError(f"{model._meta.label}.checklist_switched_off() names undeclared items {undeclared!r}.")
-    marks: dict[str, tuple[str, ...]] = {}
-    for key in checklist.keys:
-        if key not in declared:
-            continue
-        codes = tuple(dict.fromkeys((SWITCHED_OFF, *declared[key])))
-        if unknown := [code for code in codes if code not in checklist.item_codes(key)]:
-            raise ValueError(
-                f"{model._meta.label}.checklist_switched_off() gives item {key!r} undeclared codes {unknown!r}.",
-            )
-        marks[key] = codes
-    return marks
-
-
 def _unapplied(
-    checklist: Checklist, switched_off: Mapping[str, tuple[str, ...]],
-    latest: Mapping[str, tuple[str, Sequence[str]]], token: str | None,
+    checklist: Checklist, marks: Mapping[str, list[str]], latest: Mapping[str, ChecklistResult], token: str | None,
 ) -> dict[str, str]:
-    """The items whose latest result, ``(revision, codes)`` by key, does not follow the selection at ``token``.
+    """The items whose latest result does not follow the selection's ``marks`` at ``token``, and what each needs.
 
     ``"off"``: switched off, and its latest result is not its mark at the
-    token with the same codes. ``"on"``: not switched off, and its latest result
-    is a mark. A record without a token checks nothing, so it applies nothing.
+    token, with its codes. ``"on"``: switched on, and its latest result is a
+    mark, ``switched_off`` or the ``switched_on`` that waits for its check. A
+    record without a token checks nothing, so it applies nothing.
     """
 
     if not token:
         return {}
     unapplied: dict[str, str] = {}
     for key in checklist.keys:
-        revision, codes = latest.get(key, (None, ()))
-        marked = bool(codes) and codes[0] == SWITCHED_OFF
-        if key in switched_off:
-            if not (marked and revision == token and tuple(codes) == switched_off[key]):
+        result = latest.get(key)
+        if key in marks:
+            if result is None or (result.revision, list(result.codes)) != (token, marks[key]):
                 unapplied[key] = "off"
-        elif marked:
+        elif result is not None and result.is_mark:
             unapplied[key] = "on"
     return unapplied
 
@@ -1048,6 +1019,10 @@ _ChecklistResultManagerBase = AngeeManager.from_queryset(ChecklistResultQuerySet
 
 class StaleChecklistRevision(ValidationError):
     """The evaluated checklist inputs are no longer current."""
+
+
+class StaleChecklistSelection(StaleChecklistRevision):
+    """The record's selection changed since its batch was evaluated: the batch is not of the items it switches on."""
 
 
 class SwitchedOffChecklistItem(ValidationError):
@@ -1073,8 +1048,8 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         The key must be declared by the record's checklist, and ``status`` must be
         an outcome of :class:`~angee.checklists.contracts.ChecklistStatus`: ``not_checked``
         is the absence of a result, never one. Each of ``codes`` must be declared
-        for the item (:meth:`Checklist.item_codes`). Each evidence record must have a
-        canonical identity and be readable by the
+        for the item (:meth:`Checklist.item_codes`), and none is a mark's. Each
+        evidence record must have a canonical identity and be readable by the
         recording actor; actorless recording requires a named system context. The
         result's own ``create`` gate requires the record type's declared write.
 
@@ -1099,29 +1074,30 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
             links = self._admitted_evidence(record, checklist, finding)
             if revision is not None or checklist_completed.has_listeners(type(record)):
                 lock_subject_of(record)
-            token, switched_off = self._current(record)
+            token, marks = self._current(record)
             if revision is not None and revision != token:
                 raise StaleChecklistRevision("The evaluated checklist revision is no longer current.")
-            if key in switched_off:
+            if key in marks:
                 raise SwitchedOffChecklistItem({"key": f"The record's selection switches item {key!r} off."})
             result = self._append(record, finding, token or "", links)
             _state_model().objects.keep(record, revision=token)
-            self._announce_completion(record, checklist, token)
+            self._announce_completion(record, checklist, token, marks)
             return result
 
     def announce_completion(self, record: ChecklistMixin) -> bool:
         """Send ``checklist_completed`` after commit when the record's checklist is complete and current.
 
-        The test is the status rule's own: every declared item's latest result is
-        stamped with the record's current content token. It is a fact of the
-        record, not of a reader, so it reads results under no actor. Every
-        recording makes it once it holds the record's row lock, so two recordings
-        that commit together cannot each miss the other's result. A caller may
-        repeat it for a record whose announcement might have been lost; it takes
-        the same lock, so it never announces a token an uncommitted edit is
-        leaving, and receivers are idempotent by content. Returns whether the
-        signal was scheduled; with no receiver for the record's model it reads
-        nothing.
+        The test is the status rule's own, with the selection applied: every
+        declared item's latest result is stamped with the record's current
+        content token, and none waits for its selection (:meth:`select`). It is a
+        fact of the record, not of a reader, so it reads results under no actor.
+        Every recording makes it once it holds the record's row lock, so two
+        recordings that commit together cannot each miss the other's result. A
+        caller may repeat it for a record whose announcement might have been
+        lost; it takes the same lock, so it never announces a token an
+        uncommitted edit is leaving, and receivers are idempotent by content.
+        Returns whether the signal was scheduled; with no receiver for the
+        record's model it reads nothing.
         """
 
         checklist = self._checklist(record)
@@ -1129,7 +1105,7 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
             return False
         with transaction.atomic():
             lock_subject_of(record)
-            return self._announce_completion(record, checklist, self._revision(record))
+            return self._announce_completion(record, checklist, *self._current(record))
 
     def latest_results(self, record: ChecklistMixin) -> dict[str, ResultT]:
         """Return each declared item's latest result, whoever could read it.
@@ -1146,88 +1122,125 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         ).first_per_group("key", order_by=LATEST_ORDER, limit=1)
         return {result.key: result for result in latest}
 
-    def selection(self, record: ChecklistMixin) -> dict[str, tuple[str, ...]]:
-        """Return the items ``record``'s selection switches off now, by key, each with its mark's codes.
+    def switched_off_items(self, record: ChecklistMixin) -> dict[str, list[str]]:
+        """Return the items ``record``'s selection switches off now, each with its mark's codes.
 
-        Read structurally, as configuration, and turned into items by the model's
-        rule (``checklist_switched_off``); empty for a model that declares no
-        selection, without a read.
+        :meth:`ChecklistMixin.checklist_marks` of the selection read now; empty,
+        without a read, for a model that declares no selection.
         """
 
         self._checklist(record)
         return self._current(record, token=False)[1]
 
-    def select(self, record: ChecklistMixin) -> dict[str, tuple[str, ...]] | None:
-        """Bring ``record``'s results to its selection at its current token; return the items it switches off.
+    def unapplied(self, record: ChecklistMixin, *, revision: str) -> tuple[dict[str, list[str]], dict[str, str]]:
+        """Return the marks ``record``'s selection calls for, and the items whose results do not follow them yet.
 
-        Under the record's lock, it reads the token and the selection together.
-        An item the selection switches off whose latest result is not its mark at
-        the token, with the same codes, gets that mark: ``not_applicable``, with
-        ``switched_off`` and the rule's codes, and their first meaning as its
-        detail. An item it no longer switches off whose latest result is its mark
-        gets its latest other result at the token again, with that result's
-        evidence, when it has one; otherwise its latest result stays the mark, and
-        the item waits for a check. Results stay append-only, so the history
-        shows each mark and each result taken up again.
+        Read now, without the record's lock, for a caller deciding whether
+        :meth:`select` has anything to do; ``select`` reads both again under
+        the lock. Read as the system, as configuration and results' structure.
+        """
+
+        checklist = self._checklist(record)
+        marks = self._current(record, token=False)[1]
+        if type(record).checklist_selection_expression() is None:
+            return marks, {}
+        return marks, _unapplied(checklist, marks, self.latest_results(record), revision)
+
+    def select(self, record: ChecklistMixin, *, revision: str) -> dict[str, list[str]]:
+        """Bring ``record``'s results at ``revision`` to its selection; return the marks it calls for.
+
+        ``revision`` is the record's token as its caller read it. Under the
+        record's lock the selection is read again, and each item whose latest
+        result does not follow it gets one result:
+
+        - switched off and not marked at the token with the marks' codes: its
+          mark, ``not_applicable`` with ``switched_off`` and the rule's codes,
+          and the first of their meanings as its detail;
+        - switched on with a mark as its latest result: its latest settled
+          result at the token restored, a copy that keeps its evidence and names
+          it in ``restored_from``; without one, the mark ``switched_on``, still
+          ``not_applicable``, which waits for the item's check. An unresolved
+          result is not restored: what settles it, a question say, ended when the
+          item was switched off, so the item is checked again.
 
         The selection is the record's configuration, not a check's finding: the
-        checklist owner records both kinds itself, as the named system context
+        checklist owner records it as the named system context
         ``checklists.select``, and evaluates nothing. Its stored state is kept
-        and completion announced in the same transaction. ``None`` for a model
-        that declares no selection; a record without a token is left as it is.
+        and completion announced in the same transaction. A model that declares
+        no selection is left as it is.
         """
 
         checklist = self._checklist(record)
         if type(record).checklist_selection_expression() is None:
-            return None
+            return {}
         with transaction.atomic():
             lock_subject_of(record)
-            token, switched_off = self._current(record)
-            if token and self._apply_selection(record, checklist, token, switched_off):
-                _state_model().objects.keep(record, revision=token)
-                self._announce_completion(record, checklist, token)
-        return switched_off
+            marks = self._current(record, token=False)[1]
+            if self._apply_selection(record, checklist, revision, marks):
+                _state_model().objects.keep(record, revision=revision)
+                self._announce_completion(record, checklist, revision, marks)
+        return marks
 
     def _apply_selection(
-        self, record: ChecklistMixin, checklist: Checklist, token: str, switched_off: Mapping[str, tuple[str, ...]],
+        self, record: ChecklistMixin, checklist: Checklist, token: str, marks: Mapping[str, list[str]],
     ) -> bool:
-        """Append each mark and each result taken up again that the selection needs; return whether any was."""
+        """Append the one result each item needs to follow ``marks`` at ``token``; return whether any was."""
 
         latest = self.latest_results(record)
-        unapplied = _unapplied(
-            checklist, switched_off, {key: (result.revision, result.codes) for key, result in latest.items()}, token,
-        )
+        results = self.model._base_manager.filter(**generic_target(record).lookups(self.model, "parent"))
         appended = False
         with system_context(reason="checklists.select"):
-            for key, side in unapplied.items():
+            for key, side in _unapplied(checklist, marks, latest, token).items():
                 if side == "off":
-                    codes = switched_off[key]
                     detail = next(
-                        (meaning for code in codes[1:] if (meaning := checklist.code_meaning(key, code))),
+                        (meaning for code in marks[key][1:] if (meaning := checklist.code_meaning(key, code))),
                         checklist.code_meaning(key, SWITCHED_OFF),
                     )
-                    finding = ChecklistFinding(key, ChecklistStatus.NOT_APPLICABLE, detail, codes=codes)
-                    self._append(record, finding, token, ())
-                    appended = True
+                    self._append(record, ChecklistFinding(
+                        key, ChecklistStatus.NOT_APPLICABLE, detail, codes=tuple(marks[key]),
+                    ), token, ())
+                elif earlier := results.filter(key=key, revision=token).exclude(
+                    status=ChecklistStatus.UNRESOLVED,
+                ).exclude(
+                    # A result with no codes has no first code: SQL's NULL, which the exclusion must keep.
+                    codes__0__isnull=False, codes__0__in=list(MARK_CODES),
+                ).order_by(*LATEST_ORDER).first():
+                    self._restore(record, earlier, token)
+                elif latest[key].codes[0] == SWITCHED_OFF:
+                    self._append(record, ChecklistFinding(
+                        key, ChecklistStatus.NOT_APPLICABLE, checklist.code_meaning(key, SWITCHED_ON),
+                        codes=(SWITCHED_ON,),
+                    ), token, ())
+                else:
                     continue
-                at_token = self.model._base_manager.filter(
-                    **generic_target(record).lookups(self.model, "parent"), key=key, revision=token,
-                ).order_by(*LATEST_ORDER)
-                earlier = next((result for result in at_token if not result.switched_off), None)
-                if earlier is None:
-                    continue
-                links = [link.record for link in earlier.evidence.order_by("pk") if link.record is not None]
-                finding = ChecklistFinding(key, earlier.status, earlier.detail, codes=tuple(earlier.codes))
-                self._append(record, finding, token, links)
                 appended = True
         return appended
 
-    def _announce_completion(self, record: ChecklistMixin, checklist: Checklist, token: str | None) -> bool:
+    def _restore(self, record: ChecklistMixin, earlier: ResultT, token: str) -> ResultT:
+        """Append ``earlier`` again at ``token``, naming it in ``restored_from``, with copies of its evidence links."""
+
+        restored = self._append(record, ChecklistFinding(
+            earlier.key, earlier.status, earlier.detail, codes=tuple(earlier.codes),
+        ), token, (), restored_from=earlier)
+        evidence_model = _evidence_model()
+        links = evidence_model._base_manager.filter(result=earlier).order_by("pk")
+        with system_context(reason="checklists.record_evidence"):
+            evidence_model.objects.bulk_create([
+                evidence_model(result=restored, content_type_id=content_type_id, object_id=object_id)
+                for content_type_id, object_id in links.values_list("content_type_id", "object_id")
+            ])
+        return restored
+
+    def _announce_completion(
+        self, record: ChecklistMixin, checklist: Checklist, token: str | None, marks: Mapping[str, list[str]],
+    ) -> bool:
         model = type(record)
         if not token or not checklist.keys or not checklist_completed.has_listeners(model):
             return False
         latest = self.latest_results(record)
-        if any(key not in latest or latest[key].revision != token for key in checklist.keys):
+        if any(key not in latest or latest[key].revision != token for key in checklist.keys) or _unapplied(
+            checklist, marks, latest, token,
+        ):
             return False
         transaction.on_commit(
             partial(
@@ -1292,11 +1305,13 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
     @staticmethod
     def _current(
         record: ChecklistMixin, *, token: bool = True, selection: bool = True,
-    ) -> tuple[str | None, dict[str, tuple[str, ...]]]:
-        """Read the record's content token and the items its selection switches off, in one statement.
+    ) -> tuple[str | None, dict[str, list[str]]]:
+        """Read the record's content token and the marks its selection calls for, in one statement.
 
         Each is read only when asked for and declared: no token reads ``None``,
-        no selection switches nothing off.
+        no selection calls for no mark. They are configuration and content, no
+        reader's fact, so the statement reads as the named system context
+        ``checklists.selection``.
         """
 
         model = type(record)
@@ -1308,11 +1323,10 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         }
         if not expressions:
             return None, {}
-        row = model._base_manager.filter(pk=record.pk).annotate(**expressions).values(*expressions).get()
-        switched_off = (
-            _switched_off(model, row["_checklist_selection"]) if "_checklist_selection" in expressions else {}
-        )
-        return row.get("_checklist_revision"), switched_off
+        with system_context(reason="checklists.selection"):
+            row = model._base_manager.filter(pk=record.pk).annotate(**expressions).values(*expressions).get()
+        marks = model.checklist_marks(row["_checklist_selection"]) if "_checklist_selection" in expressions else {}
+        return row.get("_checklist_revision"), marks
 
     def record_batch(
         self, record: ChecklistMixin, *, revision: str | None, results: Iterable[ChecklistFinding],
@@ -1324,10 +1338,11 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         still publish. The caller's reference writers share the subject lock
         or contribute versions/query membership to the canonical revision.
 
-        A batch has one finding for every item the record's selection does not
-        switch off, read with the token under the lock: the others take their
-        marks in the same transaction (:meth:`select`), and a finding for one of
-        them raises :class:`SwitchedOffChecklistItem`.
+        A batch has one finding for every item the record's selection switches
+        on, read with the token under the lock, and the others take their marks
+        in the same transaction (:meth:`select`). A batch of other items raises
+        :class:`StaleChecklistSelection`: the selection moved since it was
+        evaluated.
         """
         checklist = self._checklist(record)
         findings = tuple(results)
@@ -1339,19 +1354,19 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         with transaction.atomic():
             lock_subject_of(record)
             self._require_policy(record, "create", findings)
-            token, switched_off = self._current(record)
+            token, marks = self._current(record)
             if revision is None or revision != token:
                 raise StaleChecklistRevision("The evaluated checklist revision is no longer current.")
-            if switched := sorted(by_key.keys() & switched_off.keys()):
-                raise SwitchedOffChecklistItem({"results": f"The record's selection switches {switched!r} off."})
-            if by_key.keys() != set(checklist.keys) - switched_off.keys():
-                raise ValidationError({"results": "A batch requires exactly one finding for every declared item."})
+            if by_key.keys() != set(checklist.keys) - marks.keys():
+                if type(record).checklist_selection_expression() is None:
+                    raise ValidationError({"results": "A batch requires exactly one finding for every declared item."})
+                raise StaleChecklistSelection("The batch is not of the items the record's selection switches on.")
             appended = tuple(
                 self._append(record, by_key[key], revision, admitted[key]) for key in checklist.keys if key in by_key
             )
-            self._apply_selection(record, checklist, revision, switched_off)
+            self._apply_selection(record, checklist, revision, marks)
             _state_model().objects.keep(record, revision=revision)
-            self._announce_completion(record, checklist, revision)
+            self._announce_completion(record, checklist, revision, marks)
             return appended
 
     def _admitted_evidence(
@@ -1371,8 +1386,8 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
             raise ValidationError({
                 "codes": f"{type(record)._meta.label} declares no code {undeclared!r} for item {finding.key!r}.",
             })
-        if SWITCHED_OFF in finding.codes and type(record).checklist_selection_expression() is not None:
-            raise ValidationError({"codes": f"Only the selection marks an item {SWITCHED_OFF!r}."})
+        if reserved := sorted(MARK_CODES.keys() & set(finding.codes)):
+            raise ValidationError({"codes": f"Only the selection's marks carry {reserved!r}."})
         if finding.status not in ChecklistStatus.values:
             raise ValidationError({"status": f"{finding.status!r} is not a checklist status."})
         if finding.status == ChecklistStatus.NOT_CHECKED:
@@ -1393,6 +1408,7 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
 
     def _append(
         self, record: ChecklistMixin, finding: ChecklistFinding, token: str, links: Sequence[models.Model],
+        *, restored_from: ResultT | None = None,
     ) -> ResultT:
         """Write one admitted result at ``token`` with its evidence links."""
 
@@ -1403,6 +1419,7 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
             detail=finding.detail,
             codes=list(dict.fromkeys(finding.codes)),
             revision=token,
+            restored_from=restored_from,
             **generic_target(record).lookups(self.model, "parent"),
         )
         if not is_sudo():
@@ -1549,7 +1566,7 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         """
         model = type(record)
         rows = model._default_manager.filter(pk=record.pk).order_by()
-        statuses = ChecklistStatuses(model, actor=relation_actor(rows), select="projection", record_ids=[record.pk])
+        statuses = ChecklistStatuses(model, actor=relation_actor(rows), output="projection", record_ids=[record.pk])
         return self._assess_rows(rows, [record.pk], statuses)[record.pk]
 
     @schema_operation
@@ -1674,12 +1691,14 @@ class ChecklistStateRebuild:
 class ChecklistRefresh:
     """One record as :meth:`ChecklistStateManager.refresh` left it, or as its stored state says (``stored``).
 
-    ``revision`` is the record's current content token and ``complete`` whether
+    ``revision`` is the record's current content token. ``complete`` says that
     every declared item has a result at it, as :func:`checklist_completion` reads
-    it; a state the refresh left to its writer, or did not reach before its time
-    ran out, reads incomplete. ``unapplied`` names the items whose results do not
-    follow the record's selection yet, ``"off"`` or ``"on"``
-    (:class:`~angee.checklists.models.ChecklistState`). ``values`` holds the
+    it, and that nothing is ``unapplied``: the items whose results do not follow
+    the record's selection yet, ``"off"`` or ``"on"``
+    (:class:`~angee.checklists.models.ChecklistState`). A state the refresh left
+    to its writer, or did not reach before its time ran out, reads incomplete,
+    and ``reselected`` says its selection moved too: what it does not apply is
+    known only once its record is refreshed under its lock. ``values`` holds the
     caller's own annotations, by name.
     """
 
@@ -1687,6 +1706,7 @@ class ChecklistRefresh:
     complete: bool
     unapplied: Mapping[str, str]
     values: Mapping[str, Any]
+    reselected: bool = False
 
 
 STATE_FIELDS = (
@@ -1788,17 +1808,21 @@ class ChecklistStateManager[StateT: ChecklistState](AngeeManager[StateT]):
         One statement reads each record's token, selection and closed state
         beside its stored state, and the caller's own ``annotations`` (named
         expressions over the rows, read back in :attr:`ChecklistRefresh.values`),
-        so a caller that decides from completion computes each token once. A state
-        moved when its record's token, selection, closed state or declaration
-        differs from it, or when the record has results and no state, or a state
-        and no results; a closed record's token or selection moving does not move
-        it. Moved states are assessed at the token and selection that statement
-        read, in batches of :data:`REBUILD_BATCH`, each in a transaction of its
-        own; a state some writer holds is left to it. With ``until``, a
-        :func:`time.monotonic` instant, the batches stop once it has passed, after
-        the first, so each call progresses. The records whose shown state changed
-        are published (:meth:`ChecklistState.change_batch_targets`). It reads as
-        the system: the token is no reader's fact.
+        so a caller that decides from completion computes each token once. The
+        selection is compared as the marks it calls for
+        (:meth:`ChecklistMixin.checklist_marks`), so a change of the rule moves
+        the states it concerns as a change of its value does. A state moved when
+        its record's token, marks, closed state or declaration differs from it,
+        or when the record has results and no state, or a state and no results;
+        a closed record's token or marks moving does not move it. A record whose
+        selection the rule refuses is logged and keeps its state. Moved states are
+        assessed at the token and marks that statement read, in batches of
+        :data:`REBUILD_BATCH`, each in a transaction of its own; a state some
+        writer holds is left to it. With ``until``, a :func:`time.monotonic`
+        instant, the batches stop once it has passed, after the first, so each
+        call progresses. The records whose shown state changed are published
+        (:meth:`ChecklistState.change_batch_targets`). It reads as the system: the
+        token is no reader's fact.
         """
 
         model = rows.model
@@ -1820,13 +1844,15 @@ class ChecklistStateManager[StateT: ChecklistState](AngeeManager[StateT]):
             ).values("pk", "_checklist_token", "_checklist_closed", "_checklist_stored", "_checklist_recorded",
                      *selected, *annotations))
             for row in read:
-                row.setdefault("_checklist_selection", None)
+                row["_checklist_marks"] = _marks(model, row) if selection is not None else {}
             moved = {
                 row["pk"]: row for row in read
-                if row["_checklist_recorded"] != (row["_checklist_stored"] is not None) or (
-                    row["_checklist_stored"] is not None
-                    and _moved(row["_checklist_stored"], row["_checklist_token"], bool(row["_checklist_closed"]),
-                               checklist.digest, row["_checklist_selection"])
+                if row["_checklist_marks"] is not None and (
+                    row["_checklist_recorded"] != (row["_checklist_stored"] is not None) or (
+                        row["_checklist_stored"] is not None
+                        and _moved(row["_checklist_stored"], row["_checklist_token"], bool(row["_checklist_closed"]),
+                                   checklist.digest, row["_checklist_marks"])
+                    )
                 )
             }
             assessed: dict[Any, dict[str, Any]] = {}
@@ -1835,7 +1861,7 @@ class ChecklistStateManager[StateT: ChecklistState](AngeeManager[StateT]):
                     break
                 assessed.update(self._assess_batch(
                     model, list(batch), revisions={pk: moved[pk]["_checklist_token"] for pk in batch},
-                    selections={pk: moved[pk]["_checklist_selection"] for pk in batch},
+                    marks={pk: moved[pk]["_checklist_marks"] for pk in batch},
                     expected={pk: moved[pk]["_checklist_stored"] for pk in batch}, wait=False, publish=True,
                 ))
         return {row["pk"]: ChecklistRefresh(
@@ -1843,6 +1869,8 @@ class ChecklistStateManager[StateT: ChecklistState](AngeeManager[StateT]):
             complete=_refreshed_complete(row, assessed, moved, checklist),
             unapplied=_refreshed_unapplied(row, assessed, moved),
             values={name: row[name] for name in annotations},
+            reselected=row["pk"] in moved and row["pk"] not in assessed and row["_checklist_stored"] is not None
+            and row["_checklist_stored"]["selection"] != row["_checklist_marks"],
         ) for row in read}
 
     def stored(self, rows: models.QuerySet[Any], **annotations: Any) -> dict[Any, ChecklistRefresh]:
@@ -1856,6 +1884,7 @@ class ChecklistStateManager[StateT: ChecklistState](AngeeManager[StateT]):
         assess it again. A record with no state, which has no results, answers
         its current token, read for those records alone in one more statement,
         and is complete only when its checklist has no items. Read as the system.
+        A refresh owner drains its backlog from it between full passes.
         """
 
         model = rows.model
@@ -1894,9 +1923,7 @@ class ChecklistStateManager[StateT: ChecklistState](AngeeManager[StateT]):
         for records with no state; read as the system.
         """
 
-        return [pk for pk, record in self.stored(rows).items() if record.revision and (
-            not record.complete or record.unapplied
-        )]
+        return [pk for pk, record in self.stored(rows).items() if record.revision and not record.complete]
 
     def rebuild(self, *, everything: bool = False, check: bool = False) -> ChecklistStateRebuild:
         """Assess the stored states again from the recorded results, at each record's current token.
@@ -1931,7 +1958,8 @@ class ChecklistStateManager[StateT: ChecklistState](AngeeManager[StateT]):
                     stored = {row.parent_object_id: row for row in states.filter(parent_object_id__in=batch)}
                     differing.extend(
                         f"{model._meta.label} {pk}" for pk in batch
-                        if (pk in assessed) != (pk in stored) or (pk in assessed and _differs(stored[pk], assessed[pk]))
+                        if (pk in assessed) != (pk in stored)
+                        or ((answer := assessed.get(pk)) is not None and _differs(stored[pk], answer))
                     )
                 continue
             behind = recorded if everything else recorded.exclude(
@@ -1950,7 +1978,7 @@ class ChecklistStateManager[StateT: ChecklistState](AngeeManager[StateT]):
 
     def _assess_batch(
         self, model: type[ChecklistMixin], object_ids: Sequence[Any], *,
-        revisions: Mapping[Any, str | None] | None = None, selections: Mapping[Any, Any] | None = None,
+        revisions: Mapping[Any, str | None] | None = None, marks: Mapping[Any, Mapping[str, list[str]]] | None = None,
         expected: Mapping[Any, Mapping[str, Any] | None] | None = None, wait: bool = True, publish: bool = False,
     ) -> dict[Any, dict[str, Any]]:
         """Lock one batch of records' states of ``model``, assess them by the rule and write the answers.
@@ -1960,12 +1988,12 @@ class ChecklistStateManager[StateT: ChecklistState](AngeeManager[StateT]):
         have one gets none, since inserting beside a state a writer holds would
         wait for that writer. The rule is read after the lock, in a statement of
         its own, so it sees whatever a writer that held the lock committed. A
-        record without results loses its state. ``wait`` false skips a state
-        another writer holds. With ``expected`` (the state each record had when
-        its token was read), a state that changed since is skipped too: its
-        writer assessed it later. With ``publish``, the records whose shown state
-        changed are published once the batch is written, under
-        :data:`publishing_state`. Returns the answers written, by record.
+        record without results loses its state, and one whose selection the rule
+        refuses keeps it. ``wait`` false skips a state another writer holds. With
+        ``expected`` (the state each record had when its token was read), a state
+        that changed since is skipped too: its writer assessed it later. With
+        ``publish``, the records whose shown state changed are published once the
+        batch is written. Returns the answers written, by record.
         """
 
         if not object_ids:
@@ -1990,14 +2018,14 @@ class ChecklistStateManager[StateT: ChecklistState](AngeeManager[StateT]):
                 .lock_if_supported(skip_locked=not wait)
                 if expected is None or _unchanged(row, expected.get(row.parent_object_id))
             }
-            assessed = self._assessed(model, sorted(locked), revisions, selections)
+            assessed = self._assessed(model, sorted(locked), revisions, marks)
             shown, written = [], []
             for pk, row in locked.items():
-                if pk not in assessed:
+                if (answer := assessed.get(pk)) is None:
                     continue
-                if row.digest == "" or any(getattr(row, name) != assessed[pk][name] for name in SHOWN_FIELDS):
+                if row.digest == "" or any(getattr(row, name) != answer[name] for name in SHOWN_FIELDS):
                     shown.append(row)
-                for name, value in assessed[pk].items():
+                for name, value in answer.items():
                     setattr(row, name, value)
                 written.append(row)
             if written:
@@ -2005,57 +2033,57 @@ class ChecklistStateManager[StateT: ChecklistState](AngeeManager[StateT]):
             if gone := [row.pk for pk, row in locked.items() if pk not in assessed]:
                 self.model._base_manager.filter(pk__in=gone).delete()
             if publish and shown:
-                publishing = publishing_state.set(True)
-                try:
-                    send_bulk_update(sender=self.model, instances=shown, update_fields=SHOWN_FIELDS)
-                finally:
-                    publishing_state.reset(publishing)
-        return {pk: fields for pk, fields in assessed.items() if pk in locked}
+                send_bulk_update(sender=self.model, instances=shown, update_fields=SHOWN_FIELDS)
+        return {pk: fields for pk, fields in assessed.items() if pk in locked and fields is not None}
 
     @staticmethod
     def _assessed(
         model: type[ChecklistMixin], object_ids: Sequence[Any], revisions: Mapping[Any, str | None] | None = None,
-        selections: Mapping[Any, Any] | None = None,
-    ) -> dict[Any, dict[str, Any]]:
+        marks: Mapping[Any, Mapping[str, list[str]]] | None = None,
+    ) -> dict[Any, dict[str, Any] | None]:
         """The rule's answer, as stored columns, for each of these records that has results.
 
         One statement, read as the system, at ``revisions`` where given (they
         cover every record) and else at each record's token. A model that
-        declares a selection reads it the same way, at ``selections`` or in that
-        statement, and one more statement reads each item's latest result, so the
-        answer names the items whose results do not follow it yet. A closed
-        record's results are history: nothing is left for it to apply.
+        declares a selection reads its marks the same way, at ``marks`` or from
+        that statement, and one more statement reads each item's latest result, so
+        the answer names the items whose results do not follow them yet. A
+        record whose selection the rule refuses is logged and answers ``None``:
+        its state is kept as it was. A closed record's results are history:
+        nothing is left for it to apply.
         """
 
         if not object_ids:
             return {}
         checklist = model.checklist()
         expression = model.checklist_selection_expression()
-        selected = expression is not None and selections is None
         annotations: dict[str, Any] = {
-            "_statuses": ChecklistStatuses(model, actor=None, select="projection", revisions=revisions),
+            "_statuses": ChecklistStatuses(model, actor=None, output="projection", revisions=revisions),
             "_recorded": models.Exists(_record_results(model)),
         }
-        if selected:
-            annotations["_selection"] = expression
+        if expression is not None and marks is None:
+            annotations["_checklist_selection"] = expression
         with system_context(reason="checklists.state"):
             rows = model._base_manager.filter(pk__in=object_ids).order_by()
             read = [row for row in rows.annotate(**annotations).values("pk", *annotations) if row["_recorded"]]
-            latest: dict[Any, dict[str, tuple[str, Sequence[str]]]] = {}
+            latest: dict[Any, dict[str, ChecklistResult]] = {}
             if expression is not None and read:
                 for result in _result_model()._base_manager.filter(
                     parent_content_type=_target_content_type(model), parent_object_id__in=[row["pk"] for row in read],
                     key__in=checklist.keys,
                 ).first_per_group("parent_object_id", "key", order_by=LATEST_ORDER, limit=1):
-                    latest.setdefault(result.parent_object_id, {})[result.key] = (result.revision, result.codes)
-        answers: dict[Any, dict[str, Any]] = {}
+                    latest.setdefault(result.parent_object_id, {})[result.key] = result
+        answers: dict[Any, dict[str, Any] | None] = {}
         for row in read:
             statuses = row["_statuses"] or {}
-            selection = row["_selection"] if selected else (selections or {}).get(row["pk"])
-            unapplied = {} if expression is None or statuses.get("closed") else _unapplied(
-                checklist, _switched_off(model, selection), latest.get(row["pk"], {}), statuses.get("revision"),
+            called = (marks or {}).get(row["pk"], {}) if expression is None or marks is not None else _marks(model, row)
+            if called is None:
+                answers[row["pk"]] = None
+                continue
+            unapplied = {} if statuses.get("closed") else _unapplied(
+                checklist, called, latest.get(row["pk"], {}), statuses.get("revision"),
             )
-            answers[row["pk"]] = _state_fields(checklist, statuses, selection=selection, unapplied=unapplied)
+            answers[row["pk"]] = _state_fields(checklist, statuses, selection=called, unapplied=unapplied)
         return answers
 
 
@@ -2099,21 +2127,38 @@ def _stored_state(model: type[models.Model]) -> models.Subquery:
     ))[:1], output_field=models.JSONField())
 
 
-def _moved(stored: Mapping[str, Any], token: str | None, closed: bool, digest: str, selection: Any) -> bool:
-    """Whether a stored state is no longer the rule's answer for a record at ``token``, ``selection``, ``closed``
+def _marks(model: type[ChecklistMixin], row: Mapping[str, Any]) -> dict[str, list[str]] | None:
+    """The marks a read row's selection calls for, or ``None`` when the model's rule refuses it.
+
+    One record's selection the rule refuses is a declaration problem of that
+    record's inputs: it is logged with the record's identity, and its state is
+    kept, so a page, a refresh or a sweep goes on with the other records.
+    """
+
+    try:
+        return model.checklist_marks(row["_checklist_selection"])
+    except ValueError:
+        logger.exception(
+            "The checklist selection of %s %s is refused; its state is kept.", model._meta.label, row["pk"],
+        )
+        return None
+
+
+def _moved(stored: Mapping[str, Any], token: str | None, closed: bool, digest: str, marks: Any) -> bool:
+    """Whether a stored state is no longer the rule's answer for a record at ``token``, ``marks``, ``closed``
     and ``digest``.
 
     A state assessed as closed and still closed reads its results as recorded,
-    whatever its token and its selection now are.
+    whatever its token and its marks now are.
     """
 
     if (bool(stored["closed"]), stored["digest"]) != (closed, digest):
         return True
-    return not closed and (stored["revision"], stored["selection"]) != (token, selection)
+    return not closed and (stored["revision"], stored["selection"]) != (token, marks)
 
 
 def _differs(row: ChecklistState, assessed: Mapping[str, Any]) -> bool:
-    """Whether a stored state says anything else than the rule's answer now, the token and selection of a closed
+    """Whether a stored state says anything else than the rule's answer now, the token and marks of a closed
     one aside."""
 
     return _moved(

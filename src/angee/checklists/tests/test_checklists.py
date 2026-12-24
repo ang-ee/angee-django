@@ -55,6 +55,7 @@ from angee.checklists.contracts import Checklist, ChecklistCategory, ChecklistFi
 from angee.checklists.managers import (
     ChecklistStatuses,
     StaleChecklistRevision,
+    StaleChecklistSelection,
     SwitchedOffChecklistItem,
     checklist_category_status,
     checklist_completion,
@@ -933,7 +934,7 @@ def test_statuses_build_without_reading_rows() -> None:
         raise AssertionError("A filter provider must read no rows while it is built.")
 
     with connection.execute_wrapper(forbid_query):
-        expression = ChecklistStatuses(Inspection, actor=None, select="status")
+        expression = ChecklistStatuses(Inspection, actor=None, output="status")
     assert isinstance(Exact(expression, Value(ChecklistStatus.PASSED)), Exact)
 
 
@@ -2308,9 +2309,9 @@ def selecting(monkeypatch: pytest.MonkeyPatch) -> None:
     ))
 
 
-def _switch(world: Any, state: str) -> None:
+def _switch(world: Any, state: str, inspection: Any = None) -> None:
     with system_context(reason="tests.checklists.selection"):
-        Inspection.objects.filter(pk=world.inspection.pk).update(state=state)
+        Inspection.objects.filter(pk=(inspection or world.inspection).pk).update(state=state)
 
 
 def _latest(world: Any, key: str) -> Any:
@@ -2319,110 +2320,207 @@ def _latest(world: Any, key: str) -> Any:
     ).order_by("-created_at", "-id").first()
 
 
-def test_only_a_model_that_declares_a_selection_declares_its_marks_code(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert checklist_contracts.SWITCHED_OFF not in Inspection.checklist().item_codes("owner")
+def _token(world: Any) -> str:
+    with actor_context(world.writer):
+        return cast(str, world.inspection.checklist_revision())
+
+
+def _select(world: Any) -> dict[str, list[str]]:
+    return ChecklistResult.objects.select(world.inspection, revision=_token(world))
+
+
+def _refreshed(world: Any) -> Any:
+    return ChecklistState.objects.refresh(Inspection._base_manager.all())[world.inspection.pk]
+
+
+def test_every_checklist_declares_the_marks_codes_and_no_donor_declares_them_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checklist = Inspection.checklist()
+    assert {"switched_off", "switched_on"} <= set(checklist.item_codes("owner"))
+    assert checklist.code_meaning("owner", "switched_on") == checklist_contracts.MARK_CODES["switched_on"]
+    assert checklist.problems() == []
+    assert checklist.extend(codes={None: ("switched_off",)}).problems() == [
+        "code 'switched_off' is reserved for the selection's marks, which ChecklistMixin declares",
+    ]
+    assert checklist.extend(codes={"owner": ("switched_on",)}).problems() == [
+        "code 'switched_on' is reserved for the selection's marks, which ChecklistMixin declares",
+    ]
+    # A selecting model whose checklist did not extend ChecklistMixin's lost the marks' codes.
     monkeypatch.setattr(Inspection, "checklist_selection_expression", classmethod(
         lambda cls: Value({}, output_field=models.JSONField()),
     ))
-    assert checklist_contracts.SWITCHED_OFF in Inspection.checklist().item_codes("owner")
-    assert Inspection.checklist().code_meaning("owner", "switched_off") == checklist_contracts.SWITCHED_OFF_MEANING
-    assert Inspection.checklist().problems() == []
+    monkeypatch.setattr(Inspection, "checklist", classmethod(lambda cls: Checklist().extend(
+        categories=checklist.categories, items=checklist.items,
+    )))
+    assert [error.id for error in _checklist_errors(ChecklistResult.check(), Inspection)] == ["checklists.E006"]
 
 
-def test_a_selection_marks_an_item_and_takes_its_result_up_again_without_moving_the_token(
+def test_a_finding_may_not_carry_a_marks_code(world: Any) -> None:
+    for code in ("switched_off", "switched_on"):
+        with pytest.raises(ValidationError, match="Only the selection's marks carry"):
+            _record(world, "signature", "passed", codes=(code,))
+
+
+def test_a_selection_marks_an_item_and_restores_its_result_without_moving_the_token(
     world: Any, selecting: None, kept: None,
 ) -> None:
     _record(world, "owner", "passed", "Owner confirmed.", evidence=(world.report,))
-    with actor_context(world.writer):
-        token = world.inspection.checklist_revision()
+    token = _token(world)
     _switch(world, "quiet")
-    assert world.inspection.checklist_selection() == {"owner": ("switched_off", "not_set_up")}
+    assert world.inspection.checklist_switched_off_items() == {"owner": ["switched_off", "not_set_up"]}
     # The state learns the selection from its refresh, as it learns a token, and names what is not applied.
-    (refreshed,) = ChecklistState.objects.refresh(Inspection._base_manager.all()).values()
-    assert (refreshed.revision, refreshed.unapplied) == (token, {"owner": "off"})
+    refreshed = _refreshed(world)
+    assert (refreshed.revision, refreshed.unapplied, refreshed.complete) == (token, {"owner": "off"}, False)
 
     # Marking evaluates nothing: the checklist owner records it as configuration, with no actor.
-    assert ChecklistResult.objects.select(world.inspection) == {"owner": ("switched_off", "not_set_up")}
+    assert _select(world) == {"owner": ["switched_off", "not_set_up"]}
     mark = _latest(world, "owner")
-    assert (mark.status, mark.codes, mark.revision, mark.switched_off) == (
+    assert (mark.status, mark.codes, mark.revision, mark.is_mark) == (
         "not_applicable", ["switched_off", "not_set_up"], token, True,
     )
-    assert mark.detail == checklist_contracts.SWITCHED_OFF_MEANING
+    assert mark.detail == checklist_contracts.MARK_CODES["switched_off"]
     assert not ChecklistEvidence._base_manager.filter(result=mark).exists()
-    with actor_context(world.writer):
-        assert world.inspection.checklist_revision() == token
-    assert _states()[world.inspection.pk]["items"]["owner"] == "not_applicable"
-    assert ChecklistState._base_manager.get(parent_object_id=world.inspection.pk).unapplied == {}
-    # Applying it again appends nothing.
-    ChecklistResult.objects.select(world.inspection)
+    assert _token(world) == token
+    state = ChecklistState._base_manager.get(parent_object_id=world.inspection.pk)
+    assert (state.items["owner"], state.selection, state.unapplied) == (
+        "not_applicable", {"owner": ["switched_off", "not_set_up"]}, {},
+    )
+    # Applying it again appends nothing, and a switched-off item takes only its mark.
+    _select(world)
     assert ChecklistResult._base_manager.filter(parent_object_id=world.inspection.pk, key="owner").count() == 2
-
-    # A switched-off item takes only its mark, and only the selection writes the mark's code.
     with pytest.raises(SwitchedOffChecklistItem):
         _record(world, "owner", "passed")
-    with pytest.raises(ValidationError, match="Only the selection"):
-        _record(world, "signature", "passed", codes=("switched_off",))
 
     _switch(world, "open")
-    assert ChecklistState.objects.refresh(Inspection._base_manager.all())[world.inspection.pk].unapplied == {
-        "owner": "on",
-    }
-    assert ChecklistResult.objects.select(world.inspection) == {}
-    again = _latest(world, "owner")
-    assert (again.status, again.detail, again.codes, again.revision) == ("passed", "Owner confirmed.", [], token)
-    assert [link.record for link in ChecklistEvidence._base_manager.filter(result=again)] == [world.report]
-    assert [row.status for row in ChecklistResult._base_manager.filter(
-        parent_object_id=world.inspection.pk, key="owner",
-    ).order_by("created_at", "id")] == ["passed", "not_applicable", "passed"]
+    assert _refreshed(world).unapplied == {"owner": "on"}
+    assert _select(world) == {}
+    restored = _latest(world, "owner")
+    assert (restored.status, restored.detail, restored.codes, restored.revision, restored.is_mark) == (
+        "passed", "Owner confirmed.", [], token, False,
+    )
+    original = ChecklistResult._base_manager.filter(parent_object_id=world.inspection.pk, key="owner").earliest("id")
+    assert restored.restored_from_id == original.pk
+    assert [link.record for link in ChecklistEvidence._base_manager.filter(result=restored)] == [world.report]
     assert ChecklistState._base_manager.get(parent_object_id=world.inspection.pk).unapplied == {}
 
 
-def test_a_mark_at_earlier_content_is_stale_and_an_item_without_a_result_at_the_token_waits(
-    world: Any, selecting: None, kept: None,
+def test_a_selection_rule_that_changes_with_its_value_fixed_moves_the_state(
+    world: Any, selecting: None, kept: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _record(world, "owner", "passed")
+    assert _refreshed(world).unapplied == {}
+    # The value is the same; the rule now switches the owner check off whatever the state says.
+    monkeypatch.setattr(Inspection, "checklist_switched_off", classmethod(lambda cls, selection: {"owner": ()}))
+    assert _refreshed(world).unapplied == {"owner": "off"}
+
+
+def test_a_mark_is_stale_at_new_content_and_an_item_switched_on_unchecked_waits_on_its_mark(
+    world: Any, selecting: None, kept: None, completions: list[dict[str, Any]],
+    django_capture_on_commit_callbacks: Any,
 ) -> None:
     _record(world, "owner", "passed")
     _switch(world, "quiet")
-    ChecklistResult.objects.select(world.inspection)
+    _select(world)
     _revise(world, "Revised survey")
     # The mark is a result at its token: content that moved leaves it stale until it is marked again.
-    (refreshed,) = ChecklistState.objects.refresh(Inspection._base_manager.all()).values()
+    refreshed = _refreshed(world)
     assert not refreshed.complete and refreshed.unapplied == {"owner": "off"}
-    ChecklistResult.objects.select(world.inspection)
-    with actor_context(world.writer):
-        token = world.inspection.checklist_revision()
-    assert (_latest(world, "owner").revision, _latest(world, "owner").switched_off) == (token, True)
-    # Switched on at content it was never checked at: nothing to take up again, and its mark stays its latest.
+    _select(world)
+    assert (_latest(world, "owner").revision, _latest(world, "owner").codes[0]) == (_token(world), "switched_off")
+
+    # Every other item checked at the new content: the checklist completes with the owner's mark.
+    with django_capture_on_commit_callbacks(execute=True):
+        _record_current(world, "signature", "totals", "marker")
+    assert len(completions) == 1
+
+    # Switched on at content it was never checked at: nothing to restore, so its switched_on mark, still not
+    # applicable, says it waits for its check. Gates still pass; completion is not announced again.
     _switch(world, "open")
-    ChecklistResult.objects.select(world.inspection)
-    assert _latest(world, "owner").switched_off
-    assert ChecklistState.objects.refresh(Inspection._base_manager.all())[world.inspection.pk].unapplied == {
-        "owner": "on",
+    with django_capture_on_commit_callbacks(execute=True):
+        _select(world)
+    switched_on = _latest(world, "owner")
+    assert (switched_on.status, switched_on.codes, switched_on.detail) == (
+        "not_applicable", ["switched_on"], checklist_contracts.MARK_CODES["switched_on"],
+    )
+    assert len(completions) == 1
+    assert _assess(world, world.writer).status == "passed"
+    rows = Inspection._base_manager.filter(pk=world.inspection.pk)
+    with system_context(reason="tests.checklists.completion"):
+        assert rows.annotate(done=checklist_completion(rows)).values_list("done", flat=True).get()["complete"]
+    state = ChecklistState._base_manager.get(parent_object_id=world.inspection.pk)
+    assert (state.complete, state.unapplied) == (False, {"owner": "on"})
+    assert ChecklistState.objects.incomplete(Inspection._base_manager.all()) == [world.inspection.pk]
+    # Its check records, and only then is the checklist complete again.
+    _select(world)
+    assert _latest(world, "owner").codes == ["switched_on"]
+    with django_capture_on_commit_callbacks(execute=True):
+        _record_current(world, "owner")
+    assert len(completions) == 2
+
+
+def test_marks_keep_the_declared_order_of_their_codes_whatever_order_the_rule_gives(
+    world: Any, kept: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(Inspection, "checklist_selection_expression", classmethod(
+        lambda cls: JSONObject(state=models.F("state")),
+    ))
+    orders = {
+        "open": ("line_missing", "not_set_up", "sum_differs"), "quiet": ("sum_differs", "line_missing", "not_set_up"),
     }
+    monkeypatch.setattr(Inspection, "checklist_switched_off", classmethod(
+        lambda cls, selection: {"totals": orders[selection["state"]]},
+    ))
+    _record(world, "owner", "passed")
+    expected = {"totals": ["switched_off", "not_set_up", "sum_differs", "line_missing"]}
+    assert world.inspection.checklist_switched_off_items() == expected
+    _select(world)
+    _switch(world, "quiet")
+    assert world.inspection.checklist_switched_off_items() == expected
+    _select(world)
+    assert ChecklistResult._base_manager.filter(parent_object_id=world.inspection.pk, key="totals").count() == 1
+    assert _refreshed(world).unapplied == {}
 
 
-def test_a_batch_records_the_switched_on_items_and_marks_the_others(world: Any, selecting: None) -> None:
+def test_a_batch_records_the_items_switched_on_and_marks_the_others(world: Any, selecting: None) -> None:
     keys = Inspection.checklist().keys
     _switch(world, "quiet")
+    token = _token(world)
     with actor_context(world.writer):
-        token = world.inspection.checklist_revision()
-        with pytest.raises(SwitchedOffChecklistItem):
+        with pytest.raises(StaleChecklistSelection):
             world.inspection.checklist_record_batch(
                 revision=token, results=[ChecklistFinding(key, "passed") for key in keys],
             )
         world.inspection.checklist_record_batch(
             revision=token, results=[ChecklistFinding(key, "passed") for key in keys if key != "owner"],
         )
-    assert _latest(world, "owner").switched_off
+    assert _latest(world, "owner").is_mark
     assert _assert_parity(world, world.writer).complete
 
 
-def test_a_selection_naming_an_undeclared_item_or_code_is_a_declaration_error(
-    world: Any, monkeypatch: pytest.MonkeyPatch,
+def test_a_selection_the_rule_refuses_raises_for_one_record_and_is_logged_and_kept_in_bulk(
+    world: Any, selecting: None, kept: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    monkeypatch.setattr(Inspection, "checklist_selection_expression", classmethod(
-        lambda cls: Value({}, output_field=models.JSONField()),
+    with system_context(reason="tests.checklists.selection"):
+        other = Inspection.objects.create(name="Quay crane", notes="Annual survey")
+    _record(world, "owner", "passed")
+    _grant(other, "writer", world.writer)
+    with actor_context(world.writer):
+        other.checklist_record("owner", "passed")
+    before = ChecklistState._base_manager.get(parent_object_id=world.inspection.pk)
+    rules = {"broken": {"nothing": ()}, "coded": {"owner": ("unknown",)}, "quiet": {"owner": ("not_set_up",)}}
+    monkeypatch.setattr(Inspection, "checklist_switched_off", classmethod(
+        lambda cls, selection: rules.get(selection["state"], {}),
     ))
-    for switched, message in (({"nothing": ()}, "undeclared items"), ({"owner": ("unknown",)}, "undeclared codes")):
-        monkeypatch.setattr(Inspection, "checklist_switched_off", classmethod(lambda cls, selection, s=switched: s))
+    for state, message in (("broken", "undeclared items"), ("coded", "undeclared codes")):
+        _switch(world, state)
         with pytest.raises(ValueError, match=message):
-            world.inspection.checklist_selection()
+            world.inspection.checklist_switched_off_items()
+    _switch(world, "broken")
+    _switch(world, "quiet", other)
+    with caplog.at_level("ERROR", logger="angee.checklists.managers"):
+        answers = ChecklistState.objects.refresh(Inspection._base_manager.all())
+    # The refused record is named and keeps its state; the other record's selection moves its own.
+    assert f"{Inspection._meta.label} {world.inspection.pk}" in caplog.text
+    assert ChecklistState._base_manager.get(parent_object_id=world.inspection.pk).selection == before.selection
+    assert answers[other.pk].unapplied == {"owner": "off"}
