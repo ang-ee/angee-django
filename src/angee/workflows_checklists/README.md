@@ -169,7 +169,10 @@ Otherwise the task:
    (`ChecklistResultManager.select`), neither run. The record is within the
    principal's reach, which may read its token: the marks derive from
    configuration and the checklist owner records them, so they need no write
-   that a product lends only to an admitted run;
+   that a product lends only to an admitted run. It withdraws questions again
+   once the marks are recorded, since they waited for the record's lock: a
+   step that read its item on just before the switch-off committed asked
+   meanwhile;
 3. starts nothing while a run for the record's current token is open;
 4. otherwise starts one run carrying the items switched on whose latest result
    is not at the current token, or is still their mark, as the workflow's
@@ -307,10 +310,11 @@ An item records and asks only at the content token its run was started for.
   applied: the step tests that its item is still on, before the record's lock
   and again under it, and ends `stale`. The person answering is told at once
   (`checklist_question_stands`).
-- If the item has a question, it asks once and waits. When the answer comes it
-  tests that the question still stands (its kept basis, or the token when it
-  has none), then locks the record, applies the answer and records again. It
-  never asks twice.
+- If the item has a question, it reads again that the item is on, and asks
+  nothing for an item switched off since it was resolved. Otherwise it asks once
+  and waits. When the answer comes it tests that the question still stands (its
+  kept basis, or the token when it has none), then locks the record, applies the
+  answer and records again. It never asks twice.
 - It waits up to twenty-five seconds for the record's lock, within the thirty a
   statement may run, and tries three times (`Step.lock_timeout`, the step's retry policy).
   A check that never got the lock is then no finding: it is run again by the

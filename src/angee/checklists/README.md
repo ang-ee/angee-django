@@ -138,17 +138,27 @@ declare raises `ValueError` from a single record's read
 refresh or a sweep logs that record with its identity, keeps its stored state
 and goes on with the others.
 
+The selection's inputs are an authorization surface: whoever may write them
+decides which checks run, and the checklist owner applies them without asking
+who wrote them. The product gates those writes as it gates the checks
+themselves, ARP's company policy and supplier set-up to their AP
+administrators, say.
+
 The checklist owner applies the selection, `ChecklistResultManager.select(record,
 revision=token)`, recording the selection's *marks*: results whose first code is
 a mark code (`MARK_CODES`, read by `ChecklistResult.is_mark`). They are
-configuration, not checks, so it records them itself, as the named system
-context `checklists.select`, and evaluates nothing:
+configuration, not checks, so it records them itself, audited as the named
+system context `checklists.select`, and evaluates nothing. Under the record's
+lock it reads the token, the closed state and the selection in one statement: a
+record that moved from `revision`, or whose checklist is closed, gets nothing,
+and its next refresh applies the selection.
 
 - an item switched off gets its mark: `not_applicable`, `switched_off` and the
   rule's codes, and the first of their meanings as its detail;
 - an item switched on again whose latest result is a mark gets its latest
-  settled result at the token restored: a copy, with copies of its evidence
-  links, that names it in `restored_from`;
+  other result at the unchanged token restored, when that result is settled: a
+  copy, with copies of its evidence links, that names its original, the
+  check's own result, in `restored_from`;
 - without one, it gets the mark `switched_on`, "Switched on: its check will run
   shortly": still `not_applicable`, and it waits for its check. An unresolved
   result is not restored, since what settles it ended when the item was
@@ -175,9 +185,15 @@ again.
 
 Statuses and the gates that read them see what is recorded: an item switched
 off counts once its mark records, and one switched on counts as not applicable
-while its `switched_on` mark waits for its check. `checklist_completed` waits
-for that check: the announcement, like the [stored state](#stored-state)'s
-`complete`, needs every item to follow the selection.
+while its `switched_on` mark waits for its check. `checklist_completion`,
+`ChecklistAssessment.complete` and the status rule do not wait for that check,
+so a gate reading them passes meanwhile: a check switched on does not hold
+what it gates. `checklist_completed` does wait: the announcement, like the
+[stored state](#stored-state)'s `complete`, needs every item to follow the
+selection, and `ChecklistResultManager.completed(record)` is its test for a gate
+that should wait too. The wait lasts until the item's check runs: a bridge that
+limits how many check runs are running (`ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY`)
+starts it when a place frees, and gates that do not wait pass all that time.
 
 ## Record results
 
@@ -459,7 +475,7 @@ commit together, the later sees the earlier's result. A record whose results are
 all gone loses its state; a deleted record's state goes with its results.
 
 A model that declares a [selection](#switch-items-off) keeps the marks it
-called for when the state was assessed in `selection`
+called for when the state was assessed in `marks`
 (`ChecklistMixin.checklist_marks`), as it keeps the token in `revision`, and names
 in `unapplied` the items whose latest result does not follow them yet: `"off"`
 for an item switched off that lacks its mark at the token, `"on"` for one

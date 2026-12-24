@@ -16,15 +16,19 @@ live in code docstrings.
   turns it into the items switched off; `checklist_marks(selection)` validates
   the rule's answer and orders its codes as the checklist declares them.
   `ChecklistResultManager.select(record, revision=)` records the selection's
-  marks itself, as `checklists.select`: `switched_off` for an item switched off,
-  and for one switched on again its latest settled result at the token restored
+  marks itself, audited as `checklists.select`, on a record still at `revision`
+  and not closed: `switched_off` for an item switched off, and for one switched
+  on again its latest other result at the token restored when settled
   (`ChecklistResult.restored_from`), or the mark `switched_on` while its check
   waits. A check switched off or on records that item alone and moves no token.
-  Gates read what is recorded; `checklist_completed` and the stored state's
-  `complete` wait until every item follows the selection. A finding for an item
+  Gates read what is recorded and do not wait for a check switched on;
+  `checklist_completed`, the stored state's `complete` and the new
+  `ChecklistResultManager.completed(record)`, for a gate that should wait, need
+  every item to follow the selection. A selection's inputs are an authorization
+  surface the product gates. A finding for an item
   switched off raises `SwitchedOffChecklistItem`; `record_batch` marks the items
   switched off and raises `StaleChecklistSelection` for a batch of other items.
-  `ChecklistState` keeps the marks it was assessed at (`selection`) and the
+  `ChecklistState` keeps the marks it was assessed at (`marks`) and the
   items not applied yet (`unapplied`), and a refresh compares the marks, so a
   change of the rule reaches the records as a change of its value does.
   **Breaking:** `ChecklistMixin.checklist()` declares the mark codes
@@ -37,9 +41,10 @@ live in code docstrings.
   its run can end, and applies the selection before starting a run, on any
   offered record whose token the check workflow's user may read: the checklist
   owner records the marks, which need no write that a product lends only to an
-  admitted run, and no empty run. An answer about an item
-  switched off is refused when given (`checklist_question_stands`) and never
-  applied by its step.
+  admitted run, and no empty run. A step asks nothing for an item switched off
+  since it was resolved, and the refresh withdraws again once its marks record.
+  An answer about an item switched off is refused when given
+  (`checklist_question_stands`) and never applied by its step.
 - **[The checklist sweep drains between full passes](src/angee/workflows_checklists/README.md#sweep-a-models-records).**
   A sweep makes the full pass, reading every offered record's token and
   selection, only when its model is due (`ChecklistSweep.due`): set by
@@ -58,9 +63,15 @@ live in code docstrings.
   publication of its records names `checklists.ChecklistState`. An observer that
   refreshes a record's checklist when the record changes skips those, so its
   refreshes no longer chain sweeps.
-  **Upgrade:** `makemigrations` adds `ChecklistState.selection` and
+  **Upgrade:** `makemigrations` adds `ChecklistState.marks` and
   `ChecklistState.unapplied` and `ChecklistResult.restored_from`; migrate before
-  the workers restart.
+  the workers restart. `restored_from` is a foreign key, so its migration also
+  builds an index on the results table: on a large PostgreSQL host, edit the
+  generated migration to add the column without it (`db_index=False`) and build
+  the index in a second, non-atomic migration with Django's
+  `AddIndexConcurrently`, so writes to results are not blocked while it builds.
+  A model that later stops declaring a selection keeps its marks: bump its
+  check-logic version with that change (`checklist_states` warns on provision).
 - **[A checklist says what its items and codes mean](src/angee/checklists/README.md).**
   `ChecklistItem` takes an optional `description`, and `Checklist.extend(codes=...)`
   accepts a mapping of each code to what it means, read by

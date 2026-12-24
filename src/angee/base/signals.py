@@ -220,7 +220,9 @@ class ModelChange:
     Set when a bulk update is coalesced onto the rows its readers observe
     (``AngeeModel.change_batch_targets``): the row itself was not written, a
     row derived from it was. An observer that reacts to writes of the row's own
-    columns skips such an observation.
+    columns skips such an observation. A muted block's replay
+    (:meth:`MutedChanges.publish`) observes each collected row as a full update
+    and does not carry it.
     """
 
 

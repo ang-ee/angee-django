@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from django.apps import apps
 from django.db import connection, transaction
+from django.db.models import ExpressionWrapper, JSONField, Subquery
 from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref
 from rebac.relationships import delete_relationship, delete_relationships
 from rebac.types import RelationshipFilter
@@ -36,6 +37,7 @@ ChecklistResult = apps.get_model("checklists", "ChecklistResult")
 ChecklistState = apps.get_model("checklists", "ChecklistState")
 ChecklistSweep = apps.get_model("workflows_checklists", "ChecklistSweep")
 Decision = apps.get_model("decisions", "Decision")
+StepRun = apps.get_model("workflows", "StepRun")
 WorkflowRun = apps.get_model("workflows", "WorkflowRun")
 
 pytestmark = [
@@ -430,3 +432,57 @@ def test_a_question_being_answered_when_its_item_is_switched_off_is_withdrawn_by
     assert not decision.is_open and decision.verdict == []
     assert _latest(survey, "owner").codes == ["switched_off"]
     assert [(row.pk, row.status) for row in _runs(survey)] == [(run.pk, RunStatus.WAITING)]
+
+
+def test_a_question_asked_as_its_item_is_switched_off_elsewhere_is_withdrawn_once_the_item_is_marked(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The selection reads a row the record's lock does not hold, as a company's settings are.
+    policy = world.survey(title="Survey policy")
+    monkeypatch.setattr(Survey, "checklist_selection_expression", classmethod(lambda cls: ExpressionWrapper(
+        Subquery(Survey._base_manager.filter(pk=policy.pk).values("skipped")[:1]), output_field=JSONField(),
+    )))
+    survey = world.survey()
+    refresh(Survey._meta.label, survey.pk)
+    (run,) = _runs(survey)
+    asking, release = Event(), Event()
+    decisions_table = f'"{Decision._meta.db_table}"'
+
+    def ask() -> None:
+        def pause(execute: Any, sql: str, params: Any, many: bool, context: Any) -> Any:
+            # Hold the owner item's step as it asks, after it read its item on, with the record's lock its
+            # recording took.
+            if sql.lstrip().upper().startswith("INSERT") and decisions_table in sql and not asking.is_set():
+                asking.set()
+                assert release.wait(20)
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(pause):
+            run_until(run)
+
+    def switch_off() -> None:
+        assert asking.wait(15)
+        with system_context(reason="tests.workflows_checklists.selection"):
+            Survey.objects.filter(pk=policy.pk).update(skipped={"owner": []})
+        refresh(Survey._meta.label, survey.pk)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        asked = pool.submit(in_connection, ask)
+        switching = pool.submit(in_connection, switch_off)
+        try:
+            assert asking.wait(15)
+            # The refresh found no question to withdraw, and its marks wait for the record's lock.
+            with pytest.raises(TimeoutError):
+                switching.result(timeout=2)
+        finally:
+            release.set()
+        asked.result(timeout=30)
+        switching.result(timeout=30)
+    (decision_id,) = StepRun.system_queryset().filter(run=run, decision__isnull=False).values_list(
+        "decision_id", flat=True,
+    )
+    with system_context(reason="tests.workflows_checklists.question"):
+        decision = Decision.objects.get(pk=decision_id)
+    # The same refresh withdrew the question once the item was marked: nothing else would have.
+    assert not decision.is_open and decision.verdict == []
+    assert _latest(survey, "owner").codes == ["switched_off"]

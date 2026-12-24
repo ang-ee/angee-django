@@ -182,6 +182,11 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         if recorded.outcome != ItemOutcome.DONE:
             # The record moved again: the run for its new token decides about an earlier question.
             return recorded
+        if request is not None and ctx.input.key in record.checklist_switched_off_items():
+            # Switched off since it was resolved: it asks nothing, and an earlier question of the item is withdrawn
+            # below. A switch-off committing after this read is marked once this step commits, as the marks wait
+            # for the record's lock its recording holds, and that refresh withdraws the question then.
+            request = None
         earlier = held_question(ctx)
         if earlier is not None and request is not None and earlier.decision.asks_the_same(request):
             # The same question is already open: its people keep it, and nothing is asked or mailed again.

@@ -368,6 +368,7 @@ class ChecklistResult(ParentAccessMixin, AppendOnlyModel, AuditMixin, RecordRefM
     parent_bounded_only = True
     system_write_reasons = (
         "checklists.record",
+        "checklists.select",
         "checklists.delete",
     )
     binding_fields = ("parent_content_type", "parent_object_id")
@@ -573,6 +574,7 @@ class ChecklistEvidence(DerivedFrom, concrete=True):
     system_written = ('create', 'update', 'delete')
     system_write_reasons = (
         "checklists.record_evidence",
+        "checklists.select",
         "checklists.delete",
     )
     binding_fields = ("result", "content_type", "object_id", "parent_content_type", "parent_object_id")
@@ -663,7 +665,7 @@ class ChecklistState(AngeeModel, concrete=True):
     :attr:`~angee.checklists.contracts.Checklist.digest`, which carries the
     rule's version too.
 
-    ``selection`` is the marks the record's selection called for when it was
+    ``marks`` are the marks the record's selection called for when it was
     assessed (:meth:`ChecklistMixin.checklist_marks`), as ``revision`` is the
     token, and ``unapplied`` names the items whose latest result does not
     follow them yet: ``"off"`` for an item switched off that lacks its mark at
@@ -696,7 +698,7 @@ class ChecklistState(AngeeModel, concrete=True):
     categories = models.JSONField(default=dict)
     items = models.JSONField(default=dict)
     stale = models.JSONField(default=dict)
-    selection = models.JSONField(default=dict, db_default={})
+    marks = models.JSONField(default=dict, db_default={})
     unapplied = models.JSONField(default=dict, db_default={})
 
     objects = ChecklistStateManager()

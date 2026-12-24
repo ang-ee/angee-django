@@ -1471,6 +1471,30 @@ def test_switching_off_an_item_whose_question_is_open_withdraws_it_and_its_run_e
     assert _open_question(survey).pk != decision.pk
 
 
+def test_an_item_switched_off_after_its_finding_recorded_asks_nothing(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    survey = world.survey()
+    _refresh(world, survey)
+    recording = Survey.checklist_record
+
+    def record_then_switch_off(self: Any, key: str, *args: Any, **kwargs: Any) -> Any:
+        result = recording(self, key, *args, **kwargs)
+        if key == "owner":
+            # The switch-off lands between the step's recording and its question.
+            _revise(survey, skipped={"owner": []})
+        return result
+
+    monkeypatch.setattr(Survey, "checklist_record", record_then_switch_off)
+    _execute(world, survey)
+    with system_context(reason="tests.workflows_checklists.question"):
+        assert not Decision.objects.for_records(survey).exists()
+    assert _history(survey) == [{"title": ItemOutcome.DONE, "owner": ItemOutcome.DONE}]
+    monkeypatch.undo()
+    _refresh(world, survey)
+    assert _results(survey, "owner")[-1] == ("not_applicable", "Switched off: the check did not run.")
+
+
 def test_an_answer_about_an_item_switched_off_is_refused_when_given_and_never_applied(world: Any) -> None:
     survey = world.survey()
     _refresh(world, survey)

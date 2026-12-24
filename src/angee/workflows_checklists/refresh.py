@@ -194,9 +194,10 @@ def refresh_record(record: ChecklistRunSubject, *, start: bool = True) -> bool:
     in one statement, before any lock is taken. Refreshes of one record run one
     at a time. Everything acts as the check workflow's principal.
 
-    An offered record within the principal's reach first takes its selection
-    (``ChecklistResultManager.select``, where the principal may record): each
-    item switched off is marked, its open question withdrawn and the item left
+    An offered record within the principal's reach, whose token it may read,
+    first takes its selection (``ChecklistResultManager.select``, which the
+    checklist owner records itself): each item switched off has its open
+    question withdrawn, is marked and is left
     out of the run; an item switched on gets its earlier result at the token
     restored, or runs. An earlier run keeps its open question while a run at
     the current token is open or being started. If a run due for cancellation,
@@ -378,14 +379,18 @@ def _apply_selection(record: Any, token: str, principal: Any, history: Any) -> t
     on the record, within the reach its caller checked: the check workflow's
     user may read its token, and the record is offered. The marks derive from
     configuration and evaluate nothing, so they need no write of that user's,
-    which a product may lend only to an admitted run, and no run.
+    which a product may lend only to an admitted run, and no run. Questions
+    are withdrawn again once they are recorded: a step that read its item on
+    just before the switch-off committed may have asked while the marks waited
+    for the record's lock its recording held.
     """
     results = apps.get_model("checklists", "ChecklistResult").objects
     marks, unapplied = results.unapplied(record, revision=token)
     left = _withdraw_switched_off(history, marks, principal)
     if not unapplied or left:
         return marks, left
-    return results.select(record, revision=token), left
+    marks = results.select(record, revision=token)
+    return marks, _withdraw_switched_off(history, marks, principal)
 
 
 def _withdraw_switched_off(history: Any, marks: Mapping[str, Any], principal: Any) -> list[int]:
