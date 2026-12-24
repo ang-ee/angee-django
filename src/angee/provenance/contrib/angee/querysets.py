@@ -6,8 +6,7 @@ from collections.abc import Iterator, Sequence
 from typing import Any, Self, cast
 
 from django.db import models
-from rebac.managers import RebacQuerySet
-from rebac.watch import statement_keys
+from rebac import RebacQuerySet, statement_keys
 
 from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, MergeableUnscopedQuerySet, by_key, row_lock_paths
 from angee.provenance.querysets import HistoryQuerySet

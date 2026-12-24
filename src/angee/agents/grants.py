@@ -14,8 +14,7 @@ from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
 from django.db.models import Q
 from fastmcp.tools import Tool
-from rebac import ObjectRef, RelationshipTuple, SubjectRef, evaluator_scope
-from rebac.backends import backend
+from rebac import ObjectRef, RelationshipTuple, SubjectRef, backend, evaluator_scope
 from rebac.types import RelationshipFilter
 
 from angee.agents.reader_role import RESOURCE_READER_ROLE

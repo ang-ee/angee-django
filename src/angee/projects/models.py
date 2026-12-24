@@ -22,13 +22,13 @@ from django_compose.models import Composable
 from rebac import (
     PermissionDenied,
     actor_context,
+    backend,
     current_actor,
     generic_target,
     system_context,
     to_object_ref,
     to_subject_ref,
 )
-from rebac.backends import backend
 from rebac.field_backing import canonical_model
 
 from angee.base.fields.ordering import FractionalRankExhausted, FractionalRankField

@@ -19,8 +19,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.db import ProgrammingError, connection, models
 from django.db.backends.signals import connection_created
-from rebac import actor_context, check_permission, system_context
-from rebac.errors import PermissionDenied
+from rebac import PermissionDenied, actor_context, check_permission, system_context
 
 from angee.base.conf import PREPARE_THRESHOLD, _deployment_urls
 from angee.base.testing.tables import model_tables

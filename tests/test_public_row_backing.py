@@ -11,8 +11,8 @@ from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
-from rebac import PermissionDenied, system_context, to_object_ref, to_subject_ref
-from rebac.backends import LocalBackend, backend, reset_backend
+from rebac import LocalBackend, PermissionDenied, backend, system_context, to_object_ref, to_subject_ref
+from rebac.backends import reset_backend
 from rebac.models import Relationship, RelationshipRegistry
 from rebac.preflight import _check_new_model
 from rebac.schema import parse_zed

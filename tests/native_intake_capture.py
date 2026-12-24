@@ -17,8 +17,7 @@ from django.db.migrations.state import ProjectState
 from django.test import TransactionTestCase
 from django.test.utils import CaptureQueriesContext
 from graphql import GraphQLInputObjectType, concat_ast, get_named_type, validate
-from rebac import PermissionDenied, actor_context, generic_target, system_context
-from rebac.actors import to_subject_ref
+from rebac import PermissionDenied, actor_context, generic_target, system_context, to_subject_ref
 from rebac.roles import grant as grant_role
 
 from angee.base.exceptions import RecordAccessSubjectRefused

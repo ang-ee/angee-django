@@ -11,8 +11,7 @@ from unittest import skipUnless
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import connection, connections, transaction
-from rebac import actor_context, system_context
-from rebac.backends import backend
+from rebac import actor_context, backend, system_context
 from rebac.schema.parser import parse_zed
 from rebac.testing import install_schema
 

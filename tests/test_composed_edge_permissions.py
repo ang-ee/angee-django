@@ -1,6 +1,6 @@
 """Compiler backing and discovery across independently declared resource edges."""
 
-from rebac.backends import backend as rebac_backend
+from rebac import backend as rebac_backend
 from rebac.checks import check_field_backed_relations
 
 

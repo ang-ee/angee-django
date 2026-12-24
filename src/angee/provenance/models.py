@@ -18,6 +18,7 @@ from django.db import models, router, transaction
 from django.utils import timezone
 from django_compose.models import Composable
 from rebac import (
+    PermissionDenied,
     RebacMixin,
     RelationshipTuple,
     SubjectRef,
@@ -25,12 +26,12 @@ from rebac import (
     app_settings,
     backend,
     current_actor,
+    current_sudo_reason,
     is_anonymous_actor,
+    is_sudo,
     system_context,
     to_object_ref,
 )
-from rebac.actors import current_sudo_reason, is_sudo
-from rebac.errors import PermissionDenied
 from rebac.resources import model_resource_type
 from rebac.schema.walker import subject_allowed_by_relation
 

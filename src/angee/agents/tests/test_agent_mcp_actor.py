@@ -10,8 +10,7 @@ import pytest
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from rebac import system_context, to_object_ref
-from rebac.backends import backend
+from rebac import backend, system_context, to_object_ref
 
 from angee.agents.grants import tool_grant_ref
 from angee.agents.mcp_verifier import resolve_actor

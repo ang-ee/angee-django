@@ -28,12 +28,12 @@ from rebac import (
     PermissionDenied,
     actor_context,
     anonymous_actor,
+    backend,
     current_actor,
     is_sudo,
     system_context,
     to_subject_ref,
 )
-from rebac.backends import backend
 from rebac.models import PermissionAuditEvent
 from rebac.roles import revoke as revoke_role
 from rebac.schema.ast import PermArrow, PermBinOp, PermRef

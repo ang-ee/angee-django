@@ -8,8 +8,7 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from pydantic import ValidationError as ContractError
-from rebac import RelationshipTuple, current_actor, to_object_ref, to_subject_ref, write_relationships
-from rebac.actors import is_sudo
+from rebac import RelationshipTuple, current_actor, is_sudo, to_object_ref, to_subject_ref, write_relationships
 
 from angee.decisions import schema as decision_schema
 from angee.decisions.contracts import DecisionProposal, DecisionRequest

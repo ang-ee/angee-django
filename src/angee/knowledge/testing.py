@@ -5,8 +5,7 @@ from typing import Any
 
 import pytest
 from django.apps import apps
-from rebac import PermissionDenied, actor_context, to_object_ref, to_subject_ref
-from rebac.backends import backend
+from rebac import PermissionDenied, actor_context, backend, to_object_ref, to_subject_ref
 
 
 def vault_for(owner: Any, *, name: str = "Research") -> Any:

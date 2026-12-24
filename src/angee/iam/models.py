@@ -35,13 +35,16 @@ from django.utils import timezone
 from django.utils.crypto import constant_time_compare
 from django.views.decorators.debug import sensitive_variables
 from rebac import (
+    MissingActorError,
     ObjectRef,
     PermissionDenied,
+    RebacPermissionsMixin,
     RelationshipTuple,
     SubjectRef,
     app_settings,
     check_new,
     current_actor,
+    is_sudo,
     model_identities,
     resolve_subjects,
     system_context,
@@ -49,11 +52,8 @@ from rebac import (
     to_subject_ref,
     user_subject_type,
 )
-from rebac.actors import is_sudo
-from rebac.errors import MissingActorError
 from rebac.managers import RebacQuerySet
 from rebac.models import active_relationship_model
-from rebac.permissions_mixin import RebacPermissionsMixin
 from rebac.resources import model_resource_type
 from rebac.roles import ROLE_RELATION
 

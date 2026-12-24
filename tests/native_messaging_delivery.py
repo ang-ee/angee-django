@@ -29,8 +29,7 @@ from django.test import TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from graphql import GraphQLInputObjectType
-from rebac import PermissionDenied, actor_context, system_context
-from rebac.actors import is_sudo
+from rebac import PermissionDenied, actor_context, is_sudo, system_context
 from rebac.roles import grant as grant_role
 from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import ConnectTimeout, ReadTimeout

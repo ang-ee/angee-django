@@ -3,7 +3,7 @@
 import sys
 from pathlib import Path
 
-from rebac.errors import MissingActorError
+from rebac import MissingActorError
 
 from angee.base.exceptions import DomainError
 from angee.provenance.context import ChangesetRequired as ContextRequired

@@ -33,8 +33,7 @@ from django.http import HttpResponse
 from django.test import RequestFactory
 from django.test.utils import override_settings
 from django.utils import timezone
-from rebac import PermissionDenied, actor_context, system_context, to_subject_ref
-from rebac.errors import MissingActorError
+from rebac import MissingActorError, PermissionDenied, actor_context, system_context, to_subject_ref
 from rebac.roles import revoke as revoke_role
 from rebac.schema import parse_zed
 

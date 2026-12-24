@@ -16,8 +16,7 @@ from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import OperationalError, connection, transaction
 from django.db.models.functions import Now
-from rebac import SubjectRef, actor_context, generic_target, system_context
-from rebac.actors import is_sudo
+from rebac import SubjectRef, actor_context, generic_target, is_sudo, system_context
 
 from angee.base.exceptions import exception_text
 from angee.base.permissions import ensure_evaluator_scope

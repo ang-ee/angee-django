@@ -44,8 +44,7 @@ from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator, RegexValidator
 from django.db import IntegrityError, models, transaction
 from django.utils import timezone
-from rebac import PermissionDenied, system_context
-from rebac.actors import is_sudo
+from rebac import PermissionDenied, is_sudo, system_context
 
 from angee.base.fields import DiagnosticTextField, ImplClassField, StateField
 from angee.base.managers import AngeeManager

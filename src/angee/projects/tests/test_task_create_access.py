@@ -13,16 +13,18 @@ import strawberry_django
 from django.core.exceptions import ValidationError
 from django.db import connection, models
 from rebac import (
+    LocalBackend,
     PermissionDenied,
     RelationshipTuple,
     actor_context,
+    backend,
+    is_sudo,
     system_context,
     to_object_ref,
     to_subject_ref,
     write_relationships,
 )
-from rebac.actors import is_sudo
-from rebac.backends import LocalBackend, backend, reset_backend
+from rebac.backends import reset_backend
 from rebac.schema import parse_zed
 from rebac.testing import install_schema
 from tests.scopedemo.models import Scope

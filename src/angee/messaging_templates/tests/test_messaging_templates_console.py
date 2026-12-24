@@ -22,8 +22,7 @@ from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
-from rebac import PermissionDenied, actor_context, system_context, to_subject_ref
-from rebac.backends import backend
+from rebac import PermissionDenied, actor_context, backend, system_context, to_subject_ref
 from rebac.models import PermissionAuditEvent
 from rebac.schema.ast import PermNil
 from rebac.schema.parser import parse_zed

@@ -17,19 +17,19 @@ from rebac import (
     actor_context,
     current_actor,
     current_evaluator,
+    delete_relationship,
     evaluator_scope,
+    is_sudo,
     system_context,
     to_object_ref,
     to_subject_ref,
 )
-from rebac.actors import is_sudo
 from rebac.models import PermissionAuditEvent, active_relationship_model
-from rebac.relationships import delete_relationship
 from tests.mtidemo.models import MtiParent, TypedCaptureChild, UntypedCaptureParent
 
 from angee.base.fields.implementation import impl_choices_enum
 from angee.base.querysets import row_lock_paths
-from angee.base.testing.locks import submit, wait_for_lock
+from angee.base.testing.locks import capture_row_locks, submit, wait_for_lock
 from angee.base.testing.packages import make_addon
 from angee.base.testing.queries import statement_startswith
 from angee.graphql.data.hasura import hasura_model_resource
@@ -701,28 +701,20 @@ def test_refined_source_shares_the_one_capture_of_its_bases_event(
     with actor_context(actor):
         record.name = "Waiting"  # The watcher parks until the record is ready again.
         record.save(update_fields=("name",))
-    locked = []
-    lock = models.QuerySet.select_for_update
-
-    def count_lock(rows, **kwargs):
-        locked.append((rows.model, kwargs))
-        return lock(rows, **kwargs)
-
-    monkeypatch.setattr(models.QuerySet, "select_for_update", count_lock)
+    locked = capture_row_locks(monkeypatch, Vault)
     run, _step = start_watcher(Watch, record, actor)
     run_until(run)
     assert StepWatch.system_queryset().count() == 1
-    expected_lock = {"no_key": True, "of": row_lock_paths(Vault)}
+    expected_lock = (False, False, row_lock_paths(Vault), True)
     # Reading the predicate and installing its watch each lock the target's tables.
-    assert [kwargs for model, kwargs in locked if model is Vault] == [expected_lock, expected_lock]
+    assert locked == [expected_lock, expected_lock]
     locked.clear()
     sent.clear()
     with actor_context(actor):
         record.name = "Ready"
         record.save(update_fields=("name",))
-    monkeypatch.setattr(models.QuerySet, "select_for_update", lock)
     # The native dispatcher locks the source once for admission and watch capture.
-    assert [kwargs for model, kwargs in locked if model is Vault] == [expected_lock]
+    assert locked == [expected_lock]
     assert len(record_wakes(sent)) == 1
     assert set(TriggerEvent.system_queryset().values_list("trigger_id", flat=True)) == {trigger.pk, refined.pk}
     assert Trigger.objects.drain() == 2
