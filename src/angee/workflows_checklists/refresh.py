@@ -78,19 +78,27 @@ def records_to_refresh(rows: models.QuerySet[Any], *, until: float | None = None
 def _acts(record: Any) -> bool:
     """Whether a refresh has a run to end or start, or a selection to apply, by the record's answer.
 
-    A run open at another token is ended, and an item switched off without its
-    mark is marked, whatever else is open. An item without a result at the
-    token, or switched on with a mark as its latest result, waits for a run at
-    the token to end. A selection that moved where the state was left to its
-    writer is taken too: what it needs is read under the record's lock.
+    A run open at another token is ended, and a selection to apply is applied
+    (:func:`_selects`), whatever else is open. An item without a result at the
+    token, or whose ``switched_on`` mark stands (``"check"``), waits for a run at
+    the token to end: only its check settles it.
     """
     token = record.revision
     if not token:
         return False
     opened = [run["revision"] for run in record.values["opened_runs"]]
-    return any(other != token for other in opened) or record.reselected or "off" in record.unapplied.values() or (
-        token not in opened and not record.complete
-    )
+    return any(other != token for other in opened) or _selects(record) or (token not in opened and not record.complete)
+
+
+def _selects(record: Any) -> bool:
+    """Whether the record's answer has a selection to apply, which starts no run and waits for none.
+
+    An item switched off without its mark (``"off"``), or switched on whose
+    latest result is still its mark (``"on"``: its result restored, or its
+    ``switched_on`` mark). A selection that moved where the state was left to
+    its writer is taken too: what it needs is read under the record's lock.
+    """
+    return record.reselected or not {"off", "on"}.isdisjoint(record.unapplied.values())
 
 
 def _running(model: type[Any]) -> int:
@@ -153,7 +161,7 @@ def sweep_records(model: type[Any], *, until: float) -> bool:
             if monotonic() >= until:
                 break
             saturated = saturated or _running(model) >= limit
-            if saturated and not (due[pk].reselected or "off" in due[pk].unapplied.values()):
+            if saturated and not _selects(due[pk]):
                 waiting += 1
                 continue
             record = model._base_manager.filter(pk=pk).first()
@@ -199,7 +207,9 @@ def refresh_record(record: ChecklistRunSubject, *, start: bool = True) -> bool:
     checklist owner records itself): each item switched off has its open
     question withdrawn, is marked and is left
     out of the run; an item switched on gets its earlier result at the token
-    restored, or runs. An earlier run keeps its open question while a run at
+    restored, or its ``switched_on`` mark, whatever runs are open, and its check
+    runs in the run started once none is open at the token. An earlier run keeps
+    its open question while a run at
     the current token is open or being started. If a run due for cancellation,
     or for a withdrawal, is busy or holds an answer its step has yet to apply,
     refresh leaves it open and raises :class:`ChecklistRunBusy` after the rest

@@ -479,8 +479,11 @@ called for when the state was assessed in `marks`
 (`ChecklistMixin.checklist_marks`), as it keeps the token in `revision`, and names
 in `unapplied` the items whose latest result does not follow them yet: `"off"`
 for an item switched off that lacks its mark at the token, `"on"` for one
-switched on whose latest result is a mark. No status reads either, and
-`complete` needs nothing unapplied, so the record is taken by its refresh owner.
+switched on whose latest result is still its `switched_off` mark, and `"check"`
+for one whose `switched_on` mark stands until its check records. No status reads
+either, and `complete` needs nothing unapplied, so the record is taken by its
+refresh owner: `select` records `"off"` and `"on"` whatever runs are open, and a
+`"check"` item's check runs once no run is open at the token.
 
 A change of the token or the selection reaches the state through
 `ChecklistStateManager.refresh(rows, until=..., **annotations)`, which

@@ -2463,7 +2463,7 @@ def test_a_mark_is_stale_at_new_content_and_an_item_switched_on_unchecked_waits_
         assert rows.annotate(done=checklist_completion(rows)).values_list("done", flat=True).get()["complete"]
     assert not ChecklistResult.objects.completed(world.inspection)
     state = ChecklistState._base_manager.get(parent_object_id=world.inspection.pk)
-    assert (state.complete, state.unapplied) == (False, {"owner": "on"})
+    assert (state.complete, state.unapplied) == (False, {"owner": "check"})
     assert ChecklistState.objects.incomplete(Inspection._base_manager.all()) == [world.inspection.pk]
     # Only its check settles a standing switched_on mark at the token: select has nothing to record, so a caller
     # asking takes no lock for it.

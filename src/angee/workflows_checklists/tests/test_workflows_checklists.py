@@ -1454,6 +1454,54 @@ def test_a_switched_off_item_is_marked_again_at_new_content_and_one_switched_on_
     assert _results(survey, "title") == [("passed", "Title present."), ("passed", "Title present.")]
 
 
+def test_an_item_switched_on_while_a_run_waits_on_a_question_is_applied_at_once(world: Any) -> None:
+    # Checked, then switched off, while the run at the token waits on the owner question.
+    survey = world.survey()
+    _refresh(world, survey)
+    _execute(world, survey)
+    (run,) = _runs(survey)
+    assert run.status == RunStatus.WAITING and _results(survey, "title") == [("passed", "Title present.")]
+    _revise(survey, skipped={"title": []})
+    _refresh(world, survey)
+    assert _results(survey, "title")[-1] == ("not_applicable", "Switched off: the check did not run.")
+    # Switched on with the question still open: its result at the unchanged token is restored at once, and the
+    # run is left as it is.
+    _revise(survey, skipped={})
+    assert list(records_to_refresh(Survey._base_manager.filter(pk=survey.pk))) == [survey.pk]
+    _refresh(world, survey)
+    assert _results(survey, "title")[-1] == ("passed", "Title present.")
+    assert [(row.pk, row.status) for row in _runs(survey)] == [(run.pk, RunStatus.WAITING)]
+    assert _open_question(survey).is_open
+
+
+def test_an_item_switched_on_without_a_result_is_marked_at_once_and_checked_once_the_open_run_ends(
+    world: Any,
+) -> None:
+    # Switched off from the start: the run carries the owner alone, and waits on its question.
+    survey = world.survey(skipped={"title": []})
+    _refresh(world, survey)
+    _execute(world, survey)
+    (run,) = _runs(survey)
+    assert run.status == RunStatus.WAITING and [item["key"] for item in run.input["items"]] == ["owner"]
+    # Switched on: its switched_on mark is recorded at once, and no second run starts while this one is open.
+    _revise(survey, skipped={})
+    _refresh(world, survey)
+    assert _results(survey, "title")[-1] == ("not_applicable", "Switched on: its check will run shortly.")
+    assert len(_runs(survey)) == 1
+    # Its mark stands, so the record waits for the open run, and a sweep does not take it meanwhile.
+    assert list(records_to_refresh(Survey._base_manager.filter(pk=survey.pk))) == []
+    # The question is answered and the run ends: the record is due, and its refresh checks the item (with the
+    # owner, whose answer moved the token).
+    _answer(world, survey, "harbour")
+    run.refresh_from_db()
+    assert run.is_terminal
+    assert list(records_to_refresh(Survey._base_manager.filter(pk=survey.pk))) == [survey.pk]
+    _refresh(world, survey)
+    assert "title" in [item["key"] for item in _runs(survey)[-1].input["items"]]
+    _execute(world, survey)
+    assert _results(survey, "title")[-1] == ("passed", "Title present.")
+
+
 def test_an_item_switched_off_while_its_run_is_open_ends_stale_and_is_marked(world: Any) -> None:
     survey = world.survey(owner_name="Harbour Board")
     _refresh(world, survey)

@@ -1000,8 +1000,12 @@ def _unapplied(
     """The items whose latest result does not follow the selection's ``marks`` at ``token``, and what each needs.
 
     ``"off"``: switched off, and its latest result is not its mark at the
-    token, with its codes. ``"on"``: switched on, and its latest result is a
-    mark, ``switched_off`` or the ``switched_on`` that waits for its check. A
+    token, with its codes. ``"on"``: switched on, and its latest result is
+    still its ``switched_off`` mark, so :meth:`ChecklistResultManager.select`
+    restores its result or records ``switched_on``. ``"check"``: switched on,
+    and its ``switched_on`` mark stands, so only its check settles it, in a run.
+    ``select`` records ``"off"`` and ``"on"`` whatever runs are open; a run is
+    started for ``"check"`` once none is open at the token. A
     record without a token checks nothing, so it applies nothing, and neither
     does a model that declares no selection (``selects``, :func:`_selects`):
     marks a dropped selection left are its check-logic version's to retire
@@ -1019,7 +1023,7 @@ def _unapplied(
             if result is None or (result.revision, list(result.codes)) != (token, marks[key]):
                 unapplied[key] = "off"
         elif result is not None and result.is_mark:
-            unapplied[key] = "on"
+            unapplied[key] = "check" if result.codes[0] == SWITCHED_ON else "on"
     return unapplied
 
 
@@ -1183,20 +1187,16 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
 
         Read now, without the record's lock, for a caller deciding whether
         :meth:`select` has anything to do; ``select`` reads both again under
-        the lock. An item switched on whose standing ``switched_on`` mark is at
-        ``revision`` is left out: only its check settles it, so ``select``
-        would record nothing and need not take the lock. Read as the system, as
-        configuration and results' structure.
+        the lock. An item whose ``switched_on`` mark stands (``"check"``) is left
+        out: only its check settles it, so ``select`` would record nothing and
+        need not take the lock. Read as the system, as configuration and
+        results' structure.
         """
 
         checklist = self._checklist(record)
         marks = self._inputs(record, token=False).marks
-        latest = self.latest_results(record)
-        return marks, {
-            key: side
-            for key, side in _unapplied(checklist, marks, latest, revision, selects=_selects(type(record))).items()
-            if not (side == "on" and latest[key].revision == revision and latest[key].codes[0] == SWITCHED_ON)
-        }
+        unapplied = _unapplied(checklist, marks, self.latest_results(record), revision, selects=_selects(type(record)))
+        return marks, {key: side for key, side in unapplied.items() if side != "check"}
 
     def select(self, record: ChecklistMixin, *, revision: str) -> dict[str, list[str]]:
         """Bring ``record``'s results at ``revision`` to its selection; return the marks it calls for.
@@ -1251,6 +1251,9 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         appended = False
         with system_context(reason=SELECTION_REASON):
             for key, side in _unapplied(checklist, marks, latest, token, selects=_selects(type(record))).items():
+                if side == "check":
+                    # Its switched_on mark stands: only its check settles it.
+                    continue
                 if side == "off":
                     detail = next(
                         (meaning for code in marks[key][1:] if (meaning := checklist.code_meaning(key, code))),
@@ -1267,13 +1270,11 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
                 ).order_by(*LATEST_ORDER).first()
                 if earlier is not None and earlier.status != ChecklistStatus.UNRESOLVED:
                     self._restore(record, earlier, token)
-                elif latest[key].codes[0] == SWITCHED_OFF:
+                else:
                     self._append(record, ChecklistFinding(
                         key, ChecklistStatus.NOT_APPLICABLE, checklist.code_meaning(key, SWITCHED_ON),
                         codes=(SWITCHED_ON,),
                     ), token, (), reason=SELECTION_REASON)
-                else:
-                    continue
                 appended = True
         return appended
 
@@ -1771,7 +1772,7 @@ class ChecklistRefresh:
     ``revision`` is the record's current content token. ``complete`` says that
     every declared item has a result at it, as :func:`checklist_completion` reads
     it, and that nothing is ``unapplied``: the items whose results do not follow
-    the record's selection yet, ``"off"`` or ``"on"``
+    the record's selection yet, ``"off"``, ``"on"`` or ``"check"``
     (:class:`~angee.checklists.models.ChecklistState`). A state the refresh left
     to its writer, or did not reach before its time ran out, reads incomplete,
     and ``reselected`` says its selection moved too: what it does not apply is

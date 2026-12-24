@@ -29,8 +29,11 @@ live in code docstrings.
   switched off raises `SwitchedOffChecklistItem`; `record_batch` marks the items
   switched off and raises `StaleChecklistSelection` for a batch of other items.
   `ChecklistState` keeps the marks it was assessed at (`marks`) and the
-  items not applied yet (`unapplied`), and a refresh compares the marks, so a
-  change of the rule reaches the records as a change of its value does.
+  items not applied yet (`unapplied`: `off` to mark, `on` to restore or mark
+  `switched_on`, both applied whatever runs are open, and `check` while a
+  `switched_on` mark waits for the run started once none is open at the token),
+  and a refresh compares the marks, so a change of the rule reaches the records as
+  a change of its value does.
   **Breaking:** `ChecklistMixin.checklist()` declares the mark codes
   `switched_off` and `switched_on` for every item of every model, and a donor
   that declares either is an `E004` problem; a finding carrying one is refused.

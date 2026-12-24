@@ -165,7 +165,8 @@ Otherwise the task:
 2. on an offered record, applies its selection, whatever runs are open: it
    withdraws the open question of each item switched off, whose step then ends
    `stale`, and, once none is held by an answer being given, has the checklist
-   owner mark each item switched off and restore each item switched on
+   owner mark each item switched off and, for each item switched on, restore
+   its earlier result at the token or record its `switched_on` mark
    (`ChecklistResultManager.select`), neither run. The record is within the
    principal's reach, which may read its token: the marks derive from
    configuration and the checklist owner records them, so they need no write

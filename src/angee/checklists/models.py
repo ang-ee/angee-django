@@ -669,9 +669,12 @@ class ChecklistState(AngeeModel, concrete=True):
     assessed (:meth:`ChecklistMixin.checklist_marks`), as ``revision`` is the
     token, and ``unapplied`` names the items whose latest result does not
     follow them yet: ``"off"`` for an item switched off that lacks its mark at
-    the token, ``"on"`` for an item switched on whose latest result is a mark,
-    which waits for its check. No status reads either; ``complete`` holds only
-    when nothing is unapplied, so the refresh owner takes the record.
+    the token, ``"on"`` for an item switched on whose latest result is still its
+    ``switched_off`` mark, and ``"check"`` for one whose ``switched_on`` mark
+    stands until its check records. No status reads either; ``complete`` holds
+    only when nothing is unapplied, so the refresh owner takes the record: it
+    applies ``"off"`` and ``"on"`` whatever runs are open, and starts the check
+    of a ``"check"`` item once no run is open at the token.
 
     A record has a state exactly when it has results. The state is derived from
     results: kept by the result writers (recording and deleting results update
