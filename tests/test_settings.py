@@ -206,6 +206,16 @@ def test_only_a_host_with_emailed_sign_in_links_authenticates_them(tmp_path: Pat
 
 
 
+def test_knowledge_alone_installs_neither_messaging_nor_parties(tmp_path: Path) -> None:
+    """Page comments and the people vault are bridges: knowledge's own requirements reach neither addon."""
+
+    alone: dict[str, Any] = {"INSTALLED_APPS": ("angee.knowledge",)}
+    _configure(alone, tmp_path / "knowledge")
+    installed = set(alone["INSTALLED_APPS"])
+    assert "angee.knowledge" in installed and "angee.storage" in installed
+    assert not installed & {"angee.messaging", "angee.parties", "angee.knowledge_messaging", "angee.parties_knowledge"}
+
+
 def test_addons_are_sorted_by_declared_dependencies(tmp_path: Path) -> None:
     """The host may list addons in any order; Their native requirements order them."""
 

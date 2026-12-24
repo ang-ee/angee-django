@@ -44,7 +44,10 @@ class PartyPages(Composable, extends="parties.Party"):
 
     Both verbs write through knowledge's own owners (``PageManager.create_in``,
     ``RecordBindingManager.upsert``, ``MarkdownPageManager.write_body``) under the
-    current actor, or as system work in a system context.
+    ambient scope: the current actor, or system work in a system context, as an import
+    runs. The party is only the subject: an actor or sudo pinned on this row is not
+    used, so an import that loaded the party through someone's scope still writes as
+    system work.
     """
 
     class Meta:

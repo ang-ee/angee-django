@@ -26,9 +26,11 @@ live in code docstrings.
     the people vault and owns a person's folder page and sourced notes, as
     methods of `parties.Party`.
   **Breaking:** a host with knowledge and messaging enables
-  `angee.knowledge_messaging`, or its pages lose their comments pane and readers
-  lose the path to existing page comments (no data moves); a host that keeps the
-  people vault enables `angee.parties_knowledge`. The project template's `full`
+  `angee.knowledge_messaging`; no data moves. Without it pages lose their comments
+  pane, readers lose the path to existing page comments, creators stay followers
+  of threads nobody can read, and deleting a page no longer collects its source
+  links or tears its thread down. A host that keeps the people vault enables
+  `angee.parties_knowledge`. The project template's `full`
   profile enables both. `RecordBinding.objects.party_folder(party, vault=, title=)`
   is `party.folder_page(vault=, title=)`;
   `RecordBinding.objects.write_sourced_page(party, …)` is
@@ -37,12 +39,15 @@ live in code docstrings.
   `PEOPLE_VAULT`, `SourcedWrite`, `SOURCED_TEXT_MARKER` and `FOLDER_ROLE` in
   `angee.parties_knowledge.models`, and the vault's handle is
   `parties_knowledge.vault_people`. `RecordNotesStream` and `recordNotesTab` are
-  imported from `@angee/knowledge-messaging`.
+  imported from `@angee/knowledge-messaging`, and their `notes.*` strings moved from
+  the `knowledge` i18n namespace to `knowledge_messaging`: a host that translates
+  them moves its overrides.
 - **Upgrade.** An existing deployment with the people vault copies
   `parties_knowledge/compose_migrations/resources/rehome_people_vault.py` into
   `runtime/resources/migrations/`, pins its placeholder dependency and migrates
   before the next resources load: the vault's ledger row moves to
-  `parties_knowledge`, so no second people vault is made.
+  `parties_knowledge`, so no second people vault is made. Until it has, every
+  resource load refuses, naming the template.
 - **Prefork children get 30 s to start.** The jobs addon sets
   `CELERY_WORKER_PROC_ALIVE_TIMEOUT = 30` (Celery's default is 4 s). Since billiard
   4.3, macOS spawns prefork children, and each one sets up Django and every addon

@@ -17,10 +17,6 @@ withholds itself, from all but its managers, and restoring it brings the thread
 back. A markdown page shares its page's thread: `knowledge.Page` is the topmost
 REBAC-typed model of its family.
 
-Knowledge stored page comments in messaging's tables before this bridge existed,
-so an existing deployment keeps them: enable the bridge with knowledge and
-messaging, and no data moves.
-
 ## Notes on a record
 
 For dated, role-scoped notes, use `RecordNotesStream({ target, role, vault,

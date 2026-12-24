@@ -20,8 +20,8 @@ role (`party.folder_page(vault=, title=)`); people add pages below it with the
 page tree's own create-under. **Whoever can read the people vault reads every
 person's pages, including the pages of people they cannot read in parties**, and
 whoever can write it writes them; finer control between readers is a later
-version, by ruling. By default those readers are platform admins and the
-holders of parties' roles. A binding places a page on the person's record, in its Pages
+version, by ruling. Until a deployment grants it, its readers are its
+administrators alone. A binding places a page on the person's record, in its Pages
 group under the page's own title, and grants nothing. The verb locks the party
 first, so two requests make one folder. A person makes it by the vault's own
 permissions (the folder page and its binding are writes in the vault); an import,
@@ -53,11 +53,7 @@ record conflicts are not used for this: on a pull-only stream a conflict
 resolves only by keeping the source's side, whose re-application would find the
 edit again, and it would mark the person's whole contact failed.
 
-## Upgrading from knowledge's people vault
-
-Knowledge provisioned the people vault before this addon did. An existing
-deployment copies
-[`compose_migrations/resources/rehome_people_vault.py`](compose_migrations/resources/rehome_people_vault.py)
-into its `runtime/resources/migrations/`, pins its placeholder dependency and
-migrates before the next resources load, so the ledger row moves with the seed
-and no second people vault is made.
+A resource load refuses while knowledge still ledgers the vault's seed and this
+addon does not (`signals.refuse_unmoved_people_vault`): loading the seed then
+would make a second, empty people vault. The CHANGELOG's upgrade step hands the
+row over.
