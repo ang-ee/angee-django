@@ -31,7 +31,7 @@ from angee.mcp import checks
 from angee.mcp import graphql as mcp_graphql
 from angee.mcp import server as mcp_server
 from angee.mcp.graphql import ACTOR_EXECUTION_META
-from angee.mcp.protocol import WRITTEN_RECORDS_META
+from angee.mcp.protocol import SOURCE_LABEL_MAX_CHARS, WRITTEN_RECORDS_META
 from angee.mcp.testing.tools import lose_commit_acknowledgement
 from angee.provenance.timeline import what_happened
 from angee.workflows.definition import DefinitionInvalid
@@ -244,6 +244,28 @@ def test_records_the_tool_says_it_wrote_become_run_records(execution, registry):
         change.revert()
         workflow.refresh_from_db()
         assert workflow.description == original
+
+
+@pytest.mark.parametrize(
+    ("title", "label"),
+    [("", ""), ("x" * (SOURCE_LABEL_MAX_CHARS + 1), "x" * SOURCE_LABEL_MAX_CHARS)],
+    ids=["blank", "long"],
+)
+def test_a_written_record_keeps_the_label_the_tool_published(execution, registry, title, label):
+    """A blank label stays empty, so readers show the record's own name; a long one is cut to the published cap."""
+    actor, _sent = execution
+    workflow = load_workflow(
+        graph("create_written"), key="test-call-tool-written-label", actor=actor, subject_model="",
+    )
+    registry["workflow"] = workflow
+
+    run = run_until(start_run(workflow, actor=actor, input={"title": title}))
+
+    assert run.status == RunStatus.SUCCEEDED, run.failure_reason
+    records = apps.get_model("workflows", "StepRecord").system_queryset().filter(run=run)
+    assert [(row.operation, row.label, row.record_public_id) for row in records] == [
+        ("changed", label, workflow.sqid),
+    ]
 
 
 def test_unreadable_written_references_do_not_become_run_records(execution):

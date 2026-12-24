@@ -45,6 +45,11 @@ through the same ambient actor.
   `read_*` returns the rest. Its `filter` argument offers each resource filter's `FILTER_OPERATORS` with that filter's
   value domain, translated by the resource query (`DataResourceQuery.where`, `DataQueryFilter.comparison` in
   `src/angee/graphql/data/contracts.py`; `_resource_filter_fields`, `_resource_projections` in `src/angee/mcp/resource_tools.py`).
+  Both readers of a model identified by a public `ID` publish a record reference per returned row
+  (`source_label=RECORD_REPRESENTATION`, `_has_record_references` in `src/angee/mcp/resource_tools.py`): the
+  resource's `record_representation` labels the reference when the row projects it and it passes the `source_label`
+  rule; otherwise the label is empty and the chat's `RecordReference` reads the record's name as the viewer, in one
+  batched read per model for each tool result (`ToolResultLinks` in `src/angee/agents/web/src/views/ToolResultLinks.tsx`).
 - `GraphQLTool.filter_fields` gives a curated list tool the same `filter` argument from its operation's resource;
   `GraphQLTool.view_defaults` declares, by model label, which optional, nullable argument a viewed record supplies
   (`search_pages`'s vault, `src/angee/knowledge/mcp_tools.py`). The compiler publishes each binding with its resource's
@@ -133,7 +138,13 @@ that nothing happened. FastMCP can still fail during serialization after the too
    For a model-backed query, set `source_label="title"` to publish record links from the returned `sqid`
    and title. Use a direct Django text field that every record reader can read under the model's declared
    policy. The compiler derives the model identity from the GraphQL type and adds references under
-   `PUBLIC_SOURCES_META` in FastMCP result metadata for one record or a bounded list.
+   `PUBLIC_SOURCES_META` in FastMCP result metadata for one record or a bounded list: at most
+   `MAX_QUERY_LIMIT` references per answer, each label stripped and cut to `SOURCE_LABEL_MAX_CHARS`
+   (`src/angee/mcp/protocol.py`), a row without a label published with an empty one. On a data resource's
+   list or detail root, `source_label=RECORD_REPRESENTATION` takes the resource's `record_representation`
+   when the tool projects it and the same rule (`_is_text_label`) admits it, else leaves every label empty
+   (`_record_source` in `src/angee/mcp/graphql.py`). An empty label is the viewer's to resolve: the chat
+   reads the record's name, and an agent cites the record by its ID.
    **Owner rule:** `mcp_tools.py` owns registration and nothing else
    ([Django-native rule](../../../../../docs/backend/guidelines.md#django-native-rule)); a bad spec fails at
    server build with the operation and name (`_validate` in `src/angee/mcp/graphql.py`).
