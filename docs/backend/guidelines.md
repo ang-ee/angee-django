@@ -1217,8 +1217,9 @@ data through REBAC, never a queryset bypass.
   read as the same actor. REBAC refuses any other filter, grouping or
   deduplication with `PermissionDenied`, the default manager's filters included:
   declare the column a display field or drop the filter. A trashable model that
-  declares display fields also declares `is_trashed`, which shows nothing more,
-  since its default manager delivers only rows outside the trash. Keep
+  declares display fields also declares `is_trashed` (`angee.E066` refuses it at
+  startup otherwise), which shows nothing more, since its default manager
+  delivers only rows outside the trash. Keep
   `select_related` for unguarded rows or selections already restricted to
   readable targets, or a target whose model declares display fields, which REBAC
   delivers as a display row instead of refusing the read; never elevate a

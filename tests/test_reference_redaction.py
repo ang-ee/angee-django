@@ -3,10 +3,11 @@
 import pytest
 import strawberry
 import strawberry_django
+from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from rebac import actor_context, display, system_context
+from rebac import PermissionDenied, actor_context, display, system_context
 from rebac.display import is_display_row
 from rebac.graphql.strawberry_django import optimize
 from strawberry import auto
@@ -233,3 +234,25 @@ def test_a_list_of_prefetched_unreadable_references_shows_their_display_fields_a
         ],
     ]
     assert counts[0] == counts[1]
+
+
+@pytest.mark.django_db
+def test_a_trashable_target_reads_on_its_prefetch_level_once_it_declares_its_trash_flag(settings, monkeypatch):
+    # A trashable model's default manager filters is_trashed on the to-one prefetch level actor_scoped_to_one reads,
+    # and REBAC refuses a level filtering a column its display rows hide; declaring the flag, as angee.E066 requires,
+    # lets the level read, and the target the reader may not read is its display row.
+    settings.REBAC_DISPLAY_FIELDS = "fallback"
+    party_model = apps.get_model("parties", "Party")
+    reader = get_user_model().objects.create_user(username="trash-flag-reader")
+    with system_context(reason="test.reference.trash_flag"):
+        introducer = party_model.objects.create(display_name="Hidden introducer")
+        introduced = party_model.objects.create(display_name="Introduced", introduced_by=introducer)
+    root = party_model._base_manager.get(pk=introduced.pk)
+    resolve = actor_scoped_to_one("introduced_by").base_resolver.wrapped_func
+    monkeypatch.setattr(party_model._meta, "rebac_display_fields", ("id",), raising=False)
+    with actor_context(reader), pytest.raises(PermissionDenied, match="is_trashed"):
+        resolve(root)
+    monkeypatch.setattr(party_model._meta, "rebac_display_fields", ("id", "is_trashed"), raising=False)
+    with actor_context(reader):
+        shown = resolve(root)
+    assert shown.pk == introducer.pk and is_display_row(shown)

@@ -29,7 +29,9 @@ live in code docstrings.
   the relation's matching key and its display fields, through subqueries read as
   the same actor, and the default manager's filters count; REBAC refuses anything
   else with `PermissionDenied`. A trashable model that declares display fields must
-  also declare `is_trashed`. No framework read is refused. The guideline rule now
+  also declare `is_trashed`, which shows nothing more, and `angee.E066` now refuses
+  one that does not at startup instead of every such reference failing at runtime.
+  No framework read is refused. The guideline rule now
   reads "Unreadable references retain identity; declared display fields appear on
   every to-one reference". No migration or schema change.
 

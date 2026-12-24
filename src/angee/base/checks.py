@@ -36,6 +36,7 @@ from angee.base.models.merge import MERGE_REASON, MergeableMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
+from angee.base.models.trash import TRASH_FLAG_FIELD, TrashMixin
 from angee.base.origins import public_origin
 from angee.base.permissions import (
     composed_rebac_schema,
@@ -551,12 +552,19 @@ def check_display_fields(
     app_configs: Sequence[AppConfig] | None = None,
     **kwargs: object,
 ) -> list[checks.CheckMessage]:
-    """E066: a model's ``Meta.rebac_display_fields`` name its own columns, never a relation.
+    """E066: a model's ``Meta.rebac_display_fields`` name its own columns, never a relation,
+    and a trashable model's name its trash flag.
 
     A row REBAC delivers as a display row, joined or on a to-one prefetch level, shows
     its declared display fields and never a related row through them
     (``ReferenceDisplayRead``), so a declared relation would always read null. A name
     that is no field of the model is REBAC's own declaration error.
+
+    A trashable model's default manager filters its trash flag (``AngeeManager``), and
+    REBAC refuses a to-one prefetch level that filters a column its display rows hide,
+    so without the flag every such level, every ``actor_scoped_to_one`` among them,
+    raises ``PermissionDenied``. Declaring the flag shows nothing more: the level
+    delivers only rows outside the trash.
     """
 
     del kwargs
@@ -566,7 +574,8 @@ def check_display_fields(
     )
     errors: list[checks.CheckMessage] = []
     for model in selected:
-        for name in getattr(model._meta, "rebac_display_fields", ()) or ():
+        declared = tuple(getattr(model._meta, "rebac_display_fields", ()) or ())
+        for name in declared:
             try:
                 field = model._meta.get_field(name)
             except FieldDoesNotExist:
@@ -578,6 +587,17 @@ def check_display_fields(
                     obj=model,
                     id="angee.E066",
                 ))
+        if declared and issubclass(model, TrashMixin) and TRASH_FLAG_FIELD not in declared:
+            errors.append(checks.Error(
+                f"{model._meta.label} declares display fields without its trash flag {TRASH_FLAG_FIELD!r}.",
+                hint=(
+                    f"Add {TRASH_FLAG_FIELD!r} to rebac_display_fields: the default manager filters it on every "
+                    "to-one prefetch level, which REBAC refuses otherwise. It shows nothing more, since such a "
+                    "level delivers only rows outside the trash."
+                ),
+                obj=model,
+                id="angee.E066",
+            ))
     return errors
 
 

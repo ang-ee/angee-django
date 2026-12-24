@@ -343,6 +343,50 @@ def test_display_fields_name_no_relation() -> None:
     ]
 
 
+def test_display_fields_of_a_trashable_model_name_its_trash_flag() -> None:
+    """E066: a trashable model's display fields name ``is_trashed``, as its multi-table child's do."""
+
+    with isolate_apps("django.contrib.contenttypes") as isolated:
+        class Removable(TrashMixin):
+            objects = TrashQuerySet.as_manager()
+
+            class Meta:
+                app_label = "contenttypes"
+
+        class RemovableChild(Removable):
+            class Meta:
+                app_label = "contenttypes"
+
+        class Declared(TrashMixin):
+            objects = TrashQuerySet.as_manager()
+
+            class Meta:
+                app_label = "contenttypes"
+
+        class Undeclared(TrashMixin):
+            objects = TrashQuerySet.as_manager()
+
+            class Meta:
+                app_label = "contenttypes"
+
+        # The declarations a REBAC model's Meta carries; a model declaring none shows nothing.
+        Removable._meta.rebac_display_fields = ("id",)
+        RemovableChild._meta.rebac_display_fields = ("id",)
+        Declared._meta.rebac_display_fields = ("id", "is_trashed")
+        errors = check_display_fields(list(isolated.get_app_configs()))
+    assert [(error.id, error.obj, error.msg) for error in errors] == [
+        (
+            "angee.E066", Removable,
+            "contenttypes.Removable declares display fields without its trash flag 'is_trashed'.",
+        ),
+        (
+            "angee.E066", RemovableChild,
+            "contenttypes.RemovableChild declares display fields without its trash flag 'is_trashed'.",
+        ),
+    ]
+    assert {Declared, Undeclared}.isdisjoint(error.obj for error in errors)
+
+
 @pytest.mark.parametrize("aliases", [(), ("other",), ("default", "other")])
 def test_database_configuration_requires_only_default(settings, aliases) -> None:
     settings.DATABASES = {alias: {"ENGINE": "django.db.backends.sqlite3"} for alias in aliases}
