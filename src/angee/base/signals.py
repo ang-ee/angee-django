@@ -214,6 +214,15 @@ class ModelChange:
     broadcasts: bool = True
     """Whether the owner requests transport; each adapter still applies its own policy."""
 
+    coalesced_from: str | None = None
+    """The label of the model whose batch write this row's observation stands for, or ``None``.
+
+    Set when a bulk update is coalesced onto the rows its readers observe
+    (``AngeeModel.change_batch_targets``): the row itself was not written, a
+    row derived from it was. An observer that reacts to writes of the row's own
+    columns skips such an observation.
+    """
+
 
 change_published = Signal()
 """Sent robustly when an owner writes a row, inside its transaction.
@@ -328,8 +337,13 @@ def mute_changes(*, collect: MutedChanges | None = None) -> Iterator[None]:
 
 def publish_change(
     instance: Model, *, action: str, update_fields: Iterable[str] | None, broadcast: bool = True,
+    coalesced_from: str | None = None,
 ) -> None:
-    """Observe one owner write: local observers first, then transport adapters."""
+    """Observe one owner write: local observers first, then transport adapters.
+
+    ``coalesced_from`` names the model whose batch write this observation of
+    ``instance`` stands for (:attr:`ModelChange.coalesced_from`).
+    """
 
     if changes_muted():
         if broadcast and (collector := _collecting.get()) is not None:
@@ -349,6 +363,7 @@ def publish_change(
     payload = ModelChange(
         model=instance._meta.label, id=public_id_of(instance), action=action, occurrence_id=uuid4().hex,
         changed_fields=fields, instance=instance, changed_values=values, broadcasts=broadcast,
+        coalesced_from=coalesced_from,
     )
     for receiver, response in change_published.send_robust(sender=type(instance), payload=payload):
         if isinstance(response, Exception):
@@ -383,7 +398,8 @@ def publish_bulk_update(
 
     An Angee model may coalesce the batch onto the rows its readers observe
     through its declared ``AngeeModel.change_batch_targets``; those rows are
-    observed as full updates.
+    observed as full updates that name the batch's model in
+    :attr:`ModelChange.coalesced_from`.
     """
 
     if changes_muted() and _collecting.get() is None:
@@ -394,11 +410,14 @@ def publish_bulk_update(
 
     coalesce = sender.change_batch_targets if issubclass(sender, AngeeModel) else None
     fields: Iterable[str] | None = update_fields
+    coalesced_from = None
     if coalesce is not None:
         instances = coalesce(instances, update_fields=update_fields)
-        fields = None
+        fields, coalesced_from = None, sender._meta.label
     for instance in instances:
-        publish_change(instance, action="update", update_fields=fields, broadcast=broadcast)
+        publish_change(
+            instance, action="update", update_fields=fields, broadcast=broadcast, coalesced_from=coalesced_from,
+        )
 
 
 def connect_observers(model: type[Model], *, include_parents: bool = False) -> None:
