@@ -35,6 +35,7 @@ from rebac.relationships import delete_relationships
 from rebac.types import RelationshipFilter
 
 from angee.base.locks import LockKey, record_lock_key, task_lock
+from angee.base.signals import change_published
 from angee.checklists import managers as checklist_managers
 from angee.checklists.managers import checklist_status
 from angee.checklists.models import ChecklistMixin
@@ -49,6 +50,7 @@ from angee.workflows.timeline import TimelineSelection
 from angee.workflows_celery.testing import deliver_decision_wakes
 from angee.workflows_checklists import refresh as refresh_module
 from angee.workflows_checklists import steps as checklist_steps
+from angee.workflows_checklists.autoconfig import READ_ALL_ENTRY, READ_ALL_SECONDS
 from angee.workflows_checklists.refresh import ChecklistRunBusy, records_to_refresh, sweep_records
 from angee.workflows_checklists.signals import announce_after_check_run
 from angee.workflows_checklists.steps import UNCHECKED_DETAIL, RecordUncheckedItems, RunChecklistItem
@@ -1155,11 +1157,11 @@ def _refreshed(monkeypatch: pytest.MonkeyPatch, fail: dict[int, Exception] | Non
     seen: list[int] = []
     refresh_record = refresh_module.refresh_record
 
-    def noting(record: Any) -> bool:
+    def noting(record: Any, **options: Any) -> bool:
         seen.append(record.pk)
         if fail and record.pk in fail:
             raise fail[record.pk]
-        return refresh_record(record)
+        return refresh_record(record, **options)
 
     monkeypatch.setattr(refresh_module, "refresh_record", noting)
     return seen
@@ -1227,15 +1229,16 @@ def test_a_sweep_refreshes_only_the_records_whose_checklist_is_out_of_date(
     assert refreshed == [waiting.pk]
     assert (len(_runs(waiting)), len(_runs(settled))) == (1, 1)
 
-    # No request since that sweep began: a second task finds nothing asked for and reads nothing.
-    _revise(waiting, title="Harbour survey, second edition")
+    # No request since that sweep began: a second task drains what the stored states say, and the settled
+    # record's state still says complete at the token it was assessed at.
+    _revise(settled, title="Settled survey, second edition")
     _sweep(world)
     assert refreshed == [waiting.pk]
 
     _ask_for_sweep(world)
     _sweep(world)
-    assert refreshed == [waiting.pk, waiting.pk]
-    assert [run.status for run in _runs(waiting)] == [RunStatus.CANCELED, RunStatus.RUNNING]
+    assert refreshed == [waiting.pk, settled.pk]
+    assert len(_runs(settled)) == 2 and _runs(settled)[-1].status == RunStatus.RUNNING
 
 
 def test_a_sweep_leaves_out_the_records_its_model_does_not_offer(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1304,32 +1307,190 @@ def test_a_sweep_out_of_time_asks_for_another(world: Any) -> None:
     assert len(_sweeps_asked(world)) == 2 and _sweep_due()
 
 
-def test_the_scheduled_sweep_asks_for_every_subject_model_whether_or_not_one_was_asked_for(
-    world: Any, settings
-) -> None:
-    survey = world.survey()
-    for _ in range(2):
-        with world.committing(execute=True):
-            sweep_all()
-    # The task that set the mark stands behind it and never lapses; the one sent in case it was lost does.
+def test_the_scheduled_sweep_drains_every_minute_and_reads_every_token_every_hour(world: Any, settings) -> None:
+    settled = world.survey(owner_name="Harbour Board")
+    _refresh(world, settled)
+    _execute(world, settled)
     subjects = [apps.get_model("referencepermissions", "Selection")._meta.label, Permit._meta.label, Survey._meta.label]
-    assert [(envelope["kwargs"]["model_label"], envelope["expires"]) for envelope in _sweeps_asked(world)] == [
-        *((label, None) for label in subjects), *((label, SWEEP_ALL_SECONDS) for label in subjects),
-    ]
     assert settings.CELERY_BEAT_SCHEDULE[SWEEP_ALL_TASK] == {
         "task": SWEEP_ALL_TASK,
         "schedule": float(SWEEP_ALL_SECONDS),
         "options": {"expires": SWEEP_ALL_SECONDS},
     }
-    _ask_for_sweep(world)
-    assert len(_sweeps_asked(world)) == 2 * len(subjects)
+    assert settings.CELERY_BEAT_SCHEDULE[READ_ALL_ENTRY] == {
+        "task": SWEEP_ALL_TASK,
+        "schedule": float(READ_ALL_SECONDS),
+        "kwargs": {"read": True},
+        "options": {"expires": SWEEP_ALL_SECONDS},
+    }
 
-    # The first task sweeps. The second finds the mark cleared by a sweep that began after it was asked
-    # for, and reads nothing: the changed record keeps its run.
+    # Every minute: a drain of each model, which lapses with its tick and sets no mark.
+    with world.committing(execute=True):
+        sweep_all()
+    assert [(envelope["kwargs"]["model_label"], envelope["expires"]) for envelope in _sweeps_asked(world)] == [
+        (label, SWEEP_ALL_SECONDS) for label in subjects
+    ]
+    assert not ChecklistSweep._base_manager.filter(due=True).exists()
+    # A change no request named waits for the hourly reading: the drain reads the stored state, complete.
+    _revise(settled, title="Harbour survey, second edition")
     _sweep(world)
+    assert len(_runs(settled)) == 1
+
+    # Every hour: each model's mark, set once, with the task behind it that never lapses.
+    for _ in range(2):
+        with world.committing(execute=True):
+            sweep_all(read=True)
+    assert [(envelope["kwargs"]["model_label"], envelope["expires"]) for envelope in _sweeps_asked(world)][
+        len(subjects):
+    ] == [(label, None) for label in subjects]
+    _sweep(world)
+    assert len(_runs(settled)) == 2 and not _sweep_due()
+
+
+def test_a_sweep_nobody_asked_for_drains_the_stored_backlog_without_reading_a_token(
+    world: Any, settings: Any,
+) -> None:
+    settings.ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY = 1
+    first, second = (world.survey(owner_name="Harbour Board", title=f"Survey {number}") for number in range(2))
+    for survey in (first, second):
+        _refresh(world, survey)
+        _execute(world, survey)
+        _revise(survey, title=f"{survey.title}, second edition")
+    _ask_for_sweep(world)
+    _sweep(world)
+    # The reading brought both states to their tokens; the one place went to the newest record.
+    assert [len(_runs(survey)) for survey in (first, second)] == [1, 2]
+    _execute(world, second)
+
+    with CaptureQueriesContext(connection) as queries:
+        assert records_to_refresh(Survey._base_manager.all(), stored=True) == [first.pk]
+    assert not any("SHA256(" in query["sql"].upper() for query in queries)
+    _sweep(world)
+    assert [len(_runs(survey)) for survey in (first, second)] == [2, 2]
+    _execute(world, first)
+
+    # A mark whose task was lost is taken by the next drain, which then reads every token.
+    _revise(second, title="Survey 1, third edition")
+    assert ChecklistSweep.objects.request(Survey)
+    _sweep(world)
+    assert len(_runs(second)) == 3 and not _sweep_due()
+
+
+def test_switching_an_item_off_marks_it_without_a_run_and_on_again_takes_its_result_up_again(world: Any) -> None:
+    survey = world.survey(owner_name="Harbour Board")
+    _refresh(world, survey)
+    _execute(world, survey)
+    token = _token(survey)
+
+    _revise(survey, skipped={"owner": ["on_request"]})
+    # Until a refresh reads the selection, the stored state shows what it was assessed at.
+    assert survey.checklist_in_flight() is None
+    assert records_to_refresh(Survey._base_manager.filter(pk=survey.pk)) == [survey.pk]
+    assert survey.checklist_in_flight() == "pending"
+    _refresh(world, survey)
+    # Configuration, not content: the token stays, the title keeps its result, and no run starts.
+    assert _token(survey) == token and len(_runs(survey)) == 1
+    assert _results(survey, "owner") == [
+        ("passed", "Owner on file."), ("not_applicable", "Switched off at the surveyor's request."),
+    ]
+    assert _results(survey, "title") == [("passed", "Title present.")]
+    assert survey.checklist_in_flight() is None
+
+    _revise(survey, skipped={})
+    _refresh(world, survey)
+    assert len(_runs(survey)) == 1
+    assert [status for status, _detail in _results(survey, "owner")] == ["passed", "not_applicable", "passed"]
+    assert survey.checklist_in_flight() is None
+
+
+def test_a_switched_off_item_is_marked_again_at_new_content_and_one_switched_on_runs_alone(world: Any) -> None:
+    survey = world.survey(owner_name="Harbour Board", skipped={"owner": []})
+    _refresh(world, survey)
+    # Switched off from the start: marked, and the run carries the title alone.
+    assert [item["key"] for item in _runs(survey)[0].input["items"]] == ["title"]
+    assert _results(survey, "owner") == [("not_applicable", "Switched off: the check did not run.")]
+    _execute(world, survey)
+
     _revise(survey, title="Harbour survey, second edition")
+    _refresh(world, survey)
+    # New content: the mark is recorded again at the new token without being run, and the title is checked.
+    assert [item["key"] for item in _runs(survey)[-1].input["items"]] == ["title"]
+    assert [status for status, _detail in _results(survey, "owner")] == ["not_applicable", "not_applicable"]
+    _execute(world, survey)
+
+    _revise(survey, skipped={})
+    _refresh(world, survey)
+    # Switched on at content it was never checked at: it runs, alone.
+    assert len(_runs(survey)) == 3 and [item["key"] for item in _runs(survey)[-1].input["items"]] == ["owner"]
+    _execute(world, survey)
+    assert _results(survey, "owner")[-1] == ("passed", "Owner on file.")
+    assert _results(survey, "title") == [("passed", "Title present."), ("passed", "Title present.")]
+
+
+def test_an_item_switched_off_while_its_run_is_open_ends_stale_and_is_marked(world: Any) -> None:
+    survey = world.survey(owner_name="Harbour Board")
+    _refresh(world, survey)
+    _revise(survey, skipped={"owner": []})
+    _execute(world, survey)
+    assert _history(survey) == [{"title": ItemOutcome.DONE, "owner": ItemOutcome.STALE}]
+    assert _results(survey, "owner") == []
+
+    _refresh(world, survey)
+    assert _results(survey, "owner") == [("not_applicable", "Switched off: the check did not run.")]
+    assert len(_runs(survey)) == 1
+
+
+def test_a_sweep_applies_a_changed_selection_without_taking_a_place_from_the_running_checks(
+    world: Any, settings: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings.ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY = 1
+    surveys = [world.survey(owner_name="Harbour Board", title=f"Survey {number}") for number in range(3)]
+    for survey in surveys:
+        _refresh(world, survey)
+        _execute(world, survey)
+    busy = world.survey(owner_name="Harbour Board")
+    _refresh(world, busy)
+    assert _runs(busy)[0].status == RunStatus.RUNNING
+    for survey in surveys[:2]:
+        _revise(survey, skipped={"owner": ["on_request"]})
+    waiting = world.survey(owner_name="Harbour Board")
+    refreshed = _refreshed(monkeypatch)
+
+    _ask_for_sweep(world)
     _sweep(world)
-    assert [run.status for run in _runs(survey)] == [RunStatus.RUNNING]
+    # The two whose selection moved are marked although the one place is taken; the new survey waits for it.
+    assert refreshed == [surveys[1].pk, surveys[0].pk]
+    assert [_results(survey, "owner")[-1][0] for survey in surveys] == ["not_applicable", "not_applicable", "passed"]
+    assert [len(_runs(survey)) for survey in (*surveys, waiting)] == [1, 1, 1, 0]
+
+
+def test_a_refresh_asked_for_while_the_checklist_states_are_published_is_dropped(world: Any) -> None:
+    survey = world.survey(owner_name="Harbour Board")
+    _refresh(world, survey)
+    _execute(world, survey)
+    heard: list[str] = []
+
+    def observe(sender: Any, *, payload: Any, **kwargs: Any) -> None:
+        # A product observer that asks for a refresh of whatever changed, its own records included.
+        del sender, kwargs
+        heard.append(payload.action)
+        Survey.refresh_checklists()
+        payload.instance.refresh_checklist()
+
+    change_published.connect(observe, sender=Survey, weak=False, dispatch_uid="tests.workflows_checklists.echo")
+    try:
+        _revise(survey, title="Harbour survey, second edition")
+        with world.committing(execute=True):
+            assert records_to_refresh(Survey._base_manager.all()) == [survey.pk]
+        # The state moved and its record was published; the requests it caused are that publication's echo.
+        assert heard == ["update"]
+        assert _sweeps_asked(world) == [] and _refreshes_asked(world, survey) == 0
+        assert not ChecklistSweep._base_manager.filter(model_label=Survey._meta.label, due=True).exists()
+        with world.committing(execute=True):
+            Survey.refresh_checklists()
+        assert len(_sweeps_asked(world)) == 1
+    finally:
+        change_published.disconnect(sender=Survey, dispatch_uid="tests.workflows_checklists.echo")
 
 
 def test_a_refresh_with_no_run_to_end_or_start_takes_no_lock_and_reads_no_history(world: Any) -> None:

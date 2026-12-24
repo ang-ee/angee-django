@@ -144,27 +144,35 @@ see where a value came from grants them read on the decisions that concern it.
 ## Refresh a record's checklist
 
 Call `record.refresh_checklist()` when a record is created and whenever
-something its content token covers changes, including a change the record's own
-checklist run made. It sends one task after the caller's commit and returns at
-once. Refreshes of one record run one at a time; on SQLite that holds within
-one process only, and the run's request key alone makes a repeated start a
-replay. A record with no run to end and none to start is found so in one
-statement, before any lock is taken. That statement only decides whether to
-take the lock: everything a refresh acts on is read again under it. It is the
-checklist owner's refresh of the record's
+something its content token or its [selection](../checklists/README.md#switch-items-off)
+covers changes, including a change the record's own checklist run made. It
+sends one task after the caller's commit and returns at once. Refreshes of one
+record run one at a time; on SQLite that holds within one process only, and the
+run's request key alone makes a repeated start a replay. A record with no run to
+end, none to start and no selection to apply is found so in one statement,
+before any lock is taken. That statement only decides whether to take the lock:
+everything a refresh acts on is read again under it. It is the checklist owner's
+refresh of the record's
 [stored checklist state](../checklists/README.md#stored-state): it reads the
-record's token beside that state and its open runs, and brings the state to the
-token, so the record's lists, filters and counts show the change before its run
-records anything.
+record's token and selection beside that state and its open runs, and brings
+the state to them, so the record's lists, filters and counts show the change
+before its run records anything.
 Otherwise the task:
 
 1. lets earlier runs [keep open questions for a run at the current token](#limits)
    and attempts to cancel the other runs still open at earlier tokens. Outside
    the principal's reach it attempts to cancel every open run and starts none;
-2. starts nothing while a run for the record's current token is open;
-3. otherwise starts one run carrying the items whose latest result is not at
-   the current token, as the workflow's principal;
-4. asks the checklist owner to announce completion.
+2. on an offered record, applies its selection, whatever runs are open
+   (`ChecklistResultManager.select`): each item switched off is marked, and each
+   item switched on again takes up its earlier result at the token, neither run;
+3. starts nothing while a run for the record's current token is open;
+4. otherwise starts one run carrying the items switched on whose latest result
+   is not at the current token, or is still their mark, as the workflow's
+   principal;
+5. asks the checklist owner to announce completion.
+
+So switching an item off or on, which leaves the token alone, records that item
+alone: its mark, its earlier result taken up again, or a run carrying it alone.
 
 Exhausted items are recorded as unresolved inside the same admitted transaction.
 When there are no executable items, native cancellation immediately settles that
@@ -192,47 +200,64 @@ longer the record's.
 ## Sweep a model's records
 
 A content token often reads rows other tables keep: a related party, a rate, a
-policy row. Whoever changes one of those cannot say which records it concerns,
-and the token already says it. Call the class-level request instead:
+policy row; so does a selection. Whoever changes one of those cannot say which
+records it concerns, and the token and the selection already say it. Call the
+class-level request instead:
 
 ```python
-Inspection.refresh_checklists()   # something a token may cover changed
+Inspection.refresh_checklists()   # something a token or a selection may cover changed
 ```
 
-After the caller's commit, one sweep reads every record's current token in one
-statement and takes the records a refresh would act on: those with a run open
-at another token, and those with no run open at their token and an item without
-a result at it. Whether an item has a result at the token is the stored
-checklist state's answer, brought to that token first where it moved, in batches
-that stop at the sweep's time budget. It
-refreshes only those, one after another and the newest first, as
+After the caller's commit, one sweep reads every offered record's current token
+and selection in one statement and takes the records a refresh would act on:
+those with a run open at another token, those with an item switched off that has
+no mark at the token, and those with no run open at their token and an item
+without a result at it, or switched on again with its mark still its latest
+result. Each answer is the stored checklist state's, brought to that token and
+selection first where they moved, in batches that stop at the sweep's time
+budget. It refreshes only those, one after another and the newest first, as
 `refresh_checklist()` would. While `ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY`
 check runs of the model are running (default 10), counting the ones it started,
-it refreshes no more and leaves the rest to the next sweep, the scheduled one at
-the latest. A run waiting on a person is not running. So a change of every
-record's token, a new [check-logic version](../checklists/README.md#version-the-check-logic)
-say, is checked a few records at a time. A
+it starts no more and leaves the records waiting for a run to the next sweep. A
+run waiting on a person is not running. A mark starts no run, so a record with an
+item to mark is still refreshed then, without a start: a change of a selection
+is applied as fast as the sweep's time allows. So a change of every record's
+token, a new [check-logic version](../checklists/README.md#version-the-check-logic)
+say, is checked a few records at a time, and a check switched off or on reaches
+only the records and the items it changed. A
 record its model no longer offers, a posted bill say, is closed: the sweep
 assesses its stored state once more, as closed, and starts no run for it. A
 closed record's results read as recorded, so its state no longer follows its
-token.
+token or its selection.
 An observer of a table the token reads is that one call; it keeps no map from
 the table to the records.
 
+Between requests a sweep drains: it takes the records whose stored state says
+they are due, as the last reading left it, and reads no token of a record that
+has a state, only of a record that has none. So the backlog a reading found is
+checked a few records at a time without reading every token again. A change no
+request named is not seen by a drain: the hourly reading below finds it.
+
 A record's stored state is what its lists, filters, counts and node show, so
 they lag a change of its token until a refresh or a sweep reaches it: as long
-as the task after the writer's commit takes, and at most one scheduled sweep
-for a change nobody asked a refresh for. Its own assessment
-(`checklist_assessment()`), its gates and every recording read the current
-token.
+as the task after the writer's commit takes, and at most an hour for a change
+nobody asked a refresh for. Its own assessment (`checklist_assessment()`), its
+gates and every recording read the current token.
 
 A burst of requests is one sweep. The first request sets a mark for the model
 (`ChecklistSweep`, one internal row per model) and sends the task; the others
-find the mark set. The sweep clears the mark before it selects, so everything
+find the mark set. The sweep clears the mark before it reads, so everything
 committed until then is covered by it, and the first request after that sends
 one more task. Sweeps of one model run one at a time; a second waits its turn.
-A sweep stops at the worker's time budget and asks for another, which selects
-afresh.
+A sweep stops at the worker's time budget and asks for another: one that reads
+every token again when its own reading did not finish, else a drain.
+
+A refresh publishes each record whose shown state it changed, and an observer
+that asks for a refresh of every record that changed would ask again for each:
+a sweep would follow every sweep. A request made while the checklist owner
+publishes its own state (`angee.checklists.managers.publishing_state`) is
+dropped, `refresh_checklist()` and `refresh_checklists()` alike: the state is no
+input of any token or selection.
 
 Narrow the records whose checklist may run with `checklist_sweep_records()`,
 by a condition on the record's own columns. A sweep selects from it, and a
@@ -249,18 +274,24 @@ def checklist_sweep_records(cls):
 
 The same sweep runs for every subject model once a minute
 (`workflows_checklists.sweep_all` on the beat schedule), whether or not one was
-asked for. It is the recovery of a refresh or a sweep whose task was lost, and
-of a record left behind by a busy run. A mark whose task could not be sent
-stays set, and requests send nothing more, until this sweep takes it.
+asked for. It drains: it takes up a record left behind by a busy run or by the
+concurrency limit, and a mark whose task was lost or could not be sent; until it
+takes that mark, requests send nothing more. Once an hour
+(`workflows_checklists.read_all`, the same task with `read`) it sets every
+model's mark, so the next sweep reads every token and selection again: the
+recovery of a change no request named, a refresh task that was lost say.
 
 ## What an item does in its run
 
 An item records and asks only at the content token its run was started for.
 
-- It ends `stale` if the record has already moved on.
+- It ends `stale` if the record has already moved on, or if its selection has
+  switched the item off since the run started: the next refresh marks it.
 - It calls `checklist_resolve`, then `checklist_finding`, and records the
   finding against its token. The checklist owner compares under the record's
-  lock; a refused recording ends the item `advanced`.
+  lock; a refused recording ends the item `advanced`, and a finding for an item
+  switched off meanwhile is refused too and ends it `stale`. A question already
+  asked stays with its person; an answer is applied, and its finding refused.
 - If the item has a question, it asks once and waits. When the answer comes it
   tests that the question still stands (its kept basis, or the token when it
   has none), then locks the record, applies the answer and records again. It
@@ -311,10 +342,11 @@ receiver.
 Whether a record's checks are under way, for a sentence such as "Checks are
 running.", is `record.checklist_in_flight()` (`checklist_in_flight_page`
 for a list): `running` while a check run is open, `pending` while none is but
-the stored state of an offered record says an item lacks a result at its token,
-or the record has none yet and has a token, else `None`. A record without a token
-is never pending: no sweep checks it. Like the statuses beside it, a change of
-the token is pending once a refresh or a sweep reaches it.
+the stored state of an offered record says an item lacks a result at its token
+or does not follow its selection yet, or the record has none yet and has a token,
+else `None`. A record without a token is never pending: no sweep checks it. Like
+the statuses beside it, a change of the token or the selection is pending once a
+refresh or a sweep reaches it.
 
 A list of records shows which of their items wait on a question through
 `checklist_waiting_page(records, actor=...)`, which the base asks once per
@@ -353,24 +385,28 @@ record is the same read for that record.
   not repeated by it. A receiver whose effect may be lost selects the records
   it should have acted on and calls
   `ChecklistResult.objects.announce_completion(record)` for each.
-- **A sweep costs one statement over the records its model offers,** each with
-  its token once, and one over the records it stopped offering since their state
-  was last assessed, plus the assessment of the states that moved. A model with
-  many closed records narrows `checklist_sweep_records()`.
+- **A sweep a request asked for costs one statement over the records its model
+  offers,** each with its token and selection once, and one over the records it
+  stopped offering since their state was last assessed, plus the assessment of
+  the states that moved. A model with many closed records narrows
+  `checklist_sweep_records()`. A drain costs one statement over the offered
+  records' stored states and open runs, and one more for the tokens of the
+  records that have no state; it computes no other token.
 - **A sweep waits for a free worker process, like any task.** While long
   tasks hold every process, the records it would refresh wait as long. The
-  scheduled sweep's extra task lapses with its tick, so no backlog gathers;
-  the task behind a set mark stays and runs when a process is free.
+  scheduled drain lapses with its tick, so no backlog gathers; the task behind
+  a set mark stays and runs when a process is free.
 - **A sweep keeps at most `ANGEE_WORKFLOW_CHECKLIST_SWEEP_CONCURRENCY` check
   runs of its model running.** Each run has at most
   `ANGEE_WORKFLOW_MAP_CONCURRENCY` items unfinished, so with the defaults a
   sweep adds at most 100 items to the workflow queue, beside the runs a
-  refresh of one record starts, which it never holds back. A sweep stopped by
-  the limit asks for no other, so the records past it wait for the scheduled
-  sweep, or one a caller asks for, after the running checks end. With a
-  minute between sweeps, a change of every record's token is checked at about
-  that many records a minute: a thousand records in under two hours. Raise it
-  where the workflow worker has the processes to spare.
+  refresh of one record starts, which it never holds back. Marks and results
+  taken up again start no run and are applied whatever runs are open. A sweep
+  stopped by the limit asks for no other, so the records past it wait for the
+  scheduled drain, or a sweep a caller asks for, after the running checks end.
+  With a minute between drains, a change of every record's token is checked at
+  about that many records a minute: a thousand records in under two hours.
+  Raise it where the workflow worker has the processes to spare.
 - **A record outside the principal's reach is taken by every sweep,** which
   asks one permission question for it and counts it in its warning line. A
   model with many such records keeps them out of

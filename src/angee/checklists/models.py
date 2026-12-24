@@ -56,7 +56,14 @@ from angee.base.models.refs import RecordRefMixin
 from angee.base.permissions import declared_rebac_definition
 from angee.base.prefetch import ReaderBatch, ReaderMemo
 from angee.base.refs import RecordRef, record_view_refs
-from angee.checklists.contracts import Checklist, ChecklistFinding, ChecklistStatus, ChecklistWait
+from angee.checklists.contracts import (
+    SWITCHED_OFF,
+    SWITCHED_OFF_MEANING,
+    Checklist,
+    ChecklistFinding,
+    ChecklistStatus,
+    ChecklistWait,
+)
 from angee.checklists.managers import (
     ChecklistAssessment,
     ChecklistEvidenceManager,
@@ -126,9 +133,15 @@ class ChecklistMixin(models.Model):
 
     @classmethod
     def checklist(cls) -> Checklist:
-        """Return this model's checklist; donors extend it through ``super()``."""
+        """Return this model's checklist; donors extend it through ``super()``.
 
-        return Checklist()
+        A model that declares a selection (:meth:`checklist_selection_expression`)
+        declares its marks' code, ``switched_off``, for every item.
+        """
+
+        if cls.checklist_selection_expression() is None:
+            return Checklist()
+        return Checklist().extend(codes={None: {SWITCHED_OFF: SWITCHED_OFF_MEANING}})
 
     @classmethod
     def checklist_revision_expression(cls) -> models.Expression | None:
@@ -142,6 +155,45 @@ class ChecklistMixin(models.Model):
         """
 
         return None
+
+    @classmethod
+    def checklist_selection_expression(cls) -> models.Expression | None:
+        """Return what decides which of the record's items run, as one SQL JSON value per record, or ``None``.
+
+        The selection's inputs, such as the checks a company switched off and a
+        supplier's own settings, read from wherever they are kept. They stay out
+        of the content token: :meth:`checklist_switched_off` turns them into the
+        items switched off, which are marked instead of checked, so switching an
+        item off or on reaches that item alone. The stored checklist state keeps
+        the value it was assessed at, and a refresh compares it as it compares
+        the token. ``None``, the default, switches nothing off.
+        """
+
+        return None
+
+    @classmethod
+    def checklist_switched_off(cls, selection: Any) -> Mapping[str, Iterable[str]]:
+        """Return the items ``selection`` switches off, by key, each with the codes that say why.
+
+        The rule over the value :meth:`checklist_selection_expression` read: it
+        reads nothing else, so the records of a page or a sweep are assessed from
+        one statement. Each key is a declared item and each code one the
+        checklist declares for it. The item's mark carries ``switched_off`` and
+        then these codes, and its detail is the first of their meanings, or the
+        mark's own. Nothing is switched off by default.
+        """
+
+        del selection
+        return {}
+
+    def checklist_selection(self) -> Mapping[str, tuple[str, ...]]:
+        """Read which of this record's items its selection switches off now, by key, each with its mark's codes.
+
+        Read structurally, as configuration; empty for a model that declares no
+        selection. :meth:`ChecklistResultManager.select` records the marks.
+        """
+
+        return _result_model().objects.selection(self)
 
     @classmethod
     def checklist_closed_expression(cls) -> models.Expression | None:
@@ -315,6 +367,17 @@ class ChecklistResult(ParentAccessMixin, AppendOnlyModel, AuditMixin, RecordRefM
         """Return a readable label for Django displays."""
 
         return f"{self.key}: {self.status}"
+
+    @property
+    def switched_off(self) -> bool:
+        """Whether this result is a mark: what its item had while its record's selection switched it off.
+
+        Only :meth:`ChecklistResultManager.select` writes ``switched_off`` as a
+        result's first code, and it is read so only for a model that declares a
+        selection, whose findings may not carry it.
+        """
+
+        return bool(self.codes) and self.codes[0] == SWITCHED_OFF
 
     def require_parent(self) -> models.Model:
         """Both the result and its evidence need a live canonical target."""
@@ -547,10 +610,18 @@ class ChecklistState(AngeeModel, concrete=True):
     :attr:`~angee.checklists.contracts.Checklist.digest`, which carries the
     rule's version too.
 
+    ``selection`` is the value of the model's selection
+    (:meth:`ChecklistMixin.checklist_selection_expression`) it was assessed at,
+    as ``revision`` is the token's, and ``unapplied`` names the items whose
+    latest result does not follow that selection yet: ``"off"`` for an item it
+    switches off that has no mark at the token, ``"on"`` for an item it no
+    longer switches off whose latest result is still its mark. Neither enters
+    a status or ``complete``: a gate reads what is recorded.
+
     A record has a state exactly when it has results. The state is derived from
     results: kept by the result writers (recording and deleting results update
     it in their own transaction) and by the refresh, through which a change of
-    the token reaches it (:meth:`ChecklistStateManager.refresh`), and rebuilt
+    the token or the selection reaches it (:meth:`ChecklistStateManager.refresh`), and rebuilt
     from results by ``manage.py checklist_states``. Lists, filters, counts, the
     node projection and in-flight read it, so they lag a change of the token
     until the refresh; gates read the record's own assessment.
@@ -572,6 +643,8 @@ class ChecklistState(AngeeModel, concrete=True):
     categories = models.JSONField(default=dict)
     items = models.JSONField(default=dict)
     stale = models.JSONField(default=dict)
+    selection = models.JSONField(null=True, blank=True)
+    unapplied = models.JSONField(default=dict, db_default={})
 
     objects = ChecklistStateManager()
 

@@ -17,7 +17,7 @@ from rebac import system_context
 from angee.base.models.identity import public_id_of
 from angee.base.models.persistence import lock_subject_of
 from angee.checklists.contracts import ChecklistStatus
-from angee.checklists.managers import StaleChecklistRevision
+from angee.checklists.managers import StaleChecklistRevision, SwitchedOffChecklistItem
 from angee.checklists.models import ChecklistMixin
 from angee.workflows.decision_steps import DecisionStep, apply_proposals
 from angee.workflows.maps import MapItem
@@ -129,7 +129,10 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
     ``checklist_question_basis`` and records through the checklist owner. An
     item records and asks only at the content token its run was started for;
     the owner's comparison when recording is what refuses a moved record. An
-    answer is applied as the person who gave it, under their own write access.
+    item its record's selection switched off since the run started ends
+    ``stale`` without running, and the owner refuses its finding when it is
+    switched off while it runs: the refresh marks it. An answer is applied as
+    the person who gave it, under their own write access.
 
     The record's lock is its owner's and may be wider than the record, so the
     step reads before it takes it: the finding, the question's basis and the
@@ -164,7 +167,7 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         record = self._record(ctx)
         if ctx.step_run.decision_id is not None:
             return self._answered(ctx, record)
-        if record.checklist_revision() != ctx.input.revision:
+        if record.checklist_revision() != ctx.input.revision or ctx.input.key in record.checklist_selection():
             return ctx.done(outcome=ItemOutcome.STALE)
         request = record.checklist_resolve(ctx.input.key, actor=ctx.actor)
         # The resolution wrote through the record's own verbs; evaluate what it left.
@@ -231,7 +234,7 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
 
     @staticmethod
     def _record_finding(ctx: Any, record: Any) -> Any:
-        """Record the item's finding at its token; a moved token ends the item ``advanced``."""
+        """Record the item's finding at its token; a moved token ends the item ``advanced``, a switch-off ``stale``."""
         finding = record.checklist_finding(ctx.input.key, actor=ctx.actor)
         if finding.key != ctx.input.key:
             raise ValidationError(f"The finding for {ctx.input.key!r} names item {finding.key!r}.")
@@ -242,6 +245,8 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
             )
         except StaleChecklistRevision:
             return ctx.done(outcome=ItemOutcome.ADVANCED)
+        except SwitchedOffChecklistItem:
+            return ctx.done(outcome=ItemOutcome.STALE)
         ctx.record(result, "Checklist result", operation="created")
         return ctx.done(ItemOutput(result=public_id_of(result)))
 
@@ -300,7 +305,7 @@ class RecordUncheckedItems(Step[UncheckedInput, None, None]):
                 recorded = record.checklist_record(
                     item.key, ChecklistStatus.UNRESOLVED, UNCHECKED_DETAIL, revision=item.revision,
                 )
-            except StaleChecklistRevision:
+            except (StaleChecklistRevision, SwitchedOffChecklistItem):
                 continue
             ctx.record(recorded, "Checklist result", operation="created")
         return ctx.done()

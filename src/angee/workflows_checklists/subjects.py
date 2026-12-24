@@ -20,6 +20,7 @@ from django.db import models, transaction
 from rebac import actor_context
 
 from angee.checklists.contracts import ChecklistWait
+from angee.checklists.managers import publishing_state
 from angee.checklists.models import ChecklistMixin
 from angee.decisions.contracts import DecisionRequest
 from angee.jobs.enqueue import enqueue_task
@@ -169,9 +170,10 @@ class ChecklistRunSubject(_ChecklistHost):
 
         ``running`` while a check run of the record is open. ``pending`` when none
         is, the record is offered (:meth:`checklist_sweep_records`) and its stored
-        checklist state says a declared item has no result at its token, or it has
-        no results at all and a token (``ChecklistStateManager.incomplete``): a
-        refresh is due, and the scheduled sweep starts it within a minute. A
+        checklist state says a declared item has no result at its token or does
+        not follow its selection yet, or it has no results at all and a token
+        (``ChecklistStateManager.incomplete``): a refresh is due, and the
+        scheduled sweep starts it within a minute. A
         record without a token is never pending, since the sweep never checks
         it. So a reader is told the checks are being run between one run and the
         next, not that they are unsettled. Like the statuses beside
@@ -211,12 +213,17 @@ class ChecklistRunSubject(_ChecklistHost):
         """Ask for this record's checklist to be run at its current content token.
 
         Call it when the record is created and whenever something its content
-        token covers changes. A worker acts on it once the caller's transaction
-        has committed, so it holds none of the caller's locks; this returns at
-        once. Nothing starts while a run for the current token is open or every
-        item already has a current result, so repeating the call is harmless.
+        token or its selection covers changes. A worker acts on it once the
+        caller's transaction has committed, so it holds none of the caller's
+        locks; this returns at once. Nothing starts while a run for the current
+        token is open or every item already has a current result, so repeating
+        the call is harmless. A call made while the checklist owner publishes a
+        change of the stored checklist states is dropped: that change is the
+        state's, which no token reads (``angee.checklists.managers.publishing_state``).
         """
 
+        if publishing_state.get():
+            return
         record = cast(Any, self)
         enqueue_task(REFRESH_TASK, kwargs={"model_label": record._meta.label, "object_id": record.pk}, robust=True)
 
@@ -224,15 +231,20 @@ class ChecklistRunSubject(_ChecklistHost):
     def refresh_checklists(cls) -> None:
         """Ask for every record of this model whose checklist is out of date to be refreshed.
 
-        Call it when something a content token may cover changed and the caller
-        cannot say for which records: a row another table keeps, that the token
-        reads. Once the caller's transaction has committed, one sweep finds the
-        records whose token moved and refreshes only those. Calls made before
-        that sweep begins share it, so a burst of them costs one sweep and at
-        most one more. The writer that knows its record still calls
-        :meth:`refresh_checklist`.
+        Call it when something a content token or a selection may cover
+        changed and the caller cannot say for which records: a row another table
+        keeps, that the token or the selection reads. Once the caller's
+        transaction has committed, one sweep reads every offered record's token
+        and selection, and refreshes only the records whose token moved or whose
+        selection is not applied. Calls made before that sweep begins share it,
+        so a burst of them costs one sweep and at most one more. The writer that
+        knows its record still calls :meth:`refresh_checklist`. Like it, a call
+        made while the checklist owner publishes a change of the stored
+        checklist states is dropped.
         """
 
+        if publishing_state.get():
+            return
         transaction.on_commit(partial(request_sweep, cast(Any, cls)), robust=True)
 
     @classmethod
@@ -271,20 +283,27 @@ def checklist_run_subjects() -> list[type[models.Model]]:
     return sorted(subjects, key=attrgetter("_meta.label"))
 
 
-def request_sweep(model: type[models.Model], *, recover_within: float | None = None) -> None:
-    """Mark ``model``'s records due a sweep and send its task if this call marked them.
+def request_sweep(model: type[models.Model]) -> None:
+    """Mark ``model``'s records due a sweep that reads every token, and send its task if this call marked them.
 
     A mark already set means a task was sent that has not begun its sweep, and
-    that sweep will see what this caller committed. The scheduled recovery
-    passes ``recover_within``: it sends a task even then, in case the first was
-    lost, and that second task lapses after so many seconds. The task that
-    stands behind a mark never lapses.
+    that sweep will see what this caller committed. The task that stands
+    behind a mark never lapses; a mark whose task was lost is taken by the
+    next drain (:func:`request_drain`), the scheduled one within a minute.
     """
 
-    marked = apps.get_model("workflows_checklists", "ChecklistSweep").objects.request(model)
-    if marked or recover_within is not None:
-        expires = None if marked else recover_within
-        enqueue_task(SWEEP_TASK, kwargs={"model_label": model._meta.label}, expires=expires, robust=True)
+    if apps.get_model("workflows_checklists", "ChecklistSweep").objects.request(model):
+        enqueue_task(SWEEP_TASK, kwargs={"model_label": model._meta.label}, robust=True)
+
+
+def request_drain(model: type[models.Model], *, expires: float | None = None) -> None:
+    """Send a sweep of ``model`` that sets no mark: it refreshes what the stored states say is due.
+
+    It reads every token only if a request's mark is set when it begins.
+    ``expires``, in seconds, lets a scheduled drain lapse with its tick.
+    """
+
+    enqueue_task(SWEEP_TASK, kwargs={"model_label": model._meta.label}, expires=expires, robust=True)
 
 
 def check_checklist_run_subjects(**kwargs: Any) -> list[checks.CheckMessage]:

@@ -40,6 +40,15 @@ Raise it with any change of what the rule answers for the same results, so
 every stored checklist state is assessed again under the new rule.
 """
 
+SWITCHED_OFF = "switched_off"
+"""The code of an item's mark, the result recorded for an item its record's selection switches off.
+
+A model that declares a selection (``ChecklistMixin.checklist_selection_expression``)
+declares it for every item, and only the selection's recorder writes it, as a
+mark's first code: a finding carrying it is refused.
+"""
+SWITCHED_OFF_MEANING = "Switched off: the check did not run."
+
 RESERVED_CATEGORY_KEYS = frozenset({"status", "next_blocking"})
 """Category keys the record's own ``checklist_status`` and ``checklist_next_blocking`` filters claim."""
 

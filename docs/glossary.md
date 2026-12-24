@@ -569,6 +569,18 @@ content token covers the digest of every declared version
 and the refresh or sweep that reaches it checks them again, keeping the earlier
 results.
 
+**Checklist selection** — which of a record's declared items run: configuration,
+not content, so the content token leaves it out. A model declares the SQL value
+that decides it (`checklist_selection_expression()`) and the rule that turns the
+value into the items switched off, each with the codes that say why
+(`checklist_switched_off()`). Switching an item off or on records that item alone.
+
+**Mark** — the result an item switched off has instead of a finding: status not
+applicable, first code `switched_off`, recorded at the record's token by the
+checklist owner (`ChecklistResultManager.select`), never by a check. Switched on
+again, the item takes up its earlier result at the unchanged token, or is
+checked.
+
 **Checklist state** — the status rule's stored answer for one record and one
 checklist model (`ChecklistState`), at the content token it was assessed at,
 for a model whose every token change reaches a refresh. It is derived from
@@ -600,15 +612,19 @@ run with `refresh_checklist()`. The run is a map over the items that have no
 current result; a run still open at another token is cancelled first.
 
 **Checklist sweep** — one pass over a subject model's records that refreshes
-only those whose checklist is out of date: a run open at another token, or no
-run open and an item without a result at the current one. A caller that
-changed something a token may cover asks for it with the class-level
-`refresh_checklists()`; requests made before a sweep begins share it.
+only those whose checklist is out of date: a run open at another token, an item
+switched off without its mark, or no run open and an item without a result at
+the current one. A caller that changed something a token or a selection may
+cover asks for one that reads every token with the class-level
+`refresh_checklists()`; requests made before a sweep begins share it. Between
+requests a sweep drains the records their stored states say are due, reading no
+token of a record that has one.
 
 **Item outcome** — how one item ended in its run: `done` (its last act recorded
 a result at its own token), `advanced` (the token moved while it resolved or
-applied an answer) or `stale` (the token had already moved, or its question no
-longer stood). Only `done` finished the item. The run reports every item's
+applied an answer) or `stale` (the token had already moved, its question no
+longer stood, or its record's selection switched it off). Only `done` finished
+the item. The run reports every item's
 outcome as its own output.
 
 ## Extraction

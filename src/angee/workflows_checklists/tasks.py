@@ -10,7 +10,13 @@ from angee.jobs.timeouts import task_time_budget
 from angee.workflows_checklists.autoconfig import SWEEP_ALL_SECONDS, SWEEP_ALL_TASK
 from angee.workflows_checklists.refresh import ChecklistRunBusy, refresh_record, sweep_records
 from angee.workflows_checklists.steps import RunChecklistItem
-from angee.workflows_checklists.subjects import REFRESH_TASK, SWEEP_TASK, checklist_run_subjects, request_sweep
+from angee.workflows_checklists.subjects import (
+    REFRESH_TASK,
+    SWEEP_TASK,
+    checklist_run_subjects,
+    request_drain,
+    request_sweep,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -60,13 +66,19 @@ def sweep(self: Task, model_label: str) -> None:
 
 
 @shared_task(name=SWEEP_ALL_TASK)
-def sweep_all(timestamp: int | None = None) -> None:
+def sweep_all(timestamp: int | None = None, *, read: bool = False) -> None:
     """Ask for a sweep of every model that runs its checklist as steps, whether or not one was asked for.
 
-    The recovery of a refresh or a sweep whose task was lost. A task sent
-    behind a mark already set lapses with the tick, so a saturated worker
-    gathers no backlog.
+    Every minute it drains: each sweep refreshes what the stored checklist
+    states say is due, reading no token of a record that has one, and takes a
+    request's mark whose task was lost. Its task lapses with the tick, so a
+    saturated worker gathers no backlog. Every hour (``read``) it sets each
+    model's mark, so the next sweep reads every token and selection again: the
+    recovery of a change no request named, a refresh task that was lost say.
     """
     del timestamp
     for model in checklist_run_subjects():
-        request_sweep(model, recover_within=SWEEP_ALL_SECONDS)
+        if read:
+            request_sweep(model)
+        else:
+            request_drain(model, expires=SWEEP_ALL_SECONDS)

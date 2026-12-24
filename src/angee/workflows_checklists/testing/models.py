@@ -40,8 +40,9 @@ CHECK_LOGIC_VERSION = 1
 class Survey(RunSubject, ChecklistRunSubject, ChecklistMixin, AuditMixin, AngeeDataModel):
     """A record with a title that must be present and an owner that may have to be asked for.
 
-    ``title``, ``owner_name`` and ``churn`` are its content; the other fields
-    only steer the rules in tests and stay out of the content token.
+    ``title``, ``owner_name`` and ``churn`` are its content; ``skipped`` is its
+    selection; the other fields only steer the rules in tests and stay out of
+    the content token.
     """
 
     sqid_prefix = "xsv_"
@@ -67,6 +68,8 @@ class Survey(RunSubject, ChecklistRunSubject, ChecklistMixin, AuditMixin, AngeeD
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+",
     )
     """Who the owner question is put to; an administrator answers when there is none."""
+    skipped = models.JSONField(default=dict, blank=True)
+    """The items switched off for this survey, each with the codes that say why; outside the content token."""
 
     class Meta(AngeeDataModel.Meta):
         abstract = False
@@ -98,9 +101,17 @@ class Survey(RunSubject, ChecklistRunSubject, ChecklistMixin, AuditMixin, AngeeD
     def checklist(cls) -> Checklist:
         return super().checklist().extend(
             items=(ChecklistItem("title", "Title present", blocking=True), ChecklistItem("owner", "Owner known")),
-            codes={"owner": ("no_owner",)},
+            codes={"owner": ("no_owner",), None: {"on_request": "Switched off at the surveyor's request."}},
             logic_versions={"workflows_checklists_testing": CHECK_LOGIC_VERSION},
         )
+
+    @classmethod
+    def checklist_selection_expression(cls) -> models.Expression:
+        return models.ExpressionWrapper(models.F("skipped"), output_field=models.JSONField())
+
+    @classmethod
+    def checklist_switched_off(cls, selection: Any) -> dict[str, tuple[str, ...]]:
+        return {key: tuple(codes) for key, codes in (selection or {}).items()}
 
     @classmethod
     def checklist_revision_expression(cls) -> models.Expression:

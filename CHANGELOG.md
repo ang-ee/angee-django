@@ -10,6 +10,32 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[Which checklist items run is a selection outside the content token](src/angee/checklists/README.md#switch-items-off).**
+  A model declares `ChecklistMixin.checklist_selection_expression()`, the SQL
+  value of what decides it, and `checklist_switched_off(selection)`, the rule that
+  turns it into the items switched off with the codes that say why.
+  `ChecklistResultManager.select` marks each item switched off (`not_applicable`,
+  first code `switched_off`, recorded by the checklist owner as
+  `checklists.select`) and gives an item switched on again its earlier result at
+  the unchanged token, so a check switched off or on records that item alone and
+  moves no token. A finding for an item switched off raises
+  `SwitchedOffChecklistItem`; a finding carrying `switched_off` is refused;
+  `record_batch` marks the items switched off. Gates read what is recorded. The
+  checklist bridge's refresh applies the selection before it starts a run, and a
+  run's item switched off meanwhile ends `stale`. `ChecklistState` keeps the
+  `selection` it was assessed at and the items it has not `unapplied` yet, and a
+  refresh compares the selection as it compares the token.
+  **[The checklist sweep drains between requests](src/angee/workflows_checklists/README.md#sweep-a-models-records).**
+  Only a sweep a request asked for reads every token; the minute's scheduled
+  sweep drains what the stored states say is due (`ChecklistStateManager.stored`),
+  and an hourly entry (`workflows_checklists.read_all`) reads every token again
+  as the recovery of an unnamed change. A sweep at its concurrency limit still
+  applies marks, which start no run. A refresh request made while the checklist
+  owner publishes its own state is dropped (`publishing_state`), so a product
+  observer of its records no longer chains sweeps. `request_sweep` loses
+  `recover_within`; `request_drain` sends a sweep that sets no mark.
+  **Upgrade:** `makemigrations` adds `ChecklistState.selection` and
+  `ChecklistState.unapplied`; migrate before the workers restart.
 - **[A checklist says what its items and codes mean](src/angee/checklists/README.md).**
   `ChecklistItem` takes an optional `description`, and `Checklist.extend(codes=...)`
   accepts a mapping of each code to what it means, read by

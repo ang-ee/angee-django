@@ -1414,7 +1414,9 @@ the `checklist()` classmethod lists ordered categories and items, which composed
 donors extend through `super()`. `checklist_revision_expression()` names the
 record's content token, which covers the versions of the check logic each donor
 declares (`Checklist.extend(logic_versions=...)`), bumped with a change of that
-logic. Results are append-only rows recorded with their evidence
+logic. Which items run is configuration outside that token:
+`checklist_selection_expression()` and `checklist_switched_off()` declare it,
+and an item switched off is marked instead of checked. Results are append-only rows recorded with their evidence
 through [`ChecklistResultManager.record`](../../src/angee/checklists/managers.py),
 their one insert path. A checked record never carries a second status field.
 [`ChecklistStatuses`](../../src/angee/checklists/managers.py) is the one status rule.
