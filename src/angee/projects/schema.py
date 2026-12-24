@@ -1110,6 +1110,7 @@ def _project_resource(node_type: type) -> Any:
             Project,
             public_id_fields=("lead", "folder", *_PROJECT_EXTENSION_PUBLIC_ID_FIELDS),
         ),
+        summary_fields=("title", "status", "start_date", "target_date"),
     )
 
 
@@ -1297,6 +1298,7 @@ def _task_resource(node_type: type) -> Any:
                 *_TASK_EXTENSION_PUBLIC_ID_FIELDS,
             ),
         ),
+        summary_fields=("title", "status", "priority", "due_date"),
     )
 
 

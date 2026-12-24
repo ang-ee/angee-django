@@ -19,6 +19,15 @@ const KNOWLEDGE_ID = "knowledge";
 const knowledgeRoutes: readonly BaseAddonRoute[] = [
   ...resourcePageRoutes("knowledge.home", "/knowledge", lazyRouteComponent(() => import("./views/KnowledgePage"), "KnowledgePage"), "knowledge.Page", { detailName: "knowledge.page", menu: KNOWLEDGE_ID }),
   {
+    // The open vault, inside the same wiki page: the chatter reads it as a
+    // `knowledge/vault` record, so agents know which vault the person has open.
+    name: "knowledge.vault",
+    path: "/knowledge/vaults/$vault",
+    parent: "knowledge.home",
+    layout: "console",
+    recordModel: "knowledge.Vault",
+  },
+  {
     // The vaults admin. A static `/knowledge/settings` outranks the
     // `/knowledge/$id` page route, so it is a sibling, not a page id.
     name: "knowledge.settings",

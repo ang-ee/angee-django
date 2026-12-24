@@ -32,7 +32,8 @@ const { Provider, createClient, clearClients } = createUiTestProviders({ resourc
   testDataResource("knowledge.MarkdownPage"),
   testDataResource("knowledge.Vault", { query: vaultQuery.contract }),
 ], queryClientConfig: { defaultOptions: { queries: { retry: false, staleTime: Infinity } } } });
-const href = createRouteHref([{ name: "knowledge.home", path: "/knowledge" }, { name: "knowledge.page", path: "/knowledge/$id" }, { name: "knowledge.settings", path: "/knowledge/settings" }]);
+const href = createRouteHref([{ name: "knowledge.home", path: "/knowledge" }, { name: "knowledge.page", path: "/knowledge/$id" },
+  { name: "knowledge.vault", path: "/knowledge/vaults/$vault" }, { name: "knowledge.settings", path: "/knowledge/settings" }]);
 const vaults = [{ id: "vlt_a", name: "Reference", permissions: ["write"], is_trashed: false },
   { id: "vlt_b", name: "Research", permissions: ["write"], is_trashed: false }];
 function page(id: string, title: string, vault = "vlt_a"): KnowledgePageDetail {
@@ -77,7 +78,9 @@ function fixture(initial = "/knowledge", pending: Record<string, ReturnType<type
   </ShellPageTestProviders> });
   const home = createRoute({ getParentRoute: () => root, path: "/knowledge", component: KnowledgePage });
   const detail = createRoute({ getParentRoute: () => home, path: "$id" });
-  const router = createRouter({ routeTree: root.addChildren([home.addChildren([detail])]),
+  // As the app's route tree stamps it: the vault child shows a vault, not a page's record.
+  const vault = createRoute({ getParentRoute: () => home, path: "vaults/$vault", staticData: { recordRoute: false } });
+  const router = createRouter({ routeTree: root.addChildren([home.addChildren([detail, vault])]),
     history: createMemoryHistory({ initialEntries: [initial] }),
   });
   render(<Provider queryClient={client} dataProvider={{ custom, getList: async () => ({ data: [], total: 0 }) }}>
@@ -316,6 +319,7 @@ test("current-vault search keeps its scope on return and uses the new vault on s
   fireEvent.click(screen.getByRole("combobox", { name: "Vault: Reference" }));
   fireEvent.click(await screen.findByRole("option", { name: "Research" }));
   await screen.findByRole("button", { name: "Current vault · Research", pressed: true });
+  expect(f.router.state.location.pathname).toBe("/knowledge/vaults/vlt_b");
   expect(screen.queryByRole("list", { name: "Search results" })).toBeNull();
   expect(f.search).toHaveBeenCalledOnce();
   fireEvent.submit(screen.getByRole("search", { name: "Search Knowledge" }));
@@ -350,9 +354,29 @@ test("search can retry a request failure and shows available results if the vect
   expect(f.search).toHaveBeenCalledTimes(2);
 });
 
+test("the wiki lands on its vault's route and a vault link opens that vault in place", async () => {
+  const f = fixture();
+  await waitFor(() => expect(f.router.state.location.pathname).toBe("/knowledge/vaults/vlt_a"));
+  await screen.findByRole("combobox", { name: "Vault: Reference" });
+  const searchbox = screen.getByRole("searchbox", { name: "Search Knowledge" });
+  fireEvent.change(searchbox, { target: { value: "Draft question" } });
+
+  await act(async () => f.router.navigate({ to: "/knowledge/vaults/vlt_b" }));
+  const picker = await screen.findByRole("combobox", { name: "Vault: Research" });
+  const tree = await screen.findByRole("tree");
+  await act(async () => f.router.navigate({ to: "/knowledge/pg_c" }));
+  await screen.findByDisplayValue("Gamma");
+  await act(async () => f.router.history.back());
+  // The same wiki page stays mounted across a vault's route and its pages, with its draft and navigator.
+  expect((await screen.findByRole<HTMLInputElement>("searchbox", { name: "Search Knowledge" })).value).toBe("Draft question");
+  expect(screen.getByRole("combobox", { name: "Vault: Research" })).toBe(picker);
+  expect(screen.getByRole("tree")).toBe(tree);
+});
+
 test("a filtered mount keeps the page-selection placeholder", async () => {
   const f = fixture("/knowledge", {}, { title: { exact: "Alpha" } });
   await screen.findByRole("heading", { name: "Select a page" });
   expect(screen.queryByRole("search", { name: "Search Knowledge" })).toBeNull();
   expect(f.search).not.toHaveBeenCalled();
+  expect(f.router.state.location.pathname).toBe("/knowledge");
 });
