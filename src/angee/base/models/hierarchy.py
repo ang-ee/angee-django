@@ -6,7 +6,6 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, S
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import copy
-from itertools import batched
 from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeVar, cast
 
 from django.core import checks
@@ -168,7 +167,7 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
             if parent is not None and not isinstance(parent, HierarchyMixin):
                 raise ImproperlyConfigured("Hierarchy parents must compose HierarchyMixin.")
             parents[id(row)] = parent
-        levels: list[list[_HierarchyModelT]] = []
+        ordered: list[_HierarchyModelT] = []
         placed: set[int] = set()
         pending = rows
         while pending:
@@ -176,7 +175,7 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
                      or id(parent) in placed or (id(parent) not in members and parent.pk is not None)]
             if not ready:
                 raise ValidationError("Forest parents must form a tree of these rows and saved rows.")
-            levels.append(ready)
+            ordered.extend(ready)
             placed.update(id(row) for row in ready)
             pending = [row for row in pending if id(row) not in placed]
         scope = [model._hierarchy_column(name).attname for name in model.hierarchy_scope_fields]
@@ -216,19 +215,16 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
                     for row, rank in zip(rows, values, strict=True):
                         setattr(row, column.attname, rank)
                 # All generated keys are available. Validate even the deepest path before the first UPDATE.
-                for level in levels:
-                    for row in level:
-                        row.parent = parents[id(row)]
-                        row.path = row._hierarchy_path(row.parent)
+                for row in ordered:
+                    row.parent = parents[id(row)]
+                    row.path = row._hierarchy_path(row.parent)
                 # One filter key plus one key/value CASE pair per initialized column.
                 width = 5 + 2 * len(final_ranks)
-                # REBAC may split an update by key. No row in a batch may
-                # depend on a parent being initialized by that same update.
                 size = query_batch_size(self, width=width)
-                batches = (chunk for level in levels for chunk in batched(level, size))
-                for chunk in batches:
+                for by_pk in self._forest_batches(ordered, size):
+                    chunk = by_pk.values()
                     # The caller's queryset carries its authority (a sudo) to this write.
-                    batch = cast(AngeeQuerySetMixin, self.filter(pk__in=[row.pk for row in chunk]))
+                    batch = cast(AngeeQuerySetMixin, self.filter(pk__in=by_pk))
                     super(AngeeQuerySetMixin, batch).update(
                         parent_id=Cast(
                             models.Case(
@@ -251,6 +247,22 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
                         },
                     )
         return rows
+
+    @staticmethod
+    def _forest_batches(
+        ordered: Sequence[_HierarchyModelT], size: int,
+    ) -> Iterator[dict[object, _HierarchyModelT]]:
+        """Keep parents ahead of children when REBAC splits an UPDATE by ascending primary key."""
+
+        batch: dict[object, _HierarchyModelT] = {}
+        for row in ordered:
+            parent = batch.get(row.parent_id)
+            if len(batch) == size or (parent is not None and parent.pk > row.pk):
+                yield batch
+                batch = {}
+            batch[row.pk] = row
+        if batch:
+            yield batch
 
     def owner_update(self, **kwargs: Any) -> int:
         """Protected API: apply an owner-validated write through downstream guards.

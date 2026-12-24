@@ -120,6 +120,26 @@ def test_create_forest_rejects_excess_depth_before_any_path_update(tree):
     assert not hierarchy_updates(queries, tree.model)
 
 
+def test_create_forest_update_count_is_independent_of_depth(tree):
+    label = "name" if tree.model._meta.model_name == "folder" else "title"
+    scope = tree.model.hierarchy_scope_fields[0]
+    counts = []
+    for depth in (2, 19):
+        rows = []
+        for index in range(30):
+            parent = rows[-1 if index < depth else 0] if rows else None
+            rows.append(tree.model(**{label: f"Tree {depth} row {index}", scope: tree.scope}, parent=parent))
+        with (
+            actor_context(tree.owner),
+            system_context(reason="fixtures.load"),
+            CaptureQueriesContext(connection) as queries,
+        ):
+            tree.model.objects.create_forest(rows)
+        counts.append(len(hierarchy_updates(queries, tree.model)))
+    assert counts == [1, 1]
+    assert_tree(tree.model)
+
+
 def test_create_forest_preserves_lineage_after_each_update(tree, monkeypatch):
     """Children supplied before parents remain valid across initialization batches."""
 

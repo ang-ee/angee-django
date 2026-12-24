@@ -802,9 +802,9 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         """Copy template pages within the authorized vault-cloning transaction.
 
         The clone owner supplies actor-readable source pages. Their unchanged
-        scalar values retain source validation. The hierarchy owner inserts the
-        tree level by level and derives each path (``create_forest``), recording
-        each page's creation once; lifecycle subscribers then hear of each page.
+        scalar values retain source validation. The hierarchy owner derives
+        paths and records each page's creation once through ``create_forest``.
+        Lifecycle subscribers then hear of each page.
         A cloned tree is a copy, not authored pages: nobody is made to follow them.
         """
 
