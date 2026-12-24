@@ -2465,6 +2465,9 @@ def test_a_mark_is_stale_at_new_content_and_an_item_switched_on_unchecked_waits_
     state = ChecklistState._base_manager.get(parent_object_id=world.inspection.pk)
     assert (state.complete, state.unapplied) == (False, {"owner": "on"})
     assert ChecklistState.objects.incomplete(Inspection._base_manager.all()) == [world.inspection.pk]
+    # Only its check settles a standing switched_on mark at the token: select has nothing to record, so a caller
+    # asking takes no lock for it.
+    assert ChecklistResult.objects.unapplied(world.inspection, revision=_token(world)) == ({}, {})
     # Its check records, and only then is the checklist complete again.
     _select(world)
     assert _latest(world, "owner").codes == ["switched_on"]
@@ -2502,6 +2505,41 @@ def test_select_leaves_a_record_that_moved_or_closed_since_its_caller_read_it(
         _select(world)
     assert ChecklistResult._base_manager.filter(parent_object_id=world.inspection.pk).count() == len(keys)
     assert len(completions) == 1
+
+
+def test_a_batch_on_a_closed_record_writes_no_mark(
+    world: Any, selecting: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(Inspection, "checklist_closed_expression", classmethod(
+        lambda cls: models.ExpressionWrapper(models.Q(notes="Closed survey"), output_field=models.BooleanField()),
+    ))
+    _switch(world, "quiet")
+    _revise(world, "Closed survey")
+    token = _token(world)
+    with actor_context(world.writer):
+        world.inspection.checklist_record_batch(revision=token, results=[
+            ChecklistFinding(key, "passed") for key in Inspection.checklist().keys if key != "owner"
+        ])
+    # As select does, the batch leaves a closed record's selection as it is.
+    assert _latest(world, "owner") is None
+
+
+def test_a_model_that_dropped_its_selection_has_nothing_unapplied_anywhere(
+    world: Any, selecting: None, kept: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _record(world, "owner", "passed")
+    _switch(world, "quiet")
+    _select(world)
+    monkeypatch.setattr(Inspection, "checklist_selection_expression", classmethod(lambda cls: None))
+    token = _record_current(world, *(key for key in Inspection.checklist().keys if key != "owner"))
+    # Its owner's mark stays its latest result; the recorder, the announcement's test and the stored state agree
+    # that nothing waits for a selection the model no longer declares.
+    assert _latest(world, "owner").is_mark
+    assert ChecklistResult.objects.unapplied(world.inspection, revision=token) == ({}, {})
+    assert ChecklistResult.objects.completed(world.inspection)
+    assert ChecklistResult.objects.select(world.inspection, revision=token) == {}
+    refreshed = _refreshed(world)
+    assert (refreshed.unapplied, refreshed.complete) == ({}, True)
 
 
 def test_an_item_switched_on_again_restores_its_latest_result_only_when_it_is_settled(

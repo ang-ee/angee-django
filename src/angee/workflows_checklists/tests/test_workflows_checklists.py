@@ -370,6 +370,31 @@ def test_a_changed_record_keeps_an_open_question_it_would_ask_unchanged(world: A
     assert survey.owner_name == "Harbour Board"
 
 
+def test_a_held_question_of_an_item_switched_off_meanwhile_is_withdrawn_as_switched_off(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    survey = world.survey()
+    _refresh(world, survey)
+    _execute(world, survey)
+    asked = _open_question(survey)
+    _revise(survey, title="Harbour survey, second edition")
+    _refresh(world, survey)
+    recording = Survey.checklist_record
+
+    def record_then_switch_off(self: Any, key: str, *args: Any, **kwargs: Any) -> Any:
+        result = recording(self, key, *args, **kwargs)
+        if key == "owner":
+            _revise(survey, skipped={"owner": []})
+        return result
+
+    monkeypatch.setattr(Survey, "checklist_record", record_then_switch_off)
+    _execute(world, survey)
+    with system_context(reason="tests.workflows_checklists.question"):
+        asked.refresh_from_db()
+    # The run at the new token held the question; its item was switched off, so it says so, not that it asks again.
+    assert (asked.is_open, asked.verdict, asked.withdrawal_reason) == (False, [], "The check was switched off.")
+
+
 def test_a_changed_record_replaces_an_open_question_it_asks_differently(world: Any) -> None:
     """Put to other people now: the earlier question is withdrawn once and the new one asked."""
     survey = world.survey()

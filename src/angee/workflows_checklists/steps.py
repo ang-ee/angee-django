@@ -182,7 +182,8 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         if recorded.outcome != ItemOutcome.DONE:
             # The record moved again: the run for its new token decides about an earlier question.
             return recorded
-        if request is not None and ctx.input.key in record.checklist_switched_off_items():
+        switched_off = request is not None and ctx.input.key in record.checklist_switched_off_items()
+        if switched_off:
             # Switched off since it was resolved: it asks nothing, and an earlier question of the item is withdrawn
             # below. A switch-off committing after this read is marked once this step commits, as the marks wait
             # for the record's lock its recording holds, and that refresh withdraws the question then.
@@ -195,7 +196,10 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         if earlier is not None:
             # Asked differently now, or no longer asked: the earlier question is withdrawn once.
             with system_context(reason="workflows_checklists.replace_question"):
-                earlier.decision.withdraw(actor=ctx.actor, reason="The check asks again.")
+                earlier.decision.withdraw(
+                    actor=ctx.actor,
+                    reason="The check was switched off." if switched_off else "The check asks again.",
+                )
         if request is None:
             return recorded
         return ctx.ask(request, state={"basis": basis})

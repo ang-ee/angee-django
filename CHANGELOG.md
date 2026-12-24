@@ -66,12 +66,20 @@ live in code docstrings.
   **Upgrade:** `makemigrations` adds `ChecklistState.marks` and
   `ChecklistState.unapplied` and `ChecklistResult.restored_from`; migrate before
   the workers restart. `restored_from` is a foreign key, so its migration also
-  builds an index on the results table: on a large PostgreSQL host, edit the
-  generated migration to add the column without it (`db_index=False`) and build
-  the index in a second, non-atomic migration with Django's
-  `AddIndexConcurrently`, so writes to results are not blocked while it builds.
+  builds an index on the results table. On a large PostgreSQL host, build it
+  concurrently and keep the migration state as declared: wrap the generated
+  `AddField` in `SeparateDatabaseAndState`, with that `AddField` as its
+  `state_operations` and the same field with `db_index=False` as its
+  `database_operations`; then, in a second migration with `atomic = False`, a
+  `SeparateDatabaseAndState` whose `database_operations` are one
+  `AddIndexConcurrently` of `models.Index(fields=["restored_from"], ...)` and
+  whose `state_operations` are empty. The history then agrees with the model, so
+  `makemigrations --check` stays clean, and writes to results go on while the
+  index builds. A host that cannot hold the lock the foreign key's check takes
+  also adds the field with `db_constraint=False` there, and adds the constraint
+  `NOT VALID` and then validates it with `RunSQL`.
   A model that later stops declaring a selection keeps its marks: bump its
-  check-logic version with that change (`checklist_states` warns on provision).
+  check-logic version with that change (`manage.py checklist_states` warns).
 - **[A checklist says what its items and codes mean](src/angee/checklists/README.md).**
   `ChecklistItem` takes an optional `description`, and `Checklist.extend(codes=...)`
   accepts a mapping of each code to what it means, read by
