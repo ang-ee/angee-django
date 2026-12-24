@@ -488,6 +488,7 @@ def test_composed_settings_use_addon_owned_defaults(tmp_path: Path):
     assert production["REBAC_LOCAL_BACKEND_STORAGE"] == "denormalized"
     assert production["REBAC_STRICT_MODE"] is True
     assert production["CELERY_WORKER_PREFETCH_MULTIPLIER"] == 1
+    assert production["CELERY_WORKER_PROC_ALIVE_TIMEOUT"] == 30
     steps = production["ANGEE_WORKFLOW_STEP_CLASSES"]
     assert steps["ask_decision"] == "angee.workflows.decision_steps.AskDecision"
     assert steps["map"] == "angee.workflows.maps.Map"
