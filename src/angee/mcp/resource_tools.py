@@ -100,6 +100,7 @@ def resource_tool_specs(
         query_name = f"query_{resource_name}"
         read_name = f"read_{resource_name}"
         description = _resource_description(resource)
+        link_rows = _links_rows(resource)
         specs.extend(
             (
                 GraphQLTool(
@@ -113,6 +114,7 @@ def resource_tool_specs(
                     search_fields=search_fields,
                     filter_fields=filter_fields,
                     tags=frozenset({RESOURCE_READER_TOOL_TAG}),
+                    link_rows=link_rows,
                 ),
                 GraphQLTool(
                     operation=detail_name,
@@ -122,6 +124,7 @@ def resource_tool_specs(
                     schema=RESOURCE_SCHEMA,
                     id_arg=id_arg,
                     tags=frozenset({RESOURCE_READER_TOOL_TAG}),
+                    link_rows=link_rows,
                 ),
             )
         )
@@ -305,6 +308,17 @@ def _model_field(
     """
 
     return None if field.model_field_name is None else model._meta.get_field(field.model_field_name)
+
+
+def _links_rows(resource: DataResourceMetadata) -> bool:
+    """Whether the readers link each returned row to its record: a model's rows identified by a public ``ID``.
+
+    The compiler labels each link (``GraphQLTool.link_rows``); a computed resource or one
+    keyed by another scalar has no record identity to link.
+    """
+
+    identity = next((field for field in resource.fields if field.name == resource.query.identity.field), None)
+    return resource.model is not None and identity is not None and identity.scalar == "ID"
 
 
 def _resource_description(resource: DataResourceMetadata) -> str:

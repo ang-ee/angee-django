@@ -822,14 +822,19 @@ def test_production_reader_grant_path_advertises_and_executes_generated_tool(
     advertised = async_to_sync(native.get_tools)(_native_context())
     assert "query_probes" in advertised
     assert "open_world_probe" not in advertised
-    rows = _call_native(
+    result = _call_native(
         native,
         "query_probes",
         {},
         _native_context(),
         advertised["query_probes"],
     )
-    assert str(session.sqid) in {row["sqid"] for row in rows}
+    assert isinstance(result, ToolReturn)
+    assert [row["sqid"] for row in result.return_value] == [str(session.sqid)]
+    # The reader links its returned row; the probe's title is no Django field, so the public id labels it.
+    assert result.metadata == {PUBLIC_SOURCES_META: {"references": [
+        {"model": "agents.ResourceToolProbe", "id": str(session.sqid), "label": str(session.sqid)},
+    ]}}
 
 
 def test_tool_role_anchor_is_tableless() -> None:

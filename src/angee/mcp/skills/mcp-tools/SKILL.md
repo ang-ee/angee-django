@@ -45,6 +45,9 @@ through the same ambient actor.
   `read_*` returns the rest. Its `filter` argument offers each resource filter's `FILTER_OPERATORS` with that filter's
   value domain, translated by the resource query (`DataResourceQuery.where`, `DataQueryFilter.comparison` in
   `src/angee/graphql/data/contracts.py`; `_resource_filter_fields`, `_resource_projections` in `src/angee/mcp/resource_tools.py`).
+  Both readers of a model identified by a public `ID` link each returned row to its record (`GraphQLTool.link_rows`,
+  `_links_rows` in `src/angee/mcp/resource_tools.py`): the resource's `record_representation` labels the link when the
+  row projects it and it passes the `source_label` rule, otherwise the record's public id does.
 - `GraphQLTool.filter_fields` gives a curated list tool the same `filter` argument from its operation's resource;
   `GraphQLTool.view_defaults` declares, by model label, which optional, nullable argument a viewed record supplies
   (`search_pages`'s vault, `src/angee/knowledge/mcp_tools.py`). The compiler publishes each binding with its resource's
@@ -133,7 +136,11 @@ that nothing happened. FastMCP can still fail during serialization after the too
    For a model-backed query, set `source_label="title"` to publish record links from the returned `sqid`
    and title. Use a direct Django text field that every record reader can read under the model's declared
    policy. The compiler derives the model identity from the GraphQL type and adds references under
-   `PUBLIC_SOURCES_META` in FastMCP result metadata for one record or a bounded list.
+   `PUBLIC_SOURCES_META` in FastMCP result metadata for one record or a bounded list: at most
+   `MAX_QUERY_LIMIT` links per answer, a row without a label linked by its public id. On a data resource's
+   list or detail root, `link_rows=True` links the rows instead, labelled by the resource's
+   `record_representation` when the tool projects it and the same rule admits it, else by public id
+   (`_record_source` in `src/angee/mcp/graphql.py`).
    **Owner rule:** `mcp_tools.py` owns registration and nothing else
    ([Django-native rule](../../../../../docs/backend/guidelines.md#django-native-rule)); a bad spec fails at
    server build with the operation and name (`_validate` in `src/angee/mcp/graphql.py`).
