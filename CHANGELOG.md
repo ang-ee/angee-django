@@ -10,6 +10,14 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **[Recorded agent sessions import into `AgentSession`](src/angee/agents/README.md).**
+  A `SessionRecorder` reads session files from a storage drive (uploads, zips or a
+  mounted folder) and records them as ended sessions with their turns and subagents.
+  `angee.agents_integrate_claude_code` reads Claude Code transcripts and prompt
+  histories, `angee.agents_integrate_codex` reads Codex rollouts. A recorder names the
+  files it refused and can import everything again; a deleted recorded session stays
+  deleted. A folder mount takes `include`, the top entries it reads. Not yet: search
+  over recorded sessions, and a form field for `include`.
 - **[Which checklist items run is a selection outside the content token](src/angee/checklists/README.md#switch-items-off).**
   A model declares `ChecklistMixin.checklist_selection_expression()`, the SQL
   value of what decides it, and `checklist_switched_off(selection)`, the rule that
