@@ -270,6 +270,7 @@ HEX_COLOR_VALIDATOR = RegexValidator(r"^#[0-9a-fA-F]{6}$", "Enter a colour as #r
 class ColorField(models.CharField):
     """A colour stored as ``#rrggbb``. Blank means no colour."""
 
+    angee_widget = "color"
     default_validators = (HEX_COLOR_VALIDATOR,)
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -294,9 +295,9 @@ def strip_null_bytes(value: Any) -> Any:
 class DiagnosticTextField(models.TextField):
     """Error or diagnostic text, stored without NUL and cut to ``max_length``, never refused."""
 
-    def __init__(self, *args: Any, max_length: int = 8192, **kwargs: Any) -> None:
-        if max_length < 1:
-            raise ImproperlyConfigured("DiagnosticTextField needs a positive max_length.")
+    def __init__(self, *args: Any, max_length: int | None = 8192, **kwargs: Any) -> None:
+        if max_length is None or max_length < 1:
+            raise ValueError("DiagnosticTextField needs a positive max_length.")
         super().__init__(*args, max_length=max_length, **kwargs)
 
     def _bounded(self, value: Any) -> Any:
@@ -319,8 +320,12 @@ class ModelLabelField(models.CharField):
     """The name of an installed model, stored as Django's ``app_label.ModelName``.
 
     Any spelling Django accepts (``"notes.note"``) is stored in the one
-    canonical form (``"notes.Note"``); a name no installed model has is refused.
+    canonical form (``"notes.Note"``); a name no installed model has is refused
+    on write. Lookups pass other text through, so substring filters and labels
+    of removed models still query.
     """
+
+    angee_widget = "modelLabel"
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         kwargs.setdefault("max_length", 100)
@@ -328,23 +333,54 @@ class ModelLabelField(models.CharField):
 
     @staticmethod
     def get_model(label: str) -> type[models.Model]:
-        """Return the installed model a label names, or raise ``ValidationError``."""
+        """Return the installed model a label names, or raise ``ValueError``."""
 
         try:
             return apps.get_model(label)
         except (LookupError, ValueError) as error:
-            raise ValidationError(f"Unknown model label {label!r}.") from error
+            raise ValueError(f"Unknown model label {label!r}.") from error
 
-    def to_python(self, value: Any) -> Any:
-        value = super().to_python(value)
-        return self.get_model(value)._meta.label if value else value
+    @classmethod
+    def normalize(cls, value: str) -> str:
+        """Return the canonical label, or raise ``ValidationError`` for an unknown one."""
+
+        if not value:
+            return value
+        try:
+            return cls.get_model(value)._meta.label
+        except ValueError as error:
+            raise ValidationError(str(error)) from error
+
+    def get_prep_value(self, value: Any) -> Any:
+        value = super().get_prep_value(value)
+        try:
+            return self.normalize(value) if isinstance(value, str) else value
+        except ValidationError:
+            return value
+
+    def get_db_prep_save(self, value: Any, connection: Any) -> Any:
+        """Refuse an unknown label on every write, ``QuerySet.update()`` included."""
+
+        if isinstance(value, str):
+            value = self.normalize(value)
+        return super().get_db_prep_save(value, connection)
 
     def pre_save(self, model_instance: models.Model, add: bool) -> Any:
-        """Store the canonical label even when the caller skipped validation."""
+        """Keep the instance equal to what is stored."""
 
-        value = self.to_python(super().pre_save(model_instance, add))
+        value = self.normalize(super().pre_save(model_instance, add))
         setattr(model_instance, self.attname, value)
         return value
+
+
+@cache
+def _column_fernet(label: str, secret_key: str) -> Fernet:
+    """Derive one column's Fernet from SECRET_KEY, once per label and key."""
+
+    if not secret_key:
+        raise ImproperlyConfigured("EncryptedField requires a non-empty SECRET_KEY.")
+    key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=label.encode()).derive(force_bytes(secret_key))
+    return Fernet(base64.urlsafe_b64encode(key))
 
 
 class _EncryptedAttribute(DeferredAttribute):
@@ -356,7 +392,10 @@ class _EncryptedAttribute(DeferredAttribute):
     def __get__(self, instance: models.Model | None, cls: type[models.Model] | None = None) -> Any:
         value = super().__get__(instance, cls)
         if isinstance(value, InvalidToken):
-            raise ImproperlyConfigured(f"Cannot decrypt {self.field}. Check SECRET_KEY and the field label.")
+            raise ImproperlyConfigured(
+                f"Cannot decrypt {self.field.model._meta.label_lower}.{self.field.name}. "
+                "Check SECRET_KEY and the field label."
+            )
         return value
 
 
@@ -371,15 +410,18 @@ class EncryptedField(models.TextField):
             raise ImproperlyConfigured("EncryptedField cannot be unique or a primary key.")
 
     def _fernet(self) -> Fernet:
-        label = f"{self.model._meta.label_lower}.{self.name}"
-        key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=label.encode()).derive(
-            force_bytes(settings.SECRET_KEY)
-        )
-        return Fernet(base64.urlsafe_b64encode(key))
+        if not hasattr(self, "model"):
+            raise ImproperlyConfigured("EncryptedField must be bound to a model before use.")
+        return _column_fernet(f"{self.model._meta.label_lower}.{self.name}", settings.SECRET_KEY)
 
     def get_db_prep_save(self, value: Any, connection: Any) -> str | None:
-        if hasattr(value, "as_sql") or isinstance(value, InvalidToken):
-            raise FieldError("EncryptedField requires a plaintext value.")
+        if isinstance(value, InvalidToken):
+            raise ImproperlyConfigured(f"Cannot save {self.model._meta.label_lower}.{self.name}: it was not decrypted.")
+        if hasattr(value, "as_sql"):
+            raise FieldError(
+                "EncryptedField stores only plaintext; it does not support expression writes "
+                "(F(), Concat, Value()) or bulk_update()."
+            )
         text = super().get_db_prep_save(value, connection=connection)
         return None if text is None else self._fernet().encrypt(text.encode()).decode()
 
@@ -393,7 +435,7 @@ class EncryptedField(models.TextField):
 
     def get_lookup(self, lookup_name: str) -> Any:
         if lookup_name != "isnull":
-            raise FieldError("EncryptedField supports only isnull lookups.")
+            raise FieldError("EncryptedField column is not queryable by value; only isnull works.")
         return super().get_lookup(lookup_name)
 
 
