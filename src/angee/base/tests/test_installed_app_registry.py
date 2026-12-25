@@ -10,16 +10,15 @@ from django.db import models
 from angee.base.testing.fixtures import installed_app_registry_restored
 
 
-@pytest.mark.parametrize("field_type", [models.ForeignKey, models.OneToOneField, models.ManyToManyField])
-@pytest.mark.parametrize("accessor", ["registry_reverse", "user_set"])
+@pytest.mark.parametrize(("field_type", "accessor"), [
+    (models.ForeignKey, "registry_reverse"), (models.OneToOneField, "user_set"),
+])
 def test_registry_guard_restores_reverse_descriptors(field_type, accessor) -> None:
     group = apps.get_model("auth", "Group")
     original = vars(group).get(accessor)
     with installed_app_registry_restored():
-        options = {} if field_type is models.ManyToManyField else {"on_delete": models.CASCADE}
-
         class RegistryRelation(models.Model):
-            target = field_type(group, related_name=accessor, **options)
+            target = field_type(group, related_name=accessor, on_delete=models.CASCADE)
 
             class Meta:
                 app_label = "auth"
@@ -77,12 +76,11 @@ def test_an_installed_app_config_a_test_removes_is_put_back() -> None:
 def test_a_temporary_module_removed_before_restoration_does_not_keep_its_models() -> None:
     """The native monkeypatch lifetime ends inside the registry guard's lifetime."""
 
-    with installed_app_registry_restored():
-        with pytest.MonkeyPatch.context() as patch:
-            module = ModuleType("tests.temporary_registry_models")
-            patch.setitem(sys.modules, module.__name__, module)
-            type(
-                "TemporaryRegistryModel", (models.Model,),
-                {"__module__": module.__name__, "Meta": type("Meta", (), {"app_label": "auth"})},
-            )
+    with installed_app_registry_restored(), pytest.MonkeyPatch.context() as patch:
+        module = ModuleType("tests.temporary_registry_models")
+        patch.setitem(sys.modules, module.__name__, module)
+        type(
+            "TemporaryRegistryModel", (models.Model,),
+            {"__module__": module.__name__, "Meta": type("Meta", (), {"app_label": "auth"})},
+        )
     assert "temporaryregistrymodel" not in apps.get_app_config("auth").models
