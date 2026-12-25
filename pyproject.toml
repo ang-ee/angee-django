@@ -297,11 +297,30 @@ exclude = [
 ]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "TID251"]
+# Beyond style (E, F, I): Django model rules (DJ), likely bugs (B), simpler forms
+# (SIM, PIE, PERF, RET), size limits (C90, PLR0913, PLR0917), imports at the top
+# (PLC0415), raw SQL (S610, S611), banned APIs (TID251) and commented-out code (ERA).
+select = [
+  "E", "F", "I", "TID251",
+  "DJ", "B", "SIM", "C90", "PIE", "PERF", "RET", "PLC0415", "PLR0913", "PLR0917", "S610", "S611", "ERA",
+]
 
-# Paths removed by the base refactor; addons can't import-test yet, so lint catches them.
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
+# Paths removed by the base refactor; addons can't import-test yet, so lint catches them.
 "angee.base.models.locks.StaleRevisionError".msg = "Import it from angee.base.exceptions."
+"django.db.connection".msg = "Raw SQL belongs in a QuerySet or Manager method."
+"django.db.models.signals".msg = "Prefer save() or Manager methods; signals.py is the one exception."
+"django.dispatch.receiver".msg = "Prefer save() or Manager methods; signals.py is the one exception."
+"django.forms".msg = "No forms.py: input shaping lives in the GraphQL mutation, invariants in DB constraints."
+
+[tool.ruff.lint.per-file-ignores]
+"**/signals.py" = ["TID251"]
+# Tests build fixtures with many arguments and import inside test bodies on purpose.
+"**/tests/**" = ["PLR0913", "PLR0917", "C90", "PLC0415"]
+"tests/**" = ["PLR0913", "PLR0917", "C90", "PLC0415"]
 
 # Import boundaries, checked by `lint-imports`. Imports inside functions and
 # TYPE_CHECKING blocks count; `ignore_imports` names each admitted importer.
