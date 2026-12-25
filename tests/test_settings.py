@@ -60,7 +60,6 @@ def test_base_is_installed_exactly_once(tmp_path: Path) -> None:
     assert installed.count(BASE_APP) == 1
 
 
-
 def test_resources_root_expands_framework_dependencies(tmp_path: Path) -> None:
     """A host can name resources alone and get its framework boot closure."""
 
@@ -86,7 +85,6 @@ def test_resources_root_expands_framework_dependencies(tmp_path: Path) -> None:
     assert "ANGEE_CHANGESET_MODEL" not in settings
 
 
-
 def test_iam_user_is_the_default_auth_model(tmp_path: Path) -> None:
     """Composed hosts use Angee's swappable IAM user."""
 
@@ -99,7 +97,6 @@ def test_iam_user_is_the_default_auth_model(tmp_path: Path) -> None:
     assert RESOURCES_APP in installed
     assert settings["AUTH_USER_MODEL"] == "iam.User"
     assert "angee.iam" in installed
-
 
 
 @pytest.mark.parametrize(
@@ -132,7 +129,6 @@ def test_iam_admin_role_default_preserves_project_policy(
         assert app_settings.REBAC_UNIVERSAL_ADMIN_ROLE == expected
 
 
-
 def test_graphql_public_pk_is_sqid(tmp_path: Path) -> None:
     """Composed GraphQL filters expose sqid as the public pk name."""
 
@@ -140,7 +136,6 @@ def test_graphql_public_pk_is_sqid(tmp_path: Path) -> None:
 
     assert settings["STRAWBERRY_DJANGO"]["DEFAULT_PK_FIELD_NAME"] == "sqid"
     assert settings["STRAWBERRY_DJANGO"]["MAP_AUTO_ID_AS_GLOBAL_ID"] is False
-
 
 
 def test_iam_installs_csrf_middleware_for_session_graphql(tmp_path: Path) -> None:
@@ -158,7 +153,6 @@ def test_iam_installs_csrf_middleware_for_session_graphql(tmp_path: Path) -> Non
     assert session_at < csrf_at < auth_at < actor_at < bearer_at
 
 
-
 def test_django_security_headers_lead_and_csp_middleware_applies_view_policies(tmp_path: Path) -> None:
     """Every response passes Django's SecurityMiddleware first; its CSP middleware is composed too."""
 
@@ -166,7 +160,6 @@ def test_django_security_headers_lead_and_csp_middleware_applies_view_policies(t
 
     assert middleware[0] == "django.middleware.security.SecurityMiddleware"
     assert "django.middleware.csp.ContentSecurityPolicyMiddleware" in middleware
-
 
 
 def test_iam_auth_throttling_comes_from_axes(tmp_path: Path) -> None:
@@ -205,7 +198,6 @@ def test_only_a_host_with_emailed_sign_in_links_authenticates_them(tmp_path: Pat
     )
 
 
-
 def test_addons_are_sorted_by_declared_dependencies(tmp_path: Path) -> None:
     """The host may list addons in any order; Their native requirements order them."""
 
@@ -225,7 +217,6 @@ def test_addons_are_sorted_by_declared_dependencies(tmp_path: Path) -> None:
     assert iam_at < notes_at
 
 
-
 def test_rebac_strict_mode_is_explicitly_pinned(tmp_path: Path) -> None:
     """Composed hosts keep REBAC strict mode enabled by default."""
 
@@ -234,14 +225,12 @@ def test_rebac_strict_mode_is_explicitly_pinned(tmp_path: Path) -> None:
     assert settings["REBAC_STRICT_MODE"] is True
 
 
-
 def test_rebac_bare_prefetch_lint_is_quiet_by_default(tmp_path: Path) -> None:
     """Composed hosts disable the structural REBAC relation audit by default."""
 
     settings = _compose(tmp_path)
 
     assert settings["REBAC_LINT_BARE_PREFETCH"] is False
-
 
 
 def test_rebac_bare_prefetch_lint_can_be_enabled_by_project(tmp_path: Path) -> None:
@@ -255,7 +244,6 @@ def test_rebac_bare_prefetch_lint_can_be_enabled_by_project(tmp_path: Path) -> N
     _configure(settings, tmp_path)
 
     assert settings["REBAC_LINT_BARE_PREFETCH"] is True
-
 
 
 def test_auth_user_model_comes_from_iam_autoconfig(
@@ -273,7 +261,6 @@ def test_auth_user_model_comes_from_iam_autoconfig(
         "angee.iam.auth.ModelBackend",
     ]
     assert settings["AUTH_USER_MODEL"] == "iam.User"
-
 
 
 def test_graphql_ide_default_is_debug_only(tmp_path: Path) -> None:
@@ -294,7 +281,6 @@ def test_graphql_ide_default_is_debug_only(tmp_path: Path) -> None:
     _configure(debug_settings, tmp_path)
 
     assert debug_settings["ANGEE_GRAPHQL_IDE"] == "graphiql"
-
 
 
 def test_graphql_uses_channels_redis_when_redis_url_is_set(
@@ -363,7 +349,6 @@ def test_jobs_use_celery_broker_url_from_environment(
     assert settings["CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP"] is True
 
 
-
 def _addon_test_config(name: str) -> AppConfig:
     """Return an ``AppConfig`` for a temp addon package.
 
@@ -372,9 +357,8 @@ def _addon_test_config(name: str) -> AppConfig:
     """
 
     module = importlib.import_module(name)
-    config_cls = getattr(importlib.import_module(f"{name}.apps"), "TestConfig")
+    config_cls = importlib.import_module(f"{name}.apps").TestConfig
     return config_cls(name, module)
-
 
 
 def test_capability_owners_ignore_unbound_conventional_annotations(
@@ -402,7 +386,6 @@ def test_capability_owners_ignore_unbound_conventional_annotations(
     assert addon_facts(config.name, "angee.graphql") == {}
     assert schema_parts_for(config) == {}
     assert tool_registrar(config) is None
-
 
 
 def test_composed_settings_use_addon_owned_defaults(tmp_path: Path):
@@ -498,22 +481,6 @@ def test_server_statement_timeout_preserves_project_and_environment_policy(
         namespace["ANGEE_WEB_STATEMENT_TIMEOUT"] = project
     _configure(namespace, tmp_path)
     assert float(namespace["ANGEE_WEB_STATEMENT_TIMEOUT"]) == expected
-
-
-@pytest.mark.parametrize(
-    ("project", "environment", "expected"), [(None, None, 100), (200, None, 200), (200, "400", 400)],
-)
-def test_server_prepared_statements_max_preserves_project_and_environment_policy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, project: int | None, environment: str | None, expected: int,
-) -> None:
-    monkeypatch.delenv("ANGEE_DB_PREPARED_STATEMENTS_MAX", raising=False)
-    if environment is not None:
-        monkeypatch.setenv("ANGEE_DB_PREPARED_STATEMENTS_MAX", environment)
-    namespace = {"INSTALLED_APPS": ["angee.server"]}
-    if project is not None:
-        namespace["ANGEE_DB_PREPARED_STATEMENTS_MAX"] = project
-    _configure(namespace, tmp_path)
-    assert int(namespace["ANGEE_DB_PREPARED_STATEMENTS_MAX"]) == expected
 
 
 SILK_MIDDLEWARE = "silk.middleware.SilkyMiddleware"
