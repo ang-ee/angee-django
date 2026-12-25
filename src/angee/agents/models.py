@@ -40,7 +40,6 @@ from typing import (
 import yaml
 from acp.schema import ToolCall
 from angee.base.fields.state import StateField
-from angee.base.fields.text import DiagnosticTextField
 from angee.base.locks import AdvisoryLock
 from angee.base.models.rules import lock_binding_targets
 from angee.iam.identity import user_label
@@ -85,7 +84,7 @@ from angee.agents.resources import AgentResource
 from angee.agents.runners import TurnOutcome
 from angee.agents.runtimes import AgentRuntime, operator_secret_ref
 from angee.base.changes import publish_change
-from angee.base.fields import ImplClassField
+from angee.base.fields import DiagnosticTextField, ImplClassField
 from angee.base.managers import AngeeUnscopedManager
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel

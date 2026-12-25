@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, RootModel, TypeAdapter, field
 from pydantic import ValidationError as PydanticValidationError
 from rebac.schema import Schema
 
-from angee.base.fields.text import ModelLabelField
+from angee.base.fields import ModelLabelField
 from angee.base.form_spec import relation_positions
 from angee.base.implementations import impl_registry
 from angee.base.json import canonical_json, canonical_json_sha256

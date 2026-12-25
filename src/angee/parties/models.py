@@ -28,9 +28,7 @@ from dataclasses import asdict, replace
 from datetime import datetime
 from typing import Any, ClassVar, cast
 
-from angee.base.fields.email import EmailField
 from angee.base.fields.state import StateField
-from angee.base.fields.text import ColorField
 from angee.base.lineage import concrete_child, concrete_child_models, most_derived_concrete
 from django.apps import apps
 from django.conf import settings
@@ -54,7 +52,7 @@ from rebac import (
 )
 from rebac.mixins import RebacModelBase
 
-from angee.base.fields import ImplClassField
+from angee.base.fields import ColorField, EmailField, ImplClassField
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.hierarchy import HierarchyMixin
@@ -1180,8 +1178,9 @@ class Handle(
         letter of the domain (it reads every character from U+00A1 to U+FFFF as one). A provider's alias (a Gmail
         dot or plus-tag) is an address of its own, which only the person-matching key (:meth:`normalize_value`)
         groups. A live email handle is unique by it (``uq_handle_spelling_key``). The spelling key, and through it
-        the person-matching key and :meth:`is_spelling_of`, read a local part through ``EmailField.normalize_local_part``.
-        The key is stored: changing what this returns means bumping :attr:`NORMALIZATION_VERSION`.
+        the person-matching key and :meth:`is_spelling_of`, read a local part through
+        ``EmailField.normalize_local_part``. The key is stored: changing what this returns means bumping
+        :attr:`NORMALIZATION_VERSION`.
         """
 
         if platform != cls.Platform.EMAIL:

@@ -32,9 +32,9 @@ from rebac.backends import backend
 from rebac.field_backing import canonical_model
 
 from angee.base.exceptions import django_validation_errors
+from angee.base.fields import strip_null_bytes
 from angee.base.fields.ordering import FractionalRankExhausted, FractionalRankField
 from angee.base.fields.state import StateField
-from angee.base.fields.text import strip_null_bytes
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet

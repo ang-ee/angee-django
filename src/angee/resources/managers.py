@@ -18,8 +18,8 @@ from import_export.exceptions import ImportError as ResourceImportError
 from rebac import system_context
 
 from angee.base.exceptions import exception_text
+from angee.base.fields import ModelLabelField
 from angee.base.fields.identity import SqidField
-from angee.base.fields.text import ModelLabelField
 from angee.base.implementations import resolve_impl_class
 from angee.base.managers import AngeeManager
 from angee.base.models.base import AngeeModel

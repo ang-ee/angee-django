@@ -34,9 +34,9 @@ from rebac.managers import RebacQuerySet
 from rebac.relation_loading import relation_actor
 
 from angee.base.changes import changes_muted, mute_changes, publish_bulk_update
-from angee.base.fields.relations import generic_pointer_model
-from angee.base.fields.text import ModelLabelField
 from angee.base.exceptions import StaleRevisionError
+from angee.base.fields import ModelLabelField
+from angee.base.fields.relations import generic_pointer_model
 from angee.base.json import canonical_json_sha256
 from angee.base.locks import AdvisoryLock
 from angee.base.managers import AngeeManager, AngeeUnscopedManager

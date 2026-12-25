@@ -18,7 +18,7 @@ from django.utils import timezone
 from rebac import system_context
 
 from angee.agents.models import InferenceModelUse
-from angee.base.fields.text import DiagnosticTextField
+from angee.base.fields import DiagnosticTextField
 from angee.base.testing.migrations import INITIAL, project_history
 from angee.integrate.testing.records import make_integration
 from angee.knowledge_graph_pgvector.compose_migrations.knowledge import retire_extraction as vault_upgrade

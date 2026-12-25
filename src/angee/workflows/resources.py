@@ -14,7 +14,7 @@ from django.db.models.fields import NOT_PROVIDED
 from import_export import fields, widgets
 from pydantic import ValidationError as PydanticValidationError
 
-from angee.base.fields.text import ModelLabelField
+from angee.base.fields import ModelLabelField
 from angee.base.rebac_schema import composed_rebac_schema
 from angee.resources.entries import ResourceGroup
 from angee.resources.exceptions import DatabaseRequired, ResourceLoadError

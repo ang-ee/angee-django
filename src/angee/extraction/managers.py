@@ -13,7 +13,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, models, transaction
 from rebac import generic_target, system_context, to_subject_ref
 
-from angee.base.fields.text import strip_null_bytes
+from angee.base.fields import strip_null_bytes
 from angee.base.json import canonical_json_sha256
 from angee.base.json_schema import validate
 from angee.base.managers import AngeeManager

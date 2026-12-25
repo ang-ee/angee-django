@@ -10,7 +10,6 @@ from typing import Any, ClassVar, cast
 
 from angee.base.fields.relations import RetainedGenericRelation, generic_pointer_model
 from angee.base.fields.state import StateField
-from angee.base.fields.text import DiagnosticTextField, ModelLabelField, strip_null_bytes
 from angee.base.models.persistence import PersistenceMixin
 from django.apps import apps
 from django.conf import settings
@@ -30,7 +29,7 @@ from rebac.models import active_relationship_model
 
 from angee.base.changes import publish_change
 from angee.base.exceptions import exception_text
-from angee.base.fields import ImplClassField
+from angee.base.fields import DiagnosticTextField, ImplClassField, ModelLabelField, strip_null_bytes
 from angee.base.json import canonical_json
 from angee.base.models.append_only import AppendOnlyModel, AppendOnlyQuerySet
 from angee.base.models.base import AngeeDataModel

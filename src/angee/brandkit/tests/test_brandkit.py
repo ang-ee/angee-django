@@ -43,7 +43,7 @@ from rebac.testing import assert_decisions
 from strawberry.types import get_object_definition
 
 from angee.base.build import extension_source_map
-from angee.base.fields.text import ColorField
+from angee.base.fields import ColorField
 from angee.base.models.identity import public_id_of
 from angee.base.testing.permissions import emit_permissions, installed_field_owners, seat_cells
 from angee.base.testing.permissions import permissions_extension_addon as _contrib_addon

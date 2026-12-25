@@ -45,7 +45,7 @@ from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from rebac import PermissionDenied
 
-from angee.base.fields.text import HEX_COLOR_VALIDATOR, ColorField
+from angee.base.fields import HEX_COLOR_VALIDATOR, ColorField
 from angee.base.models.base import AngeeDataModel
 from angee.base.querysets import row_lock_queryset
 from angee.brandkit.fields import FontStackField

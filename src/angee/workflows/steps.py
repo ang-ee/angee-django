@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, PydanticInvalidForJsonSchema, TypeAd
 from rebac import system_context
 
 from angee.base.exceptions import django_validation_errors
-from angee.base.fields.text import strip_null_bytes
+from angee.base.fields import strip_null_bytes
 from angee.base.implementations import ImplBase, check_impl_registry, impl_registry, resolve_impl_class
 from angee.base.json import canonical_json
 from angee.base.json_schema import check_schema, validate

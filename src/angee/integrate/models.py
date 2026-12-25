@@ -31,10 +31,8 @@ from itertools import batched, groupby
 from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 from urllib.parse import urlsplit, urlunsplit
 
-from angee.base.fields.encrypted import EncryptedField
 from angee.base.fields.relations import generic_pointer_model, generic_pointer_target
 from angee.base.fields.state import StateField
-from angee.base.fields.text import DiagnosticTextField
 from angee.base.lineage import concrete_child, concrete_child_accessor, concrete_child_models
 from angee.base.locks import AdvisoryLock, task_locks_are_cross_process
 from angee.base.models.rules import system_write_reason
@@ -78,7 +76,7 @@ from rebac.mixins import RebacModelBase
 from simple_history.signals import post_create_historical_record
 from strawberry_django.descriptors import model_property
 
-from angee.base.fields import ImplClassField
+from angee.base.fields import DiagnosticTextField, EncryptedField, ImplClassField
 from angee.base.json import canonical_json, canonical_json_sha256, json_equal
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel, AngeeModel, record_display_label

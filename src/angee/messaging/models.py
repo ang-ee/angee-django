@@ -30,9 +30,7 @@ from datetime import UTC, datetime, timedelta
 from email.utils import getaddresses
 from typing import Any, ClassVar, Self, cast
 
-from angee.base.fields.email import EmailField
 from angee.base.fields.state import StateField
-from angee.base.fields.text import strip_null_bytes
 from angee.base.locks import task_locks_are_cross_process
 from angee.base.models.rules import PersistenceRulesMixin, lock_binding_targets
 from django.apps import apps
@@ -63,7 +61,7 @@ from rebac import (
 from rebac.actors import current_sudo_reason
 from rebac.audit import audit_denials, naming_denial
 
-from angee.base.fields import ImplClassField, ModelLabelField
+from angee.base.fields import EmailField, ImplClassField, ModelLabelField, strip_null_bytes
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.identity import RecordRef, user_subject_ref

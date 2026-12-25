@@ -26,7 +26,7 @@ from angee.agents.models import (
     InferenceOutputError,
 )
 from angee.base.expressions import TextSHA256
-from angee.base.fields.text import DiagnosticTextField
+from angee.base.fields import DiagnosticTextField
 from angee.base.models.identity import public_id_for
 from angee.base.querysets import AngeeQuerySet
 from angee.integrate.errors import doubling_backoff

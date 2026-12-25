@@ -41,7 +41,7 @@ from rebac import (
 )
 
 from angee.base.changes import ModelChange
-from angee.base.fields.text import strip_null_bytes
+from angee.base.fields import strip_null_bytes
 from angee.base.testing.queries import statement_startswith
 from angee.graphql import publishing
 from angee.graphql.access import ChangeReadGate
