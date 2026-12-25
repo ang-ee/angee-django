@@ -17,6 +17,7 @@ from django.test.utils import CaptureQueriesContext
 from rebac import actor_context, system_context
 from rebac.backends import backend
 
+from angee.base.pagination import MAX_PAGE_SIZE
 from angee.base.testing.permissions import grant_test_relation as _grant
 from angee.graphql.testing.documents import execute_schema, graphql_request, result_data
 from angee.nexus.tests.fixtures import console_schema as _schema
@@ -339,7 +340,7 @@ def test_queryset_feed_clamps_native_page_size() -> None:
         small = query.feed_page(scope=scope, limit=0)
         large = query.feed_page(scope=scope, limit=1000)
     assert len(list(small.rows)) == 1
-    assert len(list(large.rows)) == 200
+    assert len(list(large.rows)) == MAX_PAGE_SIZE
     assert large.count == len(rows)
     assert large.has_older
 
