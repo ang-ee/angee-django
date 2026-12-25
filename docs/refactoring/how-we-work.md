@@ -31,7 +31,7 @@ Task list: [dec-21-refactoring-plan.md](dec-21-refactoring-plan.md). Tasks are G
 4. Many input shapes or optional validation → one strict shape plus a system check.
 5. Rule on many rows → QuerySet; one row → model; creating → manager.
 6. A second table kept in sync with another → delete it.
-7. A signal enforcing a rule → move it onto the model; signals only notify.
+7. A signal enforcing a rule → move it onto the model; signals keep derived data correct or notify.
 8. Nothing calls it → delete it.
 9. Loose functions → their Django home: field, method, queryset, manager or mixin.
 10. An established library solves it → propose adopting it.

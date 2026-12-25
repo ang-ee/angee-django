@@ -1,29 +1,23 @@
 """Keep the target health projection through Django's deletion collector."""
 
-from typing import Any
+from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
+from django.apps import apps
 from django.db.models.signals import post_delete, pre_delete
 from rebac import system_context
 
-from angee.base.signals import connect_for_models
-from angee.portfolio.models import Update
+if TYPE_CHECKING:
+    from angee.portfolio.models import Update
 
 
 def connect() -> None:
-    """Bind the report projection receivers to every concrete report model."""
+    """Bind the report projection receivers to the concrete report model."""
 
-    connect_for_models(
-        pre_delete,
-        lock_report_target,
-        applies=lambda model: issubclass(model, Update),
-        dispatch_uid="portfolio.update.lock_target",
-    )
-    connect_for_models(
-        post_delete,
-        refresh_report_target,
-        applies=lambda model: issubclass(model, Update),
-        dispatch_uid="portfolio.update.refresh_target",
-    )
+    update_model = apps.get_model("portfolio", "Update")
+    pre_delete.connect(lock_report_target, sender=update_model, dispatch_uid="portfolio.update.lock_target")
+    post_delete.connect(refresh_report_target, sender=update_model, dispatch_uid="portfolio.update.refresh_target")
 
 
 def lock_report_target(sender: Any, instance: Update, **kwargs: Any) -> None:
