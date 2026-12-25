@@ -30,7 +30,6 @@ from django.core.exceptions import ValidationError
 
 from angee.base.exceptions import DomainError
 from angee.base.fields import strip_null_bytes
-from angee.base.json import canonical_json_sha256
 from angee.integrate.errors import IntegrationError
 from angee.integrate.http import HttpClientMixin
 from angee.integrate.impl import BridgeImpl, LiveBridgeImpl
@@ -293,7 +292,7 @@ class ParsedMessage:
             payload["in_reply_to"] = self.in_reply_to
         # Existing source hashes include native JSON's spaces; preserve that persisted spelling.
         canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
-        return canonical_json_sha256(chunks=(canonical,))
+        return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 def media_part(item: MediaItem) -> ParsedPart:

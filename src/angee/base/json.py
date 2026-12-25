@@ -7,9 +7,10 @@ import datetime
 import hashlib
 import json
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
+
 
 def canonical_json(value: Any) -> str:
     """Serialize one JSON value with Angee's deterministic wire spelling."""
@@ -177,13 +178,10 @@ def _json_number(spelling: str) -> tuple[str, Decimal]:
     return ("number", Decimal(spelling))
 
 
-def canonical_json_sha256(value: Any = None, *, chunks: Iterable[str] | None = None) -> str:
-    """Hash a canonical value or a caller-owned deterministic JSON stream with one digest."""
+def canonical_json_sha256(value: Any) -> str:
+    """Hash a value's canonical JSON."""
 
-    digest = hashlib.sha256()
-    for chunk in chunks if chunks is not None else (canonical_json(value),):
-        digest.update(chunk.encode("utf-8"))
-    return digest.hexdigest()
+    return hashlib.sha256(canonical_json(value).encode()).hexdigest()
 
 
 def json_safe(value: Any) -> Any:
