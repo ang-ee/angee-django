@@ -13,6 +13,9 @@ SETTINGS = {
     "MEDIA_URL": "/media/",
     "ANGEE_REBAC_FORCE_OVERWRITE": False,
     "ANGEE_MERGE_GUARDS": [],
+    # Operator fixes for stored implementation keys nothing registers (angee.E052), by registry
+    # setting and key; an addon that stops providing a key adds "ANGEE_IMPL_KEY_REMEDIES.<SETTING>.<key>".
+    "ANGEE_IMPL_KEY_REMEDIES": {},
     "REBAC_LINT_BARE_PREFETCH": False,
     "REBAC_FIELD_READ_MODE": "redact",
     "REBAC_DISPLAY_FIELDS": "fallback",
