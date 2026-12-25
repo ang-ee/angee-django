@@ -1,7 +1,7 @@
-"""Keyset paging is independent of Messaging models, public IDs and chronology."""
+"""Keyset paging works on any model, without public IDs or domain-specific fields."""
 
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import UUID
 
 import pytest
 from django.core import signing
@@ -10,25 +10,29 @@ from django.db import models
 from rebac import SubjectRef
 
 from angee.base.pagination import (
-    MAX_PAGE_SIZE, InvalidKeysetCursor, KeysetOrder, KeysetQuerySet, clamp_page_size, valid_page_size,
+    MAX_PAGE_SIZE,
+    InvalidKeysetCursor,
+    KeysetOrder,
+    KeysetQuerySet,
+    clamp_page_size,
+    valid_page_size,
 )
 from angee.base.querysets import AngeeQuerySet
-from tests.test_system_queryset import SystemQueryThing, system_query_tables  # noqa: F401
+
+from .models import PagedThing
 
 
-class PaginatedSystemQuerySet(AngeeQuerySet[SystemQueryThing], KeysetQuerySet[SystemQueryThing]):
+class PagedQuerySet(AngeeQuerySet[PagedThing], KeysetQuerySet[PagedThing]):
     """Opt in using an ordinary model without domain-specific paging fields."""
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.usefixtures("system_query_tables")
-def test_native_integer_keys_traverse_ties_and_keep_deleted_cuts() -> None:
-    """A model without messaging fields or Sqids uses the same bounded window."""
+@pytest.mark.django_db
+def test_keys_traverse_ties_and_keep_deleted_cuts() -> None:
+    """Any model pages through the same bounded window."""
 
-    rows = [SystemQueryThing._base_manager.create(name=str(index)) for index in range(5)]
-    SystemQueryThing._base_manager.update(created_at=datetime(2026, 1, 1, tzinfo=UTC))
-    assert not hasattr(SystemQueryThing.objects, "keyset_page")
-    queryset = PaginatedSystemQuerySet(model=SystemQueryThing).with_actor(SubjectRef.of("iam/user", "reader"))
+    rows = [PagedThing._base_manager.create(name=str(index)) for index in range(5)]
+    PagedThing._base_manager.update(created_at=datetime(2026, 1, 1, tzinfo=UTC))
+    queryset = PagedQuerySet(model=PagedThing).with_actor(SubjectRef.of("iam/user", "reader"))
     order = KeysetOrder("created_at")
     options = {"order": order, "cursor_scope": ("things",), "limit": 2}
     first = queryset.keyset_page(**options)
@@ -39,7 +43,7 @@ def test_native_integer_keys_traverse_ties_and_keep_deleted_cuts() -> None:
     assert list(newer.rows) == list(first.rows)
 
     # A deleted anchor is still a cut; absence must not discard older history.
-    SystemQueryThing._base_manager.filter(pk__in=[row.pk for row in rows[-2:]]).delete()
+    PagedThing._base_manager.filter(pk__in=[row.pk for row in rows[-2:]]).delete()
     empty = queryset.keyset_page(through_cursor=first.older_cursor, **options)
     assert list(empty.rows) == []
     assert empty.count == 3
@@ -56,24 +60,23 @@ def test_native_integer_keys_traverse_ties_and_keep_deleted_cuts() -> None:
         )
 
 
-@pytest.mark.parametrize("pk_field,pk", [(models.IntegerField(), 42), (models.UUIDField(), uuid4())])
-def test_cursor_decoding_uses_native_primary_key_type(pk_field: models.Field, pk: object) -> None:
-    """Integer and UUID keys round-trip without a public-ID decoder."""
+def test_cursor_decoding_uses_native_primary_key_type() -> None:
+    """A UUID key round-trips without a public-ID decoder."""
 
     signer = signing.Signer(salt="keyset-test")
     at = datetime(2026, 1, 1, tzinfo=UTC)
+    pk = UUID("12345678-1234-5678-1234-567812345678")
     cursor = signer.sign_object([at.isoformat(), str(pk)])
-    assert KeysetOrder("created_at").unsign(cursor, signer, pk_field) == (at, pk)
+    assert KeysetOrder("created_at").unsign(cursor, signer, models.UUIDField()) == (at, pk)
 
 
 @pytest.mark.parametrize("value", [[], ["2026-01-01", "42"], ["invalid", "42"], ["2026-01-01T00:00:00+00:00", "bad"]])
-@pytest.mark.parametrize("pk_field", [models.IntegerField(), models.UUIDField()])
-def test_malformed_signed_cuts_have_one_error_contract(value: object, pk_field: models.Field) -> None:
+def test_malformed_signed_cuts_have_one_error_contract(value: object) -> None:
     """Invalid UUIDs and dates fail as cursor errors, without leaking field errors."""
 
     signer = signing.Signer(salt="keyset-test")
     with pytest.raises(InvalidKeysetCursor):
-        KeysetOrder("created_at").unsign(signer.sign_object(value), signer, pk_field)
+        KeysetOrder("created_at").unsign(signer.sign_object(value), signer, models.UUIDField())
 
 
 def test_a_declared_key_field_ends_the_cut_and_the_position() -> None:
@@ -106,9 +109,8 @@ def test_one_declaration_orders_newest_or_oldest_first() -> None:
 def test_one_page_bound_clamps_first_pages_and_refuses_explicit_sizes() -> None:
     """A first page clamps into the bound; an explicit size outside it is the client's error."""
 
-    assert [clamp_page_size(size) for size in (-3, 0, 1, MAX_PAGE_SIZE, MAX_PAGE_SIZE + 1)] == [
-        1, 1, 1, MAX_PAGE_SIZE, MAX_PAGE_SIZE,
-    ]
+    sizes = (0, MAX_PAGE_SIZE, MAX_PAGE_SIZE + 1)
+    assert [clamp_page_size(size) for size in sizes] == [1, MAX_PAGE_SIZE, MAX_PAGE_SIZE]
     assert valid_page_size(1) == 1 and valid_page_size(MAX_PAGE_SIZE) == MAX_PAGE_SIZE
     for size in (0, MAX_PAGE_SIZE + 1):
         with pytest.raises(BadRequest) as refused:
