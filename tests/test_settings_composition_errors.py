@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from angee.base.testing.packages import write_addon_distribution
 
 
@@ -86,6 +88,7 @@ def test_money_config_discovery_does_not_configure_settings(tmp_path: Path) -> N
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.xfail(strict=True, reason="django-compose refuses it once ang-ee/django-compose#13 lands")
 def test_an_enabled_addon_source_without_its_installed_package_fails(tmp_path: Path) -> None:
     """An addon importable only from source is refused, naming the package to install."""
     addon = tmp_path / "source_only"

@@ -112,8 +112,9 @@ def test_explicit_final_yaml_preserves_project_root_provenance(project: Path, mo
     namespace = _namespace(project)
     configure(namespace)
     assert namespace["SECRET_KEY"] == "final-secret"
-    assert "SECRET_KEY" not in namespace["ANGEE_PROJECT_YAML_SETTINGS"]
-    assert "INSTALLED_APPS" in namespace["ANGEE_PROJECT_YAML_SETTINGS"]
+    sources = namespace["_YAMLCONF_ATTRIBUTES"]
+    assert sources["SECRET_KEY"]["source"] == str(final)
+    assert sources["INSTALLED_APPS"]["source"] == str(project / "settings.yaml")
     assert namespace["COMPOSE_ROOTS"] == ()
 
 
@@ -135,7 +136,7 @@ def test_host_declared_settings_file_layers_between_project_yaml_and_explicit_fi
     configure(namespace, settings_file="deploy/product.yaml")
     assert namespace["SECRET_KEY"] == "project-secret"
     assert (namespace["DEFAULT_FROM_EMAIL"], namespace["SESSION_COOKIE_NAME"]) == ("product@example.com", "product")
-    assert "DEFAULT_FROM_EMAIL" not in namespace["ANGEE_PROJECT_YAML_SETTINGS"]
+    assert namespace["_YAMLCONF_ATTRIBUTES"]["DEFAULT_FROM_EMAIL"]["source"] == str(project / "deploy" / "product.yaml")
 
     # An explicit YAMLCONF_CONFFILE stays the final layer.
     final = project / "local.yaml"
