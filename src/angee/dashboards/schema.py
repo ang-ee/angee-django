@@ -18,6 +18,7 @@ from strawberry_django.utils.requests import get_request
 from angee.base.exceptions import StaleRevisionError
 from angee.base.json import canonical_json_sha256
 from angee.base.models.identity import instance_from_public_id
+from angee.base.pagination import MAX_PAGE_SIZE, valid_page_size
 from angee.dashboards.models import Dashboard as DashboardModel
 from angee.dashboards.models import DashboardConflictError, widget_visibility_answers
 from angee.graphql.actions import session_user
@@ -274,11 +275,10 @@ class DashboardQuery:
         info: strawberry.Info,
         cursor: str | None = None,
         version: str | None = None,
-        limit: int = 100,
+        limit: int = MAX_PAGE_SIZE,
     ) -> DashboardSummaryPageType:
         user = session_user(info)
-        if not 1 <= limit <= 100:
-            raise ValidationError({"limit": "Dashboard summary pages contain from 1 to 100 items."})
+        valid_page_size(limit)
         rows = list(
             Dashboard.objects.catalogue(user)
             .annotate(**permission_annotations(Dashboard, ("write", "delete")))

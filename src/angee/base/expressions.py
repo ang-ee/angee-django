@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any
 from django.db import models
 from django.db.models.functions import SHA256
 
+from angee.base.fields import strip_null_bytes
+
 if TYPE_CHECKING:
     from django.contrib.postgres.search import SearchVector
     from django.db.backends.base.base import BaseDatabaseWrapper
@@ -22,7 +24,7 @@ def search_vector(text: str) -> SearchVector:
 
     from django.contrib.postgres.search import SearchVector
 
-    bounded = text.replace("\x00", "").encode("utf-8")[:SEARCH_MAX_BYTES].decode("utf-8", errors="ignore")
+    bounded = strip_null_bytes(text).encode("utf-8")[:SEARCH_MAX_BYTES].decode("utf-8", errors="ignore")
     return SearchVector(models.Value(bounded), config=SEARCH_CONFIG)
 
 
