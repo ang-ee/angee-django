@@ -294,6 +294,8 @@ exclude = [
   # Materialized addon migration sources are pinned by digest and immutable.
   # Addon migration templates (compose_migrations/) are source and stay checked.
   "**/runtime_migrations",
+  # Pre-refactor modules kept only as reference while their features are ported.
+  "**/*.old",
 ]
 
 [tool.ruff.lint]
@@ -315,6 +317,10 @@ max-complexity = 10
 "django.db.models.signals".msg = "Prefer save() or Manager methods; signals.py is the one exception."
 "django.dispatch.receiver".msg = "Prefer save() or Manager methods; signals.py is the one exception."
 "django.forms".msg = "No forms.py: input shaping lives in the GraphQL mutation, invariants in DB constraints."
+
+[tool.ruff.lint.isort]
+# angee is this repo's code even where a module exists only under *.old during the refactor.
+known-first-party = ["angee"]
 
 [tool.ruff.lint.per-file-ignores]
 "**/signals.py" = ["TID251"]
