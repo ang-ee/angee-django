@@ -10,6 +10,7 @@ from django.core import checks
 from django.core.checks.registry import registry
 from django.core.exceptions import ImproperlyConfigured
 from django.db import connection, models
+from django.db.models.expressions import Col
 from django.test import override_settings
 from django.test.utils import isolate_apps
 
@@ -35,8 +36,10 @@ from angee.base.models.base import AngeeModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
 from angee.base.models.identity import SqidMixin
 from angee.base.models.ownership import OwnerMixin
+from angee.base.models.transitions import StateTransitions
 from angee.base.models.trash import TrashMixin, TrashQuerySet
 from angee.base.origins import PublicOriginUnavailable, configured_public_origin
+from angee.base.querysets import AngeeQuerySet
 from angee.base.testing.implementations import BaseImplementation
 from tests.proposals_models import Round
 from tests.test_zed_extensions import _addon, _apply_emitted_schema_paths, _contrib_addon
@@ -341,6 +344,140 @@ def test_display_fields_name_no_relation() -> None:
     assert [(error.id, error.obj, error.msg) for error in errors] == [
         ("angee.E066", Book, "contenttypes.Book declares the relation 'shelf' as a display field."),
     ]
+
+
+class _RemovableQuerySet(TrashQuerySet, AngeeQuerySet):
+    """A trashable model's queryset, composed as the framework's trashable models compose theirs."""
+
+
+def test_display_fields_name_what_the_default_manager_filters() -> None:
+    """E066: display fields name what the default manager filters: a trashable ``AngeeManager``'s ``is_trashed``."""
+
+    with isolate_apps("django.contrib.contenttypes") as isolated:
+        class Removable(TrashMixin):
+            objects = AngeeManager.from_queryset(_RemovableQuerySet)()
+
+            class Meta:
+                app_label = "contenttypes"
+
+        class RemovableChild(Removable):
+            class Meta:
+                app_label = "contenttypes"
+
+        class Declared(TrashMixin):
+            objects = AngeeManager.from_queryset(_RemovableQuerySet)()
+
+            class Meta:
+                app_label = "contenttypes"
+
+        class Unfiltered(TrashMixin):
+            objects = TrashQuerySet.as_manager()
+
+            class Meta:
+                app_label = "contenttypes"
+
+        class Undeclared(TrashMixin):
+            objects = AngeeManager.from_queryset(_RemovableQuerySet)()
+
+            class Meta:
+                app_label = "contenttypes"
+
+        # The declarations a REBAC model's Meta carries; a model declaring none shows nothing, and a plain
+        # manager filters nothing a prefetch level would inherit.
+        Removable._meta.rebac_display_fields = ("id",)
+        RemovableChild._meta.rebac_display_fields = ("id",)
+        Declared._meta.rebac_display_fields = ("id", "is_trashed")
+        Unfiltered._meta.rebac_display_fields = ("id",)
+        assert RemovableChild._default_manager.filtered_fields() == {"is_trashed"}
+        assert Undeclared._default_manager.filtered_fields() == {"is_trashed"}
+        errors = check_display_fields(list(isolated.get_app_configs()))
+    assert [(error.id, error.obj, error.msg) for error in errors] == [
+        (
+            "angee.E066", Removable,
+            "contenttypes.Removable declares display fields without 'is_trashed', which its default manager filters.",
+        ),
+        (
+            "angee.E066", RemovableChild,
+            "contenttypes.RemovableChild declares display fields without 'is_trashed', which its default manager "
+            "filters.",
+        ),
+    ]
+    assert {Declared, Unfiltered, Undeclared}.isdisjoint(error.obj for error in errors)
+
+
+def test_filtered_fields_name_what_every_default_manager_filters() -> None:
+    """``AngeeManager.filtered_fields()`` names exactly the columns each addon model's default queryset filters.
+
+    E066 reads the manager's answer, so a manager filtering a column its answer leaves out would let a
+    display-field declaration through that REBAC then refuses on every to-one prefetch level. Models a
+    test module defines register as it is imported, so they are left to the tests that define them.
+    """
+
+    answers = {}
+    for model in apps.get_models():
+        manager = model._default_manager
+        if isinstance(manager, AngeeManager) and not model.__module__.startswith("tests."):
+            filtered = {
+                column.target.name
+                for lookup in manager.get_queryset().query.where.leaves()
+                for column in lookup.flatten()
+                if isinstance(column, Col)
+            }
+            answers[model._meta.label] = (filtered, set(manager.filtered_fields()))
+    assert {label: answer for label, answer in answers.items() if answer[0] != answer[1]} == {}
+    assert answers["parties.Party"] == ({"is_trashed"},) * 2
+
+
+class _Stage(models.TextChoices):
+    DRAFT = "draft", "Draft"
+    DONE = "done", "Done"
+
+
+def test_display_fields_name_a_transition_guarded_state() -> None:
+    """E066: display fields name a state ``StateTransitions`` guards, which REBAC would hide by assignment."""
+
+    with isolate_apps("django.contrib.contenttypes") as isolated:
+        class Staged(AngeeModel):
+            stage = StateField(choices_enum=_Stage, default=_Stage.DRAFT)
+            stage_transitions = StateTransitions(stage, {_Stage.DRAFT: [_Stage.DONE]})
+
+            class Meta:
+                app_label = "contenttypes"
+
+        class StagedChild(Staged):
+            class Meta:
+                app_label = "contenttypes"
+
+        class Shown(AngeeModel):
+            stage = StateField(choices_enum=_Stage, default=_Stage.DRAFT)
+            stage_transitions = StateTransitions(stage, {_Stage.DRAFT: [_Stage.DONE]})
+
+            class Meta:
+                app_label = "contenttypes"
+
+        class Undeclared(AngeeModel):
+            stage = StateField(choices_enum=_Stage, default=_Stage.DRAFT)
+            stage_transitions = StateTransitions(stage, {_Stage.DRAFT: [_Stage.DONE]})
+
+            class Meta:
+                app_label = "contenttypes"
+
+        # The declarations a REBAC model's Meta carries; a model declaring none is never a display row.
+        Staged._meta.rebac_display_fields = ("id",)
+        StagedChild._meta.rebac_display_fields = ("id",)
+        Shown._meta.rebac_display_fields = ("id", "stage")
+        errors = check_display_fields(list(isolated.get_app_configs()))
+    assert [(error.id, error.obj, error.msg) for error in errors] == [
+        (
+            "angee.E066", Staged,
+            "contenttypes.Staged declares display fields without 'stage', which StateTransitions guards.",
+        ),
+        (
+            "angee.E066", StagedChild,
+            "contenttypes.StagedChild declares display fields without 'stage', which StateTransitions guards.",
+        ),
+    ]
+    assert {Shown, Undeclared}.isdisjoint(error.obj for error in errors)
 
 
 @pytest.mark.parametrize("aliases", [(), ("other",), ("default", "other")])

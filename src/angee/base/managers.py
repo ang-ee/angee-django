@@ -7,7 +7,7 @@ from typing import Any
 from django.db import models
 from rebac.managers import RebacManager
 
-from angee.base.models.trash import TrashQuerySet
+from angee.base.models.trash import TRASH_FLAG_FIELD, TrashQuerySet
 from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, MergeableUnscopedQuerySet
 
 _AngeeManagerBase = RebacManager.from_queryset(AngeeQuerySet)
@@ -22,6 +22,17 @@ class AngeeManager[T: models.Model](_AngeeManagerBase[T]):
     def get_queryset(self) -> Any:
         rows = super().get_queryset()
         return rows.untrashed() if isinstance(rows, TrashQuerySet) else rows
+
+    def filtered_fields(self) -> frozenset[str]:
+        """The columns :meth:`get_queryset` filters every read on: a :class:`TrashQuerySet`'s trash flag.
+
+        A query built on this manager filters them, a caller's to-one prefetch level
+        among them, so a model declaring REBAC display fields declares these too
+        (``angee.E066``). A subclass whose ``get_queryset`` filters more names those
+        columns here as well.
+        """
+
+        return frozenset((TRASH_FLAG_FIELD,)) if isinstance(super().get_queryset(), TrashQuerySet) else frozenset()
 
     def including_trashed(self) -> Any:
         """Explicit trash/restore selection, retaining the native actor scope."""

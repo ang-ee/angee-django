@@ -159,8 +159,9 @@ class ReferenceDisplayRead(SchemaExtension):
     share this boundary, including computed fields that have no model column. A
     reference answers its identity, label and redaction ledger, and the non-relation
     columns it holds unredacted, through the column's own strawberry-django resolver:
-    the declared display fields of a row REBAC joins and delivers as a display row,
-    none of an identity-only reference. Every other field reads null.
+    the declared display fields of a row REBAC delivers as a display row, joined or
+    on a to-one prefetch level, none of an identity-only reference. Every other
+    field reads null.
     Readable rows continue through their native resolver without changing its value
     or query plan.
     """

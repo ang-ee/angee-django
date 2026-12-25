@@ -31,11 +31,13 @@ from rebac.schema.walker import find_permission
 
 from angee.base.fields.implementation import ImplClassField
 from angee.base.identity import public_data_id_field
+from angee.base.managers import AngeeManager
 from angee.base.models.base import AngeeModel
 from angee.base.models.merge import MERGE_REASON, MergeableMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
+from angee.base.models.transitions import StateTransitions
 from angee.base.origins import public_origin
 from angee.base.permissions import (
     composed_rebac_schema,
@@ -551,12 +553,29 @@ def check_display_fields(
     app_configs: Sequence[AppConfig] | None = None,
     **kwargs: object,
 ) -> list[checks.CheckMessage]:
-    """E066: a model's ``Meta.rebac_display_fields`` name its own columns, never a relation.
+    """E066: a model's ``Meta.rebac_display_fields`` name its own columns, never a relation,
+    every column its default manager filters, and every transition-guarded state.
 
-    A row REBAC joins and delivers as a display row shows its declared display fields
-    and never a related row through them (``ReferenceDisplayRead``), so a declared
-    relation would always read null. A name that is no field of the model is REBAC's
-    own declaration error.
+    A row REBAC delivers as a display row, joined or on a to-one prefetch level, shows
+    its declared display fields and never a related row through them
+    (``ReferenceDisplayRead``), so a declared relation would always read null. A name
+    that is no field of the model is REBAC's own declaration error.
+
+    REBAC refuses a to-one prefetch level that filters a column its display rows hide,
+    and a level built on the default manager filters what
+    ``AngeeManager.filtered_fields`` names (a trashable model's ``is_trashed``), so
+    without them every such level, every ``actor_scoped_to_one`` among them, raises
+    ``PermissionDenied``. On such a level the column shows nothing more, since the
+    level delivers only rows the filter keeps; a joined reference
+    (``rebac_select_related``) does not apply the default manager, so it shows the
+    column of a row the reader may not read: whether that row is trashed.
+
+    REBAC hides a display row's other columns by assigning them ``None``, which a
+    field ``StateTransitions`` guards refuses on a loaded row
+    (``TransitionNotAllowed``), joined or prefetched; such a model declares the
+    guarded state a display field, or declares none. Declaring the state does not
+    help one a ``read__<state>`` gate also guards: REBAC hides a gated field on a
+    display row whatever the declaration, so such a model declares none.
     """
 
     del kwargs
@@ -566,7 +585,8 @@ def check_display_fields(
     )
     errors: list[checks.CheckMessage] = []
     for model in selected:
-        for name in getattr(model._meta, "rebac_display_fields", ()) or ():
+        declared = tuple(getattr(model._meta, "rebac_display_fields", ()) or ())
+        for name in declared:
             try:
                 field = model._meta.get_field(name)
             except FieldDoesNotExist:
@@ -578,6 +598,33 @@ def check_display_fields(
                     obj=model,
                     id="angee.E066",
                 ))
+        manager = model._default_manager
+        filtered = manager.filtered_fields() if declared and isinstance(manager, AngeeManager) else frozenset()
+        missing = ", ".join(repr(name) for name in sorted(filtered - set(declared)))
+        if missing:
+            errors.append(checks.Error(
+                f"{model._meta.label} declares display fields without {missing}, which its default manager filters.",
+                hint=(
+                    f"Add {missing} to rebac_display_fields: REBAC refuses a to-one prefetch level that filters a "
+                    "column its display rows hide. A joined reference to a row the reader may not read then shows "
+                    "it, such as whether that row is trashed."
+                ),
+                obj=model,
+                id="angee.E066",
+            ))
+        guarded = StateTransitions.get_field_names(model) if declared else frozenset()
+        unshown = ", ".join(repr(name) for name in sorted(guarded - set(declared)))
+        if unshown:
+            errors.append(checks.Error(
+                f"{model._meta.label} declares display fields without {unshown}, which StateTransitions guards.",
+                hint=(
+                    f"Declare {unshown} a display field, or declare no display fields: REBAC hides a display row's "
+                    "other columns by assigning None, which the transition guard refuses on a loaded row "
+                    "(TransitionNotAllowed)."
+                ),
+                obj=model,
+                id="angee.E066",
+            ))
     return errors
 
 
