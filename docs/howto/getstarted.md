@@ -763,7 +763,7 @@ stack, and the recorded timings include that thread handoff.
 Silk profiles requests on a running stack;
 [`measure_graphql_document`](../../src/angee/graphql/testing/documents.py)
 replays one GraphQL document in-process as one actor and pins its statement
-ceiling in tests ([GraphQL Document Budgets](../checks.md#graphql-document-budgets)).
+ceiling in tests ([Query Budgets And Plans](../checks.md#query-budgets-and-plans)).
 Find a slow request with silk, then pin the fix with a document budget.
 
 To turn profiling off, remove `silk` from `INSTALLED_APPS` and restart; silk's

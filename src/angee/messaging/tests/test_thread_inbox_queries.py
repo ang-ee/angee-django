@@ -12,6 +12,7 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import actor_context, system_context
 
+from angee.base.testing.queries import plan_nodes
 from angee.integrate.testing.records import make_integration
 from angee.messaging.managers import ThreadQuerySet
 from angee.messaging.testing.chatter.models import ChatterDoc
@@ -177,17 +178,6 @@ def test_an_unknown_conversation_kind_is_refused_rather_than_widening() -> None:
         Message.objects.of_conversation_kinds(["mails"])
 
 
-def _plan_nodes(plan: dict) -> list[dict]:
-    """Every node of a JSON plan, subplans included."""
-
-    nodes, found = [plan["Plan"]], []
-    while nodes:
-        node = nodes.pop()
-        found.append(node)
-        nodes.extend(node.get("Plans", ()))
-    return found
-
-
 def _seed_inbox_plan_corpus(messages_per_thread: int = 1) -> tuple[list, list]:
     """Analyzed chatter and channel threads: ``(chatter threads, inbox messages)``; one threadless message."""
 
@@ -214,11 +204,11 @@ def test_message_inbox_does_not_rescan_chatter_exclusion(record_property) -> Non
     chatter, messages = _seed_inbox_plan_corpus()
     with actor_context(messages[0].created_by):
         inbox = Message.objects.inbox().order_by("pk")
-        plan = json.loads(inbox.explain(analyze=True, format="json"))[0]
+        plan = json.loads(inbox.explain(analyze=True, format="json"))[0]["Plan"]
         assert set(inbox.values_list("pk", flat=True)) == {message.pk for message in messages}
 
     exclusions = []
-    for node in _plan_nodes(plan):
+    for node in plan_nodes(plan):
         # The key arm filters the message scan; the redirect arm, on the thread join, may filter the join.
         # PostgreSQL 17 prints NOT (hashed SubPlan N); newer versions also show
         # the membership operand: NOT (ANY (thread_id = (hashed SubPlan N).col1)).
@@ -251,10 +241,10 @@ def test_a_keyed_inbox_read_probes_the_message_key() -> None:
     wanted = Message._base_manager.filter(pk__in=[message.pk for message in messages[:3]]).values("pk")
     with actor_context(messages[0].created_by):
         keyed = Message.objects.inbox().filter(pk__in=wanted)
-        plan = json.loads(keyed.explain(format="json"))[0]
+        plan = json.loads(keyed.explain(format="json"))[0]["Plan"]
         assert set(keyed.values_list("pk", flat=True)) == {message.pk for message in messages[:3]}
     scans = {
-        node["Node Type"] for node in _plan_nodes(plan)
+        node["Node Type"] for node in plan_nodes(plan)
         if node.get("Relation Name") == Message._meta.db_table and node.get("Alias") == Message._meta.db_table
     }
     assert scans and "Seq Scan" not in scans, scans

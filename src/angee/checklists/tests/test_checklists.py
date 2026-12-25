@@ -8,7 +8,6 @@ under the actor that holds the inspection's write and reads the report.
 
 from __future__ import annotations
 
-import json
 from dataclasses import replace
 from time import monotonic
 from typing import Any, cast
@@ -50,6 +49,7 @@ from tests.mtidemo.models import MtiParent
 
 from angee.base.permissions import bind_rebac_schema
 from angee.base.signals import change_published
+from angee.base.testing.queries import capture_executed_plans, plan_nodes
 from angee.checklists import contracts as checklist_contracts
 from angee.checklists import managers as checklist_managers
 from angee.checklists.contracts import Checklist, ChecklistCategory, ChecklistFinding, ChecklistItem, ChecklistStatus
@@ -2128,12 +2128,6 @@ def test_a_closed_records_state_reads_its_results_as_recorded_whatever_its_token
     assert _assert_parity(world, world.writer).closed
 
 
-def _processed(plan: Any) -> float:
-    """The tuples a plan's nodes produced, over all their loops, from ``EXPLAIN (ANALYZE, FORMAT JSON)``."""
-
-    return plan["Actual Rows"] * plan["Actual Loops"] + sum(_processed(child) for child in plan.get("Plans", ()))
-
-
 @pytest.mark.skipif(connection.vendor != "postgresql", reason="Counts the tuples PostgreSQL's executed plan processed.")
 @pytest.mark.parametrize("keeps", [False, True], ids=["by-rule", "stored"])
 def test_a_page_reads_each_records_results_in_time_linear_in_their_number(
@@ -2158,13 +2152,17 @@ def test_a_page_reads_each_records_results_in_time_linear_in_their_number(
         monkeypatch.setattr(Inspection, "checklist", classmethod(lambda cls: declared))
 
     def processed() -> float:
-        with system_context(reason="tests.checklists.linear"), CaptureQueriesContext(connection) as captured:
-            ChecklistResult.objects.assess_page(Inspection, [record.pk for record in records])
-        (statement,) = (query["sql"] for query in captured if '"_latest"' in query["sql"])
-        with connection.cursor() as cursor:
-            cursor.execute(f"EXPLAIN (ANALYZE, FORMAT JSON) {statement}")
-            [[explained]] = cursor.fetchall()
-        return _processed((json.loads(explained) if isinstance(explained, str) else explained)[0]["Plan"])
+        """The tuples the latest-result read's plan nodes produced, over all their loops."""
+        with system_context(reason="tests.checklists.linear"), capture_executed_plans(
+            lambda sql: '"_latest"' in sql,
+        ) as plans:
+            assessments = ChecklistResult.objects.assess_page(Inspection, [record.pk for record in records])
+        # One assessment per record, each reading a result for every declared item.
+        assert set(assessments) == {record.pk for record in records}
+        for assessment in assessments.values():
+            assert {item.key for item in assessment.items if item.result is not None} >= set(declared.keys)
+        (plan,) = plans
+        return sum(node["Actual Rows"] * node["Actual Loops"] for node in plan_nodes(plan))
 
     record_rounds(8)
     fewer = processed()

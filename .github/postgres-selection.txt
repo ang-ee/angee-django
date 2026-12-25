@@ -23,6 +23,12 @@ src/angee/workflows/tests/test_workflows_subject.py
 src/angee/workflows/tests/test_workflows_publication.py
 src/angee/workflows/tests/test_workflows_testing.py
 tests/test_testing.py
+tests/test_queries.py::test_executed_plans_run_each_matched_read_again_with_its_parameters
+tests/test_queries.py::test_executed_plans_replay_after_earlier_writes_and_leave_the_transaction_writable
+tests/test_queries.py::test_executed_plans_refuse_a_matched_write_before_it_runs
+tests/test_queries.py::test_executed_plans_let_postgresql_refuse_a_write_inside_a_read
+tests/test_queries.py::test_executed_plans_refuse_a_matched_executemany
+tests/test_queries.py::test_executed_plans_with_nothing_matched_issue_no_statement
 src/angee/workflows/tests/test_workflows_io.py
 src/angee/workflows/tests/test_attempt_result_upgrade.py
 src/angee/workflows/tests/test_workflows_contract.py
@@ -161,6 +167,9 @@ src/angee/messaging/tests/test_messaging_compose_console_reads.py::test_an_outsi
 src/angee/messaging/tests/test_messaging_compose_console_reads.py::test_each_read_of_sendable_costs_what_reading_the_permissions_costs
 src/angee/messaging/tests/test_inbox_explorer.py
 src/angee/messaging/tests/test_inbox_part_reads.py
+src/angee/messaging/tests/test_thread_inbox_queries.py::test_message_inbox_does_not_rescan_chatter_exclusion
+src/angee/messaging/tests/test_thread_inbox_queries.py::test_a_keyed_inbox_read_probes_the_message_key
+src/angee/messaging/tests/test_messaging_attachments.py::test_a_file_bounded_membership_selection_classifies_only_that_files_parts
 src/angee/graphql/tests/test_group_rows.py
 src/angee/graphql/tests/test_hasura_order_contract.py
 tests/test_optimistic_lock.py

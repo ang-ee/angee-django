@@ -6106,6 +6106,13 @@ class PartQuerySet[PartT: Part](_PartContentWrites[PartT], ThreadBindingWrites[P
 
         Selection stays lazy, preserving actor, filters and ordering.
         Each Part use is retained even when several uses share a File.
+
+        The skip reason is a correlated subquery evaluated per candidate part.
+        As a membership subquery (``parts__in=...values("pk")``), bound the
+        selection by value on an indexed Part column (``file_id``, ``message_id``
+        or ``pk``); inside ``Exists``, correlate it with ``OuterRef`` on one of
+        them. Otherwise PostgreSQL may classify every stored part before a join
+        narrows them.
         """
 
         return (
