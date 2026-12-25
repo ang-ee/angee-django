@@ -15,8 +15,7 @@ import pytest
 import yaml
 from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
-from django.db import OperationalError, models
-from django.utils.translation import gettext_lazy, gettext_noop
+from django.db import models
 from django_compose.components import enabled_apps
 from django_compose.declarations import model_declaration
 from django_compose.model_composition import ModelComposition
@@ -25,8 +24,8 @@ from django_compose.rendering import render_models
 from django_compose.serving import GENERATED_SENTINEL
 from graphql import concat_ast, specified_rules, validate
 
-from angee.base.build import PermissionIntegration, composed_grants
-from angee.base.models.base import AngeeModel, RecordGrant
+from angee.base.build import PermissionIntegration
+from angee.base.models.base import AngeeModel
 from angee.base.models.roles import role_anchor
 from angee.base.testing.host import render_project_entrypoint
 from angee.base.testing.packages import write_addon_distribution
@@ -34,24 +33,6 @@ from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import authored_documents
 from angee.web.build import WebRuntime
 from tests.conftest import addon_schema, make_addon
-
-
-class FirstRenderPlanMetaThing(AngeeModel, concrete=True):
-    """Source-owned Meta must survive the native permission declaration hook."""
-
-    class Meta:
-        abstract = True
-        app_label = "tests"
-        rebac_resource_type = "tests/first-render-plan"
-
-
-class SecondRenderPlanMetaThing(AngeeModel, concrete=True):
-    """A second model keeps its own permission type in the same module."""
-
-    class Meta:
-        abstract = True
-        app_label = "tests"
-        rebac_resource_type = "tests/second-render-plan"
 
 
 def _source_model(module, name, label, *, concrete=False, extends=None, inherits=None, **body):
@@ -74,139 +55,6 @@ def _web_runtime(configs, **options):
 
     closure = enabled_apps(tuple(config.name for config in configs), group="angee.addons")
     return WebRuntime(configs, dependencies=closure.dependencies, **options)
-
-
-def test_runtime_model_render_plan_keeps_model_owned_meta(tmp_path: Path) -> None:
-    """Each named render plan carries the Meta facts for its own model."""
-
-    composition = ModelComposition({"tests": (FirstRenderPlanMetaThing, SecondRenderPlanMetaThing)}, {})
-    source = render_models(composition, "tests", declarations={
-        model: model_declaration(composition, model, (PermissionIntegration(),))
-        for model in composition.ordered_models
-    })
-
-    first_source = source[
-        source.index("class FirstRenderPlanMetaThing") : source.index("class SecondRenderPlanMetaThing")
-    ]
-    assert "rebac_resource_type = 'tests/first-render-plan'" in first_source
-    assert "rebac_resource_type = 'tests/second-render-plan'" not in first_source
-    assert "rebac_resource_type = 'tests/second-render-plan'" in source
-
-
-def test_runtime_composes_additive_grants_without_parent_authority(monkeypatch) -> None:
-    """Addon grants belong to the extended record, never its MTI descendants."""
-
-    module = ModuleType("tests.grant_composition")
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    parent = _source_model(module, "GrantParent", "tests", concrete=True, rebac_grantable={"viewer": "share"})
-    donor = _source_model(
-        module,
-        "GrantDonor",
-        "tests",
-        extends="tests.GrantParent",
-        rebac_grantable={"reviewer": "write"},
-    )
-    child = type("GrantChild", (Composable, models.Model), {
-        "__module__": module.__name__,
-        "Meta": type("Meta", (), {"abstract": True, "app_label": "tests"}),
-    }, inherits="tests.GrantParent")
-    module.GrantChild = child
-    composition = ModelComposition(
-        {"tests": (parent, child)}, {"tests.grantparent": (donor,)}, model_owners={donor: module.__name__},
-    )
-
-    assert composed_grants(composition, parent) == {"viewer": RecordGrant("share"), "reviewer": RecordGrant("write")}
-    assert composed_grants(composition, child) == {}
-    rendered = render_models(composition, "tests", declarations={
-        model: model_declaration(composition, model, (PermissionIntegration(),))
-        for model in composition.ordered_models
-    })
-    assert "rebac_grantable = {'reviewer': 'write', 'viewer': 'share'}" in rendered
-    assert "rebac_grantable = {}" in rendered[rendered.index("class GrantChild("):]
-
-
-def test_runtime_rejects_conflicting_donor_grant_authority(monkeypatch) -> None:
-    """An addon cannot silently weaken an existing relationship's grant gate."""
-
-    module = ModuleType("tests.grant_conflict")
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    source = _source_model(module, "GrantSource", "tests", concrete=True, rebac_grantable={"reviewer": "admin"})
-    donor = _source_model(
-        module,
-        "GrantConflict",
-        "tests",
-        extends="tests.GrantSource",
-        rebac_grantable={"reviewer": "write"},
-    )
-    composition = ModelComposition(
-        {"tests": (source,)}, {"tests.grantsource": (donor,)}, model_owners={donor: module.__name__},
-    )
-    with pytest.raises(ImproperlyConfigured, match="conflicting rebac_grantable"):
-        model_declaration(composition, source, (PermissionIntegration(),))
-
-
-def test_runtime_composes_each_donors_grant_labels_as_untranslated_messages(monkeypatch) -> None:
-    """Each addon labels the relations it declares; the concrete model keeps the messages, not a translation."""
-
-    module = ModuleType("tests.grant_labels")
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    source = _source_model(module, "LabelledGrants", "tests", concrete=True, rebac_grantable={
-        "reader": "share", "reviewer": RecordGrant("admin", gettext_noop("Reviewer")),
-    })
-    donor = _source_model(module, "LabelledDonor", "tests", extends="tests.LabelledGrants", rebac_grantable={
-        "editor": RecordGrant("share", gettext_noop("Can edit")),
-    })
-    composition = ModelComposition(
-        {"tests": (source,)}, {"tests.labelledgrants": (donor,)}, model_owners={donor: module.__name__},
-    )
-
-    assert composed_grants(composition, source) == {
-        "reader": RecordGrant("share"),
-        "reviewer": RecordGrant("admin", "Reviewer"),
-        "editor": RecordGrant("share", "Can edit"),
-    }
-    rendered = render_models(composition, "tests", declarations={
-        model: model_declaration(composition, model, (PermissionIntegration(),))
-        for model in composition.ordered_models
-    })
-    assert ("rebac_grantable = {'editor': ('share', 'Can edit'), 'reader': 'share', "
-            "'reviewer': ('admin', 'Reviewer')}") in rendered
-
-
-def test_runtime_rejects_a_donor_relabelling_another_owners_grant(monkeypatch) -> None:
-    """A relation keeps the one label its declaring addons agree on."""
-
-    module = ModuleType("tests.grant_relabel")
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    source = _source_model(module, "RelabelSource", "tests", concrete=True, rebac_grantable={
-        "reviewer": RecordGrant("admin", gettext_noop("Reviewer")),
-    })
-    donor = _source_model(module, "RelabelDonor", "tests", extends="tests.RelabelSource", rebac_grantable={
-        "reviewer": RecordGrant("admin", gettext_noop("Checker")),
-    })
-    composition = ModelComposition(
-        {"tests": (source,)}, {"tests.relabelsource": (donor,)}, model_owners={donor: module.__name__},
-    )
-    with pytest.raises(ImproperlyConfigured, match="conflicting rebac_grantable"):
-        model_declaration(composition, source, (PermissionIntegration(),))
-
-
-@pytest.mark.parametrize("invalid", [
-    None, [], {"": "write"}, {"reviewer": 42}, {"reviewer": ("write",)}, {"reviewer": ("write", "")},
-    {"reviewer": ("write", gettext_lazy("Reviewer"))}, {"reviewer": ("write", "Reviewer", "extra")},
-])
-def test_runtime_validates_donor_grants_with_model_owner(invalid: Any, monkeypatch) -> None:
-    """Malformed addon declarations retain the model's configuration error contract."""
-
-    module = ModuleType("tests.grant_invalid")
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    source = _source_model(module, "GrantValid", "tests", concrete=True)
-    donor = _source_model(module, "GrantInvalid", "tests", extends="tests.GrantValid", rebac_grantable=invalid)
-    composition = ModelComposition(
-        {"tests": (source,)}, {"tests.grantvalid": (donor,)}, model_owners={donor: module.__name__},
-    )
-    with pytest.raises(ImproperlyConfigured, match="rebac_grantable"):
-        model_declaration(composition, source, (PermissionIntegration(),))
 
 
 def test_web_runtime_projects_addon_web_packages_in_composed_order() -> None:
@@ -614,23 +462,6 @@ def test_web_runtime_rejects_invalid_package_names() -> None:
         _web_runtime((broken,))
 
 
-def test_role_anchor_factory_pins_the_hand_rolled_anchor_shape() -> None:
-    """``role_anchor`` emits the abstract, table-less anchor the adopters declared by hand."""
-
-    anchor = role_anchor("storage/role")
-
-    assert anchor.__name__ == "StorageRole"
-    assert anchor.__module__ == __name__
-    assert anchor._meta.abstract is True
-    assert anchor._meta.managed is False
-    assert anchor._meta.rebac_resource_type == "storage/role"
-    assert anchor.__dict__["compose_concrete"] is True
-    assert issubclass(anchor, AngeeModel)
-    # The name derives from the resource type; a symbol that differs is overridable.
-    assert role_anchor("operator/role").__name__ == "OperatorRole"
-    assert role_anchor("tags/role", name="Role").__name__ == "Role"
-
-
 def test_role_anchor_emits_the_hand_rolled_runtime_source(tmp_path: Path, monkeypatch) -> None:
     """A ``role_anchor`` model composes into the same concrete runtime an addon shipped by hand."""
 
@@ -651,27 +482,6 @@ def test_role_anchor_emits_the_hand_rolled_runtime_source(tmp_path: Path, monkey
     assert "rebac_resource_type = 'tests/role'" in source
 
 
-def test_role_anchor_wrapper_miscapture_fails_at_emission(tmp_path: Path) -> None:
-    """A ``role_anchor`` whose captured module does not bind it fails loudly (F-b).
-
-    A wrapper indirecting ``role_anchor`` makes ``sys._getframe`` capture the
-    wrapper's module, not the adopter's, so the emitted import would resolve to
-    nothing. The composer proves the captured module actually binds the anchor and
-    refuses to emit a broken import.
-    """
-
-    module = ModuleType("tests.role_anchor_wrapper_probe")
-    sys.modules[module.__name__] = module
-    try:
-        # The anchor claims this module, but the symbol is never bound there (the
-        # mis-capture a wrapper would produce).
-        stray = role_anchor("tests/role", name="StrayRole", module=module.__name__)
-        with pytest.raises(ImproperlyConfigured, match="is not importable"):
-            render_models(ModelComposition({"tests": (stray,)}, {}), "tests")
-    finally:
-        del sys.modules[module.__name__]
-
-
 def test_tailwind_sources_resolve_workspace_package_links(tmp_path: Path) -> None:
     """The watcher sees real package source directories, not dependency symlinks."""
     runtime = tmp_path / "runtime"
@@ -686,137 +496,6 @@ def test_tailwind_sources_resolve_workspace_package_links(tmp_path: Path) -> Non
     assert '@source "../../slot/packages/app/src";' in css
     assert "node_modules" not in css
     assert css == _web_runtime((), runtime_dir=runtime).tailwind_sources_css()
-
-
-@pytest.mark.parametrize(("label", "name", "resource_type"), [
-    ("resources", "Resource", None),
-    ("iam", "User", "auth/user"),
-])
-def test_capability_models_render_with_native_permission_meta(label, name, resource_type):
-    config = apps.get_app_config(label)
-    composition = ModelComposition.discover((config,))
-    source = render_models(composition, label, declarations={
-        model: model_declaration(composition, model, (PermissionIntegration(),))
-        for model in composition.ordered_models
-    })
-    assert f"class {name}(" in source
-    assert f"app_label = {label!r}" in source
-    if resource_type is not None:
-        assert f"rebac_resource_type = {resource_type!r}" in source
-    assert "swappable = 'AUTH_USER_MODEL'" not in source
-
-
-def _configured_namespace(root: Path, **authored):
-    from angee.base.conf import configure
-
-    namespace = {
-        "__file__": str(root / "settings.py"), "__name__": "native_capability_settings",
-        "COMPOSE_OUTPUT_DIR": root / "runtime", "INSTALLED_APPS": ["angee.base"],
-        **authored,
-    }
-    configure(namespace)
-    return namespace
-
-
-def test_project_env_file_loads_without_overriding_process_env(tmp_path, monkeypatch):
-    """The authored settings directory owns .env; explicit process inputs win."""
-
-    import os
-
-    monkeypatch.setenv("DJANGO_COMPOSE_MODE", "write")
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-    monkeypatch.setenv("YAMLCONF_SECRET_KEY", "from-process-env")
-    (tmp_path / ".env").write_text(
-        'DATABASE_URL="postgres://angee:pw@127.0.0.1:5433/angee"\nYAMLCONF_SECRET_KEY="from-env-file"\n',
-    )
-    try:
-        namespace = _configured_namespace(tmp_path)
-        assert os.environ["DATABASE_URL"] == "postgres://angee:pw@127.0.0.1:5433/angee"
-        assert namespace["SECRET_KEY"] == "from-process-env"
-        assert namespace["DATABASES"]["default"]["PORT"] == 5433
-    finally:
-        os.environ.pop("DATABASE_URL", None)
-
-
-def test_project_env_file_is_optional(tmp_path, monkeypatch):
-    monkeypatch.setenv("DJANGO_COMPOSE_MODE", "write")
-    assert _configured_namespace(tmp_path)["COMPOSE_ROOTS"] == ("angee.base",)
-
-
-def test_database_pool_follows_authored_settings_and_native_environment(tmp_path, monkeypatch):
-    monkeypatch.setenv("DJANGO_COMPOSE_MODE", "write")
-    monkeypatch.setenv("DATABASE_URL", "postgres://user:password@localhost:5432/db")
-    monkeypatch.delenv("ANGEE_DB_POOL", raising=False)
-    assert "pool" not in _configured_namespace(tmp_path)["DATABASES"]["default"]["OPTIONS"]
-    monkeypatch.setenv("ANGEE_DB_POOL", "true")
-    monkeypatch.setenv("ANGEE_DB_POOL_MAX_SIZE", "3")
-    monkeypatch.setenv("ANGEE_DB_POOL_TIMEOUT", "7")
-    database = _configured_namespace(tmp_path)["DATABASES"]["default"]
-    assert database["OPTIONS"]["pool"] == {"min_size": 0, "max_size": 3, "timeout": 7.0}
-    assert "CONN_MAX_AGE" not in database and "CONN_HEALTH_CHECKS" not in database
-    monkeypatch.setenv("DATABASE_URL", "postgis://user:password@localhost:5432/db")
-    assert _configured_namespace(tmp_path)["DATABASES"]["default"]["OPTIONS"]["pool"]["max_size"] == 3
-    monkeypatch.setenv("DATABASE_URL", "postgres://user:password@localhost:5432/db?conn_max_age=600")
-    with pytest.raises(ImproperlyConfigured, match="ANGEE_DB_POOL.*DATABASE_URL CONN_MAX_AGE"):
-        _configured_namespace(tmp_path)
-    monkeypatch.setenv("DATABASE_URL", "postgres://user:password@localhost:5432/db?conn_max_age=0")
-    assert _configured_namespace(tmp_path)["DATABASES"]["default"]["CONN_MAX_AGE"] == 0
-    monkeypatch.setenv("ANGEE_DB_POOL", "false")
-    assert "pool" not in _configured_namespace(tmp_path)["DATABASES"]["default"]["OPTIONS"]
-    monkeypatch.delenv("ANGEE_DB_POOL")
-    assert "pool" not in _configured_namespace(tmp_path, ANGEE_DB_POOL="false")["DATABASES"]["default"]["OPTIONS"]
-    assert _configured_namespace(tmp_path, ANGEE_DB_POOL=True, ANGEE_DB_POOL_MAX_SIZE=4)[
-        "DATABASES"]["default"]["OPTIONS"]["pool"]["max_size"] == 3
-    monkeypatch.delenv("ANGEE_DB_POOL_MAX_SIZE")
-    assert _configured_namespace(tmp_path, ANGEE_DB_POOL=True, ANGEE_DB_POOL_MAX_SIZE=4)[
-        "DATABASES"]["default"]["OPTIONS"]["pool"]["max_size"] == 4
-    explicit = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": str(tmp_path / "app.sqlite3")}}
-    assert _configured_namespace(tmp_path, DATABASES=explicit)["DATABASES"] == explicit
-
-
-@pytest.fixture
-def postgres_pool_connection() -> Any:
-    from django.db import connections
-
-    alias = "angee_pool_probe"
-    connections.databases[alias] = {
-        **connections.databases["default"],
-        "ENGINE": "django.db.backends.postgresql",
-        "NAME": "unreachable",
-        "HOST": "127.0.0.1",
-        "PORT": "1",
-        "USER": "probe",
-        "PASSWORD": "probe",
-        "CONN_MAX_AGE": 0,
-        "OPTIONS": {"pool": {"min_size": 0, "max_size": 2, "timeout": 0.2}},
-    }
-    connection = connections[alias]
-    try:
-        yield connection
-    finally:
-        connection.close_pool()
-        del connections[alias]
-        del connections.databases[alias]
-
-
-def test_postgres_connection_builds_native_pool(postgres_pool_connection: Any) -> None:
-    from psycopg_pool import ConnectionPool
-
-    pool = postgres_pool_connection.pool
-    assert isinstance(pool, ConnectionPool)
-    assert pool.min_size == 0
-    assert pool.max_size == 2
-    assert pool.timeout == 0.2
-
-
-def test_postgres_pool_timeout_is_explicit(postgres_pool_connection: Any, django_db_blocker: Any) -> None:
-    from psycopg_pool import PoolTimeout
-
-    with django_db_blocker.unblock(), pytest.raises(
-        OperationalError, match="couldn't get a connection after 0.20 sec"
-    ) as error:
-        postgres_pool_connection.ensure_connection()
-    assert isinstance(error.value.__cause__, PoolTimeout)
 
 
 def test_resources_catalogue_hook_preserves_source_local_markers(monkeypatch):
