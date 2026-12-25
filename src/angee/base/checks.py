@@ -1,4 +1,4 @@
-"""System checks addons register for their own permission declarations."""
+"""System checks for permission declarations, the single database and stored implementation keys."""
 
 from __future__ import annotations
 
@@ -6,7 +6,10 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from django.apps import AppConfig, apps
+from django.conf import settings
 from django.core import checks
+from django.db import connections, models
+from django.db.models.functions import Cast
 from rebac.resources import model_resource_type
 from rebac.schema import (
     Definition,
@@ -23,6 +26,7 @@ from rebac.schema.introspection import permission_sources
 from rebac.schema.sources import InstalledSources
 from rebac.schema.walker import find_permission, find_relation
 
+from angee.base.fields import ImplClassField
 from angee.base.models import OwnerMixin, ParentAccessMixin
 from angee.base.rebac import declared_rebac_schema
 
@@ -68,7 +72,8 @@ def check_sealed_permissions(
             id=check_id,
         )]
     errors: list[checks.CheckMessage] = []
-    for config in sorted(apps.get_app_configs() if app_configs is None else app_configs, key=lambda config: config.name):
+    configs = apps.get_app_configs() if app_configs is None else app_configs
+    for config in sorted(configs, key=lambda config: config.name):
         stated = _expressions(declared_rebac_schema(config), seals)
         if changed := sorted(name for name, expression in stated.items() if expression != declared[name]):
             errors.append(checks.Error(
@@ -128,7 +133,8 @@ def check_permission_declarations(
                 arrows = permission_sources(schema, resource, permission.name).arrows
                 if sum(via.startswith("parent__") for via, _ in arrows) > 6:
                     errors.append(checks.Error(
-                        f"{resource}#{permission.name} requires ParentAccessMixin.", obj=model or config, id="angee.E054",
+                        f"{resource}#{permission.name} requires ParentAccessMixin.",
+                        obj=model or config, id="angee.E054",
                     ))
     for resource, model in models.items():
         if issubclass(model, ParentAccessMixin) and (app_configs is None or model._meta.app_config in app_configs):
@@ -306,4 +312,100 @@ def _check_parent_policy(
                 hint="Align parent_permissions, direct_permissions and conditional_permissions with the policy.",
                 obj=model, id="angee.E056",
             ))
+    return errors
+
+
+def check_database_routers(
+    app_configs: Sequence[AppConfig] | None = None, **kwargs: object,
+) -> list[checks.CheckMessage]:
+    """Refuse routers and aliases beyond ``default``: owners open transactions and commit hooks there only."""
+
+    if not settings.DATABASE_ROUTERS and set(settings.DATABASES) == {"default"}:
+        return []
+    return [checks.Error(
+        "Angee requires only DATABASES['default'] and empty DATABASE_ROUTERS; "
+        f"found aliases {sorted(settings.DATABASES)!r} and routers {settings.DATABASE_ROUTERS!r}.",
+        hint="Remove additional database aliases and routers; Angee uses Django's default database.",
+        id="angee.E050",
+    )]
+
+
+def stored_rows_current(alias: str, *read: type[models.Model]) -> bool:
+    """Whether every table and column these models read already exists.
+
+    Database checks also run at the start of ``migrate``, against the previous
+    release's schema; a check reading rows skips models whose migrations are pending.
+    """
+
+    connection = connections[alias]
+    needed = {(field.model._meta.db_table, field.column) for model in read for field in model._meta.concrete_fields}
+    tables = {table for table, _ in needed}
+    with connection.cursor() as cursor:
+        if not tables <= set(connection.introspection.table_names(cursor)):
+            return False
+        stored = {
+            (table, column.name)
+            for table in tables
+            for column in connection.introspection.get_table_description(cursor, table)
+        }
+    return needed <= stored
+
+
+def check_stored_impl_keys(
+    app_configs: Sequence[AppConfig] | None = None, databases: Sequence[str] | None = None, **kwargs: object,
+) -> list[checks.CheckMessage]:
+    """Name stored rows whose ``ImplClassField`` key no installed addon registers.
+
+    Registered under ``Tags.database``: it runs with ``check --database`` and at the
+    start of ``migrate``. ``ANGEE_IMPL_KEY_REMEDIES`` maps a registry setting and a
+    key to the operator's fix.
+    """
+
+    remedies: Mapping[str, Mapping[str, str]] = getattr(settings, "ANGEE_IMPL_KEY_REMEDIES", {})
+    selected = apps.get_models() if app_configs is None else [
+        model for config in app_configs for model in config.get_models()
+    ]
+    targets = [
+        (model, keyed)
+        for model in sorted(selected, key=lambda candidate: candidate._meta.label)
+        if model._meta.managed and (keyed := [
+            field for field in model._meta.local_concrete_fields
+            if isinstance(field, ImplClassField) and field.base_class is not None
+        ])
+    ]
+    if not targets:
+        return []
+    errors: list[checks.CheckMessage] = []
+    for alias in databases or ():
+        connection = connections[alias]
+        with connection.cursor() as cursor:
+            tables = set(connection.introspection.table_names(cursor))
+            columns = {
+                table: {column.name for column in connection.introspection.get_table_description(cursor, table)}
+                for table in {model._meta.db_table for model, _ in targets} & tables
+            }
+        for model, keyed in targets:
+            # At the start of migrate, a column the pending migrations have yet to add stores nothing.
+            for field in (field for field in keyed if field.column in columns.get(model._meta.db_table, ())):
+                # Read the stored text: the field reads an empty key as none.
+                stranded = (
+                    model._base_manager.using(alias)
+                    .annotate(stored_key=Cast(field.attname, models.CharField()))
+                    .exclude(stored_key__isnull=True)
+                    .exclude(stored_key__in=("", *field.registered_keys()))
+                    .values_list("stored_key")
+                    .annotate(rows=models.Count("pk"))
+                    .order_by("stored_key")
+                )
+                errors.extend(
+                    checks.Error(
+                        f"{model._meta.label}.{field.name}: {rows} row(s) store the implementation key {key!r}, "
+                        f"which {field.registry_setting} does not register.",
+                        hint=remedies.get(field.registry_setting, {}).get(key)
+                        or "Install the addon that registers this key, or move these rows to a registered one.",
+                        obj=model,
+                        id="angee.E052",
+                    )
+                    for key, rows in stranded
+                )
     return errors

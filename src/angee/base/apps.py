@@ -31,11 +31,13 @@ class BaseConfig(AppConfig):
         from django.db.models.signals import pre_delete
         from rebac.field_backing import canonical_model
 
-        from angee.base.checks import check_permission_declarations
+        from angee.base.checks import check_database_routers, check_permission_declarations, check_stored_impl_keys
         from angee.base.models.refs import delete_record_refs
 
         checks.register(check_settings, checks.Tags.models, checks.Tags.security)
         checks.register(check_permission_declarations, checks.Tags.security)
+        checks.register(check_database_routers, checks.Tags.models)
+        checks.register(check_stored_impl_keys, checks.Tags.database)
         for model in self.apps.get_models():
             if canonical_model(model) is not None or any(
                 isinstance(field, GenericRelation) for field in model._meta.private_fields
