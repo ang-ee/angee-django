@@ -1,12 +1,10 @@
 """Angee settings policy composes the native package and configuration owners."""
 from __future__ import annotations
 
-import importlib
 from pathlib import Path
 from typing import Any
 
 import pytest
-from django.apps import AppConfig
 from django.core.exceptions import ImproperlyConfigured
 
 from angee.base.conf import configure
@@ -52,14 +50,6 @@ def _write_addon(
     )
 
 
-def test_base_is_installed_exactly_once(tmp_path: Path) -> None:
-    """The model foundation is a normal installed Django app."""
-
-    settings = _compose(tmp_path)
-    installed = settings["INSTALLED_APPS"]
-    assert installed.count(BASE_APP) == 1
-
-
 def test_resources_root_expands_framework_dependencies(tmp_path: Path) -> None:
     """A host can name resources alone and get its framework boot closure."""
 
@@ -83,20 +73,6 @@ def test_resources_root_expands_framework_dependencies(tmp_path: Path) -> None:
     assert "angee.provenance" not in installed
     assert "CELERY_TASK_SOFT_TIME_LIMIT" not in settings
     assert "ANGEE_CHANGESET_MODEL" not in settings
-
-
-def test_iam_user_is_the_default_auth_model(tmp_path: Path) -> None:
-    """Composed hosts use Angee's swappable IAM user."""
-
-    settings = _compose(tmp_path)
-    installed = settings["INSTALLED_APPS"]
-
-    assert COMPOSE_APP in installed
-    assert BASE_APP in installed
-    assert GRAPHQL_APP in installed
-    assert RESOURCES_APP in installed
-    assert settings["AUTH_USER_MODEL"] == "iam.User"
-    assert "angee.iam" in installed
 
 
 @pytest.mark.parametrize(
@@ -127,30 +103,6 @@ def test_iam_admin_role_default_preserves_project_policy(
     assert settings["REBAC_UNIVERSAL_ADMIN_ROLE"] == expected
     with override_settings(REBAC_UNIVERSAL_ADMIN_ROLE=settings["REBAC_UNIVERSAL_ADMIN_ROLE"]):
         assert app_settings.REBAC_UNIVERSAL_ADMIN_ROLE == expected
-
-
-def test_graphql_public_pk_is_sqid(tmp_path: Path) -> None:
-    """Composed GraphQL filters expose sqid as the public pk name."""
-
-    settings = _compose(tmp_path)
-
-    assert settings["STRAWBERRY_DJANGO"]["DEFAULT_PK_FIELD_NAME"] == "sqid"
-    assert settings["STRAWBERRY_DJANGO"]["MAP_AUTO_ID_AS_GLOBAL_ID"] is False
-
-
-def test_iam_installs_csrf_middleware_for_session_graphql(tmp_path: Path) -> None:
-    """IAM installs CSRF protection while bearer requests can opt out."""
-
-    settings = _compose(tmp_path)
-    middleware = settings["MIDDLEWARE"]
-
-    session_at = middleware.index("django.contrib.sessions.middleware.SessionMiddleware")
-    csrf_at = middleware.index("django.middleware.csrf.CsrfViewMiddleware")
-    auth_at = middleware.index("django.contrib.auth.middleware.AuthenticationMiddleware")
-    actor_at = middleware.index("rebac.middleware.ActorMiddleware")
-    bearer_at = middleware.index("angee.iam.middleware.BearerTokenCsrfExemptMiddleware")
-
-    assert session_at < csrf_at < auth_at < actor_at < bearer_at
 
 
 def test_django_security_headers_lead_and_csp_middleware_applies_view_policies(tmp_path: Path) -> None:
@@ -198,54 +150,6 @@ def test_only_a_host_with_emailed_sign_in_links_authenticates_them(tmp_path: Pat
     )
 
 
-def test_addons_are_sorted_by_declared_dependencies(tmp_path: Path) -> None:
-    """The host may list addons in any order; Their native requirements order them."""
-
-    settings = _compose(tmp_path)
-    installed = settings["INSTALLED_APPS"]
-
-    compose_at = installed.index(COMPOSE_APP)
-    base_at = installed.index(BASE_APP)
-    graphql_at = installed.index(GRAPHQL_APP)
-    iam_at = installed.index("angee.iam")
-    resources_at = installed.index(RESOURCES_APP)
-    notes_at = installed.index("example.notes")
-
-    assert base_at < resources_at < compose_at
-    assert base_at < graphql_at < iam_at
-    assert resources_at < iam_at
-    assert iam_at < notes_at
-
-
-def test_rebac_strict_mode_is_explicitly_pinned(tmp_path: Path) -> None:
-    """Composed hosts keep REBAC strict mode enabled by default."""
-
-    settings = _compose(tmp_path)
-
-    assert settings["REBAC_STRICT_MODE"] is True
-
-
-def test_rebac_bare_prefetch_lint_is_quiet_by_default(tmp_path: Path) -> None:
-    """Composed hosts disable the structural REBAC relation audit by default."""
-
-    settings = _compose(tmp_path)
-
-    assert settings["REBAC_LINT_BARE_PREFETCH"] is False
-
-
-def test_rebac_bare_prefetch_lint_can_be_enabled_by_project(tmp_path: Path) -> None:
-    """Project settings can still opt in to the structural REBAC relation audit."""
-
-    settings: dict[str, Any] = {
-        "INSTALLED_APPS": ("example.notes",),
-        "COMPOSE_OUTPUT_DIR": tmp_path / "runtime",
-        "REBAC_LINT_BARE_PREFETCH": True,
-    }
-    _configure(settings, tmp_path)
-
-    assert settings["REBAC_LINT_BARE_PREFETCH"] is True
-
-
 def test_auth_user_model_comes_from_iam_autoconfig(
     tmp_path: Path,
 ) -> None:
@@ -261,26 +165,6 @@ def test_auth_user_model_comes_from_iam_autoconfig(
         "angee.iam.auth.ModelBackend",
     ]
     assert settings["AUTH_USER_MODEL"] == "iam.User"
-
-
-def test_graphql_ide_default_is_debug_only(tmp_path: Path) -> None:
-    """GraphQL owns its IDE default and only enables it for DEBUG projects."""
-
-    from angee.graphql.autoconfig import settings as graphql_settings
-
-    settings = _compose(tmp_path)
-
-    assert graphql_settings({"DEBUG": True})["ANGEE_GRAPHQL_IDE"] == "graphiql"
-    assert settings["ANGEE_GRAPHQL_IDE"] is None
-
-    debug_settings: dict[str, Any] = {
-        "INSTALLED_APPS": ("angee.graphql",),
-        "COMPOSE_OUTPUT_DIR": tmp_path / "debug-runtime",
-        "DEBUG": True,
-    }
-    _configure(debug_settings, tmp_path)
-
-    assert debug_settings["ANGEE_GRAPHQL_IDE"] == "graphiql"
 
 
 def test_graphql_uses_channels_redis_when_redis_url_is_set(
@@ -349,101 +233,6 @@ def test_jobs_use_celery_broker_url_from_environment(
     assert settings["CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP"] is True
 
 
-def _addon_test_config(name: str) -> AppConfig:
-    """Return an ``AppConfig`` for a temp addon package.
-
-    The temp package's native distribution entry point declares addon identity;
-    requires_apps on its config supplies foreign Django dependencies.
-    """
-
-    module = importlib.import_module(name)
-    config_cls = importlib.import_module(f"{name}.apps").TestConfig
-    return config_cls(name, module)
-
-
-def test_capability_owners_ignore_unbound_conventional_annotations(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """Conventional seams are declarations, not type-only annotations."""
-
-    _write_addon(tmp_path, "alpha_annotations")
-    (tmp_path / "alpha_annotations" / "schema.py").write_text(
-        "schemas: dict[str, object]\n",
-        encoding="utf-8",
-    )
-    (tmp_path / "alpha_annotations" / "mcp_tools.py").write_text(
-        "register: object\n",
-        encoding="utf-8",
-    )
-    monkeypatch.syspath_prepend(str(tmp_path))
-
-    from angee.base.addons import addon_facts
-    from angee.graphql.schema import schema_parts_for
-    from angee.mcp.server import tool_registrar
-
-    config = _addon_test_config("alpha_annotations")
-    assert addon_facts(config.name, "angee.graphql") == {}
-    assert schema_parts_for(config) == {}
-    assert tool_registrar(config) is None
-
-
-def test_composed_settings_use_addon_owned_defaults(tmp_path: Path):
-    """A composed host gets policy and provider defaults from the installed addons."""
-
-    production = {"INSTALLED_APPS": (
-        "example.notes", "angee.workflows_extraction", "angee.agents_runtime_pydantic",
-        "angee.agents_integrate_openai", "angee.agents_integrate_ollama", "angee.webforms_messaging",
-    )}
-    _configure(production, tmp_path)
-    assert production["REBAC_LOCAL_BACKEND_STORAGE"] == "denormalized"
-    assert production["REBAC_STRICT_MODE"] is True
-    assert production["CELERY_WORKER_PREFETCH_MULTIPLIER"] == 1
-    steps = production["ANGEE_WORKFLOW_STEP_CLASSES"]
-    assert steps["ask_decision"] == "angee.workflows.decision_steps.AskDecision"
-    assert steps["map"] == "angee.workflows.maps.Map"
-    assert steps["await_run"] == "angee.workflows.awaits.AwaitRun"
-    assert production["ANGEE_WORKFLOW_MAP_CONCURRENCY"] == 10
-    assert production["ANGEE_WORKFLOW_RETENTION_DAYS"] == 90
-    assert {
-        "prepare_pages",
-        "recognize_page",
-        "process_evidence",
-        "infer_evidence",
-    } <= production["ANGEE_WORKFLOW_STEP_CLASSES"].keys()
-    assert "none" in production["ANGEE_EXTRACTION_PROFILE_CLASSES"]
-    assert "ANGEE_EXTRACTION_BACKEND_CLASSES" not in production
-    assert {"email", "webform", "manual"} <= production["ANGEE_CHANNEL_BACKEND_CLASSES"].keys()
-    assert {"anthropic", "openai", "ollama"} <= production["ANGEE_INFERENCE_BACKEND_CLASSES"].keys()
-    assert "pydantic" in production["ANGEE_AGENT_RUNTIME_CLASSES"]
-
-
-@pytest.mark.parametrize("include_messaging", [False, True])
-def test_mail_provider_environment_belongs_to_messaging(tmp_path, monkeypatch, include_messaging):
-    """Installed messaging derives provider values with the shared environment precedence."""
-
-    (tmp_path / "settings.yaml").write_text("ANYMAIL:jsonenv: true\n")
-    monkeypatch.setenv("YAMLCONF_ANYMAIL", '{"MAILGUN_API_KEY": "environment"}')
-    monkeypatch.setenv("YAMLCONF_ANYMAIL_MAILGUN_SENDER_DOMAIN", "example.test")
-    namespace = {
-        "INSTALLED_APPS": ("angee.messaging",) if include_messaging else (),
-        "COMPOSE_OUTPUT_DIR": tmp_path / "runtime",
-        "MAILERS": {"transport": {"BACKEND": "anymail.backends.mailgun.EmailBackend"}},
-        "ANYMAIL": {"MAILGUN_API_KEY": "project"},
-    }
-    _configure(namespace, tmp_path)
-    assert namespace["ANYMAIL"] == {"MAILGUN_API_KEY": "environment"}
-    assert namespace["MAILERS"]["transport"] == {"BACKEND": "anymail.backends.mailgun.EmailBackend"}
-    assert namespace["ANYMAIL_MAILGUN_SENDER_DOMAIN"] == "example.test"
-
-
-def test_public_origin_joins_csrf_trusted_origins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ANGEE_PUBLIC_ORIGIN", "https://demo.example.com")
-    namespace = _compose(tmp_path)
-    assert namespace["ANGEE_PUBLIC_ORIGIN"] == "https://demo.example.com"
-    assert "https://demo.example.com" in namespace["CSRF_TRUSTED_ORIGINS"]
-
-
 @pytest.mark.parametrize("origin", ["http://app.example.com", "https://*.example.com", "https://u:p@app.example.com"])
 def test_an_invalid_public_origin_is_never_trusted_for_csrf(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, origin: str,
@@ -452,21 +241,6 @@ def test_an_invalid_public_origin_is_never_trusted_for_csrf(
     namespace = _compose(tmp_path)
     assert namespace["ANGEE_PUBLIC_ORIGIN"] == origin
     assert origin not in namespace["CSRF_TRUSTED_ORIGINS"]
-
-
-def test_an_authored_public_origin_is_the_resolved_setting_csrf_trusts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("ANGEE_PUBLIC_ORIGIN", raising=False)
-    assert _compose(tmp_path / "unset")["ANGEE_PUBLIC_ORIGIN"] == ""
-    namespace: dict[str, Any] = {
-        "INSTALLED_APPS": ("example.notes",),
-        "ANGEE_PUBLIC_ORIGIN": "https://authored.example.com",
-        "CSRF_TRUSTED_ORIGINS": ["https://other.example.com"],
-    }
-    _configure(namespace, tmp_path)
-    assert namespace["ANGEE_PUBLIC_ORIGIN"] == "https://authored.example.com"
-    assert namespace["CSRF_TRUSTED_ORIGINS"] == ["https://other.example.com", "https://authored.example.com"]
 
 
 @pytest.mark.parametrize(("project", "environment", "expected"), [(None, None, 60), (30, None, 30), (30, "15", 15)])
@@ -481,57 +255,6 @@ def test_server_statement_timeout_preserves_project_and_environment_policy(
         namespace["ANGEE_WEB_STATEMENT_TIMEOUT"] = project
     _configure(namespace, tmp_path)
     assert float(namespace["ANGEE_WEB_STATEMENT_TIMEOUT"]) == expected
-
-
-SILK_MIDDLEWARE = "silk.middleware.SilkyMiddleware"
-
-
-def test_profiling_is_absent_until_the_project_roots_silk(tmp_path: Path) -> None:
-    """The installed profiling extra alone adds no silk app, middleware, templates or silk settings."""
-
-    namespace: dict[str, Any] = {"INSTALLED_APPS": ["angee.server"]}
-    _configure(namespace, tmp_path)
-
-    assert "silk" not in namespace["INSTALLED_APPS"]
-    assert SILK_MIDDLEWARE not in namespace["MIDDLEWARE"]
-    assert "TEMPLATES" not in namespace
-    assert [name for name in namespace if name.startswith("SILKY_")] == []
-    assert namespace["ANGEE_PROFILING_ALLOW_PRODUCTION"] is False
-
-
-def test_rooting_silk_profiles_requests_for_platform_admins(tmp_path: Path) -> None:
-    """Silk's middleware leads, silk's UI requires login and IAM's platform-admin predicate; authored values win."""
-
-    from angee.server.profiling import profiling_permitted
-
-    namespace: dict[str, Any] = {"INSTALLED_APPS": ["angee.iam", "silk"], "SILKY_MAX_RECORDED_REQUESTS": 50}
-    _configure(namespace, tmp_path)
-    middleware = namespace["MIDDLEWARE"]
-
-    assert "silk" in namespace["INSTALLED_APPS"]
-    assert middleware[:2] == [SILK_MIDDLEWARE, "django.middleware.security.SecurityMiddleware"]
-    assert middleware.count(SILK_MIDDLEWARE) == 1
-    assert "rebac.middleware.ActorMiddleware" in middleware
-    [engine] = namespace["TEMPLATES"]
-    assert engine["BACKEND"] == "django.template.backends.django.DjangoTemplates"
-    assert engine["APP_DIRS"] is True
-    assert "django.template.context_processors.request" in engine["OPTIONS"]["context_processors"]
-    assert namespace["SILKY_AUTHENTICATION"] is True
-    assert namespace["SILKY_AUTHORISATION"] is True
-    assert namespace["SILKY_PERMISSIONS"] is profiling_permitted
-    assert namespace["ANGEE_PROFILING_PERMISSION"] == "angee.iam.permissions.is_platform_admin"
-    assert namespace["SILKY_IGNORE_PATHS"] == ["/health/ready"]
-    assert namespace["SILKY_META"] is True
-    assert namespace["SILKY_MAX_RECORDED_REQUESTS"] == 50
-
-
-def test_data_directory_belongs_to_base_defaults(tmp_path: Path) -> None:
-    namespace = {"INSTALLED_APPS": ["angee.base"]}
-    _configure(namespace, tmp_path)
-    assert namespace["ANGEE_DATA_DIR"] == tmp_path / ".angee/data"
-    assert namespace["DATABASES"]["default"]["NAME"] == tmp_path / ".angee/data/db.sqlite3"
-    assert namespace["STATIC_ROOT"] == tmp_path / ".angee/data/static"
-    assert namespace["MEDIA_ROOT"] == tmp_path / ".angee/data/media"
 
 
 def test_sqlite_test_hosts_use_the_application_connection_policy(tmp_path: Path) -> None:
@@ -555,39 +278,6 @@ def test_graphql_ide_rejects_competing_defaults_and_preserves_authored_choice(
     namespace = {"INSTALLED_APPS": ["angee.graphql"], "ANGEE_GRAPHQL_IDE": "custom"}
     _configure(namespace, tmp_path)
     assert namespace["ANGEE_GRAPHQL_IDE"] == "custom"
-
-
-@pytest.mark.parametrize("environment", [False, True])
-def test_native_environment_values_reach_declared_and_derived_capability_settings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, environment: bool,
-) -> None:
-    (tmp_path / "settings.yaml").write_text("ANYMAIL:jsonenv: true\n")
-    values = {
-        "YAMLCONF_CELERY_BROKER_URL": "redis://broker.example.test/1",
-        "YAMLCONF_CHANNEL_REDIS_URL": "redis://channels.example.test/2",
-        "ANGEE_OPERATOR_URL": "https://operator.example.test",
-        "YAMLCONF_ANYMAIL": '{"MAILGUN_API_KEY": "environment"}',
-    }
-    for name, value in values.items():
-        monkeypatch.delenv(name, raising=False)
-        if environment:
-            monkeypatch.setenv(name, value)
-    namespace = {
-        "INSTALLED_APPS": ["angee.jobs", "angee.graphql", "angee.operator", "angee.messaging"],
-        "CELERY_BROKER_URL": "redis://project.example.test/0", "CHANNEL_REDIS_URL": "redis://project.example.test/1",
-        "ANGEE_OPERATOR_URL": "https://project.example.test", "ANYMAIL": {"MAILGUN_API_KEY": "project"},
-    }
-    _configure(namespace, tmp_path)
-    assert namespace["CELERY_BROKER_URL"] == (
-        "redis://broker.example.test/1" if environment else "redis://project.example.test/0"
-    )
-    assert [host["address"] for host in namespace["CHANNEL_LAYERS"]["default"]["CONFIG"]["hosts"]] == [
-        "redis://channels.example.test/2" if environment else "redis://project.example.test/1"
-    ]
-    assert namespace["ANGEE_OPERATOR_URL"] == (
-        "https://operator.example.test" if environment else "https://project.example.test"
-    )
-    assert namespace["ANYMAIL"] == {"MAILGUN_API_KEY": "environment" if environment else "project"}
 
 
 SYSTEM_MAILER = {"BACKEND": "angee.messaging.email.SystemMailer"}

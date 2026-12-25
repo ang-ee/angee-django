@@ -261,3 +261,12 @@ def test_loader_bootstrap_inputs_expand_without_becoming_django_settings(
     configure(namespace)
     assert namespace["SECRET_KEY"] == "native-value"
     assert "LIBRARY_BOOTSTRAP_ONLY" not in namespace
+
+
+def test_data_directory_belongs_to_base_defaults(project: Path) -> None:
+    namespace = _namespace(project, INSTALLED_APPS=["angee.base"])
+    configure(namespace)
+    assert namespace["ANGEE_DATA_DIR"] == project / ".angee/data"
+    assert namespace["DATABASES"]["default"]["NAME"] == project / ".angee/data/db.sqlite3"
+    assert namespace["STATIC_ROOT"] == project / ".angee/data/static"
+    assert namespace["MEDIA_ROOT"] == project / ".angee/data/media"
