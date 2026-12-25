@@ -28,7 +28,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from rebac import actor_context, system_context
 
-from angee.base.fields.email import EmailField
+from angee.base.fields import EmailField
 from angee.base.models.identity import public_id_of
 from angee.iam.testing import create_platform_admin, create_user
 from angee.integrate.testing.records import make_integration

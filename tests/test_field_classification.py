@@ -9,8 +9,8 @@ import strawberry_django
 from django.db import models
 from strawberry import auto
 
+from angee.base.fields import ColorField
 from angee.base.fields.state import StateField
-from angee.base.fields.text import ColorField
 from angee.base.models.base import AngeeDataModel
 from angee.graphql.data.contracts import DataQueryOrder, DataResourceRoots, DataResourceTypeNames
 from angee.graphql.data.hasura import hasura_model_resource

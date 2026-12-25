@@ -76,8 +76,7 @@ from rebac.resources import model_resource_type
 
 from angee.base.changes import mute_changes, publish_change
 from angee.base.expressions import SEARCH_CONFIG, search_vector
-from angee.base.fields.email import EmailField
-from angee.base.fields.text import strip_null_bytes
+from angee.base.fields import EmailField, strip_null_bytes
 from angee.base.json import canonical_json
 from angee.base.locks import task_locks_are_cross_process
 from angee.base.managers import AngeeManager, AngeeUnscopedManager

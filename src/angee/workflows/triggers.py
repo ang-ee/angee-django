@@ -10,7 +10,6 @@ from datetime import datetime, timedelta
 from inspect import getattr_static
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
-from angee.base.fields.text import ModelLabelField
 from angee.base.grants import write_grants
 from angee.base.rebac_schema import effective_rebac_definition
 from angee.iam.identity import group_subject_type, user_display_label, user_label
@@ -49,7 +48,7 @@ from rebac.roles import is_role_type
 from rebac.schema import FieldBinding
 
 from angee.base.exceptions import exception_text
-from angee.base.fields import ImplClassField
+from angee.base.fields import ImplClassField, ModelLabelField
 from angee.base.implementations import ImplBase, resolve_all_impl_classes
 from angee.base.managers import AngeeManager
 from angee.base.models.base import record_display_label

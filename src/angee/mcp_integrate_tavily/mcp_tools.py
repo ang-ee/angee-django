@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from pydantic import ValidationError as PydanticValidationError
 from rebac import system_context
 
-from angee.base.fields.text import strip_null_bytes
+from angee.base.fields import strip_null_bytes
 from angee.integrate.errors import IntegrationError
 from angee.integrate.http import HttpClient, HttpRefusal
 from angee.integrate.net import AddressNotAllowedError, AddressResolutionError, parse_http_url

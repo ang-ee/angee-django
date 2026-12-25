@@ -12,7 +12,7 @@ from django.db import models
 from import_export import fields, widgets
 from rebac import GenericTarget, generic_target
 
-from angee.base.fields.text import ModelLabelField
+from angee.base.fields import ModelLabelField
 from angee.base.json import canonical_json
 from angee.base.models.refs import RecordRefMixin
 

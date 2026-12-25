@@ -14,11 +14,10 @@ from django.db.models import F, Value
 from django.db.models.functions import Concat
 from django.test.utils import isolate_apps, override_settings
 
-from angee.base.fields.encrypted import EncryptedField, _derive_fernet
+from angee.base.fields import DiagnosticTextField, EncryptedField, ModelLabelField
 from angee.base.fields.identity import SqidField
 from angee.base.fields.ordering import FractionalRankExhausted, FractionalRankField
 from angee.base.fields.state import StateField
-from angee.base.fields.text import DiagnosticTextField, ModelLabelField
 from angee.base.models.identity import SqidMixin
 from tests.tables import model_tables
 
@@ -101,9 +100,8 @@ def test_encrypted_field_stores_ciphertext_at_rest() -> None:
             )
             stored = cursor.fetchone()[0]
 
-        label = f"{FieldCiphertext._meta.label_lower}.secret"
         assert stored != "stored secret"
-        assert _derive_fernet(label).decrypt(stored.encode()).decode() == "stored secret"
+        assert FieldCiphertext._meta.get_field("secret")._fernet().decrypt(stored.encode()).decode() == "stored secret"
 
 
 @pytest.mark.django_db(transaction=True)
@@ -304,9 +302,8 @@ def test_encrypted_field_literal_update_stores_ciphertext() -> None:
             )
             stored = cursor.fetchone()[0]
 
-        label = f"{FieldLiteralUpdate._meta.label_lower}.secret"
         assert stored != "updated"
-        assert _derive_fernet(label).decrypt(stored.encode()).decode() == "updated"
+        assert FieldLiteralUpdate._meta.get_field("secret")._fernet().decrypt(stored.encode()).decode() == "updated"
 
 
 @pytest.mark.django_db(transaction=True)

@@ -27,7 +27,6 @@ from functools import partial
 from itertools import batched, chain, combinations
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, Self, TypedDict, cast
 
-from angee.base.fields.email import EmailField
 from angee.base.fields.identity import SqidField, public_data_id_field
 from angee.base.fields.relations import generic_pointer_model
 from angee.base.lineage import concrete_child, most_derived_concrete
@@ -72,6 +71,7 @@ from rebac.resources import model_resource_type
 
 from angee.base.changes import collect_changes, publish_change
 from angee.base.conf import get_callables
+from angee.base.fields import EmailField
 from angee.base.json import canonical_json
 from angee.base.models.hierarchy import HierarchyQuerySet
 from angee.base.models.identity import actor_user_id, instances_from_public_ids, public_id_for, public_id_of

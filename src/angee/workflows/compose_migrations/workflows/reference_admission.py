@@ -16,7 +16,7 @@ from django.db import migrations, models
 from django.db.backends.base.schema import BaseDatabaseSchemaEditor
 from django.db.migrations.state import StateApps
 
-from angee.base.fields.text import ModelLabelField
+from angee.base.fields import ModelLabelField
 
 
 def pin_subject_models(apps: StateApps, schema_editor: BaseDatabaseSchemaEditor) -> None:

@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict
 from pydantic import Field as ConfigField
 from rebac.resources import model_resource_type
 
-from angee.base.fields.email import EmailField
+from angee.base.fields import EmailField
 from angee.base.json import canonical_json_sha256
 from angee.base.lineage import concrete_child
 from angee.integrate.mappings import FieldMapping, MappingProjection, ReplicaPartition

@@ -21,7 +21,7 @@ from django_compose.components import InstalledComponents
 from import_export.results import Result, RowResult
 
 from angee.base.addons import addon_facts
-from angee.base.fields.text import ModelLabelField
+from angee.base.fields import ModelLabelField
 from angee.base.implementations import impl_registry, resolve_impl_class
 from angee.resources import sources
 from angee.resources.exceptions import ResourceLoadError

@@ -264,14 +264,55 @@ class ToneField(StateField):
     angee_widget = "tone"
 
 
+HEX_COLOR_VALIDATOR = RegexValidator(r"^#[0-9a-fA-F]{6}$", "Enter a colour as #rrggbb.")
+
+
 class ColorField(models.CharField):
     """A colour stored as ``#rrggbb``. Blank means no colour."""
 
-    default_validators = (RegexValidator(r"^#[0-9a-fA-F]{6}$", "Enter a colour as #rrggbb."),)
+    default_validators = (HEX_COLOR_VALIDATOR,)
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         kwargs.setdefault("max_length", 7)
         super().__init__(*args, **kwargs)
+
+
+def strip_null_bytes(value: Any) -> Any:
+    """Remove NUL, which PostgreSQL refuses in text and JSON, from strings and JSON keys and values."""
+
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, dict):
+        return {strip_null_bytes(key): strip_null_bytes(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [strip_null_bytes(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(strip_null_bytes(item) for item in value)
+    return value
+
+
+class DiagnosticTextField(models.TextField):
+    """Error or diagnostic text, stored without NUL and cut to ``max_length``, never refused."""
+
+    def __init__(self, *args: Any, max_length: int = 8192, **kwargs: Any) -> None:
+        if max_length < 1:
+            raise ImproperlyConfigured("DiagnosticTextField needs a positive max_length.")
+        super().__init__(*args, max_length=max_length, **kwargs)
+
+    def _bounded(self, value: Any) -> Any:
+        return strip_null_bytes(value)[: self.max_length] if isinstance(value, str) else value
+
+    def get_prep_value(self, value: Any) -> Any:
+        """Bound the text on every write, ``QuerySet.update()`` included."""
+
+        return self._bounded(super().get_prep_value(value))
+
+    def pre_save(self, model_instance: models.Model, add: bool) -> Any:
+        """Keep the instance equal to what is stored."""
+
+        value = self._bounded(super().pre_save(model_instance, add))
+        setattr(model_instance, self.attname, value)
+        return value
 
 
 class ModelLabelField(models.CharField):
@@ -390,7 +431,9 @@ class FractionalRankField(models.FloatField):
         rank = super().pre_save(model_instance, add)
         if rank is not None:
             return rank
-        rows = type(model_instance)._base_manager.db_manager(model_instance._state.db, hints={"instance": model_instance})
+        rows = type(model_instance)._base_manager.db_manager(
+            model_instance._state.db, hints={"instance": model_instance},
+        )
         previous = rows.filter(**self._group(model_instance)).aggregate(last=models.Max(self.name))["last"]
         rank = self.get_append_rank(previous)
         setattr(model_instance, self.attname, rank)
