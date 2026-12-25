@@ -61,6 +61,20 @@ live in code docstrings.
   rule now reads "Unreadable references retain identity; declared display fields
   appear on every to-one reference". No migration or schema change.
 
+- **[Executed-plan assertions have one test owner](src/angee/base/testing/queries.py).**
+  `capture_executed_plans(match)` replays each matched read a verb issued under
+  `EXPLAIN (ANALYZE, FORMAT JSON)`, with its parameters, on exit and in a
+  read-only savepoint it rolls back; a matched non-`SELECT` statement or
+  `executemany` raises before it runs. Its docstring names what PostgreSQL
+  refuses there, what the rollback undoes, and what the match must leave out
+  (session-level advisory locks). `plan_nodes(plan)` walks a plan's nodes.
+  `capture_planner_memory` shares the capture and its read-only explain. The
+  inbox exclusion and checklist page checks use them in place of their private
+  walkers, and their PostgreSQL plan contracts now run in the PostgreSQL lane.
+  `PartQuerySet.attached_files` states its bound: its skip reason runs per
+  candidate part, so a membership subquery (`parts__in`) is bounded by value on
+  an indexed Part column, and an `Exists` is correlated with `OuterRef` on one.
+  The docs section is now *Query budgets and plans*.
 - **Prefork children get 30 s to start.** The jobs addon sets
   `CELERY_WORKER_PROC_ALIVE_TIMEOUT = 30` (Celery's default is 4 s). Since billiard
   4.3, macOS spawns prefork children, and each one sets up Django and every addon

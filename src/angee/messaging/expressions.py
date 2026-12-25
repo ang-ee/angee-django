@@ -17,6 +17,8 @@ class AttachedFileSkipReason(models.Func):
     UNION makes the recursive walk cycle-safe. Both the starting row and each
     ancestor come from the supplied readable Part queryset; foreign parents
     never enter the lineage. An empty reason identifies an attached file.
+    The walk runs once per row it classifies; ``PartQuerySet.attached_files``
+    states how a caller bounds those rows.
     """
 
     arity = 2
