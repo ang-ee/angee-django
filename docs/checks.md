@@ -155,9 +155,7 @@ template that removes storage is also copied into a project's own history
 ([`src/angee/base/testing/migrations.py`](../src/angee/base/testing/migrations.py)) and migrated on rows that
 hold data, so the drop guard judges it as `migrate` does; a copy without its
 declarations is refused there.
-The [native-history tests](../tests/test_native_initial_history.py)
-cover initial authoring, project data operations and preservation across rebuilds;
-the [migration-policy tests](../tests/test_runtime_migrations.py) cover Resources'
+The [migration-policy tests](../tests/test_runtime_migrations.py) cover Resources'
 retirement policy and the native drop guard. Retire a template after its
 upgrade cutoff and preserve Python imports still required by retained migration
 history.
