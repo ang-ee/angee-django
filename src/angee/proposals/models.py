@@ -8,6 +8,7 @@ Deliberate shares remain independent of these derived permissions.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import nullcontext
@@ -16,6 +17,11 @@ from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, ClassVar, Self, TypedDict, cast
 
+from angee.base.fields.ordering import FractionalRankField
+from angee.base.fields.state import StateField
+from angee.base.grants import write_grants
+from angee.base.preflight import candidate_relationships, require_save_allowed
+from angee.iam.identity import user_label_expression
 from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -42,20 +48,14 @@ from rebac.resources import model_resource_type
 from rebac.types import RelationshipFilter, SubjectRef
 
 from angee.base.exceptions import RecordAccessSubjectRefused, django_validation_errors
-from angee.base.fields.ordering import FractionalRankField
-from angee.base.fields.state import StateField
-from angee.base.grants import write_grants
-from angee.base.json import canonical_json_sha256
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel, AngeeModel
+from angee.base.models.identity import actor_user_id, instance_actor, subject_reaches_user, user_subject_ref
 from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin, OwnerQuerySet
 from angee.base.models.transitions import StateTransitions, save_state, transition
-from angee.base.models.identity import actor_user_id, instance_actor, subject_reaches_user, user_subject_ref
-from angee.base.preflight import candidate_relationships, require_save_allowed
 from angee.base.querysets import ClosedUpdateQuerySet, InstancePrefetch, prefetched
-from angee.iam.identity import user_label_expression
 from angee.messaging.models import ThreadedModelMixin
 from angee.money.fields import MoneyField
 from angee.proposals.inputs import RoundTemplate
@@ -1569,7 +1569,7 @@ class ProposalManager[T: Proposal](_ProposalManagerBase[T]):
             "metadata": message.metadata if isinstance(message.metadata, Mapping) else {},
         }
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
-        return canonical_json_sha256(chunks=(encoded,))
+        return hashlib.sha256(encoded.encode()).hexdigest()
 
 
 class Proposal(

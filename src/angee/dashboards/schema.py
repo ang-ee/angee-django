@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any, cast
 
 import strawberry
 import strawberry_django
+from angee.graphql.capabilities import held_permissions, permission_annotations, permissions_field
+from angee.graphql.ids import PublicID, public_id_field, require_public_id
+from angee.graphql.subscriptions import changes
+from angee.iam.audit import TrashedRefMixin
+from angee.iam.identity import user_display_label, user_public_id
 from django.apps import apps
 from django.core import signing
 from django.core.exceptions import ValidationError
@@ -16,19 +22,13 @@ from strawberry.scalars import JSON
 from strawberry_django.utils.requests import get_request
 
 from angee.base.exceptions import StaleRevisionError
-from angee.base.json import canonical_json_sha256
 from angee.base.models.identity import instance_from_public_id
 from angee.base.pagination import MAX_PAGE_SIZE, valid_page_size
 from angee.dashboards.models import Dashboard as DashboardModel
 from angee.dashboards.models import DashboardConflictError, widget_visibility_answers
 from angee.graphql.actions import session_user
-from angee.graphql.capabilities import held_permissions, permission_annotations, permissions_field
 from angee.graphql.data.hasura import hasura_model_resource
-from angee.graphql.ids import PublicID, public_id_field, require_public_id
 from angee.graphql.node import NODE_DISPLAY_NAME_DESCRIPTION, AngeeNode
-from angee.graphql.subscriptions import changes
-from angee.iam.audit import TrashedRefMixin
-from angee.iam.identity import user_display_label, user_public_id
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 
 Dashboard = apps.get_model("dashboards", "Dashboard")
@@ -180,7 +180,7 @@ def _summary_version(user: Any, items: list[DashboardSummaryType]) -> str:
         for item in sorted(items, key=lambda value: str(value.id))
     ]
     encoded = json.dumps([str(user.pk), fingerprint], sort_keys=True, separators=(",", ":"))
-    return canonical_json_sha256(chunks=(encoded,))
+    return hashlib.sha256(encoded.encode()).hexdigest()
 
 
 _SUMMARY_CURSOR_SALT = "angee.dashboards.summary-page.v1"

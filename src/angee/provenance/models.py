@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Mapping
 from contextlib import nullcontext
@@ -9,6 +10,8 @@ from graphlib import CycleError, TopologicalSorter
 from itertools import groupby
 from typing import Any, ClassVar, cast
 
+from angee.base.fields.state import StateField
+from angee.base.grants import write_grants
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.fields import GenericForeignKey
@@ -35,9 +38,7 @@ from rebac.resources import model_resource_type
 from rebac.schema.walker import subject_allowed_by_relation
 
 from angee.base.changes import publish_change
-from angee.base.fields.state import StateField
-from angee.base.grants import write_grants
-from angee.base.json import canonical_json, canonical_json_sha256, json_safe
+from angee.base.json import canonical_json, json_safe
 from angee.base.managers import AngeeUnscopedManager
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.identity import SqidMixin, actor_user_id, instance_actor
@@ -343,7 +344,7 @@ class Changeset(Composable, RecordRefMixin, SqidMixin, RebacMixin, concrete=True
         if self.state != self.State.CLOSED:
             raise ValidationError("Only a closed changeset has a document.")
         text = "".join(self._document_chunks())
-        digest = canonical_json_sha256(chunks=(text,))
+        digest = hashlib.sha256(text.encode()).hexdigest()
         if self.hash != digest:
             self.hash = digest
             type(self)._base_manager.filter(pk=self.pk).update(hash=digest)

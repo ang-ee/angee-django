@@ -449,16 +449,10 @@ class _ConfigFormSpecProjector:
             result["label"] = title
         if description := schema.get("description"):
             result["description"] = description
-        if "default" in schema:
-            result["defaultValue"] = copy.deepcopy(schema["default"])
-        if "widget" in schema:
-            result["widget"] = schema["widget"]
-        if "relation" in schema:
-            result["relation"] = copy.deepcopy(schema["relation"])
-        if "widgetOptions" in schema:
-            result["widgetOptions"] = copy.deepcopy(schema["widgetOptions"])
-        if "showWhen" in schema:
-            result["showWhen"] = copy.deepcopy(schema["showWhen"])
+        for key, target in (("default", "defaultValue"), ("widget", "widget"), ("relation", "relation"),
+                            ("widgetOptions", "widgetOptions"), ("showWhen", "showWhen")):
+            if key in schema:
+                result[target] = copy.deepcopy(schema[key])
         return result
 
     def _reject_keywords(self, schema: dict[str, Any], allowed: set[str] | frozenset[str], path: str) -> None:

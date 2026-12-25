@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 from collections import defaultdict
 from collections.abc import Generator, Mapping, Sequence
@@ -22,7 +23,7 @@ from import_export import fields, resources
 from import_export.instance_loaders import BaseInstanceLoader
 from import_export.utils import get_related_model
 
-from angee.base.json import canonical_json_sha256, json_safe
+from angee.base.json import json_safe
 from angee.base.models.identity import instances_from_public_ids
 from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.refs import RecordRefMixin
@@ -52,7 +53,7 @@ def resource_content_hash(payload: dict[str, Any]) -> str:
     """Hash ledger content using the established compact, ASCII-escaped JSON."""
 
     content = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-    return f"sha256:{canonical_json_sha256(chunks=(content,))}"
+    return f"sha256:{hashlib.sha256(content.encode()).hexdigest()}"
 
 
 class DryRunRollback(Exception):
