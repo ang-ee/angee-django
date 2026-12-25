@@ -1,3 +1,4 @@
+"""Sharing, concurrent edits, trash and stage moves working together on base's models."""
 from __future__ import annotations
 
 from django.contrib.auth import get_user_model

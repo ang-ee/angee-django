@@ -1,21 +1,27 @@
+"""Revision counters, optimistic locks and actor-scoped trash on base's own models."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+import pytest
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, close_old_connections, connection, transaction
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
+from django.utils.connection import ConnectionDoesNotExist
 from rebac import PermissionDenied, actor_context, system_context
 from rebac.backends import reset_backend
 from rebac.testing import install_schema
 
 from angee.base.exceptions import StaleRevisionError
+from angee.base.testing.queries import statement_startswith
 
 from .models import CounterRow, NamedCounter, OptimisticChild, OptimisticRow, VisibilityRow
 
 
 class RevisionTests(TestCase):
-    databases = {"default", "routed"}
-
     def test_partial_save_advances_once_and_preserves_omitted_fields(self) -> None:
         for model in (CounterRow, OptimisticRow):
             with self.subTest(model=model):
@@ -95,15 +101,15 @@ class RevisionTests(TestCase):
         row.refresh_from_db()
         self.assertEqual((row.revision, row.title, row.other), (2, "changed", "bulk"))
 
-    def test_routed_child_failure_rolls_back_parent_and_snapshot(self) -> None:
-        row = OptimisticChild.objects.using("routed").create(id=11, child_id=77, title="parent")
+    def test_child_failure_rolls_back_parent_and_snapshot(self) -> None:
+        row = OptimisticChild.objects.create(id=11, child_id=77, title="parent")
         row.detail = None
         with self.assertRaises(IntegrityError):
             row.save(update_fields=["detail"])
         self.assertEqual(row.revision, 1)
-        self.assertEqual(OptimisticRow.objects.using("routed").get(pk=11).revision, 1)
+        self.assertEqual(OptimisticRow.objects.get(pk=11).revision, 1)
         row.detail = "updated"
-        row.save(using="routed", update_fields=["detail"])
+        row.save(update_fields=["detail"])
         row.refresh_from_db()
         self.assertEqual((row.detail, row.revision), ("updated", 2))
 
@@ -137,8 +143,8 @@ class RevisionTests(TestCase):
         self.assertEqual(caught.exception.code, "stale")
 
     def test_counter_allows_an_older_copy_to_write(self) -> None:
-        row = CounterRow.objects.using("routed").create(title="initial")
-        older = CounterRow.objects.using("routed").get(pk=row.pk)
+        row = CounterRow.objects.create(title="initial")
+        older = CounterRow.objects.get(pk=row.pk)
         row.save()
         older.title = "new"
         older.save()
@@ -177,9 +183,8 @@ class VisibilityTests(TestCase):
             VisibilityRow.objects.create(owner=other)
             VisibilityRow.objects.create(owner=other, is_trashed=True)
 
-        with actor_context(other):
-            with self.assertRaises(PermissionDenied):
-                row.save(unconditional=True)
+        with actor_context(other), self.assertRaises(PermissionDenied):
+            row.save(unconditional=True)
         with actor_context(owner):
             row.refresh_from_db()
             self.assertEqual(row.revision, 1)
@@ -190,3 +195,55 @@ class VisibilityTests(TestCase):
             self.assertCountEqual(VisibilityRow.objects.including_trashed(), [archived, row])
             row.restore()
             self.assertCountEqual(VisibilityRow.objects.all(), [archived, row])
+
+
+@pytest.mark.django_db
+def test_parent_compare_and_swap_keeps_revision_predicate_on_one_update() -> None:
+    row = OptimisticChild.objects.create(id=11, child_id=77, title="parent")
+    row.detail = "updated"
+    with CaptureQueriesContext(connection) as captured:
+        row.save(update_fields=["detail"], expected_revision=1)
+    updates = [q["sql"] for q in captured if statement_startswith(q["sql"], "UPDATE")]
+    cas = [sql for sql in updates if '"revision" = (' in sql]
+    assert len(cas) == 1
+    assert '"base_suite_optimisticrow"' in cas[0]
+    assert '"id" = 11' in cas[0] and '"revision" = 1' in cas[0]
+    assert "SELECT" not in cas[0]
+    row.refresh_from_db()
+    assert (row.detail, row.revision, row.id, row.pk) == ("updated", 2, 11, 77)
+
+
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="needs two real connections")
+@pytest.mark.django_db(transaction=True)
+def test_two_writers_with_the_same_revision_commit_exactly_once() -> None:
+    row = OptimisticChild.objects.create(id=11, child_id=77, title="initial")
+    start = Barrier(2)
+
+    def write(title: str) -> tuple:
+        close_old_connections()
+        try:
+            candidate = OptimisticChild.objects.get(pk=row.pk)
+            candidate.title = title
+            start.wait(timeout=5)
+            try:
+                candidate.save()
+            except StaleRevisionError as error:
+                return ("stale", error.expected, error.current)
+            return ("saved", title, candidate.revision)
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [future.result(timeout=10) for future in [pool.submit(write, t) for t in ("first", "second")]]
+    assert ("stale", 1, 2) in results
+    [winner] = [result for result in results if result[0] == "saved"]
+    row.refresh_from_db()
+    assert (row.title, row.revision) == (winner[1], 2)
+
+
+@pytest.mark.django_db
+def test_explicit_save_database_is_not_replaced_by_the_default_router() -> None:
+    row = OptimisticRow(title="explicit-database")
+    with pytest.raises(ConnectionDoesNotExist):
+        row.save(using="unconfigured-explicit-database")
+    assert not OptimisticRow.objects.filter(title="explicit-database").exists()

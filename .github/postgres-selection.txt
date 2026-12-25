@@ -96,7 +96,7 @@ src/angee/integrate/tests/test_integrate_oauth_accounts.py::test_an_account_disc
 src/angee/integrate/tests/test_integrate_oauth_accounts.py::test_connect_waiting_on_a_transfer_is_refused_once_it_commits_on_postgresql
 src/angee/integrate/tests/test_integrate_oauth_accounts.py::test_a_completed_connect_waiting_on_a_transfer_is_refused_once_it_commits_on_postgresql
 tests/test_framework_integration.py
-tests/test_base_row_lock.py
+src/angee/base/tests/test_row_lock.py::test_collection_write_excludes_rows_entering_predicate_after_validation
 src/angee/integrate/tests/test_connections.py::test_ensure_fresh_serializes_two_processes_on_postgresql
 tests/test_hierarchy.py
 src/angee/iam/tests/test_iam_concurrency_campaign.py
@@ -139,8 +139,7 @@ src/angee/messaging/tests/test_inbox_explorer.py
 src/angee/messaging/tests/test_inbox_part_reads.py
 src/angee/graphql/tests/test_group_rows.py
 src/angee/graphql/tests/test_hasura_order_contract.py
-tests/test_optimistic_lock.py
-tests/test_ownership_seams.py
+src/angee/base/tests/test_contracts.py::test_two_writers_with_the_same_revision_commit_exactly_once
 src/angee/portfolio/tests/test_portfolio_concurrency.py
 src/angee/proposals/tests/test_proposals_campaign_queries.py
 src/angee/proposals/tests/test_proposals_concurrency.py

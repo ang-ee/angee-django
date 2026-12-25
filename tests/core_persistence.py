@@ -14,40 +14,12 @@ from rebac.testing import install_schema
 
 from angee.base.managers import AngeeUnscopedManager
 from angee.base.models.base import AngeeModel
-from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
+from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.ownership import ItemOwnershipMixin, OwnerMixin, OwnerQuerySet
 from angee.base.models.timestamps import TimestampMixin
 from angee.base.models.trash import TrashMixin, TrashQuerySet
 from angee.provenance.contrib.angee.history import HistoryMixin
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
-
-
-class RevisionRow(OptimisticLockMixin):
-    title = models.CharField(max_length=40, default="original")
-    other = models.CharField(max_length=40, default="retained")
-
-    class Meta:
-        app_label = "scopedemo"
-
-
-class RevisionChild(RevisionRow):
-    child_id = models.IntegerField(primary_key=True)
-    detail = models.CharField(max_length=40, default="child")
-
-    class Meta:
-        app_label = "scopedemo"
-
-
-class RenamedRevisionRow(OptimisticLockMixin):
-    """A row whose ``revision`` name is taken counts its saves under another field."""
-
-    revision = None
-    save_count = models.PositiveIntegerField(default=1, editable=False)
-    REVISION_FIELD = "save_count"
-    title = models.CharField(max_length=40, default="original")
-
-    class Meta:
-        app_label = "scopedemo"
 
 
 class OwnershipContainer(ItemOwnershipMixin):

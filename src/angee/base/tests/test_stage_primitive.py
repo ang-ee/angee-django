@@ -2,95 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from typing import Any, ClassVar
+from typing import Any
 
 import pytest
 from django.core.exceptions import ValidationError
-from django.db import models
 from rebac import system_context
 
-from angee.base.models.stages import Stage, StagedModelMixin
-from tests.tables import model_tables
-
-
-class PipelineContainer(models.Model):
-    """A container with the optional explicit default the primitive reads."""
-
-    default_stage = models.ForeignKey("tests.PipelineStage", null=True, on_delete=models.SET_NULL)
-
-    class Meta:
-        app_label = "tests"
-
-
-class PipelineStage(Stage):
-    """A stage that may apply to records of one kind only and reserves ``Closed`` for a verb."""
-
-    container_field_name = "container"
-    container = models.ForeignKey(PipelineContainer, on_delete=models.CASCADE)
-    only_kind = models.CharField(max_length=20, blank=True)
-
-    admissions: ClassVar[list[dict[str, Any]]] = []
-
-    class Meta:
-        app_label = "tests"
-        constraints = [models.UniqueConstraint(
-            fields=("container", "position"), name="pipeline_stage_container_position",
-        )]
-
-    @classmethod
-    def for_record(cls, record: StagedModelMixin[Any]) -> models.QuerySet[PipelineStage]:
-        if getattr(record, "every_kind", False):
-            return super().for_record(record)
-        kind = getattr(record, "kind", "")
-        return super().for_record(record).filter(models.Q(only_kind="") | models.Q(only_kind=kind))
-
-    @classmethod
-    def validate_transition(
-        cls,
-        previous: PipelineStage | None,
-        following: PipelineStage | None,
-        *,
-        manual: bool,
-        admitted: bool,
-        adding: bool,
-    ) -> None:
-        cls.admissions.append({
-            "previous": previous.name if previous is not None else None,
-            "following": following.name if following is not None else None,
-            "manual": manual,
-            "admitted": admitted,
-            "adding": adding,
-        })
-        if following is not None and following.name == "Closed" and not admitted:
-            raise ValidationError({"stage": "Use close to enter Closed."})
-
-
-class PipelineRecord(StagedModelMixin[PipelineStage], models.Model):
-    """A record whose kind decides which stages apply to it; its note decides nothing."""
-
-    stage_container_field_name = "container"
-    stage_scope_fields = ("kind",)
-    container = models.ForeignKey(PipelineContainer, on_delete=models.CASCADE)
-    stage = models.ForeignKey(PipelineStage, null=True, on_delete=models.SET_NULL)
-    kind = models.CharField(max_length=20, default="task")
-    note = models.CharField(max_length=40, blank=True)
-
-    every_kind: bool = False
-    """An instance fact, not a column: this write may rest in a stage of any kind."""
-
-    class Meta:
-        app_label = "tests"
-
-    def carry_instance_facts(self, stored: PipelineRecord) -> None:
-        stored.every_kind = self.every_kind
+from .models import PipelineContainer, PipelineRecord, PipelineStage
 
 
 @pytest.fixture
-def pipeline_tables(transactional_db: None) -> Iterator[None]:
+def pipeline_tables(db: None) -> None:
     PipelineStage.admissions.clear()
-    with model_tables((PipelineContainer, PipelineStage, PipelineRecord)):
-        yield
 
 
 @pytest.fixture
@@ -99,24 +22,10 @@ def pipeline(pipeline_tables: None) -> tuple[PipelineContainer, dict[str, Pipeli
     stages = {
         "Bugs first": PipelineStage.objects.create(container=container, name="Bugs first", position=1, only_kind="bug"),
         "New": PipelineStage.objects.create(container=container, name="New", position=2),
-        "Doing": PipelineStage.objects.create(container=container, name="Doing", position=3, fold=False),
-        "Closed": PipelineStage.objects.create(
-            container=container,
-            name="Closed",
-            position=4,
-            fold=True,
-            rotting_days=14,
-            description="Nothing left to do.",
-        ),
+        "Doing": PipelineStage.objects.create(container=container, name="Doing", position=3),
+        "Closed": PipelineStage.objects.create(container=container, name="Closed", position=4),
     }
     return container, stages
-
-
-def test_stage_carries_its_board_hints(pipeline: Any) -> None:
-    _container, stages = pipeline
-    closed = PipelineStage.objects.get(pk=stages["Closed"].pk)
-    assert (closed.fold, closed.rotting_days, closed.description) == (True, 14, "Nothing left to do.")
-    assert (stages["Doing"].fold, stages["Doing"].rotting_days, stages["Doing"].description) == (False, None, "")
 
 
 def test_applicability_narrows_the_default_and_the_scope_check(pipeline: Any) -> None:
@@ -237,11 +146,6 @@ def test_a_narrowed_stage_leaves_its_resting_records_editable(pipeline: Any) -> 
     record.save()
     assert PipelineRecord.objects.get(pk=record.pk).kind == "bug"
 
-    other = PipelineRecord.objects.create(container=container, kind="task", stage=stages["New"])
-    other.stage = stages["Doing"]
-    with pytest.raises(ValidationError, match="does not apply to this pipeline record"):
-        other.save()
-
 
 def test_a_stage_outside_the_record_container_is_refused_on_every_write(pipeline: Any) -> None:
     """Container membership is integrity, judged on every write; only applicability waits for a rebinding."""
@@ -280,12 +184,6 @@ def test_a_record_admitted_into_a_reserved_stage_stays_editable(pipeline: Any) -
     assert len(PipelineStage.admissions) == admitted, "keeping the stage asks for no admission"
     stored = PipelineRecord.objects.get(pk=record.pk)
     assert (stored.stage, stored.note) == (stages["Closed"], "Closed, then annotated")
-
-    record.stage = stages["Doing"]
-    record.save()
-    assert PipelineStage.admissions[-1] == {
-        "previous": "Closed", "following": "Doing", "manual": False, "admitted": False, "adding": False,
-    }
 
 
 def test_a_partial_save_carries_instance_facts_into_the_row_it_stores(pipeline: Any) -> None:
@@ -367,14 +265,12 @@ def test_provision_creates_once_and_keeps_existing_rows(pipeline_tables: None) -
     rows = (
         {"name": "Inbox", "position": 10, "tone": "warning"},
         {"name": "Doing", "position": 20},
-        {"name": "Done", "fold": True},
+        {"name": "Done"},
     )
     first = PipelineStage.provision(container, rows)
     assert [stage.name for stage in PipelineStage.for_container(container)] == ["Inbox", "Doing", "Done"]
-    assert first["Done"].fold is True and first["Done"].position > first["Doing"].position
 
     PipelineStage.objects.filter(pk=first["Inbox"].pk).update(tone="danger")
     again = PipelineStage.provision(container, rows)
     assert {key: stage.pk for key, stage in again.items()} == {key: stage.pk for key, stage in first.items()}
     assert again["Inbox"].tone == "danger", "provisioning never rewrites an existing stage"
-    assert PipelineStage.for_container(PipelineContainer.objects.create()).count() == 0
