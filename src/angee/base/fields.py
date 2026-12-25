@@ -377,8 +377,6 @@ class ModelLabelField(models.CharField):
 def _column_fernet(label: str, secret_key: str) -> Fernet:
     """Derive one column's Fernet from SECRET_KEY, once per label and key."""
 
-    if not secret_key:
-        raise ImproperlyConfigured("EncryptedField requires a non-empty SECRET_KEY.")
     key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=label.encode()).derive(force_bytes(secret_key))
     return Fernet(base64.urlsafe_b64encode(key))
 
@@ -410,8 +408,6 @@ class EncryptedField(models.TextField):
             raise ImproperlyConfigured("EncryptedField cannot be unique or a primary key.")
 
     def _fernet(self) -> Fernet:
-        if not hasattr(self, "model"):
-            raise ImproperlyConfigured("EncryptedField must be bound to a model before use.")
         return _column_fernet(f"{self.model._meta.label_lower}.{self.name}", settings.SECRET_KEY)
 
     def get_db_prep_save(self, value: Any, connection: Any) -> str | None:
