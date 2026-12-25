@@ -10,6 +10,7 @@ from types import ModuleType
 from typing import Any
 
 import django_yamlconf
+import environ
 from django.conf import settings
 from django.core import checks
 from django.core.exceptions import ImproperlyConfigured
@@ -43,8 +44,6 @@ def configure(namespace: MutableMapping[str, Any], *, settings_file: str | os.Pa
             f"The settings module declares settings_file {str(settings_file)!r}, but {declared} is not a file."
         )
     if env_file.is_file():
-        import environ
-
         environ.Env.read_env(env_file)
     if final := os.environ.get("YAMLCONF_CONFFILE"):
         layers.append(Path(final))
@@ -80,6 +79,17 @@ def configure(namespace: MutableMapping[str, Any], *, settings_file: str | os.Pa
     compose_conf.configure(namespace)
 
 
+def _is_postgresql(database: dict[str, Any]) -> bool:
+    return database.get("ENGINE") in {environ.Env.DB_SCHEMES[scheme] for scheme in environ.Env.POSTGRES_FAMILY}
+
+
+def disable_jit(database: dict[str, Any]) -> None:
+    """Run a PostgreSQL database's sessions with JIT off; ``jit`` in its own ``options`` still wins."""
+    if _is_postgresql(database):
+        options = database.setdefault("OPTIONS", {})
+        options["options"] = f"-c jit=off {options.get('options', '')}".rstrip()
+
+
 def _deployment_defaults(namespace: MutableMapping[str, Any]) -> None:
     """Read service URLs only for services the project did not configure."""
     for name, variable in (("SECRET_KEY", "ANGEE_SECRET_SECRET_KEY"), ("CELERY_BROKER_URL", "CELERY_BROKER_URL")):
@@ -87,23 +97,17 @@ def _deployment_defaults(namespace: MutableMapping[str, Any]) -> None:
             namespace.setdefault(name, value)
     database = os.environ.get("DATABASE_URL") or os.environ.get("ANGEE_SECRET_DJANGO_DATABASE")
     if database and "DATABASES" not in namespace:
-        import environ
-
         env = environ.Env()
         config = env.db_url_config(database)
-        if config["ENGINE"] in {env.DB_SCHEMES[scheme] for scheme in env.POSTGRES_FAMILY}:
-            options = config.setdefault("OPTIONS", {})
-            options["options"] = f"-c jit=off {options.get('options', '')}".rstrip()
-            if env.bool("ANGEE_DB_POOL", default=False):
-                options.setdefault("pool", {
-                    "min_size": env.int("ANGEE_DB_POOL_MIN_SIZE", default=0),
-                    "max_size": env.int("ANGEE_DB_POOL_MAX_SIZE", default=10),
-                    "timeout": env.float("ANGEE_DB_POOL_TIMEOUT", default=5.0),
-                })
+        disable_jit(config)
+        if _is_postgresql(config) and env.bool("ANGEE_DB_POOL", default=False):
+            config["OPTIONS"].setdefault("pool", {
+                "min_size": env.int("ANGEE_DB_POOL_MIN_SIZE", default=0),
+                "max_size": env.int("ANGEE_DB_POOL_MAX_SIZE", default=10),
+                "timeout": env.float("ANGEE_DB_POOL_TIMEOUT", default=5.0),
+            })
         namespace["DATABASES"] = {"default": config}
     if "CACHES" not in namespace and os.environ.get("CACHE_URL"):
-        import environ
-
         namespace["CACHES"] = {"default": environ.Env().cache_url()}
 
 

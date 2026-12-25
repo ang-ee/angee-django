@@ -32,8 +32,17 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Any
 
+import django
+import environ
+import yaml
+from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
+from django.core.management import call_command
+from django.core.management.base import SystemCheckError
 from django.template import Context, Engine
+from iniconfig import IniConfig
+
+from angee.base.conf import disable_jit
 
 SETTINGS_MODULE = "composed_test_settings"
 TEST_APPS_INI = "angee_test_apps"
@@ -85,13 +94,10 @@ def sqlite_database(path: Path) -> dict[str, Any]:
 
 def postgres_database(database_url: str, host_root: Path) -> dict[str, Any]:
     """Configure a PostgreSQL test database with room for native worker suffixes."""
-    import environ
-
     database = environ.Env.db_url_config(database_url)
     if database["ENGINE"] != "django.db.backends.postgresql":
         raise ImproperlyConfigured("A test host takes a PostgreSQL DATABASE_URL or none.")
-    options = database.setdefault("OPTIONS", {})
-    options["options"] = f"-c jit=off {options.get('options', '')}".rstrip()
+    disable_jit(database)
     identity = f"{host_root.resolve()}\0{database['NAME']}".encode()
     database["TEST"] = {"NAME": f"test_angee_{hashlib.sha256(identity).hexdigest()[:24]}"}
     return database
@@ -121,8 +127,6 @@ def write(
     The composer emits into ``output_dir``, a package the host root imports
     (``<host_root>/composed_test_runtime`` by default).
     """
-
-    import yaml
 
     output_dir = output_dir or host_root / OUTPUT_MODULE
     host_root.mkdir(parents=True, exist_ok=True)
@@ -175,10 +179,6 @@ def host_environ(host_root: Path, environ: Mapping[str, str]) -> dict[str, str]:
 
 def _check() -> None:
     """Run Django checks on composed declarations before test database setup."""
-    import django
-    from django.apps import apps
-    from django.core.management import call_command
-    from django.core.management.base import SystemCheckError
     django.setup()
     if apps.is_installed("rebac"):
         from rebac import backend
@@ -209,8 +209,6 @@ def _check() -> None:
 
 def test_apps(config: Path) -> tuple[str, ...]:
     """Read the companion app roots declared in the addon's native pytest.ini."""
-
-    from iniconfig import IniConfig
 
     return tuple(IniConfig(config).get("pytest", TEST_APPS_INI, default="").split())
 
