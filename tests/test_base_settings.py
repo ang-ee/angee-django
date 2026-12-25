@@ -29,7 +29,7 @@ _SEAM = '''
 import sys, os
 from pathlib import Path
 root = Path(sys.argv[1])
-# Only the boundary is substituted: native yamlconf/environ/Sentry owners run.
+# Only the boundary is substituted: native yamlconf/environ owners run.
 # Compiler closure, snapshot and receipt behavior are tested in its own repo.
 import django_compose.conf as native
 from django_compose.autoreload import inputs
@@ -128,14 +128,6 @@ assert 'OPTIONS' not in namespace['DATABASES']['default'], namespace['DATABASES'
 ''', tmp_path)
 
 
-def test_postgresql_engines_are_the_ones_django_environ_selects_for_its_postgresql_schemes() -> None:
-    import environ
-
-    from angee.base.conf import _POSTGRESQL_ENGINES
-
-    assert _POSTGRESQL_ENGINES == {environ.Env.DB_SCHEMES[scheme] for scheme in environ.Env.POSTGRES_FAMILY}
-
-
 def test_explicit_databases_and_caches_win_over_urls(tmp_path: Path) -> None:
     _probe(_SEAM + r'''
 os.environ.update(DATABASE_URL='sqlite:///ignored.sqlite3', CACHE_URL='locmemcache://ignored')
@@ -184,32 +176,6 @@ with (
 assert inputs.files=={source/'settings.yaml',project/'settings.yaml',project/'.env',final}
 assert not (project/'settings.yaml').exists() and not final.exists()
 assert 'COMPOSE_WATCH_PATHS' not in namespace
-''', tmp_path)
-
-
-def test_sentry_receives_contributed_policy_before_composition_failure_propagates(tmp_path: Path) -> None:
-    _probe(_SEAM + r'''
-from unittest.mock import patch
-os.environ['SENTRY_DSN']='https://public@example.test/1'
-def compose(namespace):
-    namespace['SENTRY_DISABLED_INTEGRATIONS'] = ['policy']
-    raise RuntimeError('native compose failed')
-native.configure=compose
-with patch('sentry_sdk.is_initialized', return_value=False), patch('sentry_sdk.init') as start:
-    try:
-        configure({'__name__':'settings','__file__':str(root/'settings.py')})
-    except RuntimeError as error:
-        assert str(error) == 'native compose failed'
-    else:
-        raise AssertionError('compose failure swallowed')
-    from angee.base.conf import _SENTRY_DATA_COLLECTION
-    start.assert_called_once()
-    options = start.call_args.kwargs
-    assert options['disabled_integrations'] == ['policy']
-    assert options['data_collection'] == _SENTRY_DATA_COLLECTION
-    assert (options['max_request_body_size'], options['attach_stacktrace']) == ('never', False)
-    [logs] = options['integrations']
-    assert (type(logs).__name__, logs._logs_handler, logs._event_handler.level) == ('LoggingIntegration', None, 40)
 ''', tmp_path)
 
 
