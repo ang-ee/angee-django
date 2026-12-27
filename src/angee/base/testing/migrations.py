@@ -25,6 +25,8 @@ from types import ModuleType
 from typing import Any
 
 from django.conf import settings
+from django.core import checks
+from django.core.management.base import BaseCommand
 from django.db import connection, migrations
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.operations.base import Operation
@@ -120,8 +122,9 @@ class ProjectHistory:
         importlib.invalidate_caches()
 
     def migrate(self, label: str, name: str) -> None:
-        """Migrate ``label`` to ``name`` as ``migrate`` does: the drop guard judges the plan, then it is applied."""
+        """Migrate ``label`` to ``name`` as ``migrate`` does: database checks, the drop guard, then the plan."""
 
+        BaseCommand().check(tags=[checks.Tags.database], databases=[connection.alias])
         executor = MigrationExecutor(connection)
         targets = [(label, name)]
         plan = executor.migration_plan(targets)

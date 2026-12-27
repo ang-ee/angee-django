@@ -9,6 +9,7 @@ from django.apps import AppConfig, apps
 from django.conf import settings
 from django.core import checks
 from django.db import connections, models
+from django.db.migrations.executor import MigrationExecutor
 from django.db.models.functions import Cast
 from rebac.resources import model_resource_type
 from rebac.schema import (
@@ -357,8 +358,10 @@ def check_stored_impl_keys(
     """Name stored rows whose ``ImplClassField`` key no installed addon registers.
 
     Registered under ``Tags.database``: it runs with ``check --database`` and at the
-    start of ``migrate``. ``ANGEE_IMPL_KEY_REMEDIES`` maps a registry setting and a
-    key to the operator's fix.
+    start of ``migrate``. A database with migrations still to apply reports nothing,
+    so a migration that repairs stored keys can run; ``provision`` checks again
+    after migrating. ``ANGEE_IMPL_KEY_REMEDIES`` maps a registry setting and a key to the
+    operator's fix.
     """
 
     remedies: Mapping[str, Mapping[str, str]] = getattr(settings, "ANGEE_IMPL_KEY_REMEDIES", {})
@@ -384,6 +387,7 @@ def check_stored_impl_keys(
                 table: {column.name for column in connection.introspection.get_table_description(cursor, table)}
                 for table in {model._meta.db_table for model, _ in targets} & tables
             }
+        found = []
         for model, keyed in targets:
             # At the start of migrate, a column the pending migrations have yet to add stores nothing.
             for field in (field for field in keyed if field.column in columns.get(model._meta.db_table, ())):
@@ -397,15 +401,20 @@ def check_stored_impl_keys(
                     .annotate(rows=models.Count("pk"))
                     .order_by("stored_key")
                 )
-                errors.extend(
-                    checks.Error(
-                        f"{model._meta.label}.{field.name}: {rows} row(s) store the implementation key {key!r}, "
-                        f"which {field.registry_setting} does not register.",
-                        hint=remedies.get(field.registry_setting, {}).get(key)
-                        or "Install the addon that registers this key, or move these rows to a registered one.",
-                        obj=model,
-                        id="angee.E052",
-                    )
-                    for key, rows in stranded
-                )
+                found.extend((model, field, key, rows) for key, rows in stranded)
+        if found:
+            executor = MigrationExecutor(connection)
+            if executor.migration_plan(executor.loader.graph.leaf_nodes()):
+                continue
+        errors.extend(
+            checks.Error(
+                f"{model._meta.label}.{field.name}: {rows} row(s) store the implementation key {key!r}, "
+                f"which {field.registry_setting} does not register.",
+                hint=remedies.get(field.registry_setting, {}).get(key)
+                or "Install the addon that registers this key, or move these rows to a registered one.",
+                obj=model,
+                id="angee.E052",
+            )
+            for model, field, key, rows in found
+        )
     return errors

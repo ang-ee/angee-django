@@ -4,7 +4,7 @@ from typing import ClassVar, Self
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, router, transaction
 from django.utils import timezone
 from rebac import PermissionDenied
 
@@ -68,13 +68,29 @@ class TrashMixin(models.Model):
         self._set_trashed(False, "")
 
     def _set_trashed(self, trashed: bool, reason: str) -> None:
-        if self.is_trashed == trashed:
-            state = "already in" if trashed else "not in"
-            raise ValidationError(f"This {self._meta.verbose_name} is {state} the trash.")
+        if self._state.adding or self.pk is None:
+            raise ValidationError(f"This {self._meta.verbose_name} is not saved.")
         if not self.has_access("delete"):
             raise PermissionDenied("Delete access to the record is required to trash or restore it.")
-        self.is_trashed = trashed
-        self.trashed_at = timezone.now() if trashed else None
-        self.trashed_by_id = self.acting_user_id() if trashed else None
-        self.trash_reason = reason
-        self.save(update_fields={"is_trashed", "trashed_at", "trashed_by", "trash_reason"})
+        using = router.db_for_write(type(self), instance=self)
+        fields = ("is_trashed", "trashed_at", "trashed_by_id", "trash_reason")
+        before = {name: getattr(self, name) for name in fields}
+        with transaction.atomic(using=using):
+            # Decide on the locked stored row, not this instance: a stale copy
+            # must not trash or restore again and overwrite the stamps.
+            stored = self.lock_for_delete(queryset=type(self)._base_manager.using(using))
+            if stored is None:
+                raise ValidationError(f"This {self._meta.verbose_name} no longer exists.")
+            if stored.is_trashed == trashed:
+                state = "already in" if trashed else "not in"
+                raise ValidationError(f"This {self._meta.verbose_name} is {state} the trash.")
+            self.is_trashed = trashed
+            self.trashed_at = timezone.now() if trashed else None
+            self.trashed_by_id = self.acting_user_id() if trashed else None
+            self.trash_reason = reason
+            try:
+                self.save(using=using, update_fields={"is_trashed", "trashed_at", "trashed_by", "trash_reason"})
+            except Exception:
+                for name, value in before.items():
+                    setattr(self, name, value)
+                raise

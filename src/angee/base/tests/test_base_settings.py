@@ -64,7 +64,7 @@ def test_overlays_preserve_native_append_and_python_declarations(tmp_path: Path,
     assert namespace["COMPOSE_WATCH_PATHS"] == (tmp_path / "authored-watch",)
 
 
-def test_dotenv_urls_pool_cache_and_broker(tmp_path: Path, seam: None) -> None:
+def test_dotenv_urls_pool_cache_and_broker_under_the_process_environment(tmp_path: Path, seam: None) -> None:
     (tmp_path / ".env").write_text(
         "DATABASE_URL=postgres://user:pass@localhost:5432/example\nANGEE_DB_POOL=true\nANGEE_DB_POOL_MAX_SIZE=3\n"
         "CACHE_URL=locmemcache://policy\nCELERY_BROKER_URL=redis://localhost:6379/4\n"
@@ -77,6 +77,10 @@ def test_dotenv_urls_pool_cache_and_broker(tmp_path: Path, seam: None) -> None:
     assert database["OPTIONS"]["pool"] == {"min_size": 0, "max_size": 3, "timeout": 5.0}
     assert namespace["CACHES"]["default"]["BACKEND"] == "django.core.cache.backends.locmem.LocMemCache"
     assert namespace["CELERY_BROKER_URL"] == "redis://localhost:6379/4"
+    os.environ["CELERY_BROKER_URL"] = "redis://localhost:6379/9"
+    namespace = _settings(tmp_path)
+    configure(namespace)
+    assert namespace["CELERY_BROKER_URL"] == "redis://localhost:6379/9"
 
 
 def test_operator_database_secret_supplies_the_host_url(tmp_path: Path, seam: None) -> None:
