@@ -39,13 +39,19 @@ def test_a_trash_reason_is_stripped_and_bounded() -> None:
     assert set(refused.value.message_dict) == {"reason"}
 
 
-def test_trash_and_restore_refuse_a_change_that_does_nothing(manager: Any) -> None:
+def test_trash_and_restore_refuse_a_change_that_does_nothing(manager: Any, users: Any) -> None:
     row = TrashRow.objects.create()
+    stale = TrashRow.objects.get(pk=row.pk)
     with pytest.raises(ValidationError):
         row.restore()
-    row.trash()
+    row.trash(reason="first")
+    with actor_context(users.create(username="trash-second")), pytest.raises(ValidationError):
+        stale.trash(reason="second")
+    stored = TrashRow.objects.trashed().get(pk=row.pk)
+    assert (stored.trash_reason, stored.trashed_by, stored.trashed_at) == ("first", manager, row.trashed_at)
+    row.restore()
     with pytest.raises(ValidationError):
-        row.trash()
+        stored.restore()
 
 
 def test_bulk_trash_skips_trashed_rows_stamps_the_actor_and_publishes_only_changed_rows(manager: Any) -> None:

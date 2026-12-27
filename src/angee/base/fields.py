@@ -358,6 +358,16 @@ class ModelLabelField(models.CharField):
         except ValidationError:
             return value
 
+    def validate(self, value: Any, model_instance: models.Model | None) -> None:
+        """Refuse an unknown label in ``full_clean()``, so a form shows it under the field.
+
+        Non-editable fields are skipped, as Django's ``validate()`` skips them; a write still refuses them.
+        """
+
+        super().validate(value, model_instance)
+        if self.editable and isinstance(value, str):
+            self.normalize(value)
+
     def get_db_prep_save(self, value: Any, connection: Any) -> Any:
         """Refuse an unknown label on every write, ``QuerySet.update()`` included."""
 
