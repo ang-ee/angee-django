@@ -542,6 +542,54 @@ def test_related_text_axis_groups_carry_rows_and_hide_unreadable_values(relation
     }
 
 
+@pytest.mark.parametrize("filterable", (True, False))
+def test_a_label_grouped_alone_never_places_a_row_by_its_hidden_value(
+    relation_grouping_case: Any, filterable: bool,
+) -> None:
+    """An unreadable target sharing a readable one's name groups its row under null, filterable or not."""
+
+    case = relation_grouping_case
+    with system_context(reason="test.grouping.shared_hidden_name"):
+        GroupLabel.objects.filter(pk=case.beta.pk).update(display_name="Duplicate")
+    resource = hasura_model_resource(
+        GroupParentType,
+        model=GroupParent,
+        name="label_parents",
+        filterable=["kind", "target", *(["target__display_name"] if filterable else [])],
+        sortable=["kind"],
+        aggregatable=["amount"],
+        groupable=["target"],
+        insert=False,
+        update=False,
+        delete=False,
+    )
+    schema = GraphQLSchemas(
+        [SchemaAddon({"public": {"query": (resource.query,), "types": (GroupParentType, *resource.types)}})]
+    ).build("public")
+    document = """
+        query {
+          label_parents_groups(
+            group_by: [{field: TARGET__DISPLAY_NAME}], where: {kind: {_eq: "target"}}, limit: 20
+          ) {
+            key { target__display_name }
+            aggregate { count }
+            rows(limit: 5) { id }
+          }
+        }
+    """
+    ids = [parent.sqid for parent in case.parents]
+    data = result_data(execute_schema(schema, document, user=case.alice))["label_parents_groups"]
+    assert len(data) == 3
+    assert {
+        group["key"]["target__display_name"]: (group["aggregate"]["count"], {row["id"] for row in group["rows"]})
+        for group in data
+    } == {
+        "Alpha": (2, {ids[0], ids[1]}),
+        "Duplicate": (2, {ids[3], ids[4]}),
+        None: (2, {ids[2], ids[5]}),
+    }
+
+
 def test_nested_protected_hop_and_plain_django_target(
     relation_grouping_case: Any,
 ) -> None:

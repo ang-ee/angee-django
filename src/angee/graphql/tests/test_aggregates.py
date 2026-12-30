@@ -1267,7 +1267,7 @@ def test_related_scalars_beside_the_relation_label_are_their_own_axes() -> None:
     ) == {"parent": "parent__name"}
 
 
-def test_data_resource_metadata_rejects_ambiguousrelation_label_axes() -> None:
+def test_data_resource_metadata_rejects_ambiguous_relation_label_axes() -> None:
     """Several grouped scalars without a display field leave the relation's label undecided."""
 
     @strawberry_django.type(ResourceChild)

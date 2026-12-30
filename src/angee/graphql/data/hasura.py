@@ -1034,16 +1034,20 @@ def _group_by_expression_provider(
 ) -> Mapping[str, Combinable]:
     """Project selected related axes through actor-scoped guards.
 
-    A relation and its label (``labels``) name an unreadable target by identity;
-    any other scalar of one groups as NULL, as filters and ordering read it.
+    A relation, and its label (``labels``) grouped beside it, name an unreadable
+    target by identity; any other scalar of one, a label grouped alone included,
+    groups as NULL, as filters and ordering read it.
     """
 
     del info
     expressions: dict[str, Combinable] = {}
-    for path, _granularity in spec:
+    grouped = dict.fromkeys(path for path, _granularity in spec)
+    for path in grouped:
         if "." in path:
             continue
-        render = path in labels or is_to_one_relation(require_field_for_path(queryset.model, path))
+        render = is_to_one_relation(require_field_for_path(queryset.model, path)) or (
+            path in labels and path.rpartition("__")[0] in grouped
+        )
         expression = actor_scoped_relation_expression(queryset, path, render=render)
         if expression is not None:
             expressions[path] = expression
@@ -2179,10 +2183,10 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
             partition = _group_partition(model, drills, [group.key for group in batch.groups])
             # A drill through a declared filter expression reads that expression's alias.
             queryset = prepare_filter_aliases(queryset, partition.predicate)
-            # A relation's bucket keeps an unreadable identity; a scalar compares the read's own guarded value.
-            queryset = _relation_scalar_queryset(
-                queryset, (drill.field for drill in drills if drill.kind == "identity"), render=True,
-            )
+            # A relation's bucket keeps an unreadable identity. A related scalar compares its guarded value,
+            # also one the resource does not filter by, which the read itself never guards.
+            for drill in drills:
+                queryset = _relation_scalar_queryset(queryset, (drill.field,), render=drill.kind == "identity")
             return _first_rows_per_group(
                 queryset,
                 partition,
