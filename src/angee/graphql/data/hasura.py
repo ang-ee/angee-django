@@ -89,6 +89,7 @@ from angee.graphql.data.metadata import (
     DataResourcePolicy,
     attach_data_resource_contribution,
     relation_group_by_fields,
+    relation_label_axes,
     resource_type_name,
     resource_wire_field_name,
     resource_wire_field_names,
@@ -1028,15 +1029,26 @@ def _group_by_expression_provider(
     info: strawberry.Info,
     queryset: models.QuerySet[Any],
     spec: list[tuple[str, Any]],
+    *,
+    labels: frozenset[str],
 ) -> Mapping[str, Combinable]:
-    """Project selected related scalar axes through actor-scoped guards."""
+    """Project selected related axes through actor-scoped guards.
+
+    A relation, and its label (``labels``) grouped beside it, name an unreadable
+    target by identity; any other scalar of one, a label grouped alone included,
+    groups as NULL, as filters and ordering read it.
+    """
 
     del info
     expressions: dict[str, Combinable] = {}
-    for path, _granularity in spec:
+    grouped = dict.fromkeys(path for path, _granularity in spec)
+    for path in grouped:
         if "." in path:
             continue
-        expression = actor_scoped_relation_expression(queryset, path)
+        render = is_to_one_relation(require_field_for_path(queryset.model, path)) or (
+            path in labels and path.rpartition("__")[0] in grouped
+        )
+        expression = actor_scoped_relation_expression(queryset, path, render=render)
         if expression is not None:
             expressions[path] = expression
     return expressions
@@ -2171,7 +2183,10 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
             partition = _group_partition(model, drills, [group.key for group in batch.groups])
             # A drill through a declared filter expression reads that expression's alias.
             queryset = prepare_filter_aliases(queryset, partition.predicate)
-            queryset = _relation_scalar_queryset(queryset, (drill.field for drill in drills), render=True)
+            # A relation's bucket keeps an unreadable identity. A related scalar compares its guarded value,
+            # also one the resource does not filter by, which the read itself never guards.
+            for drill in drills:
+                queryset = _relation_scalar_queryset(queryset, (drill.field,), render=drill.kind == "identity")
             return _first_rows_per_group(
                 queryset,
                 partition,
@@ -2192,7 +2207,10 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
         groupable=list(active_groupable) or None,
         json_paths=active_json_paths,
         group_key_encoders=_relation_group_key_encoders(model, active_groupable),
-        get_group_by_expressions=_group_by_expression_provider,
+        get_group_by_expressions=partial(
+            _group_by_expression_provider,
+            labels=frozenset(relation_label_axes(model, active_groupable).values()),
+        ),
         group_fields=group_fields,
         filter_lookups=filter_lookups,
         writable=list(writable) if writable is not None else None,

@@ -42,7 +42,7 @@ from angee.graphql.data.hasura import (
 from angee.graphql.data.metadata import (
     _finalize_data_resource as _project_final_data_resource,
 )
-from angee.graphql.data.metadata import _relation_label_axes
+from angee.graphql.data.metadata import relation_label_axes
 from angee.graphql.data.resource_fields import final_input_only_resource_fields, resource_string_field_names
 from angee.graphql.ids import require_public_id
 from angee.graphql.node import AngeeNode
@@ -1252,27 +1252,36 @@ def test_data_resource_metadata_requires_relation_axis_for_relation_label() -> N
 def test_data_resource_metadata_uses_longest_nested_relation_axis_for_label() -> None:
     """A nested relation label describes its exact grouped relation identity."""
 
-    assert _relation_label_axes(
+    assert relation_label_axes(
         ResourceGrandchild,
         ("child", "child__parent", "child__parent__name"),
     ) == {"child__parent": "child__parent__name"}
 
 
-def test_data_resource_metadata_rejects_multiple_relation_label_axes() -> None:
-    """One direct relation bucket gets one label axis in metadata."""
+def test_related_scalars_beside_the_relation_label_are_their_own_axes() -> None:
+    """The display field labels the relation, in any order; the others are not its label."""
+
+    assert relation_label_axes(
+        ResourceChild,
+        ("parent", "parent__created_at", "parent__name"),
+    ) == {"parent": "parent__name"}
+
+
+def test_data_resource_metadata_rejects_ambiguous_relation_label_axes() -> None:
+    """Several grouped scalars without a display field leave the relation's label undecided."""
 
     @strawberry_django.type(ResourceChild)
     class ResourceChildAmbiguousRelationType:
         name: auto
 
-    with pytest.raises(ImproperlyConfigured, match="multiple label axes"):
+    with pytest.raises(ImproperlyConfigured, match="no display field to label it"):
         _finalize_data_resource(
             model=ResourceChild,
             roots=DataResourceRoots(list_name="children", group_name="children_groups"),
             type_names=DataResourceTypeNames(node="ResourceChildAmbiguousRelationType"),
             capabilities=("list", "groups"),
             node_type=ResourceChildAmbiguousRelationType,
-            group_by_fields=("parent", "parent__name", "parent__created_at"),
+            group_by_fields=("parent", "parent__updated_at", "parent__created_at"),
         )
 
 
