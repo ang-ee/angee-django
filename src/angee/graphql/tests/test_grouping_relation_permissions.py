@@ -225,7 +225,7 @@ def relation_grouping_case(db: None):
                 name="group_parents",
                 filterable=[
                     "kind", "target", "metric_target", "metric_target__rank", "middle", "plain",
-                    "target__display_name", "middle__target__display_name",
+                    "target__display_name", "target__external_key", "middle__target__display_name",
                 ],
                 sortable=[
                     "kind", "id", "target", "middle__target", "plain",
@@ -234,6 +234,8 @@ def relation_grouping_case(db: None):
                 aggregatable=["amount"],
                 groupable=[
                     "target",
+                    "target__display_name",
+                    "target__external_key",
                     "metric_target",
                     "metric_target__rank",
                     "middle",
@@ -510,6 +512,34 @@ def test_related_axes_retain_unreadable_identity_without_names(
     assert alice_ranks[case.beta.sqid] is None and alice_ranks[None] is None
     assert bob_ranks[case.alpha.sqid] is None and bob_ranks[None] is None
     assert bob_ranks[case.beta.sqid] == 20
+
+
+def test_related_text_axis_groups_carry_rows_and_hide_unreadable_values(relation_grouping_case: Any) -> None:
+    """A related text beside the label groups its own rows; an unreadable target's text is null, never its identity."""
+
+    case = relation_grouping_case
+    document = """
+        query {
+          groups: group_parents_groups(
+            group_by: [{field: TARGET__EXTERNAL_KEY}], where: {kind: {_eq: "target"}}, limit: 20
+          ) {
+            key { target__external_key }
+            aggregate { count }
+            rows(limit: 5) { id }
+          }
+        }
+    """
+    ids = [parent.sqid for parent in case.parents]
+    groups = {
+        group["key"]["target__external_key"]: (group["aggregate"]["count"], {row["id"] for row in group["rows"]})
+        for group in _query(case, case.alice, document)["groups"]
+    }
+    assert groups == {
+        "alpha-key": (2, {ids[0], ids[1]}),
+        "duplicate-one-key": (1, {ids[3]}),
+        "duplicate-two-key": (1, {ids[4]}),
+        None: (2, {ids[2], ids[5]}),
+    }
 
 
 def test_nested_protected_hop_and_plain_django_target(

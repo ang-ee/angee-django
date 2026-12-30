@@ -58,6 +58,7 @@ __all__ = [
     "finalize_data_resources",
     "readable_model_field_names",
     "relation_group_by_fields",
+    "relation_label_axes",
     "resource_type_name",
     "resource_wire_field_name",
     "resource_wire_field_names",
@@ -503,7 +504,7 @@ def _finalize_data_resource(
     record_search_fields = _require_unique(exposed_model_label, "search field", record_search_fields)
     context_fields = _require_unique(exposed_model_label, "context field", context_fields)
     summary_fields = _require_unique(exposed_model_label, "summary field", summary_fields)
-    label_axes = _relation_label_axes(model, group_by_fields) if model is not None else {}
+    label_axes = relation_label_axes(model, group_by_fields) if model is not None else {}
     if model is not None and order_fields and not default_sort:
         default_sort = _default_sort(model, order_fields)
     filter_fields = final_input_policy_fields(graphql_schema, type_names.filter, accepted=filter_fields)
@@ -1046,7 +1047,7 @@ def relation_group_by_fields(
     """
 
     expanded = list(group_by_fields)
-    explicit_labels = _relation_label_axes(model, group_by_fields)
+    explicit_labels = relation_label_axes(model, group_by_fields)
     for path in group_by_fields:
         if "__" in path or path in explicit_labels:
             continue
@@ -1153,11 +1154,15 @@ def _default_sort(
     return tuple(sorts)
 
 
-def _relation_label_axes(
+def relation_label_axes(
     model: type[models.Model],
     group_by_fields: tuple[str, ...],
 ) -> dict[str, str]:
-    """Return scalar label axes keyed by their longest grouped relation prefix."""
+    """Return scalar label axes keyed by their longest grouped relation prefix.
+
+    A relation's only grouped scalar is its label. Among several, the label is
+    the first of ``PREFERRED_DISPLAY_FIELDS`` and the others group on their own.
+    """
 
     relation_axes: set[str] = set()
     for path in group_by_fields:
@@ -1167,7 +1172,7 @@ def _relation_label_axes(
             continue
         if is_to_one_relation(field):
             relation_axes.add(path)
-    label_axes: dict[str, str] = {}
+    scalars: dict[str, list[str]] = {}
     for path in group_by_fields:
         if "__" not in path:
             continue
@@ -1188,13 +1193,17 @@ def _relation_label_axes(
                 f"requires matching relation group axis '{relation}'."
             )
         relation = max(prefixes, key=lambda item: item.count("__"))
-        existing = label_axes.get(relation)
-        if existing is not None and existing != path:
+        scalars.setdefault(relation, []).append(path)
+    label_axes: dict[str, str] = {}
+    for relation, paths in scalars.items():
+        candidates = [f"{relation}__{name}" for name in PREFERRED_DISPLAY_FIELDS] if len(set(paths)) > 1 else paths
+        label = next((path for path in candidates if path in paths), None)
+        if label is None:
             raise ImproperlyConfigured(
                 f"resource metadata for {model._meta.label} relation group axis '{relation}' "
-                f"declares multiple label axes: '{existing}' and '{path}'."
+                f"declares no display field to label it among {', '.join(map(repr, paths))}."
             )
-        label_axes[relation] = path
+        label_axes[relation] = label
     return label_axes
 
 
