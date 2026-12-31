@@ -3,7 +3,7 @@ import { lazyRouteComponent } from "@tanstack/react-router";
 
 import { enOperatorJobs } from "./i18n";
 
-const name = "operator.workers";
+const name = "operator_jobs.workers";
 
 export default defineBaseAddon({
   id: "operator_jobs",
