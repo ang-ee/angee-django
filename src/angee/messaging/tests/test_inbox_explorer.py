@@ -698,6 +698,33 @@ def test_related_relations_authorize_both_endpoints_and_keep_reply_provenance():
         assert inbox.relation_kinds() == ["quote", "reply"]
 
 
+def test_relation_kinds_name_only_relations_whose_two_endpoints_the_reader_reads():
+    """An edge from or to an unreadable message names no kind."""
+    owner = User.objects.create_user(audience="member", username="explorer-kinds")
+    other = User.objects.create_user(audience="member", username="explorer-kinds-hidden")
+    Edge = apps.get_model("messaging", "MessageEdge")
+    channel = make_integration(owner.username, model=Channel, owner=owner)
+    other_channel = make_integration(other.username, model=Channel, owner=other)
+    with system_context(reason="fixtures.load"):
+        source, target = (
+            Message._base_manager.create(
+                channel=channel, created_by=owner, status="synced", sent_at=T0 + timedelta(days=day)
+            )
+            for day in (0, 1)
+        )
+        hidden = Message._base_manager.create(channel=other_channel, created_by=other, status="synced", sent_at=T0)
+        Edge._base_manager.create(created_by=owner, src=source, dst=hidden, kind="forward")
+        Edge._base_manager.create(created_by=other, src=hidden, dst=source, kind="mention")
+    with actor_context(owner):
+        inbox = Message.objects.all().explorer()
+        assert inbox.relation_kinds() == []
+        with system_context(reason="fixtures.load"):
+            Edge._base_manager.create(created_by=owner, src=source, dst=target, kind="quote")
+        assert inbox.relation_kinds() == ["quote"]
+    with actor_context(other):
+        assert Message.objects.all().explorer().relation_kinds() == []
+
+
 def test_related_participants_list_the_message_sender_then_its_recipients():
     """The pane lists the sender from the message, as the pane token ``sender``, then the recipient rows."""
     owner = User.objects.create_user(audience="member", username="explorer-participants")

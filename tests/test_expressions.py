@@ -109,6 +109,26 @@ def test_in_array_matches_in_and_binds_the_values_as_one_parameter(expression_mo
     assert len(read.captured_queries) == 1
 
 
+def test_in_array_of_a_queryset_matches_in_and_reads_it_once_as_an_array(expression_models) -> None:
+    """A queryset's column becomes the array PostgreSQL reads before the statement; SQLite keeps ``IN``."""
+
+    Container, Entry, _Detail = expression_models
+    first, second, empty = (Container._default_manager.create(title=title) for title in ("First", "Second", "Empty"))
+    entries = [Entry._default_manager.create(container=row, position=1, title="e") for row in (first, second)]
+    chosen = Container._default_manager.exclude(pk=second.pk).values("pk")
+    rows = Entry._default_manager.filter(InArray(models.F("container_id"), chosen))
+    assert set(rows) == set(Entry._default_manager.filter(container_id__in=chosen)) == {entries[0]}
+    assert not Entry._default_manager.filter(InArray(models.F("container_id"), chosen.filter(pk=empty.pk))).exists()
+    assert set(Entry._default_manager.exclude(InArray(models.F("container_id"), chosen))) == {entries[1]}
+    nothing = Container._default_manager.none().values("pk")
+    assert not Entry._default_manager.filter(InArray(models.F("container_id"), nothing)).exists()
+    assert set(Entry._default_manager.exclude(InArray(models.F("container_id"), nothing))) == set(entries)
+    sql, _params = rows.query.sql_with_params()
+    assert ("= ANY(ARRAY(SELECT" in sql) is (connection.vendor == "postgresql")
+    with pytest.raises(ValueError, match="exactly one column"):
+        InArray(models.F("container_id"), Container._default_manager.all())
+
+
 def test_keys_in_keeps_a_short_list_for_rebac_and_binds_a_long_one_once() -> None:
     """A list REBAC bounds a scoped read to stays ``__in``; past its bound the list binds once."""
 
